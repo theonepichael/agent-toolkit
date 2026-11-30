@@ -141,8 +141,8 @@ RULES: tuple[Rule, ...] = (
         f"python3 {_SCRIPTS}/second_opinion.py *",
         f"python3 {_SCRIPTS}/settings_seed_drift_check.py *",
         f"python3 {_SCRIPTS}/bundle_drift_check.py *",
-        f"python3 {_SCRIPTS}/vitals_promotion.py *",
-        "python3 agent-scripts/vitals_promotion.py *",
+        f"python3 {_SCRIPTS}/decision_registry.py *",
+        "python3 agent-scripts/decision_registry.py *",
         f"python3 {_SCRIPTS}/worktree.py *",
         # Narrowed from `DEVSTATUS_AGENT=1 python3 *`, which allowed any script.
         f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
@@ -272,8 +272,8 @@ EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
             f"python3 {_SCRIPTS}/dev_status.py *",
             f"python3 {_SCRIPTS}/grill.py *",
             f"python3 {_SCRIPTS}/second_opinion.py *",
-            f"python3 {_SCRIPTS}/vitals_promotion.py *",
-            "python3 agent-scripts/vitals_promotion.py *",
+            f"python3 {_SCRIPTS}/decision_registry.py *",
+            "python3 agent-scripts/decision_registry.py *",
             f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
             f"env DEVSTATUS_AGENT=1 {_DEVSTATUS}",
         )

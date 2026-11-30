@@ -1,9 +1,9 @@
 import { describe, expect, test } from "./helpers/tap";
-import vitalsPromotionExtension, {
+import decisionRegistryExtension, {
   assertFields,
   buildArgv,
-  type VitalsPromotionParams,
-} from "../extensions/vitals-promotion-tool";
+  type DecisionRegistryParams,
+} from "../extensions/decision-registry-tool";
 
 describe("assertFields", () => {
   test("run accepts apply and dataDir", () => {
@@ -17,17 +17,17 @@ describe("assertFields", () => {
   });
 
   test("search accepts query, includeSuperseded and dataDir", () => {
-    expect(() => assertFields("search", { action: "search", query: "vitals" })).not.toThrow();
+    expect(() => assertFields("search", { action: "search", query: "registry" })).not.toThrow();
     expect(() =>
-      assertFields("search", { action: "search", query: "vitals", includeSuperseded: true }),
+      assertFields("search", { action: "search", query: "registry", includeSuperseded: true }),
     ).not.toThrow();
     expect(() =>
-      assertFields("search", { action: "search", query: "vitals", dataDir: "/tmp/grill" }),
+      assertFields("search", { action: "search", query: "registry", dataDir: "/tmp/grill" }),
     ).not.toThrow();
     expect(() =>
       assertFields("search", {
         action: "search",
-        query: "vitals",
+        query: "registry",
         backlogSlug: "proj-x",
       }),
     ).not.toThrow();
@@ -36,7 +36,7 @@ describe("assertFields", () => {
   test("query and includeSuperseded are rejected on run", () => {
     // --search and its sub-flags are unrelated to the promote/supersede
     // pass; passing them here would be silently dropped, so refuse instead.
-    expect(() => assertFields("run", { action: "run", query: "vitals" } as any)).toThrow(
+    expect(() => assertFields("run", { action: "run", query: "registry" } as any)).toThrow(
       /does not accept: query/,
     );
     expect(() => assertFields("run", { action: "run", includeSuperseded: true } as any)).toThrow(
@@ -45,9 +45,9 @@ describe("assertFields", () => {
   });
 
   test("an undefined field is not treated as supplied", () => {
-    const params: VitalsPromotionParams = {
+    const params: DecisionRegistryParams = {
       action: "search",
-      query: "vitals",
+      query: "registry",
       includeSuperseded: undefined,
     };
     expect(() => assertFields("search", params)).not.toThrow();
@@ -68,28 +68,28 @@ describe("buildArgv", () => {
   });
 
   test("search passes its query", () => {
-    expect(buildArgv("search", { action: "search", query: "vitals query" })).toEqual([
+    expect(buildArgv("search", { action: "search", query: "registry query" })).toEqual([
       "--search",
-      "vitals query",
+      "registry query",
     ]);
   });
 
   test("search with includeSuperseded passes its flag", () => {
     expect(
-      buildArgv("search", { action: "search", query: "vitals", includeSuperseded: true }),
-    ).toEqual(["--search", "vitals", "--include-superseded"]);
+      buildArgv("search", { action: "search", query: "registry", includeSuperseded: true }),
+    ).toEqual(["--search", "registry", "--include-superseded"]);
   });
 
   test("search includeSuperseded false omits the flag", () => {
     expect(
-      buildArgv("search", { action: "search", query: "vitals", includeSuperseded: false }),
-    ).toEqual(["--search", "vitals"]);
+      buildArgv("search", { action: "search", query: "registry", includeSuperseded: false }),
+    ).toEqual(["--search", "registry"]);
   });
 
   test("search with backlogSlug passes it", () => {
     expect(
-      buildArgv("search", { action: "search", query: "vitals", backlogSlug: "proj-x" }),
-    ).toEqual(["--search", "vitals", "--backlog-slug", "proj-x"]);
+      buildArgv("search", { action: "search", query: "registry", backlogSlug: "proj-x" }),
+    ).toEqual(["--search", "registry", "--backlog-slug", "proj-x"]);
   });
 
   test("dataDir is passed through on both actions", () => {
@@ -101,14 +101,14 @@ describe("buildArgv", () => {
     expect(
       buildArgv("search", {
         action: "search",
-        query: "vitals",
+        query: "registry",
         dataDir: "/tmp/grill",
       }),
-    ).toEqual(["--search", "vitals", "--data-dir", "/tmp/grill"]);
+    ).toEqual(["--search", "registry", "--data-dir", "/tmp/grill"]);
   });
 });
 
-describe("vitalsPromotionExtension execute", () => {
+describe("decisionRegistryExtension execute", () => {
   test("passes restored cwd from branch to pi.exec", async () => {
     let capturedOptions: any;
     let toolDef: any;
@@ -121,7 +121,7 @@ describe("vitalsPromotionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    vitalsPromotionExtension(mockPi);
+    decisionRegistryExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -130,6 +130,7 @@ describe("vitalsPromotionExtension execute", () => {
       },
     } as any;
 
+    expect(toolDef.name).toBe("decision_registry");
     await toolDef.execute("call-1", { action: "run" }, undefined, undefined, mockCtx);
     expect(capturedOptions.cwd).toBe("/tmp");
   });
@@ -146,7 +147,7 @@ describe("vitalsPromotionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    vitalsPromotionExtension(mockPi);
+    decisionRegistryExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",

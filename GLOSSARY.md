@@ -176,3 +176,15 @@ drives; `HERDR_*` environment variables belong to that product and keep their
 names. Distinct
 from **dispatch** (any hand-off to an external executor) and from Pi's own
 `swarm_spawn` fan-out, which runs inside the orchestrator it launches.
+
+## `decision registry` (`decision_registry.py`, Pi's `decision_registry` tool)
+
+The store of settled facts promoted out of closed grill-me sessions, and the
+mechanical pass that maintains it, formerly named `vitals` /
+`vitals_promotion`. `--apply` promotes each auto-promotable decision as a
+registry record and supersedes records whose source decision changed;
+`--search` is the cheap lookup grill-me's pre-step runs before asking a
+question. The store is a directory under the decisions domain,
+`~/.agent-toolkit/data/grill/decision_registry/`. Distinct from a grill
+session's own decision log (`grill.py show`), which records every decision,
+settled or not; the registry holds only the promoted ones.

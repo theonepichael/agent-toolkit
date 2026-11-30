@@ -278,7 +278,7 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "no-toolkit-data",
         "touches no toolkit data paths",
     ),
-    "pi/extensions/vitals-promotion-tool.ts": (
+    "pi/extensions/decision-registry-tool.ts": (
         "no-toolkit-data",
         "calls the locked Python CLI; writes no toolkit data itself",
     ),

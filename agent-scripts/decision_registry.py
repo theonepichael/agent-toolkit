@@ -1,36 +1,36 @@
 #!/usr/bin/env python3
-"""vitals-promotion.py — mechanical vitals-promotion pass over grill session data.
+"""decision_registry.py — promote settled grill decisions into the decision registry.
 
 Classifies each closed decision in a set of grill sessions into AUTO_PROMOTE /
 NEEDS_REVIEW / PENDING_VERIFICATION / SCHEMA_ANOMALY, and — on the write path —
-promotes AUTO_PROMOTE decisions out as vitals records. A supersede pass keeps
-previously-promoted vitals records honest against the session data's current
+promotes AUTO_PROMOTE decisions out as registry records. A supersede pass keeps
+previously-promoted registry records honest against the session data's current
 state: a promoted decision that got removed, reopened, revised, or that no
-longer classifies as AUTO_PROMOTE has its vitals record flipped to "superseded"
+longer classifies as AUTO_PROMOTE has its registry record flipped to "superseded"
 (never deleted) so a fresh promotion can replace it.
 
 This is a mechanical, rerunnable pass — no cross-session contradiction
 detection, no curation. The CLI is dry-run by default; pass --apply to write.
 
-Also supports --search <query> to look up already-promoted vitals records by
+Also supports --search <query> to look up already-promoted registry records by
 keyword without loading the whole store, so a caller (e.g. grill-me's own
 pre-step) can check for already-settled facts cheaply.
 
 Flags
   --quiet, -q             suppress non-essential output
   --verbose, -v           emit extra diagnostic messages to stderr
-  --search <query>        search vitals records for QUERY and exit
+  --search <query>        search registry records for QUERY and exit
   --backlog-slug <slug>   with --search, also search <slug>.json
   --include-superseded    with --search, also match superseded records
   --json                  with --search, emit JSON instead of plain text
 
 Files read/written
-  The store lives under ``vitals/`` in the grill store (``~/.agent-toolkit/data/grill/vitals``): a
-  ``_global.json`` plus one ``<backlog_slug>.json`` per scope — today 7 real
-  files. Each file is a top-level JSON list of vitals records (VITALS_SCHEMA_VERSION
-  == 1). A list item is a JSON object (a VitalsRecord); that is the whole of
-  the version-1 shape. load_vitals_file enforces this container shape and
-  raises VitalsSchemaError on anything else: an unreadable or non-UTF-8 file,
+  The store lives under ``decision_registry/`` in the grill store
+  (``~/.agent-toolkit/data/grill/decision_registry``): a ``_global.json``
+  plus one ``<backlog_slug>.json`` per scope — today 7 real files. Each file
+  is a top-level JSON list of registry records (REGISTRY_SCHEMA_VERSION == 1). A list item is a JSON object (a RegistryRecord); that is the whole of
+  the version-1 shape. load_registry_file enforces this container shape and
+  raises RegistrySchemaError on anything else: an unreadable or non-UTF-8 file,
   invalid JSON, a list with a non-object item, a JSON object (with or without a
   ``schema`` key), or any scalar. Any later schema is a JSON object carrying an
   integer ``schema`` key; a ``schema`` that is not an integer, or an integer
@@ -39,20 +39,26 @@ Files read/written
   is rewritten by this ticket; the writer is unchanged and today's 7 files stay
   exactly as they are on disk.
 
+  (rename-transition: remove after the clean-break renames.) Until release-7
+  the store lived under ``vitals/``; install.sh moves it. While
+  the old directory is still present (code updated by ``git pull`` before the
+  install ran), or when both directories exist, every CLI mode refuses with a
+  one-line error instead of reading an empty store or starting a second one.
+
 Service API
   Beyond argv, the module splits its effects by function name — there is no
   ``apply`` flag below the CLI, and none may be added to ``promote``:
 
-    ``search_vitals(vitals_dir, keywords, include_superseded, backlog_slug=None)``
+    ``search_registry(registry_dir, keywords, include_superseded, backlog_slug=None)``
       read-only lookup over ``_global.json`` plus at most one backlog file.
-    ``classify(sessions, *, vitals_dir)``
+    ``classify(sessions, *, registry_dir)``
       read-only pass; previews pending promotions *and* supersedes and never
       writes — it has no write call, not a disabled one.
-    ``promote(sessions, *, vitals_dir)``
+    ``promote(sessions, *, registry_dir)``
       the only write path; always writes exactly the files the pass dirtied.
 
-  ``vitals_dir`` is required on both because a defaulted write target would
-  silently mean the live ``~/.agent-toolkit/data/grill/vitals`` store. Both take a
+  ``registry_dir`` is required on both because a defaulted write target would
+  silently mean the live ``~/.agent-toolkit/data/grill/decision_registry`` store. Both take a
   caller-supplied ``list[Session]`` (``grill.Session`` — this module reads
   grill's schema, it does not own it) and never mutate it: each call parses the
   store afresh, so a dry run followed by a write on the same list reports the
@@ -64,7 +70,9 @@ Service API
   sessions is below the count of session files on disk, because a skipped
   session is indistinguishable from a deleted one to the supersede pass. A
   library caller passes its own list and owns that guarantee: hand it a partial
-  list and you can supersede vitals records whose source sessions are fine.
+  list and you can supersede registry records whose source sessions are fine.
+  The old-directory refusal above is likewise CLI-only; a library caller that
+  writes owns it too.
 
 Requires Python 3.12+.
 """
@@ -72,6 +80,7 @@ Requires Python 3.12+.
 import argparse
 import json
 import os
+import stat
 import sys
 import tempfile
 from collections import Counter
@@ -95,14 +104,72 @@ def _data_dir() -> Path:
     return agent_toolkit_paths.path_for("decisions")
 
 
+REGISTRY_DIRNAME = "decision_registry"
+# rename-transition: remove after the clean-break renames
+LEGACY_DIRNAME = "vitals"
+
+
+def _entry_kind(path: Path) -> str:
+    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
+    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return "absent"
+    return "dir" if stat.S_ISDIR(mode) else "other"
+
+
+def _registry_dir_or_exit(data_dir: Path) -> Path:
+    """The registry directory under ``data_dir``, or exit 1 when it is unusable.
+
+    rename-transition: remove after the clean-break renames. The store moved
+    from ``vitals/`` at install time; code is live from ``git pull``, before
+    the move, so refuse rather than read an empty store or start a second one.
+    The target is inspected first, so an install's rename landing between the
+    two checks reads as already moved.
+    """
+    new = data_dir / REGISTRY_DIRNAME
+    old = data_dir / LEGACY_DIRNAME
+    try:
+        new_kind = _entry_kind(new)
+        old_kind = _entry_kind(old)
+    except OSError as exc:
+        print(f"Error: could not inspect {data_dir}: {exc}", file=sys.stderr)
+        sys.exit(1)
+    problem = None
+    if old_kind == "absent":
+        if new_kind == "other":
+            problem = f"{new} exists but is not a directory; fix it by hand."
+    else:
+        if new_kind != "absent":
+            problem = (
+                f"both {old} and {new} exist; merge or remove one by hand "
+                "(install.sh will not move it)."
+            )
+        elif old_kind == "other":
+            problem = (
+                f"{old} is not a directory, so install.sh cannot move it to "
+                f"{new}; fix it by hand."
+            )
+        else:
+            problem = (
+                f"the decision registry is still at {old}; run install.sh to "
+                f"move it to {new}."
+            )
+    if problem is not None:
+        print(f"Error: {problem}", file=sys.stderr)
+        sys.exit(1)
+    return new
+
+
 VALID_SOURCES = {"user", "defaulted", "assumed", "tested"}
 VALID_RESULTS = {"VERIFIED", "DISPUTED", "UNVERIFIABLE"}
 
 # Version 1 is today's on-disk shape: a top-level JSON list whose items are all
 # objects. Declared here so readers/CLI can name it; the writer is unchanged and
 # no existing file is rewritten. Any later schema is a JSON object carrying an
-# integer "schema" key (see load_vitals_file).
-VITALS_SCHEMA_VERSION = 1
+# integer "schema" key (see load_registry_file).
+REGISTRY_SCHEMA_VERSION = 1
 
 AUTO_PROMOTE = "AUTO_PROMOTE"
 NEEDS_REVIEW = "NEEDS_REVIEW"
@@ -116,11 +183,11 @@ BUCKETS = (AUTO_PROMOTE, NEEDS_REVIEW, PENDING_VERIFICATION, SCHEMA_ANOMALY)
 # Grill's session shape is imported above rather than restated here:
 # ``grill.Session`` is the schema, and loading it through
 # ``grill.all_sessions()`` is what keeps this consumer from breaking when that
-# schema evolves. ``VitalsRecord`` stays defined here because this module owns
-# the vitals store format.
+# schema evolves. ``RegistryRecord`` stays defined here because this module owns
+# the decision registry format.
 
 
-class VitalsRecord(TypedDict, total=False):
+class RegistryRecord(TypedDict, total=False):
     text: str
     reasoning: str
     source_slug: str
@@ -133,8 +200,8 @@ class VitalsRecord(TypedDict, total=False):
     reason: str
 
 
-class VitalsSchemaError(ValueError):
-    """A vitals store file is unreadable, not the version-1 list shape, or a
+class RegistrySchemaError(ValueError):
+    """A decision registry file is unreadable, not the version-1 list shape, or a
     schema this pass doesn't understand.
 
     Names the offending file in ``path`` and says what is wrong in the message.
@@ -174,7 +241,7 @@ def atomic_write_json(path: Path, payload: object) -> None:
     ``promote()``'s write loop -- so a dry run cannot create the store.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".vitals_tmp_")
+    fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".registry_tmp_")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(payload, f, indent=2)
@@ -185,13 +252,13 @@ def atomic_write_json(path: Path, payload: object) -> None:
         raise
 
 
-def load_vitals_file(path: Path) -> list[VitalsRecord]:
-    """Parse one vitals file and enforce the version-1 container shape.
+def load_registry_file(path: Path) -> list[RegistryRecord]:
+    """Parse one registry file and enforce the version-1 container shape.
 
     Version 1 is today's on-disk shape: a top-level JSON list whose items are
     all objects. An unreadable or non-UTF-8 file, invalid JSON, a list with a
     non-object item, an object (with or without a ``schema`` key), or any other
-    scalar all raise VitalsSchemaError naming ``path``. The writer is unchanged
+    scalar all raise RegistrySchemaError naming ``path``. The writer is unchanged
     and no existing file is rewritten — only the reader gains this guard. Scope
     is the container shape and version only; field-level validation of each
     record is a non-goal of this module.
@@ -201,53 +268,55 @@ def load_vitals_file(path: Path) -> list[VitalsRecord]:
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        raise VitalsSchemaError(f"cannot read {path}: {exc}", path) from exc
+        raise RegistrySchemaError(f"cannot read {path}: {exc}", path) from exc
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise VitalsSchemaError(f"invalid JSON in {path}: {exc}", path) from exc
+        raise RegistrySchemaError(f"invalid JSON in {path}: {exc}", path) from exc
     if isinstance(data, list):
         if all(isinstance(item, dict) for item in data):
-            return cast(list[VitalsRecord], data)
-        raise VitalsSchemaError(
-            f"vitals schema 1 is a list of objects, but {path} holds a "
+            return cast(list[RegistryRecord], data)
+        raise RegistrySchemaError(
+            f"registry schema 1 is a list of objects, but {path} holds a "
             "non-object list item",
             path,
         )
     if isinstance(data, dict):
         if "schema" not in data:
-            raise VitalsSchemaError(
-                f"vitals file {path} is a JSON object without a 'schema' key; "
+            raise RegistrySchemaError(
+                f"registry file {path} is a JSON object without a 'schema' key; "
                 "version 1 is a top-level list",
                 path,
             )
         schema = data.get("schema")
         if isinstance(schema, bool) or not isinstance(schema, int):
-            raise VitalsSchemaError(
+            raise RegistrySchemaError(
                 f"invalid schema value {schema!r} in {path}: 'schema' must be an integer",
                 path,
             )
         if schema == 1:
-            raise VitalsSchemaError(
-                f"vitals schema 1 is a top-level JSON list, not an object, in {path}",
+            raise RegistrySchemaError(
+                f"registry schema 1 is a top-level JSON list, not an object, in {path}",
                 path,
             )
-        raise VitalsSchemaError(f"unsupported vitals schema {schema} in {path}", path)
-    raise VitalsSchemaError(
-        f"vitals file {path} must be a top-level JSON list (schema 1), not "
+        raise RegistrySchemaError(
+            f"unsupported registry schema {schema} in {path}", path
+        )
+    raise RegistrySchemaError(
+        f"registry file {path} must be a top-level JSON list (schema 1), not "
         f"{type(data).__name__}",
         path,
     )
 
 
-def vitals_path(vitals_dir: Path, backlog_slug: str | None) -> Path:
-    return vitals_dir / f"{backlog_slug or '_global'}.json"
+def registry_path(registry_dir: Path, backlog_slug: str | None) -> Path:
+    return registry_dir / f"{backlog_slug or '_global'}.json"
 
 
 # ── search ────────────────────────────────────────────────────────────────────
 
 
-def matches_query(record: VitalsRecord, keywords: list[str]) -> bool:
+def matches_query(record: RegistryRecord, keywords: list[str]) -> bool:
     """True iff every keyword is a case-insensitive substring of text or reasoning.
 
     No length filtering: substring matching can't distinguish a short
@@ -260,15 +329,15 @@ def matches_query(record: VitalsRecord, keywords: list[str]) -> bool:
     return all(keyword.lower() in haystack for keyword in keywords)
 
 
-def search_vitals(
-    vitals_dir: Path,
+def search_registry(
+    registry_dir: Path,
     keywords: list[str],
     include_superseded: bool,
     backlog_slug: str | None = None,
-) -> list[VitalsRecord]:
+) -> list[RegistryRecord]:
     """Search _global.json (plus <backlog_slug>.json if given) for matches.
 
-    Deliberately not a glob over every *.json in vitals_dir: that would let
+    Deliberately not a glob over every *.json in registry_dir: that would let
     a search from one project's session surface unrelated projects'
     decisions once other backlog-scoped files start existing. Global
     matches come first, then backlog-scoped matches, each in on-disk record
@@ -283,13 +352,13 @@ def search_vitals(
     """
     if not keywords:
         raise ValueError("keywords must not be empty")
-    paths = [vitals_dir / "_global.json"]
+    paths = [registry_dir / "_global.json"]
     if backlog_slug and backlog_slug != "_global":
-        paths.append(vitals_dir / f"{backlog_slug}.json")
+        paths.append(registry_dir / f"{backlog_slug}.json")
 
-    results: list[VitalsRecord] = []
+    results: list[RegistryRecord] = []
     for path in paths:
-        for record in load_vitals_file(path):
+        for record in load_registry_file(path):
             if not include_superseded and record.get("status") != "active":
                 continue
             if matches_query(record, keywords):
@@ -298,7 +367,7 @@ def search_vitals(
 
 
 def print_search_results(
-    results: list[VitalsRecord],
+    results: list[RegistryRecord],
     as_json: bool,
     quiet: bool = False,
     file: TextIO | None = None,
@@ -307,7 +376,7 @@ def print_search_results(
         cli_common.qprint(json.dumps(results, indent=2), quiet=quiet, file=file)
         return
     if not results:
-        cli_common.qprint("no matching vitals records", quiet=quiet, file=file)
+        cli_common.qprint("no matching registry records", quiet=quiet, file=file)
         return
     blocks = []
     for record in results:
@@ -374,7 +443,7 @@ def needs_review_reason(decision: Decision) -> str:
 
 
 def supersede_reason(
-    record: VitalsRecord, lookup: dict[DecisionKey, Decision]
+    record: RegistryRecord, lookup: dict[DecisionKey, Decision]
 ) -> str | None:
     """Return why ``record`` should be superseded, or None if it's still valid."""
     key = (record.get("source_slug", ""), record.get("source_decision_id", ""))
@@ -404,27 +473,29 @@ class Report(TypedDict):
     promoted_count: int
     superseded_count: int
     anomaly_entries: list[tuple[str, str, str]]  # (session_slug, decision_id, reason)
-    dirty_vitals_paths: list[Path]
+    dirty_registry_paths: list[Path]
 
 
-Store = dict[Path, list[VitalsRecord]]
+Store = dict[Path, list[RegistryRecord]]
 
 
-def _plan(sessions: list[Session], vitals_dir: Path) -> tuple[Report, Store]:
+def _plan(sessions: list[Session], registry_dir: Path) -> tuple[Report, Store]:
     """Compute the whole promotion pass without writing anything.
 
     Returns the report plus the full post-pass store (every file the pass read
     or would write, keyed by path) so the caller can persist it. Reads are
-    complete before this returns, so a malformed vitals file aborts here --
+    complete before this returns, so a malformed registry file aborts here --
     before any caller gets a chance to write a half-applied store.
     """
     lookup = build_decision_lookup(sessions)
 
-    # supersede pass — load every existing vitals file and re-check each
+    # supersede pass — load every existing registry file and re-check each
     # active record against current session state. This globs the whole store
-    # on purpose (see search_vitals' opposite choice).
-    existing_paths = sorted(vitals_dir.glob("*.json")) if vitals_dir.exists() else []
-    store: Store = {p: load_vitals_file(p) for p in existing_paths}
+    # on purpose (see search_registry' opposite choice).
+    existing_paths = (
+        sorted(registry_dir.glob("*.json")) if registry_dir.exists() else []
+    )
+    store: Store = {p: load_registry_file(p) for p in existing_paths}
     superseded_count = 0
     dirty_paths: set[Path] = set()
     for path, records in store.items():
@@ -461,11 +532,11 @@ def _plan(sessions: list[Session], vitals_dir: Path) -> tuple[Report, Store]:
                     (session["slug"], decision["id"], anomaly_reason(decision))
                 )
 
-    # promote pass — append a fresh vitals record for each AUTO_PROMOTE
+    # promote pass — append a fresh registry record for each AUTO_PROMOTE
     # decision that doesn't already have a matching active record.
     promoted_count = 0
     for session, decision in auto_promote_items:
-        path = vitals_path(vitals_dir, session.get("backlog_slug"))
+        path = registry_path(registry_dir, session.get("backlog_slug"))
         records = store.setdefault(path, [])
         already_promoted = any(
             r.get("status") == "active"
@@ -500,40 +571,40 @@ def _plan(sessions: list[Session], vitals_dir: Path) -> tuple[Report, Store]:
         "promoted_count": promoted_count,
         "superseded_count": superseded_count,
         "anomaly_entries": anomaly_entries,
-        "dirty_vitals_paths": sorted(dirty_paths),
+        "dirty_registry_paths": sorted(dirty_paths),
     }
     return report, store
 
 
-def classify(sessions: list[Session], *, vitals_dir: Path) -> Report:
+def classify(sessions: list[Session], *, registry_dir: Path) -> Report:
     """Run the whole pass read-only: report what it *would* promote and supersede.
 
     Read-only by construction, not by a flag -- there is no write call here, and
-    it cannot create ``vitals_dir`` (the only ``mkdir`` is inside
+    it cannot create ``registry_dir`` (the only ``mkdir`` is inside
     ``atomic_write_json``, reached only from ``promote()``). Pass a complete
     session list: an incomplete one previews a bogus set of supersedes (the CLI
     guards this; see the Service API section of the module docstring).
     """
-    report, _store = _plan(sessions, vitals_dir)
+    report, _store = _plan(sessions, registry_dir)
     return report
 
 
-def promote(sessions: list[Session], *, vitals_dir: Path) -> Report:
+def promote(sessions: list[Session], *, registry_dir: Path) -> Report:
     """Run the pass and write every file it dirtied. Always writes.
 
-    The module's only mutating entry point. ``vitals_dir`` is required so no
+    The module's only mutating entry point. ``registry_dir`` is required so no
     call can write the live store by omission; a run with nothing dirty writes
     nothing, and the store directory is not created.
     """
-    report, store = _plan(sessions, vitals_dir)
-    for path in report["dirty_vitals_paths"]:
+    report, store = _plan(sessions, registry_dir)
+    for path in report["dirty_registry_paths"]:
         atomic_write_json(path, store[path])
     return report
 
 
 def print_report(report: Report, apply: bool, quiet: bool = False) -> None:
     mode = "APPLIED" if apply else "DRY RUN (pass --apply to write)"
-    cli_common.qprint(f"── vitals-promotion: {mode} ──", quiet=quiet)
+    cli_common.qprint(f"── decision-registry: {mode} ──", quiet=quiet)
     cli_common.qprint(f"sessions scanned:    {report['sessions_scanned']}", quiet=quiet)
     cli_common.qprint(f"total decisions:     {report['total_decisions']}", quiet=quiet)
     cli_common.qprint(f"open (skipped):      {report['open_decisions']}", quiet=quiet)
@@ -551,8 +622,8 @@ def print_report(report: Report, apply: bool, quiet: bool = False) -> None:
         for slug, decision_id, reason in report["anomaly_entries"]:
             cli_common.qprint(f"  ANOMALY {slug}:{decision_id} — {reason}", quiet=quiet)
     if apply:
-        for path in report["dirty_vitals_paths"]:
-            cli_common.qprint(f"vitals written: {path}", quiet=quiet)
+        for path in report["dirty_registry_paths"]:
+            cli_common.qprint(f"registry written: {path}", quiet=quiet)
 
 
 def _main() -> None:
@@ -566,7 +637,7 @@ def _main() -> None:
     # grill.py already made. ``CliPassTests`` pins this string to the
     # docstring's first line so the two cannot drift.
     parser = argparse.ArgumentParser(
-        description="vitals-promotion.py — mechanical vitals-promotion pass over grill session data."
+        description="decision_registry.py — promote settled grill decisions into the decision registry."
     )
     cli_common.add_verbosity_args(parser)
     parser.add_argument(
@@ -578,12 +649,12 @@ def _main() -> None:
     parser.add_argument(
         "--apply",
         action="store_true",
-        help="write vitals files (default: dry-run, prints only)",
+        help="write registry files (default: dry-run, prints only)",
     )
     parser.add_argument(
         "--search",
         metavar="QUERY",
-        help="search vitals records for QUERY (space-separated keywords, "
+        help="search registry records for QUERY (space-separated keywords, "
         "AND-combined) and exit",
     )
     parser.add_argument(
@@ -604,7 +675,7 @@ def _main() -> None:
     )
     args = parser.parse_args()
 
-    # --search reads only the vitals store, so it dispatches before sessions are
+    # --search reads only the decision registry, so it dispatches before sessions are
     # loaded: the strict-input guard below must never block a cheap lookup.
     if args.search is not None:
         keywords = args.search.split()
@@ -616,13 +687,13 @@ def _main() -> None:
             sys.exit(1)
         try:
             data_dir = args.data_dir if args.data_dir is not None else _data_dir()
-            results = search_vitals(
-                data_dir / "vitals",
+            results = search_registry(
+                _registry_dir_or_exit(data_dir),
                 keywords,
                 args.include_superseded,
                 args.backlog_slug,
             )
-        except VitalsSchemaError as exc:
+        except RegistrySchemaError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
         print_search_results(results, args.json, quiet=getattr(args, "quiet", False))
@@ -633,7 +704,7 @@ def _main() -> None:
     # wrong for this pass unguarded: a skipped session looks exactly like a
     # deleted one to the supersede pass, so --apply would flip still-valid
     # records to "superseded" off a partial read. all_session_slugs() globs the
-    # same `*.json` in the same call (and the vitals store is a subdirectory,
+    # same `*.json` in the same call (and the decision registry is a subdirectory,
     # which that glob does not recurse into), so a count difference can only
     # mean a file failed to open. Refuse both modes rather than preview a
     # misleading report.
@@ -642,8 +713,10 @@ def _main() -> None:
     # between the read and the write. A dry run only reads and takes none.
     with ExitStack() as scope:
         if args.apply:
-            scope.enter_context(migration_lock.shared("vitals"))
+            scope.enter_context(migration_lock.shared("decision-registry"))
         data_dir = args.data_dir if args.data_dir is not None else _data_dir()
+        # Inside the --apply lock scope, so it cannot race the install-time move.
+        registry_dir = _registry_dir_or_exit(data_dir)
         slugs = grill.all_session_slugs(data_dir)
         sessions = grill.all_sessions(data_dir=data_dir)
         if len(sessions) != len(slugs):
@@ -654,13 +727,12 @@ def _main() -> None:
             )
             sys.exit(1)
 
-        vitals_dir = data_dir / "vitals"
         try:
             if args.apply:
-                report = promote(sessions, vitals_dir=vitals_dir)
+                report = promote(sessions, registry_dir=registry_dir)
             else:
-                report = classify(sessions, vitals_dir=vitals_dir)
-        except VitalsSchemaError as exc:
+                report = classify(sessions, registry_dir=registry_dir)
+        except RegistrySchemaError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
     print_report(report, args.apply, quiet=getattr(args, "quiet", False))
@@ -671,7 +743,7 @@ def main() -> None:
     try:
         _main()
     except migration_lock.MigrationLockBusy as exc:
-        print(f"[vitals] {exc}", file=sys.stderr)
+        print(f"[decision_registry] {exc}", file=sys.stderr)
         sys.exit(migration_lock.REFUSAL_EXIT_CODE)
 
 

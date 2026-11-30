@@ -293,17 +293,17 @@
       "reason": "Deliberate interleaving: the third (correction-watch) settle is delayed so the poll's re-arm chain observes the hold-then-turn-finish transition in a fixed order; no injected clock orders two concurrent async settles without a real yield, and the ordering (not the 40ms) is the subject."
     }
   ],
-  "pi/test/vitals-promotion-tool.test.ts": [
+  "pi/test/decision-registry-tool.test.ts": [
     {
-      "fingerprint": "--search\", \"vitals\", \"--backlog-slug\", \"proj-x",
+      "fingerprint": "--search\", \"registry\", \"--backlog-slug\",",
       "reason": "Constructed subprocess argv for the search action (backlog-slug)."
     },
     {
-      "fingerprint": "--search\", \"vitals\", \"--data-dir\", \"/tmp/grill",
+      "fingerprint": "--search\", \"registry\", \"--data-dir\", \"/tmp/grill",
       "reason": "Constructed subprocess argv for the search action (data-dir)."
     },
     {
-      "fingerprint": "--search\", \"vitals\", \"--include-superseded",
+      "fingerprint": "--search\", \"registry\", \"--include-superseded",
       "reason": "Constructed subprocess argv for the search action (include-superseded)."
     }
   ],

@@ -2701,11 +2701,13 @@ def run_data_transforms(ctx: Context) -> None:
     scripts are symlinks into the checkout, so the code already switched at
     ``git pull``, and the real stale-code risk is a link into an old checkout
     path or a dangling one. New readers accept both the old and the new
-    version for the transition release, so a skipped or failed upgrade
-    leaves a working machine; re-running install.sh finishes it. Store
-    rewrites are not recorded in the install history and ``--rollback``
-    does not undo them (roll forward instead). With empty registries this
-    prints nothing and changes nothing.
+    version for the transition release, so a skipped or failed content
+    upgrade leaves a working machine; a skipped store-directory move leaves
+    that store's CLI refusing until a re-run of install.sh moves it.
+    Re-running install.sh finishes either. Store rewrites and moves are not
+    recorded in the install history and ``--rollback`` does not undo them
+    (roll forward instead). With no pending move or transform this prints
+    nothing and changes nothing.
     """
     import rename_transition
 
@@ -2732,6 +2734,8 @@ def run_data_transforms(ctx: Context) -> None:
             f"{exc} — files already upgraded stay upgraded; fix it and re-run "
             "install.sh",
         )
+        return
+    if not applied:  # another installer finished the work first
         return
     _header("==> Upgrading stored data", quiet=ctx.opts.quiet)
     for line in applied:

@@ -473,7 +473,7 @@ CONTRACT_TEST_FILES = [
     "test_sweep_dead_claims.py",
     "test_timing.py",
     "test_to_tickets_runner.py",
-    "test_vitals_promotion.py",
+    "test_decision_registry.py",
 ]
 
 KNOWN_EXCEPTIONS = {

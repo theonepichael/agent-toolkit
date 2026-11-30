@@ -394,7 +394,7 @@ def all_sessions(*, data_dir: Path | None = None) -> list[Session]:
     """Bulk-load every readable session, sorted by slug.
 
     The formalized read API other modules consume (candidate 8's
-    ``vitals_promotion`` loads its input through this instead of re-reading
+    ``decision_registry`` loads its input through this instead of re-reading
     grill's on-disk JSON directly). Tolerant by design, matching
     ``cmd_pending_plan``'s bulk scan: a file that raises
     ``GrillSessionError`` (corrupt, wrong schema version, unreadable) is

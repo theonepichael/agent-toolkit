@@ -370,7 +370,7 @@ def test_every_claude_script_has_a_links_entry(links):
     links.toml entry, or ~/.agent-toolkit/scripts/<name> silently never exists at
     install time -- caught live twice already (test_dev_status.py's
     pre-existing manual symlink papering over a missing entry, then
-    vitals_promotion.py shipping with no entry at all, found via a live
+    decision_registry.py shipping with no entry at all, found via a live
     grill-me spot-check). Test files are excluded: they're always run
     in-repo (``python3 test_X.py`` from test/), never invoked via
     the deployed ~/.agent-toolkit/scripts/ path by any skill or production script.
@@ -1250,8 +1250,8 @@ _APPROVED_BASH_PATTERNS = frozenset(
         "python3 ~/.agent-toolkit/scripts/second_opinion.py *",
         "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *",
         "python3 ~/.agent-toolkit/scripts/bundle_drift_check.py *",
-        "python3 ~/.agent-toolkit/scripts/vitals_promotion.py *",
-        "python3 agent-scripts/vitals_promotion.py *",
+        "python3 ~/.agent-toolkit/scripts/decision_registry.py *",
+        "python3 agent-scripts/decision_registry.py *",
         "python3 ~/.agent-toolkit/scripts/worktree.py *",
         # dev_status behind DEVSTATUS_AGENT=1 -- narrowed from any python3 script
         "DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *",
@@ -6170,6 +6170,7 @@ class _ListAdapter:
 
 
 def _probe_registry(monkeypatch, apply=lambda items: [i * 2 for i in items]):
+    monkeypatch.setattr(rename_transition, "MOVES", ())
     monkeypatch.setattr(rename_transition, "ADAPTERS", (_ListAdapter(),))
     monkeypatch.setattr(
         rename_transition,
@@ -6202,7 +6203,8 @@ def test_report_legacy_env_refuses_other_flags(extra):
     assert exc.value.code == 2
 
 
-def test_data_transforms_noop_with_empty_registry(tmp_path, capsys):
+def test_data_transforms_noop_with_empty_registry(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(rename_transition, "MOVES", ())
     ctx = make_ctx(tmp_path)
     install.run_data_transforms(ctx)
     assert capsys.readouterr().out == ""
@@ -6250,6 +6252,99 @@ def test_data_transform_error_is_a_failed_step(tmp_path, monkeypatch, _isolated_
     install.run_data_transforms(ctx)
     assert _json.loads(store.read_text()) == [1]
     assert any("bad data" in s for s in ctx.reporter.skipped)
+
+
+@pytest.fixture
+def _toolkit_decisions(tmp_path, monkeypatch):
+    """A tmp toolkit root, so the shipped store move never sees the session HOME."""
+    import agent_toolkit_paths
+
+    root = tmp_path / "toolkit"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(root))
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+    decisions = root / "data" / "grill"
+    decisions.mkdir(parents=True)
+    yield decisions
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+
+
+def _old_registry(decisions):
+    old = decisions / "vitals"
+    old.mkdir()
+    files = {"_global.json": b'[{"text": "t", "status": "active"}]', "s.json": b"[]"}
+    for name, data in files.items():
+        (old / name).write_bytes(data)
+    return files
+
+
+def test_data_transforms_move_the_decision_registry(
+    tmp_path, monkeypatch, capsys, _isolated_lock, _toolkit_decisions
+):
+    files = _old_registry(_toolkit_decisions)
+    monkeypatch.setattr(install, "_transform_link_blockers", lambda ctx: [])
+    ctx = make_ctx(tmp_path)
+    install.run_data_transforms(ctx)
+    new = _toolkit_decisions / "decision_registry"
+    assert {p.name: p.read_bytes() for p in new.iterdir()} == files
+    assert not (_toolkit_decisions / "vitals").exists()
+    assert "moved decision-registry" in capsys.readouterr().out
+    install.run_data_transforms(ctx)
+    assert capsys.readouterr().out == ""
+
+
+def test_data_transforms_dry_run_previews_the_move(
+    tmp_path, capsys, _isolated_lock, _toolkit_decisions
+):
+    _old_registry(_toolkit_decisions)
+    install.run_data_transforms(make_ctx(tmp_path, dry_run=True))
+    assert "would move decision-registry" in capsys.readouterr().out
+    assert (_toolkit_decisions / "vitals").is_dir()
+    assert not (_toolkit_decisions / "decision_registry").exists()
+
+
+def test_data_transforms_link_problem_skips_the_move(
+    tmp_path, _isolated_lock, _toolkit_decisions
+):
+    _old_registry(_toolkit_decisions)
+    planted = tmp_path / ".agent-toolkit" / "scripts" / "cli_common.py"
+    planted.parent.mkdir(parents=True)
+    planted.symlink_to(tmp_path / "old-checkout" / "agent-scripts" / "cli_common.py")
+    ctx = make_ctx(tmp_path)
+    install.run_data_transforms(ctx)
+    assert (_toolkit_decisions / "vitals").is_dir()
+    assert any("link problem" in s for s in ctx.reporter.skipped)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_data_transforms_both_registry_dirs_skip_the_step(
+    tmp_path, monkeypatch, _isolated_lock, _toolkit_decisions, dry_run
+):
+    files = _old_registry(_toolkit_decisions)
+    (_toolkit_decisions / "decision_registry").mkdir()
+    monkeypatch.setattr(install, "_transform_link_blockers", lambda ctx: [])
+    ctx = make_ctx(tmp_path, dry_run=dry_run)
+    install.run_data_transforms(ctx)
+    old = _toolkit_decisions / "vitals"
+    assert {p.name: p.read_bytes() for p in old.iterdir()} == files
+    assert any("data upgrade" in s and "both exist" in s for s in ctx.reporter.skipped)
+
+
+def test_data_transforms_print_nothing_when_the_locked_run_applies_nothing(
+    tmp_path, monkeypatch, capsys
+):
+    calls = []
+    monkeypatch.setattr(rename_transition, "pending_transforms", lambda home: ["x"])
+    monkeypatch.setattr(
+        rename_transition,
+        "run_transforms",
+        lambda home, dry_run: calls.append(dry_run) or [],
+    )
+    monkeypatch.setattr(install, "_transform_link_blockers", lambda ctx: [])
+    ctx = make_ctx(tmp_path)
+    install.run_data_transforms(ctx)
+    assert calls == [False]
+    assert capsys.readouterr().out == ""
+    assert not ctx.reporter.skipped
 
 
 def test_data_transforms_dry_run_previews_only(tmp_path, monkeypatch, capsys, _isolated_lock):

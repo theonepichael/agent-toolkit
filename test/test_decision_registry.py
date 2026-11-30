@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for vitals_promotion.py. Run with: python3 test_vitals_promotion.py"""
+"""Tests for decision_registry.py. Run with: python3 test_decision_registry.py"""
 
 import copy
 import io
@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 from pytest_shim import pytest
-import vitals_promotion as vp
+import decision_registry as vp
 
 
 def make_decision(
@@ -73,7 +73,7 @@ class TempDirTestCase(unittest.TestCase):
         self.tmpdir = Path(tempfile.mkdtemp())
         self.data_dir = self.tmpdir / "grill"
         self.data_dir.mkdir()
-        self.vitals_dir = self.data_dir / "vitals"
+        self.registry_dir = self.data_dir / "decision_registry"
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmpdir)
@@ -83,12 +83,12 @@ class TempDirTestCase(unittest.TestCase):
         path = self.data_dir / f"{session['slug']}.json"
         path.write_text(json.dumps(session))
 
-    def vitals_file(self, backlog_slug: str | None) -> Path:
+    def registry_file(self, backlog_slug: str | None) -> Path:
         name = backlog_slug or "_global"
-        return self.vitals_dir / f"{name}.json"
+        return self.registry_dir / f"{name}.json"
 
-    def write_vitals(self, backlog_slug: str | None, records: list[dict]) -> None:
-        path = self.vitals_file(backlog_slug)
+    def write_registry(self, backlog_slug: str | None, records: list[dict]) -> None:
+        path = self.registry_file(backlog_slug)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(records))
 
@@ -173,11 +173,11 @@ class ClassificationTests(TempDirTestCase):
 class ClassifyTests(TempDirTestCase):
     def test_classify_writes_nothing(self) -> None:
         """The headline read-only guarantee: pending promotions AND supersedes
-        previewed, nothing on disk — not even the vitals directory."""
+        previewed, nothing on disk — not even the registry directory."""
         sessions = [promoted()]
-        report = vp.classify(sessions, vitals_dir=self.vitals_dir)
+        report = vp.classify(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["promoted_count"], 1)
-        self.assertFalse(self.vitals_dir.exists())
+        self.assertFalse(self.registry_dir.exists())
         self.assertFalse((self.data_dir / "needs-review").exists())
 
     def test_open_decisions_excluded_from_totals(self) -> None:
@@ -190,7 +190,7 @@ class ClassifyTests(TempDirTestCase):
                 ],
             )
         ]
-        report = vp.classify(sessions, vitals_dir=self.vitals_dir)
+        report = vp.classify(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["total_decisions"], 2)
         self.assertEqual(report["open_decisions"], 1)
         self.assertEqual(sum(report["bucket_counts"].values()), 1)
@@ -198,22 +198,22 @@ class ClassifyTests(TempDirTestCase):
     def test_classify_previews_pending_supersede_without_writing(self) -> None:
         """A promoted record whose decision later vanished must be *reported* as
         superseded by classify, while the on-disk record stays active."""
-        self.write_vitals(
+        self.write_registry(
             None,
             [
-                make_vitals_record(
+                make_registry_record(
                     text="gone", source_slug="s1", source_decision_id="d1"
                 )
             ],
         )
-        before = self.vitals_file(None).read_bytes()
-        report = vp.classify([], vitals_dir=self.vitals_dir)
+        before = self.registry_file(None).read_bytes()
+        report = vp.classify([], registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
-        self.assertEqual(self.vitals_file(None).read_bytes(), before)
+        self.assertEqual(self.registry_file(None).read_bytes(), before)
 
     def test_anomaly_entries_reported(self) -> None:
         sessions = [make_session("s1", [make_decision("d1", source="bogus")])]
-        report = vp.classify(sessions, vitals_dir=self.vitals_dir)
+        report = vp.classify(sessions, registry_dir=self.registry_dir)
         self.assertEqual(len(report["anomaly_entries"]), 1)
         slug, decision_id, reason = report["anomaly_entries"][0]
         self.assertEqual((slug, decision_id), ("s1", "d1"))
@@ -222,10 +222,10 @@ class ClassifyTests(TempDirTestCase):
     def test_classify_does_not_mutate_input_sessions(self) -> None:
         sessions = [promoted()]
         snapshot = copy.deepcopy(sessions)
-        vp.classify(sessions, vitals_dir=self.vitals_dir)
+        vp.classify(sessions, registry_dir=self.registry_dir)
         self.assertEqual(sessions, snapshot)
 
-    def test_vitals_dir_required_keyword_only(self) -> None:
+    def test_registry_dir_required_keyword_only(self) -> None:
         with self.assertRaises(TypeError):
             vp.classify([promoted()])  # type: ignore[call-arg]
 
@@ -234,7 +234,7 @@ class ClassifyTests(TempDirTestCase):
 
 
 class PromoteTests(TempDirTestCase):
-    def test_promote_writes_vitals_record(self) -> None:
+    def test_promote_writes_registry_record(self) -> None:
         sessions = [
             make_session(
                 "s1",
@@ -254,10 +254,10 @@ class PromoteTests(TempDirTestCase):
                 backlog_slug="proj-x",
             )
         ]
-        report = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["promoted_count"], 1)
 
-        records = json.loads(self.vitals_file("proj-x").read_text())
+        records = json.loads(self.registry_file("proj-x").read_text())
         self.assertEqual(len(records), 1)
         rec = records[0]
         self.assertEqual(rec["text"], "do the thing")
@@ -272,22 +272,22 @@ class PromoteTests(TempDirTestCase):
     def test_nothing_dirty_writes_no_directory(self) -> None:
         """A NEEDS_REVIEW decision touches nothing at all."""
         sessions = [make_session("s1", [make_decision("d1", source="assumed")])]
-        vp.promote(sessions, vitals_dir=self.vitals_dir)
-        self.assertFalse(self.vitals_dir.exists())
+        vp.promote(sessions, registry_dir=self.registry_dir)
+        self.assertFalse(self.registry_dir.exists())
         self.assertFalse((self.data_dir / "needs-review").exists())
 
     def test_global_backlog_slug_uses_underscore_global_file(self) -> None:
         sessions = [promoted()]
-        vp.promote(sessions, vitals_dir=self.vitals_dir)
-        self.assertTrue(self.vitals_file(None).exists())
+        vp.promote(sessions, registry_dir=self.registry_dir)
+        self.assertTrue(self.registry_file(None).exists())
 
     def test_rerun_is_idempotent_no_duplicate_promotion(self) -> None:
         sessions = [promoted()]
-        first = vp.promote(sessions, vitals_dir=self.vitals_dir)
-        second = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        first = vp.promote(sessions, registry_dir=self.registry_dir)
+        second = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(first["promoted_count"], 1)
         self.assertEqual(second["promoted_count"], 0)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(len(records), 1)
 
     def test_classify_then_promote_matches_promote_alone(self) -> None:
@@ -295,108 +295,108 @@ class PromoteTests(TempDirTestCase):
         write on the *same list object* reports exactly what the write alone
         reports."""
         sessions = [promoted()]
-        dry = vp.classify(sessions, vitals_dir=self.vitals_dir)
-        applied_after_dry = vp.promote(sessions, vitals_dir=self.vitals_dir)
-        fresh_dir = self.tmpdir / "grill2" / "vitals"
-        applied_fresh = vp.promote([promoted()], vitals_dir=fresh_dir)
+        dry = vp.classify(sessions, registry_dir=self.registry_dir)
+        applied_after_dry = vp.promote(sessions, registry_dir=self.registry_dir)
+        fresh_dir = self.tmpdir / "grill2" / "decision_registry"
+        applied_fresh = vp.promote([promoted()], registry_dir=fresh_dir)
         for key in ("promoted_count", "superseded_count", "total_decisions"):
             self.assertEqual(dry[key], applied_fresh[key])
             self.assertEqual(applied_after_dry[key], applied_fresh[key])
 
-    def test_vitals_dir_required_keyword_only(self) -> None:
+    def test_registry_dir_required_keyword_only(self) -> None:
         with self.assertRaises(TypeError):
             vp.promote([promoted()])  # type: ignore[call-arg]
 
 
-# ── load_vitals_file schema enforcement (criterion 6) ──────────────────────
+# ── load_registry_file schema enforcement (criterion 6) ──────────────────────
 
 
-class LoadVitalsFileSchemaTests(TempDirTestCase):
-    """load_vitals_file enforces the version-1 container shape and version."""
+class LoadRegistryFileSchemaTests(TempDirTestCase):
+    """load_registry_file enforces the version-1 container shape and version."""
 
     def _write(self, name: str, text: str) -> Path:
-        self.vitals_dir.mkdir(parents=True, exist_ok=True)
-        path = self.vitals_dir / name
+        self.registry_dir.mkdir(parents=True, exist_ok=True)
+        path = self.registry_dir / name
         path.write_text(text)
         return path
 
     def test_valid_list_accepted_unchanged(self) -> None:
-        records = [make_vitals_record(text="settled"), make_vitals_record(text="other")]
+        records = [make_registry_record(text="settled"), make_registry_record(text="other")]
         path = self._write("_global.json", json.dumps(records))
-        self.assertEqual(vp.load_vitals_file(path), records)
+        self.assertEqual(vp.load_registry_file(path), records)
 
     def test_missing_file_returns_empty(self) -> None:
-        self.assertEqual(vp.load_vitals_file(self.vitals_dir / "absent.json"), [])
+        self.assertEqual(vp.load_registry_file(self.registry_dir / "absent.json"), [])
 
     def test_schema_version_constant_is_one(self) -> None:
-        self.assertEqual(vp.VITALS_SCHEMA_VERSION, 1)
+        self.assertEqual(vp.REGISTRY_SCHEMA_VERSION, 1)
 
     def test_unreadable_file_raises_with_path(self) -> None:
-        path = self._write("ro.json", json.dumps([make_vitals_record()]))
+        path = self._write("ro.json", json.dumps([make_registry_record()]))
         os.chmod(path, 0o000)
         try:
-            with self.assertRaises(vp.VitalsSchemaError) as ctx:
-                vp.load_vitals_file(path)
+            with self.assertRaises(vp.RegistrySchemaError) as ctx:
+                vp.load_registry_file(path)
             self.assertEqual(ctx.exception.path, path)
             self.assertIn("cannot read", str(ctx.exception))
         finally:
             os.chmod(path, 0o644)
 
     def test_non_utf8_bytes_raise_with_path(self) -> None:
-        self.vitals_dir.mkdir(parents=True, exist_ok=True)
-        path = self.vitals_dir / "bad.json"
+        self.registry_dir.mkdir(parents=True, exist_ok=True)
+        path = self.registry_dir / "bad.json"
         path.write_bytes(b"\xff\xff")  # invalid UTF-8
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
         self.assertIn("cannot read", str(ctx.exception))
 
     def test_invalid_json_raises_with_path(self) -> None:
         path = self._write("broken.json", "{not json")
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
         self.assertIn("invalid JSON", str(ctx.exception))
 
     def test_schema_1_object_raises(self) -> None:
         path = self._write("_global.json", json.dumps({"schema": 1}))
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
         self.assertIn("top-level JSON list", str(ctx.exception))
 
     def test_schema_2_object_raises(self) -> None:
         path = self._write("_global.json", json.dumps({"schema": 2}))
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
-        self.assertIn("unsupported vitals schema 2", str(ctx.exception))
+        self.assertIn("unsupported registry schema 2", str(ctx.exception))
 
     def test_non_integer_schema_raises(self) -> None:
         path = self._write("_global.json", json.dumps({"schema": "2"}))
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
         self.assertIn("invalid schema value", str(ctx.exception))
 
     def test_object_without_schema_raises(self) -> None:
         path = self._write("_global.json", json.dumps({"not": "schema"}))
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
 
     def test_scalar_raises(self) -> None:
         path = self._write("_global.json", json.dumps(42))
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
 
     def test_list_with_non_object_item_raises(self) -> None:
         path = self._write(
-            "_global.json", json.dumps([make_vitals_record(), "not an object"])
+            "_global.json", json.dumps([make_registry_record(), "not an object"])
         )
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.load_vitals_file(path)
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.load_registry_file(path)
         self.assertEqual(ctx.exception.path, path)
 
 
@@ -405,13 +405,13 @@ class LoadVitalsFileSchemaTests(TempDirTestCase):
 
 class SupersedeTests(TempDirTestCase):
     def _promote_one(self) -> None:
-        vp.promote([promoted()], vitals_dir=self.vitals_dir)
+        vp.promote([promoted()], registry_dir=self.registry_dir)
 
     def test_removed_decision_supersedes_record(self) -> None:
         self._promote_one()
-        report = vp.promote([make_session("s1", [])], vitals_dir=self.vitals_dir)
+        report = vp.promote([make_session("s1", [])], registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(records[0]["status"], "superseded")
         self.assertIn("no longer exists", records[0]["reason"])
 
@@ -422,9 +422,9 @@ class SupersedeTests(TempDirTestCase):
                 "s1", [make_decision("d1", decision=None, source=None, verdict=None)]
             )
         ]
-        report = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(records[0]["status"], "superseded")
         self.assertIn("open again", records[0]["reason"])
 
@@ -447,10 +447,10 @@ class SupersedeTests(TempDirTestCase):
                 ],
             )
         ]
-        report = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
         self.assertEqual(report["promoted_count"], 1)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(len(records), 2)
         statuses = {r["status"] for r in records}
         self.assertEqual(statuses, {"superseded", "active"})
@@ -476,10 +476,10 @@ class SupersedeTests(TempDirTestCase):
                 ],
             )
         ]
-        report = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
         self.assertEqual(report["promoted_count"], 0)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(records[0]["status"], "superseded")
         self.assertIn("no longer meets auto-promote criteria", records[0]["reason"])
 
@@ -490,51 +490,51 @@ class SupersedeTests(TempDirTestCase):
                 "s1", [make_decision("d1", decision="do the thing", verdict=None)]
             )
         ]
-        report = vp.promote(sessions, vitals_dir=self.vitals_dir)
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
-        records = json.loads(self.vitals_file(None).read_text())
+        records = json.loads(self.registry_file(None).read_text())
         self.assertEqual(records[0]["status"], "superseded")
 
     def test_unchanged_decision_not_superseded(self) -> None:
         self._promote_one()
-        report = vp.promote([promoted()], vitals_dir=self.vitals_dir)
+        report = vp.promote([promoted()], registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 0)
         self.assertEqual(report["promoted_count"], 0)
 
-    def test_supersede_pass_acts_on_every_vitals_file_in_the_store(self) -> None:
+    def test_supersede_pass_acts_on_every_registry_file_in_the_store(self) -> None:
         """The store-wide glob reaches backlog-scoped files search() never loads."""
-        self.write_vitals(
+        self.write_registry(
             "proj-other",
             [
-                make_vitals_record(
+                make_registry_record(
                     text="other fact", source_slug="s1", source_decision_id="d1"
                 )
             ],
         )
-        report = vp.promote([], vitals_dir=self.vitals_dir)
+        report = vp.promote([], registry_dir=self.registry_dir)
         self.assertEqual(report["superseded_count"], 1)
-        records = json.loads(self.vitals_file("proj-other").read_text())
+        records = json.loads(self.registry_file("proj-other").read_text())
         self.assertEqual(records[0]["status"], "superseded")
 
-    def test_malformed_vitals_file_writes_nothing(self) -> None:
+    def test_malformed_registry_file_writes_nothing(self) -> None:
         """All loads precede all writes: an unparsable store file aborts the
         write pass with zero files rewritten. Raising changes from
-        json.JSONDecodeError to VitalsSchemaError."""
-        self.write_vitals("proj-x", [make_vitals_record(text="good file")])
-        self.vitals_dir.joinpath("broken.json").write_text("{not json")
+        json.JSONDecodeError to RegistrySchemaError."""
+        self.write_registry("proj-x", [make_registry_record(text="good file")])
+        self.registry_dir.joinpath("broken.json").write_text("{not json")
         sessions = [promoted()]
-        with self.assertRaises(vp.VitalsSchemaError) as ctx:
-            vp.promote(sessions, vitals_dir=self.vitals_dir)
-        self.assertEqual(ctx.exception.path, self.vitals_dir / "broken.json")
+        with self.assertRaises(vp.RegistrySchemaError) as ctx:
+            vp.promote(sessions, registry_dir=self.registry_dir)
+        self.assertEqual(ctx.exception.path, self.registry_dir / "broken.json")
         # the untouched sibling file proves no partial application happened
-        records = json.loads(self.vitals_file("proj-x").read_text())
+        records = json.loads(self.registry_file("proj-x").read_text())
         self.assertEqual(records[0]["status"], "active")
 
 
 # ── search side (pure, unchanged) ────────────────────────────────────────────
 
 
-def make_vitals_record(**overrides: object) -> dict:
+def make_registry_record(**overrides: object) -> dict:
     base: dict = {
         "text": "some settled fact about the topic",
         "reasoning": "because reasons that mention the topic too",
@@ -551,63 +551,63 @@ def make_vitals_record(**overrides: object) -> dict:
 
 class MatchesQueryTests(unittest.TestCase):
     def test_and_combination_requires_every_keyword(self) -> None:
-        rec = make_vitals_record(text="fix the vitals query interface", reasoning="")
-        self.assertTrue(vp.matches_query(rec, ["vitals", "query"]))
-        self.assertFalse(vp.matches_query(rec, ["vitals", "missing"]))
+        rec = make_registry_record(text="fix the registry query interface", reasoning="")
+        self.assertTrue(vp.matches_query(rec, ["registry", "query"]))
+        self.assertFalse(vp.matches_query(rec, ["registry", "missing"]))
 
     def test_case_insensitive(self) -> None:
-        rec = make_vitals_record(text="Fix CLI Output", reasoning="")
+        rec = make_registry_record(text="Fix CLI Output", reasoning="")
         self.assertTrue(vp.matches_query(rec, ["cli"]))
 
     def test_matches_reasoning_field_too(self) -> None:
-        rec = make_vitals_record(text="unrelated", reasoning="mentions ci pipeline")
+        rec = make_registry_record(text="unrelated", reasoning="mentions ci pipeline")
         self.assertTrue(vp.matches_query(rec, ["ci"]))
 
     def test_short_domain_term_keywords_are_not_filtered(self) -> None:
-        rec = make_vitals_record(text="set up ci and cd pipelines", reasoning="")
+        rec = make_registry_record(text="set up ci and cd pipelines", reasoning="")
         self.assertTrue(vp.matches_query(rec, ["ci", "cd"]))
 
     def test_raises_on_empty_keywords(self) -> None:
-        rec = make_vitals_record()
+        rec = make_registry_record()
         with self.assertRaises(ValueError):
             vp.matches_query(rec, [])
 
 
-class SearchVitalsTests(TempDirTestCase):
+class SearchRegistryTests(TempDirTestCase):
     def test_raises_on_empty_keywords(self) -> None:
-        self.write_vitals(None, [make_vitals_record()])
+        self.write_registry(None, [make_registry_record()])
         with self.assertRaises(ValueError):
-            vp.search_vitals(self.vitals_dir, [], include_superseded=False)
+            vp.search_registry(self.registry_dir, [], include_superseded=False)
 
     def test_defaults_to_global_only(self) -> None:
-        self.write_vitals(None, [make_vitals_record(text="global vitals query fact")])
-        self.write_vitals(
+        self.write_registry(None, [make_registry_record(text="global registry query fact")])
+        self.write_registry(
             "proj-x",
             [
-                make_vitals_record(
-                    text="proj-x vitals query fact", backlog_slug="proj-x"
+                make_registry_record(
+                    text="proj-x registry query fact", backlog_slug="proj-x"
                 )
             ],
         )
-        results = vp.search_vitals(
-            self.vitals_dir, ["vitals", "query"], include_superseded=False
+        results = vp.search_registry(
+            self.registry_dir, ["registry", "query"], include_superseded=False
         )
         self.assertEqual(len(results), 1)
         self.assertIsNone(results[0]["backlog_slug"])
 
     def test_backlog_slug_includes_both_files_global_first(self) -> None:
-        self.write_vitals(None, [make_vitals_record(text="global vitals query fact")])
-        self.write_vitals(
+        self.write_registry(None, [make_registry_record(text="global registry query fact")])
+        self.write_registry(
             "proj-x",
             [
-                make_vitals_record(
-                    text="proj-x vitals query fact", backlog_slug="proj-x"
+                make_registry_record(
+                    text="proj-x registry query fact", backlog_slug="proj-x"
                 )
             ],
         )
-        results = vp.search_vitals(
-            self.vitals_dir,
-            ["vitals", "query"],
+        results = vp.search_registry(
+            self.registry_dir,
+            ["registry", "query"],
             include_superseded=False,
             backlog_slug="proj-x",
         )
@@ -616,75 +616,75 @@ class SearchVitalsTests(TempDirTestCase):
         self.assertEqual(results[1]["backlog_slug"], "proj-x")
 
     def test_backlog_slug_global_is_not_a_duplicate_load(self) -> None:
-        self.write_vitals(None, [make_vitals_record(text="global vitals query fact")])
-        results = vp.search_vitals(
-            self.vitals_dir,
-            ["vitals", "query"],
+        self.write_registry(None, [make_registry_record(text="global registry query fact")])
+        results = vp.search_registry(
+            self.registry_dir,
+            ["registry", "query"],
             include_superseded=False,
             backlog_slug="_global",
         )
         self.assertEqual(len(results), 1)
 
     def test_excludes_superseded_by_default(self) -> None:
-        self.write_vitals(
+        self.write_registry(
             None,
             [
-                make_vitals_record(text="active vitals query fact", status="active"),
-                make_vitals_record(
-                    text="superseded vitals query fact", status="superseded"
+                make_registry_record(text="active registry query fact", status="active"),
+                make_registry_record(
+                    text="superseded registry query fact", status="superseded"
                 ),
             ],
         )
-        results = vp.search_vitals(
-            self.vitals_dir, ["vitals", "query"], include_superseded=False
+        results = vp.search_registry(
+            self.registry_dir, ["registry", "query"], include_superseded=False
         )
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["status"], "active")
 
     def test_include_superseded(self) -> None:
-        self.write_vitals(
+        self.write_registry(
             None,
             [
-                make_vitals_record(text="active vitals query fact", status="active"),
-                make_vitals_record(
-                    text="superseded vitals query fact", status="superseded"
+                make_registry_record(text="active registry query fact", status="active"),
+                make_registry_record(
+                    text="superseded registry query fact", status="superseded"
                 ),
             ],
         )
-        results = vp.search_vitals(
-            self.vitals_dir, ["vitals", "query"], include_superseded=True
+        results = vp.search_registry(
+            self.registry_dir, ["registry", "query"], include_superseded=True
         )
         self.assertEqual(len(results), 2)
 
     def test_missing_backlog_file_returns_global_only(self) -> None:
-        self.write_vitals(None, [make_vitals_record(text="global vitals query fact")])
-        results = vp.search_vitals(
-            self.vitals_dir,
-            ["vitals", "query"],
+        self.write_registry(None, [make_registry_record(text="global registry query fact")])
+        results = vp.search_registry(
+            self.registry_dir,
+            ["registry", "query"],
             include_superseded=False,
             backlog_slug="nonexistent",
         )
         self.assertEqual(len(results), 1)
 
     def test_no_matches_returns_empty_list(self) -> None:
-        self.write_vitals(None, [make_vitals_record(text="unrelated fact")])
-        results = vp.search_vitals(self.vitals_dir, ["zzznomatch"], include_superseded=False)
+        self.write_registry(None, [make_registry_record(text="unrelated fact")])
+        results = vp.search_registry(self.registry_dir, ["zzznomatch"], include_superseded=False)
         self.assertEqual(results, [])
 
     def test_search_does_not_see_unrelated_backlog_files(self) -> None:
         """Counterpart to the supersede-pass store-wide glob: search loads only
         _global.json plus the one named backlog file."""
-        self.write_vitals(
+        self.write_registry(
             "proj-secret",
             [
-                make_vitals_record(
+                make_registry_record(
                     text="vitables query fact from another project",
                     backlog_slug="proj-secret",
                 )
             ],
         )
-        results = vp.search_vitals(
-            self.vitals_dir, ["vitables", "query"], include_superseded=False
+        results = vp.search_registry(
+            self.registry_dir, ["vitables", "query"], include_superseded=False
         )
         self.assertEqual(results, [])
 
@@ -693,7 +693,7 @@ class PrintSearchResultsTests(unittest.TestCase):
     def test_plain_text_zero_matches(self) -> None:
         buf = io.StringIO()
         vp.print_search_results([], as_json=False, file=buf)
-        self.assertIn("no matching vitals records", buf.getvalue())
+        self.assertIn("no matching registry records", buf.getvalue())
 
     def test_json_zero_matches_prints_empty_list(self) -> None:
         buf = io.StringIO()
@@ -701,7 +701,7 @@ class PrintSearchResultsTests(unittest.TestCase):
         self.assertEqual(json.loads(buf.getvalue()), [])
 
     def test_plain_text_includes_backlog_slug_and_citation_fields(self) -> None:
-        rec = make_vitals_record(
+        rec = make_registry_record(
             text="the fact", reasoning="the reasoning", backlog_slug="proj-x"
         )
         buf = io.StringIO()
@@ -714,13 +714,13 @@ class PrintSearchResultsTests(unittest.TestCase):
         self.assertIn("the reasoning", out)
 
     def test_plain_text_global_record_shown_as_global(self) -> None:
-        rec = make_vitals_record(backlog_slug=None)
+        rec = make_registry_record(backlog_slug=None)
         buf = io.StringIO()
         vp.print_search_results([rec], as_json=False, file=buf)
         self.assertIn("backlog_slug: global", buf.getvalue())
 
     def test_json_output_round_trips_records(self) -> None:
-        rec = make_vitals_record()
+        rec = make_registry_record()
         buf = io.StringIO()
         vp.print_search_results([rec], as_json=True, file=buf)
         self.assertEqual(json.loads(buf.getvalue()), [rec])
@@ -729,7 +729,7 @@ class PrintSearchResultsTests(unittest.TestCase):
 # ── CLI adapter: session loading, strict-input guard, dispatch order ────────
 
 
-@pytest.mark.allow_real_subprocess  # invokes the real vitals_promotion.py CLI end to end
+@pytest.mark.allow_real_subprocess  # invokes the real decision_registry.py CLI end to end
 class CliPassTests(TempDirTestCase):
     """Disk-level coverage of main(): sessions arrive through
     grill.all_sessions(), and the strict-input guard is CLI-only behavior. The
@@ -740,7 +740,7 @@ class CliPassTests(TempDirTestCase):
         return subprocess.run(
             [
                 sys.executable,
-                str(Path(__file__).resolve().parent.parent / "agent-scripts" / "vitals_promotion.py"),
+                str(Path(__file__).resolve().parent.parent / "agent-scripts" / "decision_registry.py"),
                 "--data-dir",
                 str(self.data_dir),
                 *args,
@@ -755,12 +755,12 @@ class CliPassTests(TempDirTestCase):
         self.assertEqual(dry.returncode, 0, dry.stderr)
         self.assertIn("DRY RUN", dry.stdout)
         self.assertIn("promoted this run:   1", dry.stdout)
-        self.assertFalse(self.vitals_dir.exists())
+        self.assertFalse(self.registry_dir.exists())
 
         applied = self.run_cli("--apply")
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertIn("APPLIED", applied.stdout)
-        self.assertTrue(self.vitals_file(None).exists())
+        self.assertTrue(self.registry_file(None).exists())
 
         second = self.run_cli("--apply")
         self.assertEqual(second.returncode, 0, second.stderr)
@@ -776,7 +776,7 @@ class CliPassTests(TempDirTestCase):
             self.assertEqual(result.returncode, 1, f"{args} should be refused")
             self.assertIn("could not be read", result.stderr)
             self.assertFalse(
-                self.vitals_dir.exists(), f"{args} must not create the store"
+                self.registry_dir.exists(), f"{args} must not create the store"
             )
 
     def test_guard_message_names_the_skipped_count(self) -> None:
@@ -793,7 +793,7 @@ class CliPassTests(TempDirTestCase):
         broken.unlink()
         result = self.run_cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.vitals_file(None).exists())
+        self.assertTrue(self.registry_file(None).exists())
 
     def test_help_description_matches_docstring_first_line(self) -> None:
         """The literal argparse description must stay identical to the docstring's
@@ -801,7 +801,7 @@ class CliPassTests(TempDirTestCase):
         gen_interfaces.py can't resolve a derived expression."""
         env = {**os.environ, "COLUMNS": "200"}
         result = subprocess.run(
-            [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "vitals_promotion.py"), "--help"],
+            [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "decision_registry.py"), "--help"],
             capture_output=True,
             text=True,
             env=env,
@@ -811,56 +811,107 @@ class CliPassTests(TempDirTestCase):
         self.assertIn(first_line, result.stdout)
         # Flags / Service API sections stay out of user-facing help.
         self.assertNotIn("Service API", result.stdout)
-        self.assertNotIn("classify(sessions, *, vitals_dir)", result.stdout)
+        self.assertNotIn("classify(sessions, *, registry_dir)", result.stdout)
 
     def test_search_dispatches_before_session_load(self) -> None:
         """--search reads only the store; a broken session file must never block
         a cheap lookup."""
-        self.write_vitals(None, [make_vitals_record(text="the vitals query design")])
+        self.write_registry(None, [make_registry_record(text="the registry query design")])
         self.write_session(promoted())
         (self.data_dir / "broken.json").write_text("{not json")
-        result = self.run_cli("--search", "vitals query")
+        result = self.run_cli("--search", "registry query")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("the vitals query design", result.stdout)
+        self.assertIn("the registry query design", result.stdout)
+
+    # rename-transition: remove after the clean-break renames
+    MODES = (("--search", "x"), (), ("--apply",))
+
+    def assert_refused(self, *needles: str) -> None:
+        for args in self.MODES:
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 1, f"{args} should be refused")
+            for needle in needles:
+                self.assertIn(needle, result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_unmigrated_store_refuses_every_mode(self) -> None:
+        old = self.data_dir / "vitals"
+        old.mkdir()
+        (old / "_global.json").write_text("[]")
+        self.write_session(promoted())
+        self.assert_refused("run install.sh", str(old))
+        self.assertFalse(os.path.lexists(self.registry_dir))
+        self.assertEqual((old / "_global.json").read_text(), "[]")
+
+    def test_both_stores_present_refuses_every_mode(self) -> None:
+        (self.data_dir / "vitals").mkdir()
+        self.write_registry(None, [])
+        self.write_session(promoted())
+        self.assert_refused("by hand", str(self.data_dir / "vitals"))
+        self.assertEqual(self.registry_file(None).read_text(), "[]")
+
+    def test_old_store_that_is_not_a_directory_refuses(self) -> None:
+        (self.data_dir / "vitals").write_text("x")
+        self.assert_refused("by hand")
+        self.assertFalse(os.path.lexists(self.registry_dir))
+
+    def test_both_present_names_both_when_the_registry_is_a_dangling_link(self) -> None:
+        (self.data_dir / "vitals").mkdir()
+        self.registry_dir.symlink_to(self.tmpdir / "nowhere")
+        self.assert_refused("by hand", str(self.data_dir / "vitals"), str(self.registry_dir))
+
+    def test_uninspectable_data_dir_is_not_reported_as_both_present(self) -> None:
+        not_a_dir = self.tmpdir / "plain-file"
+        not_a_dir.write_text("x")
+        self.data_dir = not_a_dir
+        result = self.run_cli("--search", "x")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not inspect", result.stderr)
+        self.assertNotIn("both", result.stderr)
+
+    def test_dangling_link_at_the_registry_refuses(self) -> None:
+        self.registry_dir.symlink_to(self.tmpdir / "nowhere")
+        self.write_session(promoted())
+        self.assert_refused("not a directory", str(self.registry_dir))
 
     def test_search_fails_nonzero_on_malformed_store(self) -> None:
         """Criterion 7: a malformed store makes --search exit nonzero with a
         one-line error and no traceback."""
-        self.vitals_dir.mkdir(parents=True)
-        (self.vitals_dir / "_global.json").write_text(json.dumps({"schema": 2}))
+        self.registry_dir.mkdir(parents=True)
+        (self.registry_dir / "_global.json").write_text(json.dumps({"schema": 2}))
         result = self.run_cli("--search", "anything")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("vitals schema", result.stderr)
+        self.assertIn("registry schema", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
 
     def test_dry_run_fails_nonzero_on_malformed_store(self) -> None:
         """Criterion 7: a malformed store makes the dry run exit nonzero with a
         one-line error, store untouched."""
         self.write_session(promoted())
-        self.vitals_dir.mkdir(parents=True)
-        (self.vitals_dir / "_global.json").write_text(json.dumps({"schema": 2}))
+        self.registry_dir.mkdir(parents=True)
+        (self.registry_dir / "_global.json").write_text(json.dumps({"schema": 2}))
         result = self.run_cli()
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("vitals schema", result.stderr)
+        self.assertIn("registry schema", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(
-            json.loads((self.vitals_dir / "_global.json").read_text()), {"schema": 2}
+            json.loads((self.registry_dir / "_global.json").read_text()), {"schema": 2}
         )
 
     def test_apply_fails_nonzero_and_writes_nothing_on_malformed_store(self) -> None:
         """Criterion 7: --apply on a malformed store exits nonzero, and writes
         nothing (bytes and mtime of every file unchanged)."""
         self.write_session(promoted())
-        self.vitals_dir.mkdir(parents=True)
-        malformed = self.vitals_dir / "_global.json"
+        self.registry_dir.mkdir(parents=True)
+        malformed = self.registry_dir / "_global.json"
         malformed.write_text(json.dumps({"schema": 2}))
         before_mtime = malformed.stat().st_mtime
         result = self.run_cli("--apply")
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("vitals schema", result.stderr)
+        self.assertIn("registry schema", result.stderr)
         self.assertNotIn("Traceback", result.stderr)
         # only the original malformed file exists, unchanged
-        self.assertEqual(sorted(p.name for p in self.vitals_dir.iterdir()), ["_global.json"])
+        self.assertEqual(sorted(p.name for p in self.registry_dir.iterdir()), ["_global.json"])
         self.assertEqual(json.loads(malformed.read_text()), {"schema": 2})
         self.assertEqual(malformed.stat().st_mtime, before_mtime)
 

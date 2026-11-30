@@ -200,18 +200,25 @@ def _run(home: Path, *, dry_run: bool = False, **kw) -> list[str]:
         dry_run=dry_run,
         adapters=kw.get("adapters", ADAPTERS),
         transforms=kw.get("transforms", TRANSFORMS),
+        moves=kw.get("moves", ()),
     )
 
 
-def test_shipped_registry_is_empty_and_valid():
+def test_shipped_content_registry_is_empty_and_valid():
     assert rt.ADAPTERS == ()
     assert rt.TRANSFORMS == ()
     rt.validate_registry()
 
 
+def test_shipped_moves_are_the_decision_registry_move():
+    assert [(m.domain, m.old, m.new) for m in rt.MOVES] == [
+        ("decisions", "vitals", "decision_registry")
+    ]
+
+
 def test_empty_registry_is_a_noop(tmp_path):
-    assert rt.run_transforms(tmp_path, dry_run=False) == []
-    assert rt.pending_transforms(tmp_path) == []
+    assert rt.run_transforms(tmp_path, dry_run=False, moves=()) == []
+    assert rt.pending_transforms(tmp_path, moves=()) == []
 
 
 def test_run_transforms_brings_every_file_to_current(tmp_path):
@@ -478,3 +485,223 @@ def test_write_failure_becomes_transform_error(tmp_path, monkeypatch):
     monkeypatch.setattr(rt, "atomic_write_bytes", fail)
     with pytest.raises(rt.TransformError, match="disk full"):
         _run(tmp_path)
+
+
+# ── store directory moves ────────────────────────────────────────────────────
+
+MOVE = rt.StoreMove(name="demo", domain="decisions", old="old_dir", new="new_dir")
+
+
+@pytest.fixture
+def toolkit_home(tmp_path, monkeypatch):
+    """A tmp toolkit root, so ``store_path`` never resolves the session HOME."""
+    import agent_toolkit_paths
+
+    root = tmp_path / "toolkit"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(root))
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+    decisions = root / "data" / "grill"
+    decisions.mkdir(parents=True)
+    yield decisions
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+
+
+def _populate(directory: Path) -> dict[str, bytes]:
+    directory.mkdir()
+    files = {"_global.json": b'[{"text": "a"}]', "slug.json": b"[]"}
+    for name, data in files.items():
+        (directory / name).write_bytes(data)
+    return files
+
+
+def _moves(home: Path, *, dry_run: bool = False) -> list[str]:
+    return rt.run_transforms(
+        home, dry_run=dry_run, adapters=(), transforms=(), moves=(MOVE,)
+    )
+
+
+def test_move_renames_the_directory_byte_identically(tmp_path, toolkit_home):
+    files = _populate(toolkit_home / "old_dir")
+    lines = _moves(tmp_path)
+    assert not (toolkit_home / "old_dir").exists()
+    moved = toolkit_home / "new_dir"
+    assert {p.name: p.read_bytes() for p in moved.iterdir()} == files
+    assert lines == [f"moved demo {toolkit_home / 'old_dir'} -> {moved}"]
+
+
+def test_move_is_idempotent_and_takes_no_lock(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    assert _moves(tmp_path)
+    lock = migration_lock.lock_path()
+    if lock.exists():
+        lock.unlink()
+    assert _moves(tmp_path) == []
+    assert not lock.exists()
+
+
+def test_move_absent_everywhere_is_a_noop(tmp_path, toolkit_home):
+    assert _moves(tmp_path) == []
+    assert not (toolkit_home / "new_dir").exists()
+
+
+def test_move_dry_run_previews_and_changes_nothing(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    lines = _moves(tmp_path, dry_run=True)
+    assert lines == [
+        f"would move demo {toolkit_home / 'old_dir'} -> {toolkit_home / 'new_dir'}"
+    ]
+    assert (toolkit_home / "old_dir").is_dir()
+    assert not (toolkit_home / "new_dir").exists()
+    assert not migration_lock.lock_path().exists()
+
+
+def test_move_refuses_when_both_exist(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    (toolkit_home / "new_dir").mkdir()
+    with pytest.raises(rt.TransformError, match="new_dir"):
+        _moves(tmp_path)
+    assert (toolkit_home / "old_dir" / "_global.json").exists()
+
+
+def test_move_counts_a_dangling_link_at_new_as_present(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    (toolkit_home / "new_dir").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(rt.TransformError, match="new_dir"):
+        _moves(tmp_path)
+    assert (toolkit_home / "old_dir").is_dir()
+
+
+def test_move_refuses_a_non_directory_new_without_old(tmp_path, toolkit_home):
+    (toolkit_home / "new_dir").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(rt.TransformError, match="new_dir"):
+        _moves(tmp_path)
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_move_refuses_an_old_that_is_not_a_real_directory(
+    tmp_path, toolkit_home, kind
+):
+    old = toolkit_home / "old_dir"
+    if kind == "file":
+        old.write_text("x")
+    else:
+        target = tmp_path / "real"
+        target.mkdir()
+        old.symlink_to(target)
+    with pytest.raises(rt.TransformError, match="old_dir"):
+        _moves(tmp_path)
+    assert not (toolkit_home / "new_dir").exists()
+
+
+def test_move_wraps_a_rename_failure(tmp_path, toolkit_home, monkeypatch):
+    _populate(toolkit_home / "old_dir")
+
+    def fail(src, dst):
+        raise OSError("disk on fire")
+
+    monkeypatch.setattr(rt.os, "rename", fail)
+    with pytest.raises(rt.TransformError, match="disk on fire"):
+        _moves(tmp_path)
+
+
+def test_move_wraps_a_layout_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", "relative/path")
+    import agent_toolkit_paths
+
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+    try:
+        with pytest.raises(rt.TransformError, match="demo"):
+            _moves(tmp_path, dry_run=True)
+    finally:
+        agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+
+
+def test_bad_content_store_aborts_before_any_move(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    _write(tmp_path, "a.json", {"v": 9, "items": []})
+    with pytest.raises(rt.TransformError, match="a.json"):
+        rt.run_transforms(
+            tmp_path,
+            dry_run=False,
+            adapters=ADAPTERS,
+            transforms=TRANSFORMS,
+            moves=(MOVE,),
+        )
+    assert (toolkit_home / "old_dir").is_dir()
+    assert not (toolkit_home / "new_dir").exists()
+
+
+@pytest.mark.parametrize(
+    "moves",
+    [
+        (rt.StoreMove("m", "nope", "a", "b"),),
+        (rt.StoreMove("m", "decisions", "a", "b"), rt.StoreMove("m", "decisions", "c", "d")),
+        (rt.StoreMove("m", "decisions", "a", "a"),),
+        (rt.StoreMove("m", "decisions", "", "b"),),
+        (rt.StoreMove("m", "decisions", "..", "b"),),
+        (rt.StoreMove("m", "decisions", "a/b", "c"),),
+        (rt.StoreMove("m", "decisions", "a", "b"), rt.StoreMove("n", "decisions", "a", "c")),
+        (rt.StoreMove("m", "decisions", "a", "b"), rt.StoreMove("n", "decisions", "c", "b")),
+        (rt.StoreMove("m", "decisions", "a", "b"), rt.StoreMove("n", "decisions", "b", "c")),
+    ],
+    ids=["domain", "name", "self", "empty", "dotdot", "sep", "old", "new", "chain"],
+)
+def test_validate_registry_rejects_bad_moves(moves):
+    with pytest.raises(ValueError):
+        rt.validate_registry((), (), moves=moves)
+
+
+def test_validate_registry_accepts_shipped_moves():
+    rt.validate_registry((), (), moves=rt.MOVES)
+
+
+def test_move_tolerates_another_installer_finishing_the_move(
+    tmp_path, toolkit_home, monkeypatch
+):
+    """Installer B renames between this scan's two checks: not a repair case."""
+    old, new = toolkit_home / "old_dir", toolkit_home / "new_dir"
+    _populate(old)
+    real_lstat = os.lstat
+    raced = []
+
+    def racing_lstat(path, *args, **kwargs):
+        result = None
+        try:
+            result = real_lstat(path, *args, **kwargs)
+        finally:
+            if not raced and Path(path) in (old, new):
+                raced.append(path)
+                os.rename(old, new)
+        return result
+
+    monkeypatch.setattr(rt.os, "lstat", racing_lstat)
+    assert _moves(tmp_path) == []
+    assert new.is_dir()
+
+
+def test_move_names_both_paths_when_new_is_a_dangling_link(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    (toolkit_home / "new_dir").symlink_to(tmp_path / "nowhere")
+    with pytest.raises(rt.TransformError, match="old_dir.*new_dir"):
+        _moves(tmp_path)
+
+
+def test_move_reports_an_uninspectable_domain(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    toolkit_home.chmod(0o000)
+    try:
+        with pytest.raises(rt.TransformError, match="could not inspect"):
+            _moves(tmp_path)
+    finally:
+        toolkit_home.chmod(0o700)
+
+
+def test_moves_run_and_report_before_content_transforms(tmp_path, toolkit_home):
+    _populate(toolkit_home / "old_dir")
+    _write(tmp_path, "a.json", ["x"])
+    kw = dict(adapters=ADAPTERS, transforms=TRANSFORMS, moves=(MOVE,))
+    preview = rt.pending_transforms(tmp_path, **kw)
+    assert preview[0].startswith("would move") and preview[1].startswith("would apply")
+    lines = rt.run_transforms(tmp_path, dry_run=False, **kw)
+    assert lines[0].startswith("moved") and lines[1].startswith("applied")
+    assert (toolkit_home / "new_dir").is_dir()

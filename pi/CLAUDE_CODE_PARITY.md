@@ -176,7 +176,7 @@ them:
   `guard-rails`, `permission-gate`, `ruff-format-on-edit`,
   `dev-status-tool`, `notify`, and the five script wrappers below
   (`grill`, `second-opinion`, `standup`, `to-tickets`,
-  `vitals-promotion`). Provider `opencode-go`, model `kimi-k2.6`.
+  `decision-registry`). Provider `opencode-go`, model `kimi-k2.6`.
 - **`question-tool`**: both paths exercised — the headless refusal, and the
   TUI picker driven through a pty, which returned a real arrow-key
   selection of the *second* option (a default-accepting bug would have
@@ -368,7 +368,7 @@ shape should keep the fallback out of a code fence, not just this repo's
 ### The script-wrapper tools
 
 `grill-tool.ts`, `second-opinion-tool.ts`, `standup-tool.ts`,
-`to-tickets-tool.ts` and `vitals-promotion-tool.ts` all follow
+`to-tickets-tool.ts` and `decision-registry-tool.ts` all follow
 `dev-status-tool.ts`'s pattern: one `pi.registerTool()` per script, a
 typed `StringEnum` action plus optional fields, validation in exported
 pure functions so it is unit-testable, and `promptGuidelines` telling the
@@ -408,7 +408,7 @@ recorded here.
   text behind them routinely contain apostrophes, and `to-tickets.md` had
   to carry a quoting rule to stop an inline single-quoted command breaking
   on them. `pi.exec` takes argv directly, so no shell parses the path.
-- **`vitals-promotion-tool.ts`** — the script is flags-only, with no
+- **`decision-registry-tool.ts`** — the script is flags-only, with no
   subcommands. Modelled as two actions (`run`, `search`) rather than a bare
   flag bag, so `apply` and the search-only fields (`query`,
   `includeSuperseded`, `backlogSlug`) can't be offered on the wrong action,

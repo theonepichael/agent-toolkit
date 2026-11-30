@@ -43,7 +43,7 @@ function listing is an AST naming convention, not a stability guarantee.
 | `analyze_sessions.py` | One large read-only analyzer with per-harness loaders and CLI render handlers | Low-risk extraction | `SessionRecord`, timestamp normalization, individual loaders, and `load_all_records()` are strong seams. Add a query/filter object and pure result builders; retain CLI output formatting separately. |
 | `second_opinion.py` + `llm_backends.py` | One-shot review orchestration over a substantial shared backend/isolation library | Already suitable with a small facade | `llm_backends` is a real reusable boundary: isolation eligibility, command construction, fallback and response parsing. Keep the security contract centralized; expose `review_plan()` rather than backend-specific private helpers. |
 | `to_tickets_runner.py` + `dev_status` | Batch schema/order/resume logic invoking the backlog module | Needs design first | Batch validation and dependency ordering are good pure seams, but creation currently depends on `dev_status`'s module alias and command-shaped API. Stabilize backlog creation first. |
-| `vitals_promotion.py` + `grill` data | Read/classify/promote/search workflow | Low-risk extraction | `matches_query`, `classify_decision`, `search_vitals`, and report generation already separate useful concerns. Add result objects and depend on grill's formalized session-read API instead of reading its on-disk JSON directly. |
+| `decision_registry.py` + `grill` data | Read/classify/promote/search workflow | Low-risk extraction | `matches_query`, `classify_decision`, `search_registry`, and report generation already separate useful concerns. Add result objects and depend on grill's formalized session-read API instead of reading its on-disk JSON directly. |
 | `guard_rails.py` (+ a few `dev_status_impl` pid/machine-identity helpers) | Guard evaluator with git, process, filesystem, and backlog-claim checks | Needs design first | `evaluate()` is a promising decision boundary, but it currently duplicates its own backlog-item read logic (`load_in_progress()`) instead of reusing `dev_status_storage`'s. Replace that duplicated read with a narrow read-only claim lookup protocol; its separate, narrower `dev_status_impl` import for pid/machine-identity helpers is a legitimate coupling to keep. |
 | `herdr_queue_runner.py` + `dev_status` | Swarm launch/resume orchestration over backlog selection | Needs design first | Command construction and state parsing are separable, but readiness/serial safety are coupled to the broad backlog module. Re-express readiness against a narrow read-only claim-lookup protocol, satisfied by a local adapter rather than a shared facade dependency. |
 | `settings_seed.py` + `settings_seed_drift_check.py` | Extracted seed library plus a drift/fix/sync CLI | Already suitable / low-risk | This is the clearest existing precedent: pure drift helpers and injected subprocess access sit below orchestration. Finish de-duplication by making drift-check consume its shared helpers. |
@@ -614,7 +614,7 @@ before candidate 7's read API exists.
   def frontier_of(session: Session) -> DecisionList: ...
   ```
   `all_sessions()` formalizes the bulk-load `load_all_sessions()` currently
-  duplicated inside `vitals_promotion.py` (candidate 8), so that candidate
+  duplicated inside `decision_registry.py` (candidate 8), so that candidate
   can depend on this module's public read API instead of re-reading grill's
   on-disk TypedDict JSON directly. `DecisionPatch` is a partial-update
   `TypedDict` (`total=False`) mirroring `Decision`'s fields — a documented,
@@ -657,9 +657,9 @@ before candidate 7's read API exists.
   functions are the only sanctioned entry point, not the TypedDict mutation
   helpers.
 
-#### 8. `vitals_promotion` service — classification/search/promote API
+#### 8. `decision_registry` service — classification/search/promote API
 
-- **Why wave 2:** `matches_query`, `classify_decision`, `search_vitals`,
+- **Why wave 2:** `matches_query`, `classify_decision`, `search_registry`,
   and report generation are already pure, but `run()` conflates a
   read-mostly classification pass with an explicit `apply` write mode that
   needs a deliberate boundary. It now also depends on candidate 7's
@@ -667,9 +667,9 @@ before candidate 7's read API exists.
   exists.
 - **Proposed interface:**
   ```python
-  def search(vitals_dir: Path, keywords: list[str]) -> list[VitalsRecord]: ...
+  def search(registry_dir: Path, keywords: list[str]) -> list[RegistryRecord]: ...
   def classify(sessions: list[Session]) -> Report: ...  # read-only; never writes
-  def promote(sessions: list[Session], vitals_dir: Path) -> Report: ...  # always writes
+  def promote(sessions: list[Session], registry_dir: Path) -> Report: ...  # always writes
   ```
 - **Effect boundary:** `search`/`classify` are read-only; `promote` is the
   only write path and always writes — matching today's `run(data_dir,
@@ -691,7 +691,7 @@ before candidate 7's read API exists.
   `all_sessions()` — not grill's on-disk TypedDict JSON format directly.
   Reading another candidate's file format directly, instead of through its
   formalized read API once one exists, is a hidden coupling: it would let
-  `vitals_promotion` silently break if grill's session schema evolved
+  `decision_registry` silently break if grill's session schema evolved
   during candidate 7's own extraction, with nothing enforcing the shared
   contract.
 - **Risk controls:** `promote()` must remain the only mutating entry point
@@ -1034,7 +1034,7 @@ before candidate 7's read API exists.
    session service) can start as soon as wave 1 begins, since it has no
    dependency on it — but should still land after at least one wave 1
    candidate ships, so the typed-error/CLI-adapter convention is proven
-   once at smaller scale first. Candidate 8 (`vitals_promotion` service)
+   once at smaller scale first. Candidate 8 (`decision_registry` service)
    specifically requires candidate 7's `all_sessions()` and must wait for
    it. Candidate 11 (`guidance_audit` audit service) has no hard
    dependency and can proceed whenever design time is available.
@@ -1066,7 +1066,7 @@ candidate:
 
 - **Typed inputs and results.** Prefer a frozen `dataclass` for request/query
   objects and either a `dataclass` or the existing `TypedDict` records
-  (`Session`, `Decision`, `BacklogItem`, `VitalsRecord`, `SessionRecord`) for
+  (`Session`, `Decision`, `BacklogItem`, `RegistryRecord`, `SessionRecord`) for
   results. Do not accept or return raw `argparse.Namespace` objects from a
   service function, and do not accept an untyped `dict[str, object]`
   payload for a mutation request either — every mutation service
@@ -1200,7 +1200,7 @@ nodes); `analyze_sessions.py` is 1,248 lines; `grill.py` is 1,235 lines;
 1,575 lines. Additional line counts gathered for this portfolio's wave
 assignments: `second_opinion.py` 1,034; `guidance_audit.py` 1,393;
 `harness_discovery_check.py` 751; `guard_rails.py` 876; `herdr_queue_runner.py`
-856; `link_inspect.py` 925; `settings_seed.py` 628; `vitals_promotion.py`
+856; `link_inspect.py` 925; `settings_seed.py` 628; `decision_registry.py`
 490; `outlook_email.py` 469; `notify.py` 442; `standup.py` 309;
 `outlook_calendar.py` 308; `link_drift_check.py` 335; `to_tickets_runner.py`
 370; `dev_status_storage.py` 682; `cli_common.py` 289; `standup_adapters.py`

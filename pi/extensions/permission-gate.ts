@@ -14,7 +14,7 @@ import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 // opencode's separate `external_directory` permission has no Pi analog.
 //
 // Pi's one recorded exception: the scripts that have a native Pi tool
-// (dev_status.py, grill.py, second_opinion.py, vitals_promotion.py, plus the
+// (dev_status.py, grill.py, second_opinion.py, decision_registry.py, plus the
 // DEVSTATUS_AGENT=1 forms) are NOT allowlisted here. Each is wrapped by an
 // extension in pi/extensions/ that replaces raw bash calls; leaving the bash
 // pattern allowed would let the model bypass the tool silently. Dropping to

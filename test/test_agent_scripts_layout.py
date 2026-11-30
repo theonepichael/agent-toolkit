@@ -86,7 +86,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "ticket_artifacts.py",
         "seed_hook_subset_guard.py",
         "to_tickets_runner.py",
-        "vitals_promotion.py",
+        "decision_registry.py",
         "toolkit_checkout.py",
         "worker_invariant_audit.py",
         "worker_run_metrics.py",

@@ -261,9 +261,48 @@ def test_a_rename_transform_holds_the_exclusive_lock_against_a_probe(tmp_path):
         dry_run=False,
         adapters=(Adapter(),),
         transforms=(rename_transition.Transform("probe", 1, 2, during, "probe"),),
+        moves=(),
     )
     assert seen == ["busy"]
     assert ask() == "free"
+    assert_all_released()
+
+
+@pytest.mark.allow_real_subprocess  # probes the lock from a second process
+def test_a_store_move_holds_the_exclusive_lock_against_a_probe(tmp_path, monkeypatch):
+    """rename_transition.run_transforms renames store directories inside exclusive()."""
+    # rename-transition: remove after the clean-break renames
+    import agent_toolkit_paths
+    import rename_transition
+
+    probe = tmp_path / "probe.py"
+    probe.write_text(PROBE)
+    lock = str(migration_lock.lock_path())
+    seen: list[str] = []
+    root = tmp_path / "toolkit"
+    (root / "data" / "grill" / "old_dir").mkdir(parents=True)
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(root))
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+    real_rename = rename_transition.os.rename
+
+    def probing_rename(src, dst):
+        seen.append(
+            subprocess.run(
+                [sys.executable, str(probe), lock], capture_output=True, text=True, timeout=30
+            ).stdout.strip()
+        )
+        real_rename(src, dst)
+
+    monkeypatch.setattr(rename_transition.os, "rename", probing_rename)
+    rename_transition.run_transforms(
+        tmp_path,
+        dry_run=False,
+        adapters=(),
+        transforms=(),
+        moves=(rename_transition.StoreMove("m", "decisions", "old_dir", "new_dir"),),
+    )
+    agent_toolkit_paths.DEFAULT_RESOLVER.invalidate()
+    assert seen == ["busy"]
     assert_all_released()
 
 
@@ -392,17 +431,33 @@ def test_enforce_second_opinion_existing_data_dir_takes_no_scope(
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
-def test_enforce_vitals_apply_exits_75_but_dry_run_works(exclusive_holder, monkeypatch, tmp_path):
-    import vitals_promotion
+def test_enforce_registry_apply_exits_75_but_dry_run_works(exclusive_holder, monkeypatch, tmp_path):
+    import decision_registry
 
     data = tmp_path / "grill"
     data.mkdir()
-    monkeypatch.setattr(sys, "argv", ["vitals_promotion.py", "--data-dir", str(data), "--apply"])
+    monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data), "--apply"])
     with pytest.raises(SystemExit) as ctx:
-        vitals_promotion.main()
+        decision_registry.main()
     assert ctx.value.code == 75
-    monkeypatch.setattr(sys, "argv", ["vitals_promotion.py", "--data-dir", str(data)])
-    vitals_promotion.main()  # dry run takes no scope, so it still runs
+    monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data)])
+    decision_registry.main()  # dry run takes no scope, so it still runs
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_registry_apply_checks_the_old_store_inside_the_scope(
+    exclusive_holder, monkeypatch, tmp_path
+):
+    """The unmigrated-store guard runs under the shared scope: while the
+    installer's move holds the lock, --apply waits (75), never reads early."""
+    import decision_registry
+
+    data = tmp_path / "grill"
+    (data / "vitals").mkdir(parents=True)
+    monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data), "--apply"])
+    with pytest.raises(SystemExit) as ctx:
+        decision_registry.main()
+    assert ctx.value.code == 75
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
@@ -470,9 +525,9 @@ def test_observe_mode_machine_id_creation_under_a_migration_records_and_proceeds
 # ── scope boundaries ─────────────────────────────────────────────────────────
 
 
-def test_vitals_apply_reads_inside_the_scope_and_dry_run_outside(monkeypatch, tmp_path):
+def test_registry_apply_reads_inside_the_scope_and_dry_run_outside(monkeypatch, tmp_path):
     import grill
-    import vitals_promotion
+    import decision_registry
 
     depths: list[int] = []
     real = grill.all_sessions
@@ -484,10 +539,10 @@ def test_vitals_apply_reads_inside_the_scope_and_dry_run_outside(monkeypatch, tm
     monkeypatch.setattr(grill, "all_sessions", spy)
     data = tmp_path / "grill"
     data.mkdir()
-    monkeypatch.setattr(sys, "argv", ["vitals_promotion.py", "--data-dir", str(data), "--apply"])
-    vitals_promotion.main()
-    monkeypatch.setattr(sys, "argv", ["vitals_promotion.py", "--data-dir", str(data)])
-    vitals_promotion.main()
+    monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data), "--apply"])
+    decision_registry.main()
+    monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data)])
+    decision_registry.main()
     assert depths == [1, 0]
 
 

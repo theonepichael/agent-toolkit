@@ -65,6 +65,18 @@
     "subcommand prompts: list user prompts",
     "subcommand search: search message transcripts"
   ],
+  "decision_registry.py": [
+    "arg (top-level) --apply: \u2014 write registry files (default: dry-run, prints only)",
+    "arg (top-level) --backlog-slug: \u2014 with --search, also search <SLUG>.json (default: _global.json only)",
+    "arg (top-level) --data-dir: \u2014 grill session data directory (default: the toolkit data root's grill/)",
+    "arg (top-level) --include-superseded: \u2014 with --search, also match superseded records",
+    "arg (top-level) --json: \u2014 with --search, emit matching records as a JSON list instead of plain text",
+    "arg (top-level) --quiet/-q: ",
+    "arg (top-level) --search: \u2014 search registry records for QUERY (space-separated keywords, AND-combined) and exit",
+    "arg (top-level) --verbose/-v: ",
+    "exit codes: 1",
+    "module docstring: decision_registry.py \u2014 promote settled grill decisions into the decision registry."
+  ],
   "dev_status.py": [
     "arg (top-level) --compact: \u2014 single-line structured confirmation on stdout instead of full dashboard (default: False)",
     "arg (top-level) --full/--no-compact: \u2014 force full dashboard render even under DEVSTATUS_AGENT=1 (default: False)",
@@ -542,18 +554,6 @@
     "exit codes: 1, 3",
     "handler run: ",
     "subcommand run: create every ticket in a batch file"
-  ],
-  "vitals_promotion.py": [
-    "arg (top-level) --apply: \u2014 write vitals files (default: dry-run, prints only)",
-    "arg (top-level) --backlog-slug: \u2014 with --search, also search <SLUG>.json (default: _global.json only)",
-    "arg (top-level) --data-dir: \u2014 grill session data directory (default: the toolkit data root's grill/)",
-    "arg (top-level) --include-superseded: \u2014 with --search, also match superseded records",
-    "arg (top-level) --json: \u2014 with --search, emit matching records as a JSON list instead of plain text",
-    "arg (top-level) --quiet/-q: ",
-    "arg (top-level) --search: \u2014 search vitals records for QUERY (space-separated keywords, AND-combined) and exit",
-    "arg (top-level) --verbose/-v: ",
-    "exit codes: 1",
-    "module docstring: vitals-promotion.py \u2014 mechanical vitals-promotion pass over grill session data."
   ],
   "worker_run_metrics.py": [
     "arg (top-level) --json/-j: \u2014 emit output as JSON (a list of row objects)",

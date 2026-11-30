@@ -340,8 +340,8 @@ src = "agent-scripts/guidance_audit.py"
 dest = "~/.agent-toolkit/scripts/guidance_audit.py"
 
 [[link]]
-src = "agent-scripts/vitals_promotion.py"
-dest = "~/.agent-toolkit/scripts/vitals_promotion.py"
+src = "agent-scripts/decision_registry.py"
+dest = "~/.agent-toolkit/scripts/decision_registry.py"
 
 [[link]]
 src = "agent-scripts/notify.py"
@@ -940,8 +940,8 @@ dest = "~/.pi/agent/extensions/custom-footer.ts"
 harness = "pi"
 
 [[link]]
-src = "pi/extensions/vitals-promotion-tool.ts"
-dest = "~/.pi/agent/extensions/vitals-promotion-tool.ts"
+src = "pi/extensions/decision-registry-tool.ts"
+dest = "~/.pi/agent/extensions/decision-registry-tool.ts"
 harness = "pi"
 
 [[link]]

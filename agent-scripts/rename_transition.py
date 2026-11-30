@@ -11,13 +11,14 @@ renamed by a text sweep, so each release carries a short transition window:
   warning, and ``report`` lists every old name still set.
 * Persisted values in stores need versioned rewrites. The store-transform
   framework below runs registered transforms from ``install.py`` after
-  relinking, inside ``migration_lock.exclusive()``.
+  relinking, inside ``migration_lock.exclusive()``. A renamed store
+  directory is a registered move (``MOVES``), run by the same step under the
+  same lock, before any content transform.
 
 Everything here, and every call site that uses it, carries the removal tag
 (``REMOVAL_TAG``), so a single grep finds all of it when the last rename has
-reached every machine and the machinery is deleted. This ticket ships the
-framework with empty tables; each rename ticket registers its own rows,
-adapters and transforms.
+reached every machine and the machinery is deleted. Each rename ticket
+registers its own rows, adapters, transforms and moves.
 
 Expand/contract contract for adapters: in the release that adds a transform,
 the new readers accept every version in ``supported_versions |
@@ -42,6 +43,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
+import stat
 import sys
 import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -232,18 +234,53 @@ def store_path(domain: str) -> Path:
     return agent_toolkit_paths.path_for(domain)
 
 
+@dataclass(frozen=True)
+class StoreMove:
+    """Rename one store directory inside a toolkit data domain.
+
+    A directory rename is not a content transform (adapters rewrite file
+    bytes in place), so moves are a sibling table run by the same install
+    hook, under the same lock, before any content transform. ``old`` and
+    ``new`` are single path segments under the domain's directory, so the
+    rename stays on one filesystem and is atomic.
+    """
+
+    name: str
+    domain: str
+    old: str
+    new: str
+
+
 # Each rename ticket adds its adapter and transforms here.
 ADAPTERS: tuple[StoreAdapter, ...] = ()
 TRANSFORMS: tuple[Transform, ...] = ()
+# rename-transition: remove after the clean-break renames
+# Each rename ticket that renames a store directory adds its move here. While
+# a move is listed, no adapter may discover files under its directory: a
+# machine that skips releases would run both, and a dry run previews content
+# at the pre-move path only.
+MOVES: tuple[StoreMove, ...] = (
+    StoreMove(
+        name="decision-registry",
+        domain="decisions",
+        old="vitals",
+        new="decision_registry",
+    ),
+)
 
 
 def validate_registry(
     adapters: Sequence[StoreAdapter] | None = None,
     transforms: Sequence[Transform] | None = None,
+    *,
+    moves: Sequence[StoreMove] | None = None,
 ) -> None:
-    """Raise ``ValueError`` unless every store has one contiguous chain to current."""
+    """Raise ``ValueError`` unless every store has one contiguous chain to
+    current and every move is well-formed (known domain, unique name, single
+    path segments, no shared, self or chained paths)."""
     adapters = ADAPTERS if adapters is None else adapters
     transforms = TRANSFORMS if transforms is None else transforms
+    _validate_moves(MOVES if moves is None else moves)
     by_name = {adapter.name: adapter for adapter in adapters}
     if len(by_name) != len(adapters):
         raise ValueError("duplicate store adapter names")
@@ -276,6 +313,82 @@ def validate_registry(
                         f"{adapter.name}: no transform from version {step} "
                         f"(chain from {version} to {adapter.current_version})"
                     )
+
+
+def _validate_moves(moves: Sequence[StoreMove]) -> None:
+    names: set[str] = set()
+    olds: set[tuple[str, str]] = set()
+    news: set[tuple[str, str]] = set()
+    for move in moves:
+        if move.domain not in agent_toolkit_paths.DOMAIN_SEGMENTS:
+            raise ValueError(f"move {move.name!r}: unknown domain {move.domain!r}")
+        if move.name in names:
+            raise ValueError(f"duplicate move name {move.name!r}")
+        names.add(move.name)
+        for segment in (move.old, move.new):
+            if segment in ("", ".", "..") or "/" in segment or os.sep in segment:
+                raise ValueError(
+                    f"move {move.name!r}: {segment!r} is not one path segment"
+                )
+        if move.old == move.new:
+            raise ValueError(f"move {move.name!r}: old and new are the same")
+        old, new = (move.domain, move.old), (move.domain, move.new)
+        if old in olds or new in news:
+            raise ValueError(f"move {move.name!r}: another move shares its path")
+        olds.add(old)
+        news.add(new)
+    if olds & news:
+        raise ValueError("a move's new directory is another move's old one")
+
+
+def _entry_kind(path: Path) -> str:
+    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
+    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return "absent"
+    except OSError as exc:
+        raise TransformError(f"{path}: could not inspect: {exc}") from exc
+    return "dir" if stat.S_ISDIR(mode) else "other"
+
+
+def _plan_moves(moves: Sequence[StoreMove]) -> list[tuple[StoreMove, Path, Path]]:
+    """Every move still to run; raises when a move cannot run safely.
+
+    The target is inspected before the source: another installer's rename
+    can then only make the source vanish between the two checks, which
+    reads as already moved, never as a conflict.
+    """
+    pending = []
+    for move in moves:
+        try:
+            parent = store_path(move.domain)
+        except Exception as exc:
+            raise TransformError(
+                f"{move.name}: could not resolve the {move.domain} directory: {exc}"
+            ) from exc
+        old, new = parent / move.old, parent / move.new
+        new_kind = _entry_kind(new)
+        old_kind = _entry_kind(old)
+        if old_kind == "absent":
+            if new_kind == "other":
+                raise TransformError(
+                    f"{new}: {move.name} target exists but is not a directory; "
+                    "fix it by hand"
+                )
+            continue
+        if new_kind != "absent":
+            raise TransformError(
+                f"{old} and {new} both exist; merge or remove one by hand, "
+                "then re-run install.sh"
+            )
+        if old_kind == "other":
+            raise TransformError(
+                f"{old}: {move.name} source is not a directory; fix it by hand"
+            )
+        pending.append((move, old, new))
+    return pending
 
 
 def _chain(
@@ -339,11 +452,17 @@ def pending_transforms(
     *,
     adapters: Sequence[StoreAdapter] | None = None,
     transforms: Sequence[Transform] | None = None,
+    moves: Sequence[StoreMove] | None = None,
 ) -> list[str]:
-    """Unlocked, read-only preview: one "would apply" line per pending file."""
+    """Unlocked, read-only preview: one "would move" line per pending move,
+    then one "would apply" line per pending file."""
     adapters = ADAPTERS if adapters is None else adapters
     transforms = TRANSFORMS if transforms is None else transforms
-    lines = []
+    moves = MOVES if moves is None else moves
+    lines = [
+        f"would move {move.name} {old} -> {new}"
+        for move, old, new in _plan_moves(moves)
+    ]
     for adapter, path, _data, version in _plan(home, adapters, transforms):
         for step in _chain(adapter, version, transforms):
             lines.append(
@@ -388,30 +507,52 @@ def run_transforms(
     dry_run: bool,
     adapters: Sequence[StoreAdapter] | None = None,
     transforms: Sequence[Transform] | None = None,
+    moves: Sequence[StoreMove] | None = None,
 ) -> list[str]:
-    """Bring every store file under ``home`` to its adapter's current version.
+    """Run every pending store move, then bring every store file under
+    ``home`` to its adapter's current version.
 
-    An unlocked pre-scan validates every file and decides whether any work
-    is pending; with none it returns ``[]`` and never touches the lock. Real
-    work happens inside ``migration_lock.exclusive("rename-transform")``,
-    which rediscovers and rereads everything. ``dry_run`` is pure reads.
+    An unlocked pre-scan checks every move and validates every file before
+    anything changes, and decides whether any work is pending; with none it
+    returns ``[]`` and never touches the lock. Real work happens inside
+    ``migration_lock.exclusive("rename-transform")``, which re-checks the
+    moves, runs them, then rediscovers and rereads every file. ``dry_run``
+    is pure reads.
+
+    ``os.rename`` silently replaces an *empty* directory at a move's target.
+    No toolkit code creates the target while the source exists (the store's
+    own CLI refuses first), so only an outside actor racing the lock could
+    hit that.
 
     Raises:
-        TransformError: a file is unreadable, at an unknown or newer
+        TransformError: a move's directories cannot be inspected, conflict
+            (both exist, or one is not a real directory) or the rename
+            failed; or a file is unreadable, at an unknown or newer
             version, or a transform failed. Files finished before the
             failure stay finished; re-running completes the rest.
     """
     adapters = ADAPTERS if adapters is None else adapters
     transforms = TRANSFORMS if transforms is None else transforms
+    moves = MOVES if moves is None else moves
     if dry_run:
-        return pending_transforms(home, adapters=adapters, transforms=transforms)
-    if not _plan(home, adapters, transforms):
+        return pending_transforms(
+            home, adapters=adapters, transforms=transforms, moves=moves
+        )
+    pending_moves = _plan_moves(moves)
+    pending_files = _plan(home, adapters, transforms)
+    if not pending_moves and not pending_files:
         return []
 
     import migration_lock
 
     applied: list[str] = []
     with migration_lock.exclusive("rename-transform"):
+        for move, old, new in _plan_moves(moves):
+            try:
+                os.rename(old, new)
+            except OSError as exc:
+                raise TransformError(f"{old}: could not move to {new}: {exc}") from exc
+            applied.append(f"moved {move.name} {old} -> {new}")
         for adapter, path, data, version in _plan(home, adapters, transforms):
             try:
                 obj = adapter.load(data)

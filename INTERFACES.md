@@ -39,6 +39,7 @@ House style for these interfaces is in `STYLE.md`.
 | [`backlog_claim_lookup.py`](#agentscriptsbacklogclaimlookuppy) | Read-only snapshot lookup over the backlog store for guard consumers. |
 | [`bundle_drift_check.py`](#agentscriptsbundledriftcheckpy) | SessionStart hook: flag when this repo has drifted from the last commit bundled over to a GitHub-blocked work machine. |
 | [`cli_common.py`](#agentscriptsclicommonpy) | Shared CLI helpers used across agent-toolkit scripts. |
+| [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
 | [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py v2 — slug IDs, structured dependency graph, pure render. |
 | [`dev_status_commands.py`](#agentscriptsdevstatuscommandspy) | Canonical dev_status subcommand names, shared by CLI dispatch and slug validation. |
 | [`dev_status_formatting.py`](#agentscriptsdevstatusformattingpy) | Pure text-formatting helpers shared by the backlog dashboard and recap. |
@@ -84,7 +85,6 @@ House style for these interfaces is in `STYLE.md`.
 | [`ticket_artifacts.py`](#agentscriptsticketartifactspy) | ticket_artifacts.py — find and file away untracked files in a ticket worktree. |
 | [`to_tickets_runner.py`](#agentscriptstoticketsrunnerpy) | to_tickets_runner.py — create a linked batch of dev_status.py backlog items from a confirmed vertical-slice/tracer-bullet ticket breakdown. |
 | [`toolkit_checkout.py`](#agentscriptstoolkitcheckoutpy) | Locate the agent-toolkit source checkout. |
-| [`vitals_promotion.py`](#agentscriptsvitalspromotionpy) | vitals-promotion.py — mechanical vitals-promotion pass over grill session data. |
 | [`worker_invariant_audit.py`](#agentscriptsworkerinvariantauditpy) | worker_invariant_audit.py — read-only audit of real pi worker runs. |
 | [`worker_run_metrics.py`](#agentscriptsworkerrunmetricspy) | worker_run_metrics.py — read-only worker-run metrics report. |
 | [`worktree.py`](#agentscriptsworktreepy) | worktree.py — automated worktree creation and dependency bootstrapping. |
@@ -107,7 +107,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root() -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_agent_toolkit_paths.py`, `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_agent_toolkit_paths.py`, `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_second_opinion.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -308,6 +308,46 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
 - Tested by: `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_settings_seed.py`, `test/test_timing.py`
+
+### `agent-scripts/decision_registry.py`
+
+decision_registry.py — promote settled grill decisions into the decision registry.
+
+- Installed at: `~/.agent-toolkit/scripts/decision_registry.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): decision_registry.py — promote settled grill decisions into the decision registry.
+  - `--quiet/-q`
+  - `--verbose/-v`
+  - `--data-dir` — grill session data directory (default: the toolkit data root's grill/)
+  - `--apply` — write registry files (default: dry-run, prints only)
+  - `--search` — search registry records for QUERY (space-separated keywords, AND-combined) and exit
+  - `--backlog-slug` — with --search, also search <SLUG>.json (default: _global.json only)
+  - `--include-superseded` — with --search, also match superseded records
+  - `--json` — with --search, emit matching records as a JSON list instead of plain text
+- Explicit exit codes: `1`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `migration_lock.py`
+- Exceptions:
+  - `class RegistrySchemaError(ValueError)` — A decision registry file is unreadable, not the version-1 list shape, or a schema this pass doesn't understand.
+- Public classes:
+  - `class RegistryRecord(TypedDict, total=False)`
+  - `class Report(TypedDict)`
+- Public functions:
+  - `now_iso() -> str`
+  - `build_decision_lookup(sessions: list[Session]) -> dict[DecisionKey, Decision]`
+  - `atomic_write_json(path: Path, payload: object) -> None` — Write ``payload`` atomically, creating the parent directory if needed.
+  - `load_registry_file(path: Path) -> list[RegistryRecord]` — Parse one registry file and enforce the version-1 container shape.
+  - `registry_path(registry_dir: Path, backlog_slug: str | None) -> Path`
+  - `matches_query(record: RegistryRecord, keywords: list[str]) -> bool` — True iff every keyword is a case-insensitive substring of text or reasoning.
+  - `search_registry(registry_dir: Path, keywords: list[str], include_superseded: bool, backlog_slug: str | None = None) -> list[RegistryRecord]` — Search _global.json (plus <backlog_slug>.json if given) for matches.
+  - `print_search_results(results: list[RegistryRecord], as_json: bool, quiet: bool = False, file: TextIO | None = None) -> None`
+  - `anomaly_reason(decision: Decision) -> str`
+  - `classify_decision(decision: Decision) -> str` — Classify one closed decision.
+  - `needs_review_reason(decision: Decision) -> str` — Which NEEDS_REVIEW sub-condition fired, in priority order (for the breakdown).
+  - `supersede_reason(record: RegistryRecord, lookup: dict[DecisionKey, Decision]) -> str | None` — Return why ``record`` should be superseded, or None if it's still valid.
+  - `classify(sessions: list[Session], *, registry_dir: Path) -> Report` — Run the whole pass read-only: report what it *would* promote and supersede.
+  - `promote(sessions: list[Session], *, registry_dir: Path) -> Report` — Run the pass and write every file it dirtied.
+  - `print_report(report: Report, apply: bool, quiet: bool = False) -> None`
+- Tested by: `test/test_decision_registry.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/dev_status.py`
 
@@ -1680,6 +1720,7 @@ Temporary machinery for the clean-break renames: env fallbacks and store transfo
   - `class LegacyEnv` — One renamed environment variable: ``old`` is read only as a fallback.
   - `class StoreAdapter(Protocol)` — How the framework reads, versions and writes one store's files.
   - `class Transform` — Lift one store's data from ``from_version`` to ``to_version``.
+  - `class StoreMove` — Rename one store directory inside a toolkit data domain.
 - Public functions:
   - `family(old_template: str, new_template: str, members: Iterable[str], removed_after: str) -> tuple[LegacyEnv, ...]` — Expand a per-member variable family into explicit rows.
   - `validate_legacy_env(rows: Sequence[LegacyEnv] | None = None) -> None` — Raise ``ValueError`` on a duplicate, a self-map or an ``A -> B -> C`` chain.
@@ -1687,10 +1728,10 @@ Temporary machinery for the clean-break renames: env fallbacks and store transfo
   - `legacy_env_report(environ: Mapping[str, str], *, rows: Sequence[LegacyEnv] | None = None) -> list[tuple[str, str]]` — Every ``(old, new)`` pair whose old name is set, sorted.
   - `report_main(*, session: bool, environ: Mapping[str, str] | None = None, rows: Sequence[LegacyEnv] | None = None) -> int` — Print the legacy-variable report; see the module docstring for modes.
   - `store_path(domain: str) -> Path` — Resolve a toolkit data domain for an adapter's ``discover``.
-  - `validate_registry(adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None) -> None` — Raise ``ValueError`` unless every store has one contiguous chain to current.
-  - `pending_transforms(home: Path, *, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None) -> list[str]` — Unlocked, read-only preview: one "would apply" line per pending file.
+  - `validate_registry(adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, *, moves: Sequence[StoreMove] | None = None) -> None` — Raise ``ValueError`` unless every store has one contiguous chain to current and every move is well-formed (known domain, unique name, single path segments, no shared, self or chained paths).
+  - `pending_transforms(home: Path, *, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, moves: Sequence[StoreMove] | None = None) -> list[str]` — Unlocked, read-only preview: one "would move" line per pending move, then one "would apply" line per pending file.
   - `atomic_write_bytes(path: Path, data: bytes) -> None` — Replace ``path`` durably, keeping its mode.
-  - `run_transforms(home: Path, *, dry_run: bool, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None) -> list[str]` — Bring every store file under ``home`` to its adapter's current version.
+  - `run_transforms(home: Path, *, dry_run: bool, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, moves: Sequence[StoreMove] | None = None) -> list[str]` — Run every pending store move, then bring every store file under ``home`` to its adapter's current version.
   - `checklist(old: str, new: str, release: str, *, files: Sequence[Path] | None = None) -> str` — Markdown checklist for one rename: the ledger items plus manual-edit hits.
   - `build_parser() -> argparse.ArgumentParser`
 - Tested by: `test/test_install.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`
@@ -2025,46 +2066,6 @@ Locate the agent-toolkit source checkout.
   - `toolkit_checkout(*, env: Mapping[str, str] | None = None, home: Path | None = None, self_path: Path | None = None) -> Path` — Return the agent-toolkit checkout, resolved.
 - Tested by: `test/test_toolkit_checkout.py`
 
-### `agent-scripts/vitals_promotion.py`
-
-vitals-promotion.py — mechanical vitals-promotion pass over grill session data.
-
-- Installed at: `~/.agent-toolkit/scripts/vitals_promotion.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): vitals-promotion.py — mechanical vitals-promotion pass over grill session data.
-  - `--quiet/-q`
-  - `--verbose/-v`
-  - `--data-dir` — grill session data directory (default: the toolkit data root's grill/)
-  - `--apply` — write vitals files (default: dry-run, prints only)
-  - `--search` — search vitals records for QUERY (space-separated keywords, AND-combined) and exit
-  - `--backlog-slug` — with --search, also search <SLUG>.json (default: _global.json only)
-  - `--include-superseded` — with --search, also match superseded records
-  - `--json` — with --search, emit matching records as a JSON list instead of plain text
-- Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `migration_lock.py`
-- Exceptions:
-  - `class VitalsSchemaError(ValueError)` — A vitals store file is unreadable, not the version-1 list shape, or a schema this pass doesn't understand.
-- Public classes:
-  - `class VitalsRecord(TypedDict, total=False)`
-  - `class Report(TypedDict)`
-- Public functions:
-  - `now_iso() -> str`
-  - `build_decision_lookup(sessions: list[Session]) -> dict[DecisionKey, Decision]`
-  - `atomic_write_json(path: Path, payload: object) -> None` — Write ``payload`` atomically, creating the parent directory if needed.
-  - `load_vitals_file(path: Path) -> list[VitalsRecord]` — Parse one vitals file and enforce the version-1 container shape.
-  - `vitals_path(vitals_dir: Path, backlog_slug: str | None) -> Path`
-  - `matches_query(record: VitalsRecord, keywords: list[str]) -> bool` — True iff every keyword is a case-insensitive substring of text or reasoning.
-  - `search_vitals(vitals_dir: Path, keywords: list[str], include_superseded: bool, backlog_slug: str | None = None) -> list[VitalsRecord]` — Search _global.json (plus <backlog_slug>.json if given) for matches.
-  - `print_search_results(results: list[VitalsRecord], as_json: bool, quiet: bool = False, file: TextIO | None = None) -> None`
-  - `anomaly_reason(decision: Decision) -> str`
-  - `classify_decision(decision: Decision) -> str` — Classify one closed decision.
-  - `needs_review_reason(decision: Decision) -> str` — Which NEEDS_REVIEW sub-condition fired, in priority order (for the breakdown).
-  - `supersede_reason(record: VitalsRecord, lookup: dict[DecisionKey, Decision]) -> str | None` — Return why ``record`` should be superseded, or None if it's still valid.
-  - `classify(sessions: list[Session], *, vitals_dir: Path) -> Report` — Run the whole pass read-only: report what it *would* promote and supersede.
-  - `promote(sessions: list[Session], *, vitals_dir: Path) -> Report` — Run the pass and write every file it dirtied.
-  - `print_report(report: Report, apply: bool, quiet: bool = False) -> None`
-- Tested by: `test/test_migration_lock_adoption.py`, `test/test_vitals_promotion.py`
-
 ### `agent-scripts/worker_invariant_audit.py`
 
 worker_invariant_audit.py — read-only audit of real pi worker runs.
@@ -2361,6 +2362,7 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/compaction-backlog-sync.ts` | `~/.pi/agent/extensions/compaction-backlog-sync.ts` (pi) |
 | `pi/extensions/custom-footer.ts` | `~/.pi/agent/extensions/custom-footer.ts` (pi) |
 | `pi/extensions/cwd.ts` | `~/.pi/agent/extensions/cwd.ts` (pi) |
+| `pi/extensions/decision-registry-tool.ts` | `~/.pi/agent/extensions/decision-registry-tool.ts` (pi) |
 | `pi/extensions/delegate-tool.ts` | `~/.pi/agent/extensions/delegate-tool.ts` (pi) |
 | `pi/extensions/dev-status-tool.ts` | `~/.pi/agent/extensions/dev-status-tool.ts` (pi) |
 | `pi/extensions/exit-alias.ts` | `~/.pi/agent/extensions/exit-alias.ts` (pi) |
@@ -2386,7 +2388,6 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/swarm-tool.ts` | `~/.pi/agent/extensions/swarm-tool.ts` (pi) |
 | `pi/extensions/to-tickets-tool.ts` | `~/.pi/agent/extensions/to-tickets-tool.ts` (pi) |
 | `pi/extensions/trust-session.ts` | `~/.pi/agent/extensions/trust-session.ts` (pi) |
-| `pi/extensions/vitals-promotion-tool.ts` | `~/.pi/agent/extensions/vitals-promotion-tool.ts` (pi) |
 | `pi/package-lock.json` | not symlinked by `links.toml` |
 | `pi/package.json` | not symlinked by `links.toml` |
 | `pi/prompts/analyze-sessions.md` | `~/.pi/agent/prompts/analyze-sessions.md` (pi) |
@@ -2410,6 +2411,7 @@ are copy-once seeds for exactly that reason.
 | `pi/test/copilot-plugin-dir.test.ts` | not symlinked by `links.toml` |
 | `pi/test/copilot-swarm.test.ts` | not symlinked by `links.toml` |
 | `pi/test/cwd.test.ts` | not symlinked by `links.toml` |
+| `pi/test/decision-registry-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/delegate-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/dev-status-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/fatal-error-exit.test.ts` | not symlinked by `links.toml` |
@@ -2434,7 +2436,6 @@ are copy-once seeds for exactly that reason.
 | `pi/test/test-env.test.ts` | not symlinked by `links.toml` |
 | `pi/test/to-tickets-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/toggle-check.test.ts` | not symlinked by `links.toml` |
-| `pi/test/vitals-promotion-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/tsconfig.json` | not symlinked by `links.toml` |
 | `codex/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
 
@@ -2669,6 +2670,18 @@ named doc, not regenerating this file.
 | `pi/skills/analyze-sessions/SKILL.md` | OK |
 | `pi/skills/retro/SKILL.md` | OK |
 
+### `decision_registry.py`
+
+| Doc | Status |
+| --- | --- |
+| `agy/skills/grill-me/SKILL.md` | OK |
+| `claude/commands/grill-me.md` | OK |
+| `codex/skills/grill-me/SKILL.md` | OK |
+| `copilot/skills/grill-me/SKILL.md` | OK |
+| `opencode/command/grill-me.md` | OK |
+| `opencode/skills/grill-me/SKILL.md` | OK |
+| `pi/skills/grill-me/SKILL.md` | OK |
+
 ### `dev_status.py`
 
 | Doc | Status |
@@ -2886,18 +2899,6 @@ named doc, not regenerating this file.
 | `copilot/skills/to-tickets/SKILL.md` | OK |
 | `opencode/command/to-tickets.md` | OK |
 | `pi/skills/to-tickets/SKILL.md` | OK |
-
-### `vitals_promotion.py`
-
-| Doc | Status |
-| --- | --- |
-| `agy/skills/grill-me/SKILL.md` | OK |
-| `claude/commands/grill-me.md` | OK |
-| `codex/skills/grill-me/SKILL.md` | OK |
-| `copilot/skills/grill-me/SKILL.md` | OK |
-| `opencode/command/grill-me.md` | OK |
-| `opencode/skills/grill-me/SKILL.md` | OK |
-| `pi/skills/grill-me/SKILL.md` | OK |
 
 ### `worker_run_metrics.py`
 

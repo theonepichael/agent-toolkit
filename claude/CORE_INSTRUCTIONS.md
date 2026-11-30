@@ -408,7 +408,7 @@ Verify against misresolution by checking that `slug`, `ref` (if numeric), and
 similar) and ask.
 
 Exit code 75 from any toolkit script (`dev_status.py`, `grill.py`,
-`second_opinion.py`, `to_tickets_runner.py`, `vitals_promotion.py`, ...)
+`second_opinion.py`, `to_tickets_runner.py`, `decision_registry.py`, ...)
 means the machine-wide migration lock refused the write — nothing was
 written. Run `python3 ~/.agent-toolkit/scripts/migration_lock.py status`: if a
 toolkit-home migration holds it exclusively, tell the user and retry once it

@@ -298,9 +298,14 @@ the install will rewrite before it runs:
 ./install.sh --dry-run --harness=<this machine's harnesses> --profile=<this machine's profile>
 ```
 
-Among the `[dry-run]` lines, each `would apply <store> v<a>->v<b> to <file>`
-line is a store file the install will rewrite. Show them to the user. No such
-line means the install upgrades no data. After step 5's install, rolling back
+Among the `[dry-run]` lines, each `would move <store> <old> -> <new>` line is
+a store directory the install will rename, and each
+`would apply <store> v<a>->v<b> to <file>` line is a store file it will
+rewrite. Show them to the user. No line of either kind means the install
+upgrades no data, unless the dry run instead reports a skipped
+`data upgrade` step: that means an upgrade is pending but blocked (for a
+move, both the old and the new directory exist), and the step's message
+says what to fix first. After step 5's install, rolling back
 is no longer safe (see "Rolling back").
 
 ## 5. Install and test
@@ -413,8 +418,13 @@ A rename release whose `CHANGELOG.md` section lists a data upgrade rewrites
 stores during step 5's install, and `--rollback` does not undo that. Once the
 install has run, the old code's readers reject the new store version, so
 resetting to `pre-update-<release>` leaves a machine that cannot read its own
-data. Roll forward instead: fix the problem on top of the release and
-re-install. Before the install has run, the reset above is still safe.
+data. A store **move** fails differently and worse: the old code doesn't
+reject the moved store, it looks for the old directory, finds nothing, and
+works on an empty store, and its next write recreates the old directory beside
+the moved one. Roll forward instead: fix the problem on top of the release and
+re-install. If you must reset after a move, first rename each moved directory
+back (the release's `CHANGELOG.md` section names it). Before the install has
+run, the reset above is still safe.
 
 ## Clean up dead migration state (one-time)
 

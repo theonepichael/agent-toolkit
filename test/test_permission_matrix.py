@@ -135,7 +135,7 @@ class RulesForTests(unittest.TestCase):
 
     def test_pi_omits_native_tool_scripts(self) -> None:
         allow = pm.rules_for("pi")[Tier.ALLOW]
-        for script in ("dev_status.py", "grill.py", "second_opinion.py", "vitals_promotion.py"):
+        for script in ("dev_status.py", "grill.py", "second_opinion.py", "decision_registry.py"):
             self.assertFalse([p for p in allow if script in p], script)
 
     def test_per_target_counts(self) -> None:

@@ -6,13 +6,113 @@ fork-installed machine merges (see `docs/fork-machine-updates.md`). Personal
 machines install from `main`, which is always at or past the latest release.
 
 A release that **upgrades stored data** says so in its section. Its install
-rewrites store files, which `install.sh --rollback` does not undo, so the only
+rewrites or moves store files, which `install.sh --rollback` does not undo, so the only
 recovery from a bad data release is to roll forward. Each rename release in
 the clean-break series also lists its renamed environment variables, which
 keep working under the old name, with a warning, until the release named in
 the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
+
+## release-7 — 2026-11-29
+
+- **Clean-break rename 4 (`vitals` → `decision_registry`):** renamed
+  `agent-scripts/vitals_promotion.py` → `decision_registry.py` (its `[...]`
+  stderr prefix now reads `[decision_registry]`), the Pi extension
+  `vitals-promotion-tool.ts` → `decision-registry-tool.ts` (tool
+  `vitals_promotion` → `decision_registry`), and the module's own names
+  (`VitalsRecord` → `RegistryRecord`, `VitalsSchemaError` →
+  `RegistrySchemaError`, `search_vitals` → `search_registry`,
+  `load_vitals_file` → `load_registry_file`, the report's
+  `dirty_vitals_paths` → `dirty_registry_paths`), with matching updates
+  across the `/grill-me` copies for all six harnesses (regenerated from their
+  templates), the Claude and opencode permission seeds (via
+  `permission_matrix.py`), `links.toml`, `INTERFACES.md`, `GLOSSARY.md`,
+  `claude/CORE_INSTRUCTIONS.md`, docs, and tests. Skill names and triggers
+  are unchanged. There is no alias.
+- **Data upgrade: the store directory moves.** The install moves
+  `~/.agent-toolkit/data/grill/vitals/` to
+  `~/.agent-toolkit/data/grill/decision_registry/` (one atomic rename; the
+  files inside are untouched). This is the first entry in
+  `rename_transition.py`'s new `MOVES` table, a sibling of the content
+  transforms, run by the same install step under the same lock and link-audit
+  precondition, and removed with them. Until the move runs, or while both
+  directories exist, every `decision_registry.py` mode refuses with a
+  one-line error rather than reading an empty store or starting a second one.
+- **No content transform, no renamed environment variables.** The naming
+  ledger expected this rename to bring the first persisted-value transform
+  (13 stored `vitals` values) and a `VITALS_*` fallback. Measured at release
+  time, neither exists. No `VITALS_*` variable is read anywhere, and the 13
+  values are prose and ids inside historical grill and backlog records
+  (session topics and `source_slug`/`backlog_slug` values). Those name
+  existing records, so they keep their spelling. The transform framework's first
+  content use moves to a later rename.
+  - **Don't roll the code back after the move** without first renaming
+    `decision_registry/` back to `vitals/`. Older code doesn't reject the
+    moved store; it sees an empty one, and its next `--apply` recreates
+    `vitals/`.
+  - **Roll out between runs.** A live grill-me or Pi session still holds the
+    old script path or tool.
+  - **Per-machine steps, in this order:**
+    1. Don't run `dev_status_sync.py sync` between machines (it only runs
+       when started by hand; nothing schedules it) until **no** machine has a `~/.agent-toolkit/data/grill/vitals` entry left (check
+       with `ls -d` on each). Two done backlog items cite
+       `grill/vitals/_global.json`, so a sync from a machine that hasn't moved
+       yet can recreate `vitals/` beside `decision_registry/`. That state
+       refuses every mode and every install until you merge it by hand. Keep
+       `decision_registry/`, add any `vitals/` record whose
+       (`source_slug`, `source_decision_id`) pair it lacks, remove `vitals/`,
+       then re-run `decision_registry.py --apply`.
+    2. Run the installer: the overlay wrapper where one exists, otherwise
+       `./install.sh --harness=... --profile=<profile>`. A machine with
+       `agent-toolkit.postMergeInstall=true` already ran it at the pull. The
+       data step prints `moved decision-registry ... -> ...`. A re-run
+       prints nothing for it.
+    3. **Before `--check-links`**, confirm that
+       `~/.agent-toolkit/scripts/vitals_promotion.py` and
+       `~/.pi/agent/extensions/vitals-promotion-tool.ts` are gone, dangling
+       links included (the release-6 orphan caveat applies: check a
+       leftover's target before removing it).
+    4. Close every Claude Code session, then in `~/.claude/settings.json`
+       (a copy-once seed) replace the two `vitals_promotion.py` allow patterns
+       (`~/.agent-toolkit/scripts/...` and `agent-scripts/...`) with
+       `decision_registry.py`. Do the same in
+       `~/.config/opencode/opencode.jsonc` where it exists. Don't use
+       `settings_seed_drift_check.py fix`; it only adds entries. Verify with
+       `python3 ~/.agent-toolkit/scripts/gen_permissions.py --audit-live`.
+    5. Run `./install.sh --check-links` with the same `--harness` and
+       `--profile` values.
+    6. Start fresh Claude Code, Copilot, opencode, agy, Pi, and Codex
+       sessions.
+    7. Run `python3 ~/.agent-toolkit/scripts/rename_transition.py checklist
+       vitals decision_registry --release release-7`, then once more with
+       `--file ~/.claude/settings.json --file ~/.config/opencode/opencode.jsonc`
+       (drop the opencode file where none exists). The scan is
+       case-sensitive, so also run it once with `Vitals`.
+    8. Once step 1's condition holds on every machine, resume syncing. The two
+       done items keep their historical `grill/vitals/_global.json` citation;
+       nothing exists at that path any more, so sync has nothing to transfer
+       for it. Don't repoint them at `decision_registry/_global.json`: sync
+       copies a cited file whole, so that would reopen whole-file copying of
+       a live, mutable store between machines. Confirm with
+       `dev_status_sync.py sync --dry-run`.
+
+### release-7: `vitals` -> `decision_registry` checklist
+
+- [x] Defining source file renamed (`vitals_promotion.py` → `decision_registry.py`; Pi `vitals-promotion-tool.ts` → `decision-registry-tool.ts`)
+- [x] Every Python import updated
+- [x] `links.toml` destination and manifest entry updated (two rows: the script and the Pi extension)
+- [x] `install.py` / `install.sh` references updated (`install.py`'s data-upgrade step now runs store moves too; `install.sh` names nothing)
+- [x] Workflow files regenerated, per harness, from templates — never hand-edited (`grill_me.md.tmpl`, `grill_me_pi_native.md.tmpl`; no skill file is renamed, so no retired copies)
+- [x] Generator parameter tables updated (`permission_matrix.py`, compiled by `gen_permissions.py`; contract fingerprints regenerated under the new key)
+- [x] `INTERFACES.md` regenerated
+- [x] `GLOSSARY.md` term added with its first-use definition
+- [x] `README.md` references updated (N/A — `README.md` names neither the script nor the store)
+- [x] Tests and fixtures updated; drift checks pass
+- [x] Persisted field or value transform written, with a version bump (N/A — no stored field holds the name as a contract value; the 13 measured values are ids and prose in historical records, which keep their spelling. The store *directory* moves instead, via `MOVES`)
+- [x] Environment variable fallback added with a deprecation warning (N/A — zero `VITALS_*` variables are read; `VITALS_PROMOTION_PATH` was a TypeScript constant, renamed `DECISION_REGISTRY_PATH`)
+- [x] Manual-edit checklist emitted for external instruction files (`rename_transition.py checklist vitals decision_registry --release release-7`; each machine runs its own scan at rollout, per step 7)
+- [x] No undocumented alias left behind, except the env-var fallback window (no alias: the old directory name survives only in the removal-tagged `MOVES` row and the CLI's refusal guard)
 
 ## release-6 — 2026-11-23
 
