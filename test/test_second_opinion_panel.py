@@ -9,6 +9,9 @@ and ``_collect_children`` (which drains the child pipes) — plus
 test calls a real backend.
 """
 
+import contextlib
+import io
+import os
 import sys
 import tempfile
 import unittest
@@ -19,6 +22,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 
 import llm_backends  # noqa: E402
 import second_opinion  # noqa: E402
+
+# The real catalogue helper, captured before any class-level patch replaces it —
+# the parser tests exercise the production function, not a stub.
+_real_available_models = second_opinion._available_models
 
 
 class _FakeProc:
@@ -39,6 +46,45 @@ def _eligible_report(mode=None, target_dir=None):
     }
 
 
+# Every model-config env var the preflight reads. A host value leaking in would
+# change which models the panel asks for, so each test starts from a clean set.
+_MODEL_ENV_VARS = tuple(
+    var for pair in second_opinion._POOL_ENV_VARS.values() for var in pair
+)
+
+
+def _default_available(backend, *, run_command=None):
+    """Pretend ``backend``'s catalogue lists exactly its configured model.
+
+    Keeps the existing panel tests off the new preflight (and off any real
+    listing subprocess); a test that cares passes its own fake.
+    """
+    model = second_opinion._resolved_model(backend, None)
+    return {model} if model else None
+
+
+class _PanelTestCase(unittest.TestCase):
+    """Scrub model env vars and stub the catalogue seam for a whole class."""
+
+    def setUp(self) -> None:
+        self._saved_env = {
+            var: os.environ.pop(var)
+            for var in _MODEL_ENV_VARS
+            if var in os.environ
+        }
+        self.addCleanup(self._restore_env)
+        catalogue = patch.object(
+            second_opinion, "_available_models", side_effect=_default_available
+        )
+        catalogue.start()
+        self.addCleanup(catalogue.stop)
+
+    def _restore_env(self) -> None:
+        for var in _MODEL_ENV_VARS:
+            os.environ.pop(var, None)
+        os.environ.update(self._saved_env)
+
+
 def _run_panel(
     backends,
     *,
@@ -47,6 +93,10 @@ def _run_panel(
     round2=None,
     round2_fail=None,
     plan_text="my plan",
+    available=None,
+    env=None,
+    stderr=None,
+    spawn_hook=None,
 ):
     """Run run_panel with mocked workers.
 
@@ -63,6 +113,8 @@ def _run_panel(
     spawned = []
 
     def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+        if spawn_hook is not None:
+            spawn_hook()
         spawned.append((backend, prompt))
         return _FakeProc(0)
 
@@ -84,13 +136,29 @@ def _run_panel(
 
     with tempfile.TemporaryDirectory() as d:
         transcript = Path(d) / "transcript.md"
-        with (
-            patch.object(
-                llm_backends, "eligibility_report", side_effect=_eligible_report
-            ),
-            patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
-            patch.object(second_opinion, "_collect_children", side_effect=fake_collect),
-        ):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch.dict(os.environ, env or {})
+            )
+            stack.enter_context(
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                )
+            )
+            if available is not None:
+                stack.enter_context(
+                    patch.object(
+                        second_opinion, "_available_models", side_effect=available
+                    )
+                )
+            if stderr is not None:
+                stack.enter_context(patch.object(sys, "stderr", stderr))
+            stack.enter_context(
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn)
+            )
+            stack.enter_context(
+                patch.object(second_opinion, "_collect_children", side_effect=fake_collect)
+            )
             summary, failures = second_opinion.run_panel(
                 plan_text,
                 list(backends),
@@ -103,7 +171,7 @@ def _run_panel(
     return summary, failures, text, spawned
 
 
-class PanelOrchestrationTests(unittest.TestCase):
+class PanelOrchestrationTests(_PanelTestCase):
     """Round structure, parallel dispatch, anonymisation, failure handling."""
 
     def test_two_rounds_with_summary_and_cross_exam(self) -> None:
@@ -289,7 +357,7 @@ class PanelOrchestrationTests(unittest.TestCase):
         self.assertEqual(killed, [1234])
 
 
-class CmdPanelValidationTests(unittest.TestCase):
+class CmdPanelValidationTests(_PanelTestCase):
     """Arg parsing / validation: dedup and the fewer-than-2-distinct guard."""
 
     def _cmd(self, argv):
@@ -310,6 +378,462 @@ class CmdPanelValidationTests(unittest.TestCase):
         args = self._cmd(["--backends", "codex,agy"])
         with self.assertRaises(SystemExit):
             second_opinion.cmd_panel(args)
+
+
+@contextlib.contextmanager
+def _grill_artifact(name: str, content: str):
+    """Write a file under the sandbox grill root; remove it afterwards."""
+    grill = Path(second_opinion._data_dir())
+    grill.mkdir(parents=True, exist_ok=True)
+    path = grill / name
+    path.write_text(content, encoding="utf-8")
+    try:
+        yield path
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def _completed(cmd, returncode=0, stdout=""):
+    import subprocess
+
+    return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
+
+
+class PreflightModelTests(_PanelTestCase):
+    """The configured-model preflight: catalogue check, never a live probe."""
+
+    def test_stale_configured_model_is_reported_before_round1(self) -> None:
+        stderr = io.StringIO()
+        at_first_spawn: list[str] = []
+
+        def available(backend, *, run_command=None):
+            if backend == "agy":
+                return {"gemini-4-neon-high", "Gemini 4 Neon (High)"}
+            return None
+
+        def hook() -> None:
+            if not at_first_spawn:
+                at_first_spawn.append(stderr.getvalue())
+
+        summary, failures, text, spawned = _run_panel(
+            backends=("codex", "agy", "pi"),
+            round1={"codex": "c1", "pi": "p1"},
+            round2={
+                "codex": {"synthesis": "summary"},
+                "pi": {"cross-examination": "cross"},
+            },
+            available=available,
+            env={"SECOND_OPINION_AGY_MODEL": "gemini-3.1-pro-high"},
+            stderr=stderr,
+            spawn_hook=hook,
+        )
+        self.assertEqual(summary, "summary")
+        self.assertEqual(len(failures), 1)
+        line = failures[0]
+        self.assertIn("agy", line)
+        self.assertIn("gemini-3.1-pro-high", line)
+        self.assertIn("SECOND_OPINION_AGY_MODEL", line)
+        self.assertIn("not in agy", line)
+        self.assertNotIn("agy", [b for b, _ in spawned])
+        # Printed before the first round-1 spawn, not only at the end, and in
+        # the same shape the returned failure lines use.
+        self.assertIn("gemini-3.1-pro-high", at_first_spawn[0])
+        self.assertIn("round 1 (position)", at_first_spawn[0])
+        self.assertIn("[failed]", text)
+
+    def test_model_listing_parses_each_backend_cli(self) -> None:
+        agy_out = (
+            "Fetching available models...\n"
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+        )
+        catalogue = _real_available_models(
+            "agy", run_command=lambda *a, **k: _completed(a[0], stdout=agy_out)
+        )
+        self.assertIn("gemini-4-neon-high", catalogue)
+        self.assertIn("Gemini 4 Neon (High)", catalogue)
+
+        pi_out = (
+            "provider     model    context  max-out  thinking  images\n"
+            "opencode-go  glm-5.2  200K     16.4K    no        no\n"
+            "other        zai-x    1M       1K       no        no\n"
+        )
+        catalogue = _real_available_models(
+            "pi", run_command=lambda *a, **k: _completed(a[0], stdout=pi_out)
+        )
+        self.assertIn("opencode-go/glm-5.2", catalogue)
+        self.assertIn("glm-5.2", catalogue)
+        # The runner pins opencode-go, so a row under another provider is not
+        # reachable and must not count as available.
+        self.assertNotIn("other/zai-x", catalogue)
+        self.assertNotIn("zai-x", catalogue)
+
+        oc_out = "opencode/beam-free\nopencode/big-pickle\n"
+        catalogue = _real_available_models(
+            "opencode", run_command=lambda *a, **k: _completed(a[0], stdout=oc_out)
+        )
+        self.assertIn("opencode/beam-free", catalogue)
+        self.assertNotIn("beam-free", catalogue)
+
+        for backend in ("codex", "copilot"):
+            called = Mock()
+            self.assertIsNone(
+                _real_available_models(backend, run_command=called)
+            )
+            called.assert_not_called()
+
+        failed = _real_available_models(
+            "agy", run_command=lambda *a, **k: _completed(a[0], returncode=1)
+        )
+        self.assertIsNone(failed)
+        fetching_only = _real_available_models(
+            "agy",
+            run_command=lambda *a, **k: _completed(
+                a[0], stdout="Fetching available models...\n"
+            ),
+        )
+        self.assertIsNone(fetching_only)
+
+        # Status text is not a catalogue: reading it as models would flag a
+        # perfectly good configured model as stale.
+        status_pi = _real_available_models(
+            "pi",
+            run_command=lambda *a, **k: _completed(
+                a[0], stdout="No models are available for this account\n"
+            ),
+        )
+        self.assertIsNone(status_pi)
+        status_opencode = _real_available_models(
+            "opencode",
+            run_command=lambda *a, **k: _completed(
+                a[0], stdout="No models available\n"
+            ),
+        )
+        self.assertIsNone(status_opencode)
+
+        def timed_out(*args, **kwargs):
+            import subprocess
+
+            raise subprocess.TimeoutExpired(cmd=args[0], timeout=60)
+
+        self.assertIsNone(
+            _real_available_models("agy", run_command=timed_out)
+        )
+
+    def test_model_in_catalogue_normalizes_case_and_thinking_suffix(self) -> None:
+        self.assertTrue(
+            second_opinion._model_in_catalogue(
+                "opencode-go/mimo-v2.6-pro:high",
+                {"opencode-go/mimo-v2.6-pro"},
+                thinking_suffix=True,
+            )
+        )
+        # Only pi honours a thinking suffix; another backend's CLI would reject
+        # the suffixed id instead of ignoring the suffix.
+        self.assertFalse(
+            second_opinion._model_in_catalogue(
+                "opencode/beam-free:high", {"opencode/beam-free"}
+            )
+        )
+        self.assertTrue(
+            second_opinion._model_in_catalogue(
+                "Gemini 3.8 Flash (High)",
+                {"gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"},
+            )
+        )
+        # No punctuation normalization: an id form is its own catalogue entry.
+        self.assertFalse(
+            second_opinion._model_in_catalogue(
+                "Gemini 3.8 Flash (High)", {"gemini-3.8-flash-high"}
+            )
+        )
+        self.assertFalse(
+            second_opinion._model_in_catalogue(
+                "gemini-3.1-pro-high", {"gemini-4-neon-high"}
+            )
+        )
+        self.assertFalse(
+            second_opinion._model_in_catalogue("beam-free", {"opencode/beam-free"})
+        )
+
+    def test_no_catalogue_reports_unverifiable_and_makes_no_probe_call(self) -> None:
+        stderr = io.StringIO()
+        with patch.object(second_opinion, "_probe_one_model") as probe:
+            _, failures, _, spawned = _run_panel(
+                backends=("codex", "agy"),
+                round1={"codex": "c1", "agy": "a1"},
+                round2={
+                    "codex": {"synthesis": "summary"},
+                    "agy": {"cross-examination": "cross"},
+                },
+                available=lambda backend, run_command=None: None,
+                env={"SECOND_OPINION_CODEX_MODEL": "o9-stale"},
+                stderr=stderr,
+            )
+        self.assertEqual(failures, [])
+        self.assertIn("o9-stale", stderr.getvalue())
+        self.assertIn("codex", [b for b, _ in spawned])
+        probe.assert_not_called()
+
+    def test_two_selected_one_stale_keeps_roster_and_skips_doomed_spawn(self) -> None:
+        spawned: list[tuple[str, str]] = []
+        with tempfile.TemporaryDirectory() as d:
+            transcript = Path(d) / "t.md"
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(
+                    second_opinion,
+                    "_available_models",
+                    side_effect=lambda backend, run_command=None: (
+                        {"gemini-4-neon-high"} if backend == "agy" else None
+                    ),
+                ),
+                patch.dict(
+                    os.environ, {"SECOND_OPINION_AGY_MODEL": "gemini-3.1-pro-high"}
+                ),
+                patch.object(
+                    second_opinion,
+                    "_spawn_worker",
+                    side_effect=lambda backend, prompt, **kw: spawned.append(
+                        (backend, prompt)
+                    ),
+                ),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=lambda p: iter(())
+                ),
+            ):
+                with self.assertRaises(second_opinion.PanelError):
+                    second_opinion.run_panel(
+                        "plan",
+                        ["codex", "agy"],
+                        focus_hints=None,
+                        transcript_path=transcript,
+                        target_dir=Path.cwd(),
+                        text_only=True,
+                    )
+            text = transcript.read_text(encoding="utf-8")
+        self.assertIn("A = codex", text)
+        self.assertIn("B = agy", text)
+        self.assertIn("[failed]", text)
+        self.assertEqual(spawned, [])
+
+
+class InliningTests(_PanelTestCase):
+    """Grill-artifact inlining: round 1 only, budgeted, and contained."""
+
+    def test_brief_referencing_grill_artifact_is_inlined(self) -> None:
+        body = "UNIQUE-INLINED-BODY-42 (the codex reviewer said so)"
+        with _grill_artifact("cited-by-forms.md", body) as path:
+            rel = path.relative_to(Path.home())
+            absolute = str(path)
+            references = (
+                f"~/{rel}",
+                f"$AGENT_TOOLKIT_HOME/data/grill/{path.name}",
+                f"[the artifact](~/{rel})",
+                f"file://{absolute}",
+            )
+            for reference in references:
+                with self.subTest(reference=reference):
+                    _, _, _, spawned = _run_panel(
+                        backends=("codex", "agy"),
+                        round1={"codex": "c1", "agy": "a1"},
+                        round2={
+                            "codex": {"synthesis": "sum"},
+                            "agy": {"cross-examination": "cross"},
+                        },
+                        plan_text=f"Review the plan. Details in {reference}.",
+                    )
+                    round1_prompts = _prompts(
+                        spawned, "independent reviewers"
+                    )
+                    self.assertEqual(len(round1_prompts), 2)
+                    for prompt in round1_prompts:
+                        self.assertIn(body, prompt)
+                    round2_prompts = _prompts(
+                        spawned, "synthesizer of a panel", "round-1 position"
+                    )
+                    self.assertTrue(round2_prompts)
+                    for prompt in round2_prompts:
+                        self.assertNotIn("UNIQUE-INLINED-BODY-42", prompt)
+                        self.assertNotIn("codex", prompt.lower())
+
+    def test_toolkit_home_env_form_is_inlined(self) -> None:
+        body = "ENV-FORM-BODY-43"
+        with _grill_artifact("env-form.md", body):
+            toolkit = str(Path.home() / ".agent-toolkit")
+            _, _, _, spawned = _run_panel(
+                backends=("codex", "agy"),
+                round1={"codex": "c1", "agy": "a1"},
+                round2={
+                    "codex": {"synthesis": "sum"},
+                    "agy": {"cross-examination": "cross"},
+                },
+                plan_text="Review. See $AGENT_TOOLKIT_HOME/data/grill/env-form.md.",
+                env={"AGENT_TOOLKIT_HOME": toolkit},
+            )
+            round1_prompts = _prompts(spawned, "independent reviewers")
+            self.assertEqual(len(round1_prompts), 2)
+            for prompt in round1_prompts:
+                self.assertIn(body, prompt)
+
+    def test_inlining_ignores_paths_outside_grill_root(self) -> None:
+        data = Path(second_opinion._data_dir()).parent
+        (data / "backlog" / "verifier").mkdir(parents=True, exist_ok=True)
+        token = data / "backlog" / "verifier" / "secret.token"
+        token.write_text("TOKEN-SECRET-77", encoding="utf-8")
+        log = data / "backend_calls.jsonl"
+        log.write_text("LOG-LINE-88\n", encoding="utf-8")
+        outside = Path.home() / "outside-grill.txt"
+        outside.write_text("OUTSIDE-BODY-99", encoding="utf-8")
+        symlinked = Path(second_opinion._data_dir()) / "link-outside.txt"
+        Path(second_opinion._data_dir()).mkdir(parents=True, exist_ok=True)
+        if symlinked.exists():
+            symlinked.unlink()
+        os.symlink(outside, symlinked)
+        try:
+            references = [
+                str(token),
+                str(log),
+                str(
+                    Path(second_opinion._data_dir())
+                    / ".."
+                    / ".."
+                    / ".."
+                    / "outside-grill.txt"
+                ),
+                str(symlinked),
+                str(Path(second_opinion._data_dir()) / "missing.md"),
+                str(Path(second_opinion._data_dir())),
+            ]
+            # Positive control: a valid in-root citation in the same brief, so a
+            # broken containment check cannot pass this test by inlining nothing.
+            with _grill_artifact("allowed.md", "ALLOWED-BODY-11") as allowed:
+                allowed_ref = allowed.relative_to(Path.home())
+                for reference in references:
+                    with self.subTest(reference=reference):
+                        _, _, _, spawned = _run_panel(
+                            backends=("codex", "agy"),
+                            round1={"codex": "c1", "agy": "a1"},
+                            round2={
+                                "codex": {"synthesis": "sum"},
+                                "agy": {"cross-examination": "cross"},
+                            },
+                            plan_text=(
+                                f"See {reference} for the details, and "
+                                f"~/{allowed_ref} for the rest."
+                            ),
+                        )
+                        round1_prompts = _prompts(spawned, "independent reviewers")
+                        self.assertEqual(len(round1_prompts), 2)
+                        for prompt in round1_prompts:
+                            self.assertIn("ALLOWED-BODY-11", prompt)
+                            for marker in (
+                                "TOKEN-SECRET-77",
+                                "LOG-LINE-88",
+                                "OUTSIDE-BODY-99",
+                            ):
+                                self.assertNotIn(marker, prompt)
+        finally:
+            symlinked.unlink(missing_ok=True)
+            outside.unlink(missing_ok=True)
+            token.unlink(missing_ok=True)
+            log.unlink(missing_ok=True)
+
+    def test_inlined_content_trims_to_smallest_limit(self) -> None:
+        stderr = io.StringIO()
+        with _grill_artifact("huge-artifact.md", "ARTIFACT-BODY-" + "y" * 40000):
+            rel = _grill_relative("huge-artifact.md")
+            _, failures, _, spawned = _run_panel(
+                backends=("codex", "pi"),
+                round1={"codex": "c1", "pi": "p1"},
+                round2={
+                    "codex": {"synthesis": "sum"},
+                    "pi": {"cross-examination": "cross"},
+                },
+                plan_text=f"Review. Details in ~/{rel}.",
+                stderr=stderr,
+            )
+            self.assertEqual(failures, [])
+            round1_prompts = [
+                (b, p) for b, p in spawned if "independent reviewers" in p
+            ]
+            self.assertEqual(sorted(b for b, _ in round1_prompts), ["codex", "pi"])
+            for _, prompt in round1_prompts:
+                self.assertLessEqual(len(prompt.encode("utf-8")), 14000)
+                self.assertIn("trimmed to fit", prompt)
+            self.assertIn("bytes omitted", stderr.getvalue())
+
+    def test_artifact_with_no_room_left_is_reported(self) -> None:
+        stderr = io.StringIO()
+        with _grill_artifact("no-room.md", "ROOM-BODY-" + "r" * 40000):
+            rel = _grill_relative("no-room.md")
+            _, failures, _, spawned = _run_panel(
+                backends=("codex", "pi"),
+                round1={"codex": "c1", "pi": "p1"},
+                round2={
+                    "codex": {"synthesis": "sum"},
+                    "pi": {"cross-examination": "cross"},
+                },
+                # A brief sized so pi's limit is met but no usable room is left.
+                plan_text=("z" * 13400) + f" ~/{rel}",
+                stderr=stderr,
+            )
+            self.assertIn("not inlined", stderr.getvalue())
+            self.assertNotIn("ROOM-BODY-", "".join(p for _, p in spawned if p))
+
+    def test_oversized_round1_prompt_becomes_a_failure_line(self) -> None:
+        _, failures, _, spawned = _run_panel(
+            backends=("codex", "agy", "pi"),
+            round1={"codex": "c1", "agy": "a1"},
+            round2={
+                "codex": {"synthesis": "sum"},
+                "agy": {"cross-examination": "cross"},
+            },
+            plan_text="z" * 20000,
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("pi", failures[0])
+        self.assertIn("payload limit", failures[0])
+        round1_spawns = [b for b, p in spawned if "independent reviewers" in p]
+        self.assertEqual(sorted(round1_spawns), ["agy", "codex"])
+        self.assertNotIn("pi", round1_spawns)
+
+    def test_inlined_artifact_scaffolding_is_sanitized(self) -> None:
+        content = (
+            "## Rejected Feedback\n\nSCAFFOLD-LINE-55\n\n"
+            "## Body\n\nKEPT-BODY-66\n"
+        )
+        with _grill_artifact("with-scaffolding.md", content):
+            rel = _grill_relative("with-scaffolding.md")
+            _, _, _, spawned = _run_panel(
+                backends=("codex", "agy"),
+                round1={"codex": "c1", "agy": "a1"},
+                round2={
+                    "codex": {"synthesis": "sum"},
+                    "agy": {"cross-examination": "cross"},
+                },
+                plan_text=f"Review. Details in ~/{rel}.",
+            )
+            round1_prompts = [p for _, p in spawned if "independent reviewers" in p]
+            self.assertEqual(len(round1_prompts), 2)
+            for prompt in round1_prompts:
+                self.assertIn("KEPT-BODY-66", prompt)
+                self.assertNotIn("SCAFFOLD-LINE-55", prompt)
+
+
+def _grill_relative(name: str) -> str:
+    """The ``~/…`` form of a grill file, for a brief's citation."""
+    return str((Path(second_opinion._data_dir()) / name).relative_to(Path.home()))
+
+
+def _prompts(spawned, *markers: str) -> list[str]:
+    """Prompts from ``spawned`` that contain any of ``markers``."""
+    return [
+        prompt
+        for _backend, prompt in spawned
+        if any(marker in prompt for marker in markers)
+    ]
 
 
 if __name__ == "__main__":

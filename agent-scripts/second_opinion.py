@@ -48,6 +48,18 @@ Subcommands
            while the rest cross-examine. Every reply is appended to the
            --transcript file as it lands (path printed at start). Fewer than 2
            successful backends is an error, never a silent single-model review.
+           Before round 1, a configured-model preflight checks each panelist's
+           model (SECOND_OPINION_<BACKEND>_MODEL, or the pool's first entry for
+           the backends whose runner consults one, or agy's built-in default)
+           against that backend's own model catalogue — `agy models`,
+           `pi --list-models`, `opencode models` —
+           reporting an absent id up front as that backend's round-1 failure
+           instead of letting it surface as a raw subprocess error; a backend
+           that publishes no catalogue (codex, copilot) is reported as
+           unverifiable and still runs. Files a brief cites under the grill
+           data root are inlined into round 1's prompt, because backend
+           sandboxes cannot read them; content that would exceed the smallest
+           panelist's payload limit is trimmed with an explicit marker.
   bind-notes <artifact>
            stamp <artifact without suffix>-critique-notes.md with the
            artifact's SHA-256 as its first line
@@ -259,7 +271,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -3146,6 +3158,380 @@ def _collect_children(
                 yield proc, pending.pop(proc), out, err
 
 
+def _prompt_limit(backend: str) -> int:
+    """The payload limit for one backend's prompt (UTF-8 bytes).
+
+    The same rule round 2 already applies: pi's own cap, everyone else's
+    global cap. Measured in bytes, never characters — a plan file is mostly
+    non-ASCII punctuation.
+    """
+    return (
+        llm_backends.PI_MAX_PROMPT_BYTES
+        if backend == "pi"
+        else llm_backends.GLOBAL_MAX_PROMPT_BYTES
+    )
+
+
+def _prompt_fits(backend: str, prompt: str) -> bool:
+    """True when ``prompt`` is within ``backend``'s payload limit."""
+    return len(prompt.encode("utf-8")) <= _prompt_limit(backend)
+
+
+# ── panel preflight: configured model vs. the backend's own catalogue ──────
+
+_MODEL_LIST_TIMEOUT_SECONDS = 60
+
+# backend -> argv for its model-catalogue subcommand. A backend absent here
+# publishes no catalogue (codex, copilot), so a configured model there can only
+# be reported as unverifiable — never silently presumed good.
+_MODEL_LIST_COMMANDS: dict[str, list[str]] = {
+    "agy": ["agy", "models"],
+    "pi": ["pi", "--list-models"],
+    "opencode": ["opencode", "models"],
+}
+
+
+def _parse_model_catalogue(backend: str, output: str) -> set[str]:
+    """Parse one backend's listing output into matchable model identifiers.
+
+    ``agy models`` prints ``id<TAB>Display Name`` and accepts either form as
+    ``--model``; ``pi --list-models`` prints a ``provider model …`` table and
+    the runner pins the provider; ``opencode models`` prints fully qualified
+    ``provider/model`` ids, which ``opencode run -m`` requires.
+
+    Unrecognized text is ignored rather than read as a model: a status line
+    (``No models available``, ``Fetching available models…``) must not become a
+    catalogue entry, because a bogus catalogue flags a valid configured model as
+    stale and drops that backend from the panel. For the same reason only the
+    provider the pi runner pins contributes entries — a id the worker cannot
+    reach is not "available".
+    """
+    entries: set[str] = set()
+    lines = output.splitlines()
+    if backend == "agy":
+        for line in lines:
+            model_id, sep, display = line.partition("\t")
+            if not sep or not model_id.strip() or not display.strip():
+                continue
+            entries.update({model_id.strip(), display.strip()})
+    elif backend == "pi":
+        pinned = str(
+            llm_backends.BACKEND_ISOLATION.get("pi", {}).get("_provider") or ""
+        )
+        header_width: int | None = None
+        for line in lines:
+            columns = line.split()
+            if header_width is None:
+                if len(columns) >= 3 and columns[:2] == ["provider", "model"]:
+                    header_width = len(columns)
+                continue
+            if len(columns) != header_width or columns[0] == "provider":
+                continue
+            provider, model = columns[0], columns[1]
+            if not pinned or provider != pinned:
+                continue
+            entries.add(f"{provider}/{model}")
+            entries.add(model)
+    elif backend == "opencode":
+        for line in lines:
+            entry = line.strip()
+            if not entry or "/" not in entry or any(c.isspace() for c in entry):
+                continue
+            entries.add(entry)
+    return entries
+
+
+def _available_models(
+    backend: str,
+    *,
+    run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> set[str] | None:
+    """Return ``backend``'s currently available model ids, or ``None``.
+
+    ``None`` means "no catalogue could be obtained" — the backend publishes no
+    listing, the command failed or timed out, or its output held no rows — and
+    must never be read as "no models are available": that would flag every
+    configured model as stale. ``run_command`` is resolved at call time
+    (default :func:`subprocess.run`) so a test can patch the boundary, the same
+    shape :func:`cli_common.binary_version` uses.
+    """
+    cmd = _MODEL_LIST_COMMANDS.get(backend)
+    if cmd is None:
+        return None
+    runner = run_command if run_command is not None else subprocess.run
+    try:
+        result = runner(
+            cmd,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_MODEL_LIST_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return _parse_model_catalogue(backend, result.stdout or "") or None
+
+
+def _model_in_catalogue(
+    model: str, catalogue: set[str], *, thinking_suffix: bool = False
+) -> bool:
+    """True when ``model`` names an entry of ``catalogue``.
+
+    Exact, case-folded match: a prefix or substring rule would let the failure
+    mode this guards against pass silently (a stale ``gemini-3.1-pro-high``
+    against ``gemini-3.1-pro-medium``), and would misfire on the 2026 pool ids
+    (``gpt-5.6-luna`` vs ``gpt-6-luna``).
+
+    ``thinking_suffix`` accepts the ``:<level>`` form as well, because pi honours
+    one and its listing never shows it. It is off for every other backend, whose
+    CLI would reject the suffixed id rather than ignore the suffix.
+    """
+    wanted = {model.strip().casefold()}
+    if thinking_suffix:
+        base, sep, _suffix = model.rpartition(":")
+        if sep and base.strip():
+            wanted.add(base.strip().casefold())
+    return bool(wanted & {entry.strip().casefold() for entry in catalogue})
+
+
+def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
+    """Return ``(backend, reason)`` for each positively rejected configured model.
+
+    Every verdict — rejected or unverifiable — is printed to stderr the moment
+    it is reached, so a slow listing later in the roster cannot hold back a
+    finding already established (and round 1 has not started yet). Nothing
+    here makes a model call: :func:`_probe_one_model` swallows the backend
+    error this would need to classify, and a probe failure cannot distinguish
+    a stale id from a timeout, a rate limit or an auth hiccup — failing a
+    panel closed on those would drop healthy backends.
+    """
+    rejected: list[tuple[str, str]] = []
+    for backend in backends:
+        model = _resolved_model(backend, None)
+        if not model:
+            continue  # nothing configured to name, so nothing to check
+        catalogue = _available_models(backend)
+        if catalogue is None:
+            print(
+                f"[second_opinion] {backend}: configured model {model!r} cannot "
+                f"be verified (no model catalogue is published, or it could not "
+                f"be read) — run the probe action with backend={backend} to "
+                f"check it",
+                file=sys.stderr,
+            )
+            continue
+        if _model_in_catalogue(model, catalogue, thinking_suffix=backend == "pi"):
+            continue
+        single_var = _POOL_ENV_VARS[backend][1]
+        reason = (
+            f"configured model {model!r} is not in {backend}'s currently "
+            f"available models — pin a current id with {single_var}"
+        )
+        print(
+            f"[second_opinion] {backend} — round 1 (position): {reason}",
+            file=sys.stderr,
+        )
+        rejected.append((backend, reason))
+    return rejected
+
+
+# ── inlining brief-referenced grill artifacts ─────────────────────────────
+
+# Candidate tokens start with a home/toolkit prefix or an absolute path
+# anywhere in the brief — regex extraction rather than whitespace splitting, so
+# a markdown-link destination and a file:// URI are found too.
+_ARTIFACT_TOKEN_RE = re.compile(
+    r"(?<![\w./~$-])"
+    r"(?:\$AGENT_TOOLKIT_HOME|\$\{AGENT_TOOLKIT_HOME\}|\$HOME|\$\{HOME\}|file://|~|/)"
+    r"[^\s\]\"'`<>]*"
+)
+
+_INLINE_HEADER = (
+    "\n## Referenced artifacts (inlined by the tool)\n\n"
+    "The brief cites these paths; backend sandboxes cannot read them, so their "
+    "content is included below.\n"
+)
+
+_INLINE_TRIM_MARKER = (
+    "\n[… trimmed to fit the smallest backend prompt limit; {omitted} bytes "
+    "omitted …]\n"
+)
+
+# Below this much room a block carries no usable content, so it is skipped
+# rather than emitted as a bare heading plus a marker.
+_INLINE_MIN_CONTENT_BYTES = 256
+
+_TRAILING_DELIMITERS = "`)]\"'>.,;:*"
+
+
+def _grill_root() -> Path:
+    """The resolved grill data root — the only directory this inlines from.
+
+    Deliberately not the whole toolkit data root: that also holds verifier
+    tokens (0600 plaintext secrets the tool never prints), multi-megabyte JSONL
+    logs, and the backlog store, any of which would be a leak or a payload
+    blow-up.
+    """
+    return _data_dir().resolve()
+
+
+def _expand_artifact_token(token: str) -> str | None:
+    """Expand a cited path's home/toolkit prefixes; ``None`` when emptiable.
+
+    Only ``~``, ``$HOME`` and ``$AGENT_TOOLKIT_HOME`` are expanded (the last
+    falling back to :func:`agent_toolkit_paths.toolkit_root`, which is where it
+    points on a default install) — a blanket ``expandvars`` would expand any
+    ``$VAR`` a plan happens to mention.
+    """
+    value = token
+    value = value.removeprefix("file://")
+    home = str(Path.home())
+    try:
+        toolkit = str(agent_toolkit_paths.toolkit_root())
+    except agent_toolkit_paths.LayoutError:
+        toolkit = os.path.join(home, ".agent-toolkit")
+    for marker in ("${AGENT_TOOLKIT_HOME}", "$AGENT_TOOLKIT_HOME"):
+        value = value.replace(marker, toolkit)
+    for marker in ("${HOME}", "$HOME"):
+        value = value.replace(marker, home)
+    return value or None
+
+
+def _artifact_path_variants(token: str) -> list[str]:
+    """Candidate filesystem strings for one token, most literal first.
+
+    A markdown line anchor (``file.md#L10``) or a ``file:42`` reference is
+    stripped only as a fallback, so a filename that really contains ``#`` or
+    ``:`` still resolves as written.
+    """
+    variants = [token]
+    stripped = re.sub(r":\d+(-\d+)?$", "", token)
+    if stripped and stripped not in variants:
+        variants.append(stripped)
+    for base in (token, stripped):
+        head = base.split("#", 1)[0]
+        if head and head not in variants:
+            variants.append(head)
+    return variants
+
+
+def _resolve_cited_artifact(token: str, root: Path) -> Path | None:
+    """Resolve one token to a readable file inside ``root``, or ``None``.
+
+    Resolution happens before containment, so ``..`` and symlinks cannot pull
+    in a file outside the root.
+    """
+    expanded = _expand_artifact_token(token)
+    if expanded is None:
+        return None
+    for variant in _artifact_path_variants(expanded):
+        try:
+            path = Path(variant).expanduser()
+            if not path.is_file():
+                continue
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if resolved.is_relative_to(root):
+            return resolved
+    return None
+
+
+def _artifact_text(path: Path) -> str | None:
+    """``path``'s decoded text, or ``None`` when unreadable or binary."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _collect_inlined_artifacts(brief: str, *, raw_brief: str) -> list[tuple[Path, str]]:
+    """``(path, content)`` for each grill file ``brief`` cites, in order.
+
+    Content is sanitized (:func:`sanitize_plan_text`) so a cited spec's own
+    review-process scaffolding does not ride along. A file whose full text
+    already appears in ``raw_brief`` is skipped — that is a brief citing
+    itself, and inlining it would double the payload (the sanitized brief is
+    not compared against, since sanitizing is exactly what stops a self-citing
+    brief from matching its own file). Duplicates inline once.
+    """
+    root = _grill_root()
+    seen: set[Path] = set()
+    found: list[tuple[Path, str]] = []
+    for match in _ARTIFACT_TOKEN_RE.finditer(brief):
+        token = match.group(0).rstrip(_TRAILING_DELIMITERS)
+        if not token:
+            continue
+        path = _resolve_cited_artifact(token, root)
+        if path is None or path in seen:
+            continue
+        text = _artifact_text(path)
+        if text is None or not text.strip():
+            continue
+        if text.strip() in raw_brief:
+            continue
+        seen.add(path)
+        cleaned, _bytes_saved = sanitize_plan_text(text)
+        found.append((path, cleaned.strip()))
+    return found
+
+
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """``text`` cut to at most ``max_bytes`` UTF-8 bytes on a char boundary."""
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+
+
+def _inline_brief(
+    brief: str, *, raw_brief: str, budget_bytes: int
+) -> tuple[str, list[str]]:
+    """Append cited grill artifacts to ``brief`` within ``budget_bytes``.
+
+    Returns ``(round1_brief, notices)``. Nothing is inlined when the budget is
+    not positive (the brief alone already exceeds the smallest selected
+    backend's limit), and content that does not fit is trimmed with an explicit
+    marker — never silently, and never leaving a backend out just because the
+    cited file is large. ``notices`` are stderr lines describing any trim.
+    """
+    artifacts = _collect_inlined_artifacts(brief, raw_brief=raw_brief)
+    if not artifacts or budget_bytes <= 0:
+        return brief, []
+    section = _INLINE_HEADER
+    notices: list[str] = []
+    for path, content in artifacts:
+        block = f"\n### {path}\n\n{content}\n"
+        if len((section + block).encode("utf-8")) <= budget_bytes:
+            section += block
+            continue
+        remaining = budget_bytes - len(section.encode("utf-8"))
+        head = f"\n### {path}\n\n"
+        # Measure the marker at its widest so a long byte count cannot push the
+        # prompt back over the limit it was just trimmed to fit.
+        marker_width = len(_INLINE_TRIM_MARKER.format(omitted="9" * 12).encode())
+        room = remaining - len(head.encode("utf-8")) - marker_width
+        omitted = len(content.encode("utf-8"))
+        if room < _INLINE_MIN_CONTENT_BYTES:
+            # No usable room left: say so rather than drop the citation
+            # silently (a marker with no content would only push the prompt
+            # over the same limit).
+            notices.append(
+                f"[second_opinion] {path}: not inlined — {omitted} bytes omitted "
+                f"(no room left under the smallest panel backend's prompt limit)"
+            )
+            continue
+        kept = _truncate_utf8(content, room)
+        omitted = omitted - len(kept.encode("utf-8"))
+        section += head + kept + _INLINE_TRIM_MARKER.format(omitted=omitted)
+        notices.append(
+            f"[second_opinion] {path}: {omitted} bytes omitted from the inlined "
+            f"copy to fit the smallest panel backend's prompt limit"
+        )
+    if section == _INLINE_HEADER:
+        return brief, notices
+    return brief.rstrip() + "\n" + section, notices
+
+
 def run_panel(
     plan_text: str,
     backends: list[str],
@@ -3163,6 +3549,14 @@ def run_panel(
     Agreed/Disputed/Open summary, the rest cross-examine. Every reply is
     appended to ``transcript_path`` as it lands. ``failure_lines`` holds the
     deterministic "backend — round N (role): reason" records.
+
+    Before anything is spawned, a configured-model preflight
+    (:func:`_preflight_model_failures`) records a backend whose configured
+    model is absent from its own catalogue as a round-1 failure and reports an
+    unenumerable catalogue as a notice, without changing the roster or the
+    Reviewer letters. Files the brief cites under the grill root are inlined
+    into the round-1 prompt only (:func:`_inline_brief`), so round 2 — and its
+    anonymisation contract — is exactly what it was.
 
     Raises :class:`PanelError` on a fatal panel shape — fewer than 2 usable
     backends, or the synthesizer produced nothing — never a silent
@@ -3190,10 +3584,37 @@ def run_panel(
         )
 
     brief, _bytes_saved = sanitize_plan_text(plan_text)
-    round1_prompt = _panel_round1_prompt(
+    letters = {b: _panel_letter(i) for i, b in enumerate(eligible)}
+
+    # Preflight before anything is spawned: a backend whose configured model is
+    # not in its own catalogue is a round-1 failure, exactly as if it had failed
+    # during the round — the roster, the letters and the transcript shape stay
+    # what the eligibility gate produced.
+    rejected = _preflight_model_failures(eligible)
+    rejected_reasons = dict(rejected)
+    for backend, reason in rejected:
+        failures.append(f"{backend} — round 1 (position): {reason}")
+
+    spawnable = [b for b in eligible if b not in rejected_reasons]
+    base_prompt = _panel_round1_prompt(
         brief, focus_hints, grounded=(mode == "grounded"), n=len(eligible)
     )
-    letters = {b: _panel_letter(i) for i, b in enumerate(eligible)}
+    # Budget the inlined artifacts against the smallest spawnable backend's
+    # limit, so citing a file can never knock that backend out of the round.
+    # One byte is reserved for the newline joining the section to the brief.
+    inline_budget = (
+        min(_prompt_limit(b) for b in spawnable) - len(base_prompt.encode("utf-8")) - 1
+        if spawnable
+        else 0
+    )
+    round1_brief, inline_notices = _inline_brief(
+        brief, raw_brief=plan_text, budget_bytes=inline_budget
+    )
+    for notice in inline_notices:
+        print(notice, file=sys.stderr)
+    round1_prompt = _panel_round1_prompt(
+        round1_brief, focus_hints, grounded=(mode == "grounded"), n=len(eligible)
+    )
 
     stream, _fd = _open_transcript(transcript_path)
     prompt_dir = Path(tempfile.mkdtemp(prefix="panel-prompts-"))
@@ -3218,7 +3639,23 @@ def run_panel(
 
         round1: dict[str, str] = {}
         pending: dict = {}
+        ready: list[str] = []
         for b in eligible:
+            reason = rejected_reasons.get(b)
+            if reason is None and not _prompt_fits(b, round1_prompt):
+                reason = "prompt exceeds payload limit"
+                failures.append(f"{b} — round 1 (position): {reason}")
+            if reason is not None:
+                _append_transcript(
+                    stream, f"### Panelist {letters[b]}\n\n[failed] {reason}\n"
+                )
+                continue
+            ready.append(b)
+        if len(ready) < 2:
+            raise PanelError(
+                "fewer than 2 backends can run round 1 — " + "; ".join(failures)
+            )
+        for b in ready:
             proc = _spawn_worker(
                 b,
                 round1_prompt,
@@ -3252,20 +3689,12 @@ def run_panel(
         synthesizer = survivors[0]
         cross = survivors[1:]
 
-        def _size_ok(backend: str, prompt: str) -> bool:
-            limit = (
-                llm_backends.PI_MAX_PROMPT_BYTES
-                if backend == "pi"
-                else llm_backends.GLOBAL_MAX_PROMPT_BYTES
-            )
-            return len(prompt.encode("utf-8")) <= limit
-
         syn_prompt = _panel_summary_prompt(
             brief,
             _answers_block({letters[b]: round1[b] for b in survivors}),
             n=len(survivors),
         )
-        if not _size_ok(synthesizer, syn_prompt):
+        if not _prompt_fits(synthesizer, syn_prompt):
             failures.append(
                 f"{synthesizer} — round 2 (synthesis): prompt exceeds payload limit"
             )
@@ -3283,7 +3712,7 @@ def run_panel(
                 {letters[x]: round1[x] for x in survivors}, exclude=letters[b]
             )
             prompt = _panel_cross_prompt(brief, own, others, f"Reviewer {letters[b]}")
-            if not _size_ok(b, prompt):
+            if not _prompt_fits(b, prompt):
                 failures.append(
                     f"{b} — round 2 (cross-examination): prompt exceeds payload limit"
                 )
