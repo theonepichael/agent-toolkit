@@ -46,7 +46,13 @@ Subcommands
            survivor but the synthesizer the others' round-1 answers anonymised
            (Reviewer A/B/…) to cross-examine, and once that round has finished
            the first survivor synthesizes a final Agreed/Disputed/Open summary
-           from the round-1 positions plus whatever replies arrived. Every
+           from the round-1 positions plus whatever replies arrived. When those
+           replies overrun the synthesizer's payload limit, the lowest-lettered
+           replies are dropped one at a time until the prompt fits and the
+           prompt carries an explicit marker naming how many were omitted; the
+           failure list records the same count, and says so when not even that
+           marker fits, in which case round-1 positions alone are summarised.
+           Every
            reply is appended to the --transcript file as it lands (path printed
            at start). Fewer than 2
            successful backends is an error, never a silent single-model review.
@@ -3059,6 +3065,24 @@ def _panel_summary_prompt(
     )
 
 
+# Rendered in place of the round-2 replies that did not fit the synthesizer's
+# payload limit. The drop order is Reviewer order (lowest letter first) and the
+# marker names what went, so a degraded summary is never silently the stale
+# round-1-only one. The trailing status sentence overrides
+# PANEL_SUMMARY_PROMPT's "an absent round-2 response leaves the round-1 position
+# standing" rule, which would otherwise read an elided concession as a current
+# stance; that rule sits above the data section, so the override is explicit.
+_PANEL_ELISION_MARKER = (
+    "### Cross-examination replies omitted\n\n"
+    "[… {omitted} of {total} round-2 replies omitted to fit the synthesizer's "
+    "payload limit; the lowest-lettered reviewers were dropped first "
+    "({letters}). Their latest stance is unknown here: do not treat their "
+    "round-1 position as their current one — this overrides the round-1-stands "
+    "rule above; classify any point that depends on their latest stance as "
+    "Open. …]\n\n"
+)
+
+
 def _answers_block(
     answers: Mapping[str, str],
     *,
@@ -3782,28 +3806,74 @@ def run_panel(
         # Phase 2: synthesis, now that every cross-examination reply has landed.
         # Iterate ``cross`` rather than the reply dict: replies arrive in
         # completion order, and the prompt must read in Reviewer order.
-        reply_block = _answers_block(
-            {letters[b]: round2_replies[b] for b in cross if b in round2_replies},
-            heading_suffix=", round 2",
-        )
-        replies_section = (
-            f"## Round 2: cross-examination\n\n{reply_block}" if reply_block else ""
-        )
-        syn_prompt = _panel_summary_prompt(
-            brief, round1_block, n=len(survivors), replies=replies_section
-        )
-        if not _prompt_fits(synthesizer, syn_prompt):
-            # The round-1-only prompt is already known to fit, so degrade to it
-            # instead of failing a panel that could still be summarised. The
-            # failure line is how that surfaces: cmd_panel mirrors every failure
-            # line to stderr and lists it under Failures, so a summary built
-            # this way is never silently the stale round-1-only one.
-            failures.append(
-                f"{synthesizer} — round 2 (synthesis): prompt exceeds payload "
-                "limit with round-2 replies; summary built from round-1 "
-                "positions only"
+        present = [b for b in cross if b in round2_replies]
+        total = len(present)
+
+        def _replies_section(drop: int = 0) -> str:
+            """Render the round-2 section, naming the replies it leaves out."""
+            if not total:
+                return ""
+            marker = (
+                _PANEL_ELISION_MARKER.format(
+                    omitted=drop,
+                    total=total,
+                    letters=", ".join(letters[b] for b in present[:drop]),
+                )
+                if drop
+                else ""
             )
-            syn_prompt = round1_only_prompt
+            block = _answers_block(
+                {letters[b]: round2_replies[b] for b in present[drop:]},
+                heading_suffix=", round 2",
+            )
+            return f"## Round 2: cross-examination\n\n{marker}{block}"
+
+        def _overflow_notice(dropped: list[str], summary_source: str) -> str:
+            return (
+                f"{synthesizer} — round 2 (synthesis): prompt exceeds payload "
+                f"limit with round-2 replies; {len(dropped)} of {total} replies "
+                f"omitted "
+                f"({', '.join(f'Reviewer {letters[b]}' for b in dropped)}); "
+                f"{summary_source}"
+            )
+
+        syn_prompt = _panel_summary_prompt(
+            brief, round1_block, n=len(survivors), replies=_replies_section()
+        )
+        if present and not _prompt_fits(synthesizer, syn_prompt):
+            # Elide rather than discard: drop the lowest-lettered replies one at
+            # a time and keep the rest, with the marker saying what went. The
+            # round-1-only prompt is already known to fit, so a panel that can
+            # still be summarised is never failed over this.
+            for drop in range(1, total + 1):
+                candidate = _panel_summary_prompt(
+                    brief,
+                    round1_block,
+                    n=len(survivors),
+                    replies=_replies_section(drop),
+                )
+                if _prompt_fits(synthesizer, candidate):
+                    syn_prompt = candidate
+                    failures.append(
+                        _overflow_notice(
+                            present[:drop],
+                            f"summary built from {total - drop} of {total} "
+                            "replies plus round-1 positions",
+                        )
+                    )
+                    break
+            else:
+                # Not even the marker fits. Say that too, rather than leave a
+                # caller to guess why an overflow produced a round-1-only
+                # summary.
+                failures.append(
+                    _overflow_notice(
+                        present,
+                        "the omission marker did not fit either, so the summary "
+                        "is built from round-1 positions only",
+                    )
+                )
+                syn_prompt = round1_only_prompt
 
         summary: str | None = None
         pending = {}

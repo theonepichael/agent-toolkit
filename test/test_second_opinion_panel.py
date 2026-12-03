@@ -367,6 +367,44 @@ class PanelOrchestrationTests(_PanelTestCase):
             syn_prompt.index("REPLY-FROM-B"), syn_prompt.index("REPLY-FROM-C")
         )
 
+    @pytest.mark.regression(
+        "panel-overflow-counts-only-replies-that-arrived",
+        "AssertionError: Lists differ: [] != ['D-REPLY']",
+    )
+    def test_elision_counts_only_replies_that_arrived(self) -> None:
+        """A failed cross-examiner is neither elided nor counted in the total."""
+        summary, failures, _, spawned = _run_panel(
+            backends=("pi", "codex", "agy", "opencode"),
+            round1={
+                "pi": "P1",
+                "codex": "B-POSITION",
+                "agy": "C-POSITION",
+                "opencode": "D-POSITION",
+            },
+            round2={
+                "pi": {"synthesis": "summary"},
+                "agy": {"cross-examination": "C-REPLY" + "c" * 5000},
+                "opencode": {"cross-examination": "D-REPLY" + "d" * 9000},
+            },
+            round2_fail={"codex": {"cross-examination": "codex boom"}},
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        tokens = ("C-REPLY", "D-REPLY")
+        # Reviewer B never produced a reply, so Reviewer C is the one elided and
+        # the total counts two replies, not three.
+        self.assertEqual([t for t in tokens if t in syn_prompt], ["D-REPLY"])
+        self.assertEqual(
+            [t for t in ("1 of 2", "1 of 3") if t in syn_prompt], ["1 of 2"]
+        )
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+        )
+        self.assertEqual(len(failures), 2)
+        self.assertIn("codex boom", failures[0])
+        self.assertIn("Reviewer C", failures[1])
+        self.assertNotIn("Reviewer B", failures[1])
+
     def test_round1_spawns_all_before_collecting(self) -> None:
         order = []
 
@@ -494,8 +532,12 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertIn("round 2 (cross-examination)", failures[0])
         self.assertIn("pi boom", failures[1])
 
-    def test_oversized_round2_replies_fall_back_to_round1_only(self) -> None:
-        """Overflow degrades to the round-1-only summary, not to a failure."""
+    @pytest.mark.regression(
+        "panel-overflow-elides-every-round2-reply",
+        "AssertionError: Lists differ: [] != ['1 of 1']",
+    )
+    def test_oversized_round2_reply_is_elided_with_marker(self) -> None:
+        """Overflow elides the reply but states the elision and still summarises."""
         summary, failures, text, spawned = _run_panel(
             backends=("pi", "codex"),
             round1={"pi": "ALPHA-POSITION", "codex": "BETA-POSITION"},
@@ -508,25 +550,238 @@ class PanelOrchestrationTests(_PanelTestCase):
         )
         self.assertEqual(summary, "summary")
         syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
-        # Both round-1 positions survive the fallback; neither the reply marker
-        # nor any run of its padding does.
+        # Both round-1 positions survive; neither the reply marker nor any run
+        # of its padding does, and the elision is stated rather than silent.
         self.assertIn("ALPHA-POSITION", syn_prompt)
         self.assertIn("BETA-POSITION", syn_prompt)
-        self.assertNotIn("OVERSIZED-REPLY-MARKER", syn_prompt)
-        self.assertNotIn("x" * 200, syn_prompt)
+        self.assertEqual(
+            [
+                t
+                for t in ("OVERSIZED-REPLY-MARKER", "x" * 200, "1 of 1")
+                if t in syn_prompt
+            ],
+            ["1 of 1"],
+        )
         self.assertLessEqual(
             len(syn_prompt.encode("utf-8")),
             second_opinion._prompt_limit("pi"),
         )
         self.assertEqual(len(failures), 1)
         self.assertIn("round 2 (synthesis)", failures[0])
-        self.assertIn("round-1 positions only", failures[0])
+        self.assertIn("1 of 1", failures[0])
         # The cross-examination really ran and its reply was recorded; only the
-        # synthesis prompt dropped it.
+        # synthesis prompt elided it.
         cross_spawns = [p for _b, p in spawned if "your own round-1 position" in p]
         self.assertEqual(len(cross_spawns), 1)
         self.assertIn("### Panelist B, round 2", text)
         self.assertIn("OVERSIZED-REPLY-MARKER", text)
+
+    @pytest.mark.regression(
+        "panel-overflow-elides-lowest-lettered-reply",
+        "AssertionError: Lists differ: [] != ['NEW-REPLY-MARKER']",
+    )
+    def test_overflow_elides_lowest_lettered_reply_only(self) -> None:
+        """Overflow keeps the higher-lettered reply and names the elided one."""
+        summary, failures, _, spawned = _run_panel(
+            backends=("pi", "codex", "agy"),
+            round1={"pi": "P1", "codex": "B-POSITION", "agy": "C-POSITION"},
+            round2={
+                "pi": {"synthesis": "summary"},
+                "codex": {"cross-examination": "OLD-REPLY-MARKER" + "o" * 4000},
+                "agy": {"cross-examination": "NEW-REPLY-MARKER" + "n" * 9000},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        tokens = ("OLD-REPLY-MARKER", "NEW-REPLY-MARKER")
+        # Prefix-drop by Reviewer letter, not size: the *larger* reply is kept.
+        self.assertEqual(
+            [t for t in tokens if t in syn_prompt], ["NEW-REPLY-MARKER"]
+        )
+        self.assertEqual([t for t in ("1 of 2",) if t in syn_prompt], ["1 of 2"])
+        # The marker must name *which* reviewer went, and must stop the
+        # synthesizer from reading the omitted round-1 position as current.
+        self.assertEqual(
+            [
+                t
+                for t in ("dropped first (B)", "latest stance is unknown")
+                if t in syn_prompt
+            ],
+            ["dropped first (B)", "latest stance is unknown"],
+        )
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("round 2 (synthesis)", failures[0])
+        self.assertIn("1 of 2", failures[0])
+
+    @pytest.mark.regression(
+        "panel-overflow-drops-reply-when-marker-does-not-fit",
+        "AssertionError: Lists differ: [] != ['BIG-REPLY']",
+    )
+    def test_reply_that_fits_alone_is_dropped_when_the_marker_does_not(
+        self,
+    ) -> None:
+        """The marker's own bytes are counted against the payload limit."""
+        limit = second_opinion._prompt_limit("pi")
+
+        def panel_with_padding(chars: int):
+            return _run_panel(
+                backends=("pi", "codex", "agy"),
+                round1={"pi": "P1", "codex": "B-POSITION", "agy": "C-POSITION"},
+                round2={
+                    "pi": {"synthesis": "summary"},
+                    "codex": {"cross-examination": "SMALL-REPLY" + "s" * 1500},
+                    "agy": {"cross-examination": "BIG-REPLY" + "é" * chars},
+                },
+            )
+
+        # Both runs are sized from a measured prompt, so a template edit moves
+        # them with it instead of quietly turning this into a test of nothing.
+        # The padding is multibyte, so a character-counting fit check would keep
+        # the reply these runs drop: only a UTF-8 byte count decides.
+        _summary, known_failures, _, known_spawned = panel_with_padding(5800)
+        known_prompt = next(
+            p for b, p in known_spawned if "synthesizer of a panel" in p
+        )
+        self.assertEqual(
+            [t for t in ("SMALL-REPLY", "BIG-REPLY") if t in known_prompt],
+            ["BIG-REPLY"],
+        )
+        self.assertIn("1 of 2", known_failures[0])
+
+        # Aim the next run 100 bytes past the limit *with* the marker: the same
+        # reply alone is still inside it, so only the marker's bytes drop it.
+        chars = 5800 + (limit + 100 - len(known_prompt.encode("utf-8"))) // 2
+        self.assertGreater(chars, 1000)
+        summary, failures, _, spawned = panel_with_padding(chars)
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        tokens = ("SMALL-REPLY", "BIG-REPLY")
+        self.assertEqual([t for t in tokens if t in syn_prompt], [])
+        self.assertEqual(
+            [t for t in ("2 of 2", "dropped first (B, C)") if t in syn_prompt],
+            ["2 of 2", "dropped first (B, C)"],
+        )
+        self.assertLessEqual(len(syn_prompt.encode("utf-8")), limit)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("Reviewer B, Reviewer C", failures[0])
+        self.assertIn("built from 0 of 2", failures[0])
+
+    @pytest.mark.regression(
+        "panel-overflow-notice-names-unsent-marker",
+        "AssertionError: Lists differ: [] != ['replies omitted']",
+    )
+    def test_elision_marker_omitted_when_even_the_marker_does_not_fit(
+        self,
+    ) -> None:
+        """No slack for a marker: fall back, and say the marker went too."""
+        limit = second_opinion._prompt_limit("pi")
+
+        def panel_with_round1_padding(pad: int):
+            return _run_panel(
+                backends=("pi", "codex", "agy"),
+                round1={
+                    "pi": "P1",
+                    "codex": "B-POSITION" + "p" * pad,
+                    "agy": "C-POSITION",
+                },
+                round2={
+                    "pi": {"synthesis": "summary"},
+                    # Each reply is past the whole budget on its own, so the
+                    # measuring run below lands on the marker-only prompt.
+                    "codex": {"cross-examination": "SMALL-REPLY" + "s" * 14000},
+                    "agy": {"cross-examination": "OTHER-REPLY" + "o" * 14000},
+                },
+            )
+
+        # Measure the marker-only prompt with no round-1 padding, then pad until
+        # that same prompt lands 100 bytes past the limit: the round-1-only
+        # prompt still fits, but nothing carrying the marker does.
+        _summary, known_failures, _, known_spawned = panel_with_round1_padding(0)
+        known_prompt = next(
+            p for b, p in known_spawned if "synthesizer of a panel" in p
+        )
+        self.assertEqual(
+            [t for t in ("replies omitted",) if t in known_prompt],
+            ["replies omitted"],
+        )
+        pad = limit + 100 - len(known_prompt.encode("utf-8"))
+        self.assertGreater(pad, 0)
+
+        summary, failures, _, spawned = panel_with_round1_padding(pad)
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        self.assertLessEqual(len(syn_prompt.encode("utf-8")), limit)
+        tokens = (
+            "Cross-examination replies omitted",
+            "SMALL-REPLY",
+            "OTHER-REPLY",
+        )
+        self.assertEqual([t for t in tokens if t in syn_prompt], [])
+        self.assertEqual(len(failures), 1)
+        self.assertIn("marker did not fit", failures[0])
+        self.assertIn("2 of 2", failures[0])
+
+    @pytest.mark.regression(
+        "panel-overflow-elides-by-reviewer-letter-not-arrival",
+        "AssertionError: Lists differ: [] != ['C-TOKEN', 'D-TOKEN']",
+    )
+    def test_elision_follows_reviewer_order_not_completion_order(self) -> None:
+        """Arrival order neither chooses nor orders what the prompt keeps."""
+
+        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+            spawned.append((backend, prompt))
+            return _FakeProc(0)
+
+        replies = {
+            "codex": "B-TOKEN" + "b" * 5000,
+            "agy": "C-TOKEN" + "c" * 3000,
+            "opencode": "D-TOKEN" + "d" * 7000,
+        }
+
+        def reverse_collect(pending):
+            for proc, (backend, role) in reversed(list(pending.items())):
+                if role == "position":
+                    text = "position text"
+                elif role == "synthesis":
+                    text = "summary"
+                else:
+                    text = replies[backend]
+                yield proc, (backend, role), text, ""
+
+        spawned: list[tuple[str, str]] = []
+        with tempfile.TemporaryDirectory() as d:
+            transcript = Path(d) / "t.md"
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=reverse_collect
+                ),
+            ):
+                second_opinion.run_panel(
+                    "plan",
+                    ["pi", "codex", "agy", "opencode"],
+                    focus_hints=None,
+                    transcript_path=transcript,
+                    target_dir=Path.cwd(),
+                    text_only=True,
+                )
+        syn_prompt = next(p for _b, p in spawned if "synthesizer of a panel" in p)
+        tokens = ("B-TOKEN", "C-TOKEN", "D-TOKEN")
+        # Reviewer B (the lowest letter) is elided even though its reply landed
+        # last and is the middle-sized one, so neither a smallest-first nor a
+        # largest-first eviction policy would have picked it.
+        self.assertEqual([t for t in tokens if t in syn_prompt], ["C-TOKEN", "D-TOKEN"])
+        self.assertLess(syn_prompt.index("C-TOKEN"), syn_prompt.index("D-TOKEN"))
+        self.assertEqual([t for t in ("1 of 3",) if t in syn_prompt], ["1 of 3"])
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+        )
 
     def test_failed_backend_continues_and_is_recorded(self) -> None:
         summary, failures, text, _ = _run_panel(
