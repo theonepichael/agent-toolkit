@@ -86,6 +86,18 @@ class _PanelTestCase(unittest.TestCase):
         os.environ.update(self._saved_env)
 
 
+def _read_transcript(path: Path) -> str:
+    """Return the transcript at ``path``, or ``""`` when the run never wrote it.
+
+    A missing or unreadable transcript must not replace the error the panel
+    raised, so this swallows ``OSError`` rather than letting it escape.
+    """
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 def _run_panel(
     backends,
     *,
@@ -98,7 +110,10 @@ def _run_panel(
     env=None,
     stderr=None,
     spawn_hook=None,
-):
+    collect=None,
+    transcript_path=None,
+    spawned=None,
+) -> tuple[str, list[str], str, list[tuple[str, str]]]:
     """Run run_panel with mocked workers.
 
     ``round1`` maps backend -> round-1 answer text; ``round1_fail`` maps
@@ -106,12 +121,21 @@ def _run_panel(
     text}; ``round2_fail`` maps backend -> {role: stderr}. Returns
     ``(summary, failures, transcript_text, spawned)`` where ``spawned`` is the
     list of ``(backend, prompt)`` in spawn order.
+
+    Three optional seams keep tests that need to observe the run out of the
+    temp-dir/patch setup: ``collect`` replaces the canned collect fake (same
+    yield shape as ``_collect_children``); ``transcript_path`` writes the
+    transcript at a caller-named path instead of a throwaway temp dir; and
+    ``spawned`` is a caller-owned list to record spawns into, so the log
+    survives a ``PanelError``. On that error path the helper reads the
+    transcript before re-raising and attaches it as ``exc.transcript_text``,
+    so the transcript is available even when the run aborts.
     """
     round1 = round1 or {}
     round1_fail = round1_fail or {}
     round2 = round2 or {}
     round2_fail = round2_fail or {}
-    spawned = []
+    spawned = [] if spawned is None else spawned
 
     def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
         if spawn_hook is not None:
@@ -135,31 +159,37 @@ def _run_panel(
                 else:
                     yield proc, (backend, role), round2[backend][role], ""
 
-    with tempfile.TemporaryDirectory() as d:
-        transcript = Path(d) / "transcript.md"
-        with contextlib.ExitStack() as stack:
-            stack.enter_context(
-                patch.dict(os.environ, env or {})
+    with contextlib.ExitStack() as stack:
+        if transcript_path is None:
+            directory = stack.enter_context(tempfile.TemporaryDirectory())
+            transcript = Path(directory) / "transcript.md"
+        else:
+            transcript = Path(transcript_path)
+        stack.enter_context(patch.dict(os.environ, env or {}))
+        stack.enter_context(
+            patch.object(
+                llm_backends, "eligibility_report", side_effect=_eligible_report
             )
+        )
+        if available is not None:
             stack.enter_context(
                 patch.object(
-                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                    second_opinion, "_available_models", side_effect=available
                 )
             )
-            if available is not None:
-                stack.enter_context(
-                    patch.object(
-                        second_opinion, "_available_models", side_effect=available
-                    )
-                )
-            if stderr is not None:
-                stack.enter_context(patch.object(sys, "stderr", stderr))
-            stack.enter_context(
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn)
+        if stderr is not None:
+            stack.enter_context(patch.object(sys, "stderr", stderr))
+        stack.enter_context(
+            patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn)
+        )
+        stack.enter_context(
+            patch.object(
+                second_opinion,
+                "_collect_children",
+                side_effect=fake_collect if collect is None else collect,
             )
-            stack.enter_context(
-                patch.object(second_opinion, "_collect_children", side_effect=fake_collect)
-            )
+        )
+        try:
             summary, failures = second_opinion.run_panel(
                 plan_text,
                 list(backends),
@@ -168,6 +198,13 @@ def _run_panel(
                 target_dir=Path.cwd(),
                 text_only=True,
             )
+        except second_opinion.PanelError as exc:
+            # Tolerant read: a transcript that was never written must not
+            # replace the panel's own error with an OSError.
+            exc.transcript_text = _read_transcript(transcript)
+            raise
+        # Success path stays strict, exactly as before: a vanished transcript
+        # on a completed run is a bug this helper should not hide.
         text = transcript.read_text(encoding="utf-8")
     return summary, failures, text, spawned
 
@@ -250,41 +287,28 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     def test_synthesis_spawns_only_after_cross_exam_collect_exhausted(self) -> None:
         """Synthesis is dispatched after the last cross-exam reply has landed."""
-        order = []
+        # Helper spawn records are ``(backend, prompt)``; the exhaustion marker
+        # is a tagged tuple appended by this test's collect fake, so both share
+        # one ordered log.
+        order: list[tuple] = []
 
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            order.append(("spawn", "synthesis" if "synthesizer of a panel" in prompt else "other"))
-            return _FakeProc(0)
-
-        def fake_collect(pending):
+        def collect(pending):
             roles = {role for _proc, (_backend, role) in pending.items()}
             for proc, (backend, role) in list(pending.items()):
                 if role == "position":
                     yield proc, (backend, role), "pos", ""
                 else:
                     yield proc, (backend, role), "reply", ""
+            # Appended after the last yield, so it can only land once every
+            # cross-exam reply has been handed back to the panel.
             if "cross-examination" in roles:
                 order.append(("collected", "cross-examination", len(pending)))
 
-        with tempfile.TemporaryDirectory() as d:
-            transcript = Path(d) / "t.md"
-            with (
-                patch.object(
-                    llm_backends, "eligibility_report", side_effect=_eligible_report
-                ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
-                patch.object(
-                    second_opinion, "_collect_children", side_effect=fake_collect
-                ),
-            ):
-                second_opinion.run_panel(
-                    "plan",
-                    ["codex", "agy", "pi"],
-                    focus_hints=None,
-                    transcript_path=transcript,
-                    target_dir=Path.cwd(),
-                    text_only=True,
-                )
+        _run_panel(
+            backends=("codex", "agy", "pi"),
+            collect=collect,
+            spawned=order,
+        )
         # The exhaustion event is recorded only after every cross-exam reply
         # was yielded, so a spawn recorded before it would mean synthesis
         # started while replies were still pending. The batch size is part of
@@ -299,7 +323,9 @@ class PanelOrchestrationTests(_PanelTestCase):
         ]
         self.assertEqual(len(exhaustions), 1)
         synthesis_spawns = [
-            i for i, entry in enumerate(order) if entry[:2] == ("spawn", "synthesis")
+            i
+            for i, entry in enumerate(order)
+            if entry[0] != "collected" and "synthesizer of a panel" in entry[1]
         ]
         self.assertEqual(len(synthesis_spawns), 1)
         self.assertGreater(synthesis_spawns[0], exhaustions[0])
@@ -308,11 +334,6 @@ class PanelOrchestrationTests(_PanelTestCase):
         self,
     ) -> None:
         """Replies are rendered in Reviewer order whatever order they finish in."""
-
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            spawned.append((backend, prompt))
-            return _FakeProc(0)
-
         batches: list[list[str]] = []
 
         def reverse_collect(pending):
@@ -328,26 +349,10 @@ class PanelOrchestrationTests(_PanelTestCase):
                     text = "REPLY-FROM-" + ("B" if backend == "agy" else "C")
                 yield proc, (backend, role), text, ""
 
-        spawned: list[tuple[str, str]] = []
-        with tempfile.TemporaryDirectory() as d:
-            transcript = Path(d) / "t.md"
-            with (
-                patch.object(
-                    llm_backends, "eligibility_report", side_effect=_eligible_report
-                ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
-                patch.object(
-                    second_opinion, "_collect_children", side_effect=reverse_collect
-                ),
-            ):
-                second_opinion.run_panel(
-                    "plan",
-                    ["codex", "agy", "pi"],
-                    focus_hints=None,
-                    transcript_path=transcript,
-                    target_dir=Path.cwd(),
-                    text_only=True,
-                )
+        _, _, _, spawned = _run_panel(
+            backends=("codex", "agy", "pi"),
+            collect=reverse_collect,
+        )
         # Collect yields C, B for the cross-exam batch; the synthesizer's prompt
         # must still present B before C. ``batches`` pins that the whole
         # cross-exam batch really was collected in one call — a one-at-a-time
@@ -448,38 +453,22 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     def test_round1_only_synthesis_overflow_aborts_before_cross_exam(self) -> None:
         """An unfittable round-1-only synthesis prompt spends no round-2 call."""
+        # Caller-owned so the log outlives the PanelError the run raises.
         spawned: list[tuple[str, str]] = []
 
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            spawned.append((backend, prompt))
-            return _FakeProc(0)
-
-        def fake_collect(pending):
+        def collect(pending):
             for proc, (backend, role) in list(pending.items()):
                 if role == "position":
                     yield proc, (backend, role), "p" * 15000, ""
                 else:
                     yield proc, (backend, role), "reply", ""
 
-        with tempfile.TemporaryDirectory() as d:
-            with (
-                patch.object(
-                    llm_backends, "eligibility_report", side_effect=_eligible_report
-                ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
-                patch.object(
-                    second_opinion, "_collect_children", side_effect=fake_collect
-                ),
-            ):
-                with self.assertRaises(second_opinion.PanelError):
-                    second_opinion.run_panel(
-                        "plan",
-                        ["pi", "codex"],
-                        focus_hints=None,
-                        transcript_path=Path(d) / "t.md",
-                        target_dir=Path.cwd(),
-                        text_only=True,
-                    )
+        with self.assertRaises(second_opinion.PanelError):
+            _run_panel(
+                backends=("pi", "codex"),
+                collect=collect,
+                spawned=spawned,
+            )
         round1_spawns = [p for _b, p in spawned if "independent reviewers" in p]
         self.assertEqual(len(round1_spawns), 2)
         # No round-2 call was made: pi's round-1 answer blows the 14000-byte
@@ -565,10 +554,7 @@ class PanelOrchestrationTests(_PanelTestCase):
             )
 
     def test_synthesis_failure_is_recorded_as_the_final_summary(self) -> None:
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            return _FakeProc(0)
-
-        def fake_collect(pending):
+        def collect(pending):
             for proc, (backend, role) in list(pending.items()):
                 if role == "position":
                     yield proc, (backend, role), "pos", ""
@@ -579,30 +565,35 @@ class PanelOrchestrationTests(_PanelTestCase):
                     yield proc, (backend, role), "reply", ""
 
         with tempfile.TemporaryDirectory() as d:
+            # A caller-named path proves the transcript_path override: the run
+            # appends to the file this test chose, not to a private temp file.
             transcript = Path(d) / "t.md"
-            with (
-                patch.object(
-                    llm_backends, "eligibility_report", side_effect=_eligible_report
-                ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
-                patch.object(
-                    second_opinion, "_collect_children", side_effect=fake_collect
-                ),
-            ):
-                with self.assertRaises(second_opinion.PanelError):
-                    second_opinion.run_panel(
-                        "plan",
-                        ["codex", "agy"],
-                        focus_hints=None,
-                        transcript_path=transcript,
-                        target_dir=Path.cwd(),
-                        text_only=True,
-                    )
-            text = transcript.read_text(encoding="utf-8")
+            with self.assertRaises(second_opinion.PanelError) as ctx:
+                _run_panel(
+                    backends=("codex", "agy"),
+                    collect=collect,
+                    transcript_path=transcript,
+                )
+            # The abort path still hands the transcript back, and it is the text
+            # this run wrote rather than a stale file's.
+            text = ctx.exception.transcript_text
+            self.assertEqual(text, transcript.read_text(encoding="utf-8"))
         self.assertIn("### Final summary", text)
         self.assertIn("synthesis boom", text)
         # The synthesizer never cross-examines, so it is never a Panelist entry.
         self.assertNotIn("### Panelist A, round 2", text)
+
+    def test_abort_before_the_transcript_exists_keeps_the_panel_error(self) -> None:
+        """A transcript that was never written must not mask the PanelError.
+
+        ``run_panel`` refuses a roster of under two usable backends before it
+        opens the transcript, so this abort path genuinely has no file to read:
+        the original error must stay the one raised, with an empty transcript
+        attached rather than a chained ``OSError``.
+        """
+        with self.assertRaises(second_opinion.PanelError) as ctx:
+            _run_panel(backends=("codex",))
+        self.assertEqual(ctx.exception.transcript_text, "")
 
     def test_transcript_records_replies_and_failures(self) -> None:
         _, _, text, _ = _run_panel(
