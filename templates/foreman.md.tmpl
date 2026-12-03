@@ -114,6 +114,14 @@ go to `/swarm --serial`, never to the foreman. Launch one item per worker:
 python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy} [--model <model>] [--handoff]
 ```
 
+- **Use the result's `agent` field, not `<slug>`, for every later call** —
+  `launch` derives the herdr agent name from the slug and truncates it to 32
+  characters (`agent_name_for`: underscores become dashes, then `[:32]`), so a
+  slug longer than that produces a shorter live name. Every subsequent
+  `watch`/`answer`/`handoff`/`close` call targets the `agent` value this JSON
+  result returns, never the slug itself — watching the untruncated slug
+  matches no live agent and `watch` has no target to report on.
+
 - **Set acceptance before launch** — before `launch --handoff`, set the
   item's contract acceptance:
   `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py acceptance-set <slug> '{"criteria": [{"text": "...", "refs": [{"repo": "<main checkout root>", "path": "<repo-relative path>", "clause": "<clause>"}]}], "independent_verifier": true}' --if-rev <rev>`
@@ -152,8 +160,15 @@ python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --kind {p
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--strict] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]...
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]...
 ```
+
+Always pass `--strict`: every `<agent>` just came from a `launch` you ran
+(or a prior watch's `--prefix` membership), so it must already be in
+herdr's listing — `--strict` fails fast with a clear error on the first
+poll instead of silently polling nothing for the full `--timeout-s` when a
+target name doesn't match (the slug-vs-truncated-agent-name gotcha above is
+the usual cause).
 
 It is **level-triggered** with explicit acknowledgement: it reports an agent
 whose status is `blocked`/`done`/`idle` and whose `state_change_seq` differs
@@ -262,6 +277,11 @@ same state file with the extended member list and the same cap flags.
 - **Stopping a watcher**: never use `pkill` to stop a watcher — `pkill` can
   match and kill its own calling shell. Stop the recorded watcher PID directly
   (`kill <pid>`) or use foreground Ctrl-C.
+- **Watching the slug instead of the agent name**: see step 2's note on
+  `launch`'s `agent` field — a watch target that doesn't match a live agent
+  only surfaces if `--strict` is passed (always pass it, per the command
+  above); without it, `watch` just polls an empty intersection for the full
+  `--timeout-s`.
 
 ## 4. Review checklist
 
