@@ -513,6 +513,372 @@ class PanelOrchestrationTests(_PanelTestCase):
         # synthesis budget, and that is knowable before any cross-exam runs.
         self.assertEqual(len(spawned), len(round1_spawns))
 
+    def test_round1_overflow_with_two_positions_still_aborts(self) -> None:
+        """Two positions are the floor: an unfittable pair still aborts.
+
+        The pre-existing abort test gives *both* answers 15 KB, so dropping one
+        would still overflow — it cannot tell a correct floor from an
+        off-by-one ``max_drop``. Here the synthesizer's own answer fits alone,
+        so a floor bug would summarise the panel instead of aborting.
+        """
+        spawned: list[tuple[str, str]] = []
+        with self.assertRaises(second_opinion.PanelError) as caught:
+            _run_panel(
+                backends=("pi", "codex"),
+                round1={"pi": "A-POSITION", "codex": "B-POSITION" + "b" * 15000},
+                spawned=spawned,
+            )
+        # The abort must be the synthesis budget, not some earlier failure.
+        message = str(caught.exception)
+        self.assertTrue(message.startswith("synthesizer prompt"))
+        self.assertTrue(message.endswith("payload limit"))
+        round1_spawns = [p for _b, p in spawned if "independent reviewers" in p]
+        self.assertEqual(len(round1_spawns), 2)
+        self.assertEqual(len(spawned), len(round1_spawns))
+
+    def test_round1_elision_marker_counts_toward_the_limit(self) -> None:
+        """A drop level that only fits *without* its marker is not accepted."""
+        limit = second_opinion._prompt_limit("pi")
+        brief, _saved = second_opinion.sanitize_plan_text("my plan")
+        c_text = "C-POSITION" + "c" * 7000
+        unmarked = second_opinion._panel_summary_prompt(
+            brief,
+            second_opinion._answers_block({"A": "A-POSITION", "C": c_text}),
+            n=3,
+        )
+        # Pad the pinned A position so the surviving pair fits by 50 bytes
+        # *without* the round-1 marker, and overflows with it.
+        pad = limit - 50 - len(unmarked.encode("utf-8"))
+        self.assertGreater(pad, 0)
+
+        spawned: list[tuple[str, str]] = []
+        with self.assertRaises(second_opinion.PanelError) as caught:
+            _run_panel(
+                backends=("pi", "codex", "agy"),
+                round1={
+                    "pi": "A-POSITION" + "a" * pad,
+                    # Long enough that the *full* three-position prompt overflows,
+                    # so a drop is attempted at all.
+                    "codex": "B-POSITION" + "b" * 500,
+                    "agy": c_text,
+                },
+                # Stubbed so a pre-marker measurement bug completes the panel
+                # instead of dying on a fixture KeyError: the assertion that
+                # should fail is "PanelError was not raised".
+                round2={
+                    "pi": {"synthesis": "summary"},
+                    "codex": {"cross-examination": "B-REPLY"},
+                    "agy": {"cross-examination": "C-REPLY"},
+                },
+                spawned=spawned,
+            )
+        message = str(caught.exception)
+        self.assertTrue(message.startswith("synthesizer prompt"))
+        self.assertTrue(message.endswith("payload limit"))
+        # No synthesis was attempted at a prompt the marker would overflow.
+        self.assertEqual(
+            [p for _b, p in spawned if "synthesizer of a panel" in p], []
+        )
+
+    @pytest.mark.regression(
+        "panel-round1-overflow-aborts-before-round2",
+        "second_opinion.PanelError: synthesizer prompt exceeds payload limit",
+    )
+    def test_oversized_round1_positions_are_elided_with_marker(self) -> None:
+        """An oversized round-1-only prompt is elided, not fatal."""
+        plan_text = "# Plan\n\nBRIEF-FIRST-LINE\nBRIEF-SECOND-LINE\n"
+        summary, failures, _, spawned = _run_panel(
+            backends=("pi", "codex", "agy"),
+            plan_text=plan_text,
+            round1={
+                "pi": "ALPHA-POSITION" + "a" * 5000,
+                "codex": "BETA-POSITION" + "b" * 5000,
+                "agy": "GAMMA-POSITION" + "c" * 5000,
+            },
+            round2={
+                "pi": {"synthesis": "summary"},
+                "codex": {"cross-examination": "B-REPLY"},
+                "agy": {"cross-examination": "C-REPLY"},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        # Phase 2 really ran: the cross-examination prompts were spawned and
+        # their replies reached the synthesizer, unelected.
+        self.assertEqual(
+            len([p for _b, p in spawned if "your own round-1 position" in p]), 2
+        )
+        self.assertIn("B-REPLY", syn_prompt)
+        self.assertIn("C-REPLY", syn_prompt)
+        self.assertNotIn("Cross-examination replies omitted", syn_prompt)
+        # The marked elision: Reviewer B (the lowest non-synthesizer letter) is
+        # gone, its marker names it, and A/C's positions survive. Distinct
+        # position/reply tokens mean the round-2 marker cannot satisfy this.
+        tokens = ("ALPHA-POSITION", "BETA-POSITION", "GAMMA-POSITION")
+        self.assertEqual(
+            [t for t in tokens if t in syn_prompt],
+            ["ALPHA-POSITION", "GAMMA-POSITION"],
+        )
+        self.assertEqual(
+            [
+                t
+                for t in ("Round-1 positions omitted", "1 of 3", "dropped first (B)")
+                if t in syn_prompt
+            ],
+            ["Round-1 positions omitted", "1 of 3", "dropped first (B)"],
+        )
+        # The brief is byte-for-byte the sanitized plan text, still sitting in
+        # its own template slot.
+        brief, _saved = second_opinion.sanitize_plan_text(plan_text)
+        self.assertIn(f"{brief}\n\n## Round 1: independent positions", syn_prompt)
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+        )
+        self.assertEqual(len(failures), 1)
+        # The failure line names the phase, the count, the reviewer, and what
+        # the summary was built from — not just "an elision happened".
+        self.assertEqual(
+            [
+                t
+                for t in (
+                    "round-1 positions",
+                    "1 of 3 positions omitted",
+                    "Reviewer B",
+                    "built from 2 of 3 round-1 positions",
+                )
+                if t in failures[0]
+            ],
+            [
+                "round-1 positions",
+                "1 of 3 positions omitted",
+                "Reviewer B",
+                "built from 2 of 3 round-1 positions",
+            ],
+        )
+
+    def test_round1_elision_drops_multiple_positions(self) -> None:
+        """A wide panel drops 2+ positions, and the marker names them all."""
+        summary, failures, _, spawned = _run_panel(
+            backends=("pi", "codex", "agy", "opencode"),
+            round1={
+                "pi": "ALPHA-POSITION",
+                "codex": "BETA-POSITION",
+                "agy": "OVERSIZED-POSITION" + "c" * 14000,
+                "opencode": "LAST-POSITION",
+            },
+            round2={"pi": {"synthesis": "summary"}},
+            round2_fail={
+                "codex": {"cross-examination": "skip"},
+                "agy": {"cross-examination": "skip"},
+                "opencode": {"cross-examination": "skip"},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        tokens = (
+            "ALPHA-POSITION",
+            "BETA-POSITION",
+            "OVERSIZED-POSITION",
+            "LAST-POSITION",
+        )
+        self.assertEqual(
+            [t for t in tokens if t in syn_prompt],
+            ["ALPHA-POSITION", "LAST-POSITION"],
+        )
+        self.assertIn("2 of 4", syn_prompt)
+        self.assertIn("dropped first (B, C)", syn_prompt)
+        round1_lines = [f for f in failures if "round-1 positions" in f]
+        self.assertEqual(len(round1_lines), 1)
+        self.assertIn("2 of 4 positions omitted", round1_lines[0])
+        self.assertIn("Reviewer B, Reviewer C", round1_lines[0])
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+        )
+
+    def test_round1_elision_pins_synthesizer_not_reviewer_a(self) -> None:
+        """When Reviewer A failed round 1, the synthesizer (B) is not elided."""
+        summary, _failures, _, spawned = _run_panel(
+            backends=("codex", "pi", "agy", "opencode"),
+            round1_fail={"codex": "codex boom"},
+            round1={
+                "pi": "SYNTH-POSITION",
+                "agy": "OVERSIZED-POSITION" + "c" * 13000,
+                "opencode": "LAST-POSITION",
+            },
+            round2={
+                "pi": {"synthesis": "summary"},
+                "agy": {"cross-examination": "C-REPLY"},
+                "opencode": {"cross-examination": "D-REPLY"},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        # Reviewer C is the elided one. A hard-coded "A" pin would evict B
+        # (pi, the synthesizer) instead and leave C+D, which does not fit.
+        tokens = ("SYNTH-POSITION", "OVERSIZED-POSITION", "LAST-POSITION")
+        self.assertEqual(
+            [t for t in tokens if t in syn_prompt],
+            ["SYNTH-POSITION", "LAST-POSITION"],
+        )
+        self.assertEqual(
+            [t for t in ("1 of 3", "dropped first (C)") if t in syn_prompt],
+            ["1 of 3", "dropped first (C)"],
+        )
+
+    def test_round1_and_round2_elision_markers_coexist(self) -> None:
+        """Both phases can elide the same reviewer, and the markers agree."""
+        summary, failures, _, spawned = _run_panel(
+            backends=("pi", "codex", "agy"),
+            round1={
+                "pi": "ALPHA-POSITION" + "a" * 5000,
+                "codex": "BETA-POSITION" + "b" * 5000,
+                "agy": "GAMMA-POSITION" + "c" * 5000,
+            },
+            round2={
+                "pi": {"synthesis": "summary"},
+                "codex": {"cross-examination": "B-REPLY" + "b" * 4000},
+                "agy": {"cross-examination": "C-REPLY"},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        self.assertEqual(
+            [
+                t
+                for t in (
+                    "Round-1 positions omitted",
+                    "Cross-examination replies omitted",
+                )
+                if t in syn_prompt
+            ],
+            ["Round-1 positions omitted", "Cross-examination replies omitted"],
+        )
+        # Reviewer B lost its position *and* its reply, so the two markers must
+        # compose rather than contradict: the round-1 marker only defers to a
+        # reply that is present, and both markers route the point to Open.
+        self.assertIn("round-2 reply is present below", syn_prompt)
+        self.assertIn("Their latest stance is unknown here", syn_prompt)
+        self.assertIn("belongs under Open", syn_prompt)
+        self.assertEqual(syn_prompt.count("dropped first (B)"), 2)
+        # The large B reply went; the small C reply stayed.
+        self.assertNotIn("B-REPLY", syn_prompt)
+        self.assertIn("C-REPLY", syn_prompt)
+        self.assertEqual(len(failures), 2)
+        self.assertIn("round-1 positions", failures[0])
+        self.assertIn("round-2 replies", failures[1])
+
+    def test_round1_elision_then_round2_marker_does_not_fit(self) -> None:
+        """Falling back after round-1 elision reuses the elided prompt."""
+        limit = second_opinion._prompt_limit("pi")
+
+        def panel_with_padding(pad: int, *, replies: bool):
+            round2 = {"pi": {"synthesis": "summary"}}
+            round2_fail = {}
+            if replies:
+                round2["codex"] = {
+                    "cross-examination": "B-REPLY" + "s" * (limit + 100)
+                }
+                round2["agy"] = {
+                    "cross-examination": "C-REPLY" + "o" * (limit + 100)
+                }
+            else:
+                round2_fail = {
+                    "codex": {"cross-examination": "skip"},
+                    "agy": {"cross-examination": "skip"},
+                }
+            return _run_panel(
+                backends=("pi", "codex", "agy"),
+                round1={
+                    # Padding sits on the pinned synthesizer position, so it
+                    # survives round-1 elision and tightens the fitted prompt.
+                    "pi": "ALPHA-POSITION" + "a" * pad,
+                    "codex": "BETA-POSITION" + "b" * 7000,
+                    "agy": "GAMMA-POSITION" + "c" * 7000,
+                },
+                round2=round2,
+                round2_fail=round2_fail,
+            )
+
+        # Unpadded run with replies: round 1 still elides, and phase 2 drops
+        # every reply while the marker still fits — the marked, reply-less
+        # prompt after round-1 elision.
+        _summary, marked_failures, _, marked_spawned = panel_with_padding(
+            0, replies=True
+        )
+        marked_prompt = next(
+            p for b, p in marked_spawned if "synthesizer of a panel" in p
+        )
+        self.assertEqual(
+            [
+                t
+                for t in (
+                    "Round-1 positions omitted",
+                    "Cross-examination replies omitted",
+                    "2 of 2",
+                )
+                if t in marked_prompt
+            ],
+            [
+                "Round-1 positions omitted",
+                "Cross-examination replies omitted",
+                "2 of 2",
+            ],
+        )
+        self.assertNotIn("B-REPLY", marked_prompt)
+        self.assertEqual(len(marked_failures), 2)
+
+        # Measuring run: no replies at all, so the prompt is exactly the
+        # round-1-only prompt after elision. It must already be elided, or the
+        # padded run below could reach the fallback without exercising round 1.
+        _summary, measured_failures, _, measured_spawned = panel_with_padding(
+            0, replies=False
+        )
+        measured_prompt = next(
+            p for b, p in measured_spawned if "synthesizer of a panel" in p
+        )
+        self.assertIn("Round-1 positions omitted", measured_prompt)
+        self.assertNotIn("BETA-POSITION", measured_prompt)
+        self.assertNotIn("## Round 2", measured_prompt)
+        self.assertEqual(
+            len([f for f in measured_failures if "round-1 positions" in f]), 1
+        )
+        self.assertEqual([f for f in measured_failures if "round-2 replies" in f], [])
+        pad = limit - 50 - len(measured_prompt.encode("utf-8"))
+        self.assertGreater(pad, 0)
+
+        summary, failures, _, spawned = panel_with_padding(pad, replies=True)
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        self.assertLessEqual(len(syn_prompt.encode("utf-8")), limit)
+        # The fallback is the *elided* round-1-only prompt, not the oversized
+        # original and not a marker-carrying prompt.
+        self.assertIn("Round-1 positions omitted", syn_prompt)
+        self.assertNotIn("Cross-examination replies omitted", syn_prompt)
+        self.assertNotIn("## Round 2", syn_prompt)
+        self.assertNotIn("BETA-POSITION", syn_prompt)
+        self.assertEqual(len(failures), 2)
+        self.assertIn("round-1 positions", failures[0])
+        self.assertIn("marker did not fit", failures[1])
+
+    def test_round2_elision_notice_keeps_pre_change_wording(self) -> None:
+        """The shared notice leaves the round-2 failure line byte-identical."""
+        _summary, failures, _, _spawned = _run_panel(
+            backends=("pi", "codex", "agy"),
+            round1={"pi": "P1", "codex": "B-POSITION", "agy": "C-POSITION"},
+            round2={
+                "pi": {"synthesis": "summary"},
+                "codex": {"cross-examination": "B-REPLY" + "b" * 4000},
+                "agy": {"cross-examination": "C-REPLY" + "c" * 9000},
+            },
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(
+            failures[0],
+            "pi — round 2 (synthesis): prompt exceeds payload limit with "
+            "round-2 replies; 1 of 2 replies omitted (Reviewer B); summary "
+            "built from 1 of 2 replies plus round-1 positions",
+        )
+
     def test_all_cross_examiners_failing_still_produces_a_summary(self) -> None:
         summary, failures, _, spawned = _run_panel(
             backends=("codex", "agy", "pi"),

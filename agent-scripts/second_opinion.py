@@ -46,12 +46,17 @@ Subcommands
            survivor but the synthesizer the others' round-1 answers anonymised
            (Reviewer A/B/…) to cross-examine, and once that round has finished
            the first survivor synthesizes a final Agreed/Disputed/Open summary
-           from the round-1 positions plus whatever replies arrived. When those
-           replies overrun the synthesizer's payload limit, the lowest-lettered
-           replies are dropped one at a time until the prompt fits and the
-           prompt carries an explicit marker naming how many were omitted; the
-           failure list records the same count, and says so when not even that
-           marker fits, in which case round-1 positions alone are summarised.
+           from the round-1 positions plus whatever replies arrived. When the
+           synthesizer's payload limit would be exceeded, evidence is elided
+           with an explicit marker rather than the panel abandoned: round-1
+           positions are dropped lowest-letter first (the synthesizer's own is
+           pinned, and at least two stay), then round-2 replies the same way,
+           and the failure list records each elision — saying so as well when
+           not even the round-2 marker fits, in which case the summary is built
+           from the round-1 positions that did fit. Because eviction is a
+           lowest-letter prefix drop, the payload-limit cases are still fatal
+           when no permitted drop fits at the two-position floor — a panel that
+           could fit some *other* pair does not count.
            Every
            reply is appended to the --transcript file as it lands (path printed
            at start). Fewer than 2
@@ -3083,6 +3088,103 @@ _PANEL_ELISION_MARKER = (
 )
 
 
+# Rendered in place of the round-1 positions that did not fit the synthesizer's
+# payload limit. Same shape and placement as the round-2 marker above, with two
+# deliberate differences: it overrides PANEL_SUMMARY_PROMPT's "below are the
+# brief, every reviewer's independent round-1 position" premise, which elision
+# makes false; and it defers to a round-2 reply only when that reply is still
+# present, since phase 2 can elide the same reviewer's reply too (in which case
+# the round-2 marker already says their latest stance is unknown).
+_PANEL_ROUND1_ELISION_MARKER = (
+    "### Round-1 positions omitted\n\n"
+    "[… {omitted} of {total} round-1 positions omitted to fit the synthesizer's "
+    "payload limit; the lowest-lettered eligible reviewers were dropped first "
+    "({letters}). This overrides the \"every reviewer's independent round-1 "
+    'position" premise above. Their independent round-1 position is '
+    "unavailable here: do not infer one for them and do not treat their "
+    "absence as agreement; where such a reviewer's round-2 reply is present "
+    "below, that reply is their latest explicit stance, and any point that "
+    "depends on the missing round-1 position belongs under Open. …]\n\n"
+)
+
+
+def _fit_with_elision(
+    backend: str,
+    render: Callable[[list[str]], str],
+    evictable: Sequence[str],
+    *,
+    max_drop: int,
+) -> tuple[str | None, list[str]]:
+    """Fit ``render``'s prompt to ``backend`` by eliding ``evictable`` items.
+
+    ``evictable`` holds the omission candidates as Reviewer letters, already in
+    eviction order (lowest letter first). ``render(dropped)`` builds the whole
+    candidate prompt *including* its elision marker, so the marker is part of
+    what gets measured. Returns ``(prompt, dropped)`` for the smallest drop
+    level that fits, and ``(None, dropped)`` when none does — the callers decide
+    whether that is fatal (phase 1 raises :class:`PanelError`) or falls back
+    (phase 2 reuses the already fitted round-1-only prompt).
+    """
+    prompt = render([])
+    if _prompt_fits(backend, prompt):
+        return prompt, []
+    for drop in range(1, min(max_drop, len(evictable)) + 1):
+        dropped = list(evictable[:drop])
+        candidate = render(dropped)
+        if _prompt_fits(backend, candidate):
+            return candidate, dropped
+    return None, list(evictable[:max_drop])
+
+
+def _round1_answers(
+    round1: Mapping[str, str],
+    survivors: Sequence[str],
+    letters: Mapping[str, str],
+    dropped: Sequence[str],
+) -> str:
+    """Render the round-1 positions kept after eliding ``dropped`` letters.
+
+    The same pure function feeds the fit callback and the block phase 2 reuses,
+    so the accepted drop level and the positions actually sent can never
+    diverge. ``dropped`` is empty for the unelided case, which renders exactly
+    the block ``_answers_block`` always produced.
+    """
+    kept = {letters[b]: round1[b] for b in survivors if letters[b] not in set(dropped)}
+    marker = (
+        _PANEL_ROUND1_ELISION_MARKER.format(
+            omitted=len(dropped),
+            total=len(survivors),
+            letters=", ".join(dropped),
+        )
+        if dropped
+        else ""
+    )
+    return f"{marker}{_answers_block(kept)}"
+
+
+def _elision_notice(
+    synthesizer: str,
+    phase: str,
+    unit: str,
+    dropped_letters: Sequence[str],
+    total: int,
+    summary_source: str,
+) -> str:
+    """Record an elision in the failure list, naming what went and why.
+
+    One construction serves both phases: ``phase`` says what overflowed
+    ("round-1 positions" / "round-2 replies") and ``unit`` the counted noun
+    ("positions" / "replies"), so the round-2 wording stays identical to the
+    one this replaced.
+    """
+    return (
+        f"{synthesizer} — round 2 (synthesis): prompt exceeds payload limit "
+        f"with {phase}; {len(dropped_letters)} of {total} {unit} omitted "
+        f"({', '.join(f'Reviewer {letter}' for letter in dropped_letters)}); "
+        f"{summary_source}"
+    )
+
+
 def _answers_block(
     answers: Mapping[str, str],
     *,
@@ -3614,6 +3716,17 @@ def run_panel(
     into the round-1 prompt only (:func:`_inline_brief`), so round 2 — and its
     anonymisation contract — is exactly what it was.
 
+    The synthesizer's payload limit is treated as a reason to elide evidence,
+    never to abandon the panel. Round-1 positions are dropped lowest-letter
+    first (the synthesizer's own position is pinned), keeping at least two,
+    with a marker naming what went; the phase-2 replies are elided on top of
+    whatever round-1 block survived, through the same
+    :func:`_fit_with_elision` loop, and the fallback when not even that
+    marker fits is the already fitted round-1-only prompt. Because round-1
+    eviction is a lowest-letter prefix drop, the payload-limit cases are still
+    fatal only when no permitted drop fits at the two-position floor — a pair
+    some other eviction order would have kept does not.
+
     Raises :class:`PanelError` on a fatal panel shape — fewer than 2 usable
     backends, or the synthesizer produced nothing — never a silent
     single-model review.
@@ -3744,19 +3857,50 @@ def run_panel(
         _append_transcript(stream, "## Round 2: cross-examination\n")
         synthesizer = survivors[0]
         cross = survivors[1:]
-        round1_block = _answers_block({letters[b]: round1[b] for b in survivors})
 
         # Check the round-1-only synthesis budget before spending any round-2
         # call: an unfittable summary is fatal either way, and paying for the
-        # cross-examination first would only delay the same error.
-        round1_only_prompt = _panel_summary_prompt(
-            brief, round1_block, n=len(survivors)
+        # cross-examination first would only delay the same error. It is not
+        # fatal on the first overflow, though — elide the lowest-lettered
+        # positions (the synthesizer's own is pinned) until the prompt fits,
+        # and only fail when no permitted drop does.
+        pinned_letter = letters[synthesizer]
+        evictable_positions = [
+            letters[b] for b in survivors if letters[b] != pinned_letter
+        ]
+
+        def _render_round1(dropped: list[str]) -> str:
+            return _panel_summary_prompt(
+                brief,
+                _round1_answers(round1, survivors, letters, dropped),
+                n=len(survivors),
+            )
+
+        round1_only_prompt, round1_dropped = _fit_with_elision(
+            synthesizer,
+            _render_round1,
+            evictable_positions,
+            max_drop=len(survivors) - 2,
         )
-        if not _prompt_fits(synthesizer, round1_only_prompt):
+        if round1_only_prompt is None:
             failures.append(
                 f"{synthesizer} — round 2 (synthesis): prompt exceeds payload limit"
             )
             raise PanelError("synthesizer prompt exceeds payload limit")
+        if round1_dropped:
+            failures.append(
+                _elision_notice(
+                    synthesizer,
+                    "round-1 positions",
+                    "positions",
+                    round1_dropped,
+                    len(survivors),
+                    f"synthesis base built from "
+                    f"{len(survivors) - len(round1_dropped)} of {len(survivors)} "
+                    "round-1 positions",
+                )
+            )
+        round1_block = _round1_answers(round1, survivors, letters, round1_dropped)
 
         # Phase 1: cross-examination, every panelist but the synthesizer, in
         # parallel.
@@ -3808,72 +3952,73 @@ def run_panel(
         # completion order, and the prompt must read in Reviewer order.
         present = [b for b in cross if b in round2_replies]
         total = len(present)
+        present_letters = [letters[b] for b in present]
 
-        def _replies_section(drop: int = 0) -> str:
+        def _replies_section(dropped: list[str]) -> str:
             """Render the round-2 section, naming the replies it leaves out."""
             if not total:
                 return ""
             marker = (
                 _PANEL_ELISION_MARKER.format(
-                    omitted=drop,
+                    omitted=len(dropped),
                     total=total,
-                    letters=", ".join(letters[b] for b in present[:drop]),
+                    letters=", ".join(dropped),
                 )
-                if drop
+                if dropped
                 else ""
             )
+            # ``dropped`` is always a prefix of ``present`` (the fit helper only
+            # ever evicts evictable[:n]), so slicing keeps Reviewer order.
             block = _answers_block(
-                {letters[b]: round2_replies[b] for b in present[drop:]},
+                {letters[b]: round2_replies[b] for b in present[len(dropped) :]},
                 heading_suffix=", round 2",
             )
             return f"## Round 2: cross-examination\n\n{marker}{block}"
 
-        def _overflow_notice(dropped: list[str], summary_source: str) -> str:
-            return (
-                f"{synthesizer} — round 2 (synthesis): prompt exceeds payload "
-                f"limit with round-2 replies; {len(dropped)} of {total} replies "
-                f"omitted "
-                f"({', '.join(f'Reviewer {letters[b]}' for b in dropped)}); "
-                f"{summary_source}"
+        def _overflow_notice(dropped_letters: list[str], summary_source: str) -> str:
+            return _elision_notice(
+                synthesizer,
+                "round-2 replies",
+                "replies",
+                dropped_letters,
+                total,
+                summary_source,
             )
 
-        syn_prompt = _panel_summary_prompt(
-            brief, round1_block, n=len(survivors), replies=_replies_section()
+        # Elide rather than discard: drop the lowest-lettered replies one at a
+        # time and keep the rest, with the marker saying what went. The
+        # round-1-only prompt is already known to fit, so a panel that can still
+        # be summarised is never failed over this.
+        syn_prompt, dropped_replies = _fit_with_elision(
+            synthesizer,
+            lambda dropped: _panel_summary_prompt(
+                brief,
+                round1_block,
+                n=len(survivors),
+                replies=_replies_section(dropped),
+            ),
+            present_letters,
+            max_drop=total,
         )
-        if present and not _prompt_fits(synthesizer, syn_prompt):
-            # Elide rather than discard: drop the lowest-lettered replies one at
-            # a time and keep the rest, with the marker saying what went. The
-            # round-1-only prompt is already known to fit, so a panel that can
-            # still be summarised is never failed over this.
-            for drop in range(1, total + 1):
-                candidate = _panel_summary_prompt(
-                    brief,
-                    round1_block,
-                    n=len(survivors),
-                    replies=_replies_section(drop),
+        if syn_prompt is None:
+            # Not even the marker fits. Say that too, rather than leave a caller
+            # to guess why an overflow produced a round-1-only summary.
+            aside = "the omission marker did not fit either"
+            failures.append(
+                _overflow_notice(
+                    present_letters,
+                    f"{aside}, so the summary is built from round-1 positions only",
                 )
-                if _prompt_fits(synthesizer, candidate):
-                    syn_prompt = candidate
-                    failures.append(
-                        _overflow_notice(
-                            present[:drop],
-                            f"summary built from {total - drop} of {total} "
-                            "replies plus round-1 positions",
-                        )
-                    )
-                    break
-            else:
-                # Not even the marker fits. Say that too, rather than leave a
-                # caller to guess why an overflow produced a round-1-only
-                # summary.
-                failures.append(
-                    _overflow_notice(
-                        present,
-                        "the omission marker did not fit either, so the summary "
-                        "is built from round-1 positions only",
-                    )
+            )
+            syn_prompt = round1_only_prompt
+        elif dropped_replies:
+            failures.append(
+                _overflow_notice(
+                    dropped_replies,
+                    f"summary built from {total - len(dropped_replies)} of {total} "
+                    "replies plus round-1 positions",
                 )
-                syn_prompt = round1_only_prompt
+            )
 
         summary: str | None = None
         pending = {}

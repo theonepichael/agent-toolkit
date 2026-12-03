@@ -1080,5 +1080,11 @@
       "fingerprint": "either a backlog item slug/id or --repo must be provided",
       "reason": "User-facing CLI usage error; the exact message is the contract."
     }
+  ],
+  "test/test_second_opinion_panel.py": [
+    {
+      "fingerprint": "pi — round 2 (synthesis): prompt exceeds payload limit with round-2 replies; 1 of 2 replies omitted (Reviewer B); summary built from 1 of 2 replies plus round-1 positions",
+      "reason": "Wording contract: pins the shared elision notice byte-for-byte to the pre-refactor round-2 failure line, which the older fragment assertions could not catch."
+    }
   ]
 }
