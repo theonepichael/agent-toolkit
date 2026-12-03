@@ -565,6 +565,46 @@ class CapabilityFixtureTests(unittest.TestCase):
         text = self._render("make-skill", "claude")
         self.assertIn("claude/commands/<name>.md", text)
         self.assertIn("ref/<skill>-<topic>.md", text)
+        # Step 4's trigger probe: a skill whose frontmatter declares
+        # `allowed-tools` only loads headlessly when the Skill tool is
+        # granted. Confirmed against Claude Code 2.1.280 with a fixture pair
+        # (load refused without the grant, skill body ran with it), and with
+        # a typed `/<name>` run that needs no grant.
+        step4 = text.split("## 4. Verify in a fresh session", 1)[1].split("## 5.", 1)[0]
+
+        def frontmatter(path: Path) -> str:
+            # Anchor on fence lines: a `---` inside a frontmatter value (or a
+            # markdown rule in a body) must not truncate or fabricate the block.
+            match = re.match(r"---\r?\n(.*?)\r?\n---", path.read_text(encoding="utf-8"), re.DOTALL)
+            return match.group(1) if match else ""
+
+        commands = REPO_ROOT / "claude" / "commands"
+        affected = sorted(
+            path.stem
+            for path in commands.glob("*.md")
+            # A top-level key at line start, not the token inside a value
+            # (a description may legitimately name the field).
+            if re.search(r"^allowed-tools:", frontmatter(path), re.MULTILINE)
+        )
+        # Frontmatter only: step 4's own prose names the key, so a whole-file
+        # grep would make this skill count itself among the affected set.
+        self.assertNotIn("make-skill", affected)
+        self.assertTrue(affected)
+
+        self.assertIn("--allowedTools Skill", step4)
+        self.assertIn("Execute skill:", step4)
+        self.assertIn("Launching skill:", step4)
+        self.assertIn("--output-format stream-json --verbose", step4)
+        # The f-string interpolation of probe_add_dir() has no default: a
+        # dropped f prefix would ship the literal placeholder instead.
+        self.assertIn("git rev-parse --show-toplevel", step4)
+        self.assertNotIn("{probe_add_dir()}", step4)
+        for name in affected:
+            # Whole-word only, the rule the INTERFACES.md mention graph uses:
+            # "specification" must not stand in for "spec".
+            self.assertIsNotNone(
+                re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", step4)
+            )
 
     def test_make_skill_copilot(self) -> None:
         text = self._render("make-skill", "copilot")

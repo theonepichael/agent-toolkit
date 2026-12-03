@@ -28,7 +28,7 @@ Ask (or infer and confirm): model-invoked, user-invoked, or both?
 
 ## 4. Verify in a fresh session
 
-Probe with headless runs: `claude -p '<a real trigger phrase>'` for model-invoke, `claude -p '/<name> <args>'` for behavior. Pass `--add-dir "$(git rev-parse --show-toplevel)"` when the probe must read a skill file — the headless sandbox won't follow the `~/.claude/commands` symlinks otherwise. Check the output (and reasoning, if visible) repeats your leading words back. If the agent skips a step, that step needs splitting or stronger steering — not more prose.
+Probe with headless runs: `claude -p '<a real trigger phrase>'` for model-invoke, `claude -p '/<name> <args>'` for behavior. Pass `--add-dir "$(git rev-parse --show-toplevel)"` when the probe must read a skill file — the headless sandbox won't follow the `~/.claude/commands` symlinks otherwise. A trigger probe on a skill whose frontmatter declares `allowed-tools` (guidance-audit, grill-me, second-opinion, spec, standup and to-tickets today) also needs the Skill tool granted: pass `--allowedTools Skill` — the grant only permits the call, so read the load off the Skill result, never off a plausible answer. A refused load comes back as `Execute skill: <name>` with no body; a real one comes back as `Launching skill: <name>` followed by the skill body. Plain `-p` output hides that result: `--output-format stream-json --verbose` shows it. A typed `/<name>` probe needs no grant. Check the output (and reasoning, if visible) repeats your leading words back and that the skill's own steps ran. If the agent skips a step, that step needs splitting or stronger steering — not more prose.
 
 ## 5. Plumbing (house convention)
 

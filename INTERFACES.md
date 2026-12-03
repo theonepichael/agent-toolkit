@@ -2934,7 +2934,7 @@ new one, `--check` catches it the same as any other stale content.
 | `/grill-me` | `second-opinion`, `spec` |
 | `/guidance-audit` | — |
 | `/land` | `backlog-item`, `dashboard`, `review-diff`, `shunt-artifacts`, `spec` |
-| `/make-skill` | `draft-voice`, `grill-me`, `obe-triage` |
+| `/make-skill` | `draft-voice`, `grill-me`, `guidance-audit`, `obe-triage`, `second-opinion`, `spec`, `standup`, `to-tickets` |
 | `/obe-triage` | — |
 | `/recap` | — |
 | `/retro` | — |
