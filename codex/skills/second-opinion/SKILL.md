@@ -24,15 +24,17 @@ are your job, not the script's. By default, reviews are grounded in the target
 codebase (`--dir` or current working directory) with read-only tools enabled;
 use `--text-only` to opt out. A fourth subcommand, `panel`, runs a multi-model
 panel discussion — one brief to N chosen backends in parallel (round 1), then
-one anonymised cross-round in which a designated backend synthesizes an
-agreed/disputed/open summary from the round-1 positions while the rest
-cross-examine, every reply appended to a transcript file as it lands. Before
-round 1 it checks each panelist's configured model against that backend's own
-catalogue (a stale id is reported up front as that backend's round-1 failure,
-and a backend with no catalogue is reported as unverifiable rather than assumed
-good), and it inlines files the brief cites under the grill data root, since
-backend sandboxes cannot read them (CLI-only: the native tool has no `panel`
-action) — a separate workflow from this single-round critique loop.
+one anonymised cross-round in which the panelists other than the synthesizer
+cross-examine one another's round-1 positions and, once that round has
+finished, a designated backend synthesizes an agreed/disputed/open summary from
+those round-1 positions plus whatever replies arrived, every reply appended to
+a transcript file as it lands. Before round 1 it checks each panelist's
+configured model against that backend's own catalogue (a stale id is reported
+up front as that backend's round-1 failure, and a backend with no catalogue is
+reported as unverifiable rather than assumed good), and it inlines files the
+brief cites under the grill data root, since backend sandboxes cannot read them
+(CLI-only: the native tool has no `panel` action) — a separate workflow from
+this single-round critique loop.
 
 ```
 second_opinion.py detect --mode grounded        # which backends can run a

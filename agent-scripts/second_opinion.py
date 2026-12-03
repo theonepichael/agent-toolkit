@@ -43,10 +43,12 @@ Subcommands
   panel <plan-file-or-text>
            multi-model panel discussion: round 1 sends the brief to N chosen
            backends in parallel, round 2 (the single cross-round) gives each
-           survivor the others' round-1 answers anonymised (Reviewer A/B/…) —
+           survivor but the synthesizer the others' round-1 answers anonymised
+           (Reviewer A/B/…) to cross-examine, and once that round has finished
            the first survivor synthesizes a final Agreed/Disputed/Open summary
-           while the rest cross-examine. Every reply is appended to the
-           --transcript file as it lands (path printed at start). Fewer than 2
+           from the round-1 positions plus whatever replies arrived. Every
+           reply is appended to the --transcript file as it lands (path printed
+           at start). Fewer than 2
            successful backends is an error, never a silent single-model review.
            Before round 1, a configured-model preflight checks each panelist's
            model (SECOND_OPINION_<BACKEND>_MODEL, or the pool's first entry for
@@ -2978,8 +2980,10 @@ explicitly. Do not restate the brief.
 """
 
 PANEL_SUMMARY_PROMPT = """\
-You are the synthesizer of a panel of {n} reviewers. Below are the brief and
-every reviewer's independent round-1 position, anonymised (Reviewer A/B/…).
+You are the synthesizer of a panel of {n} reviewers. Below are the brief, every
+reviewer's independent round-1 position, anonymised (Reviewer A/B/…), and any
+round-2 cross-examination responses, in which the reviewers reacted to one
+another's positions.
 
 Respond in plain prose only: you have no tools. Produce a final summary with
 exactly three sections, headed **Agreed**, **Disputed**, and **Open**:
@@ -2988,11 +2992,24 @@ exactly three sections, headed **Agreed**, **Disputed**, and **Open**:
 - **Disputed** — points where they diverge, and who holds which position.
 - **Open** — points left unresolved or uncertain.
 
+Where a round-2 response concedes, narrows, or withdraws that reviewer's
+round-1 position, classify the point by that reviewer's latest explicit
+stance: a concession can move it to **Agreed**, a withdrawal to uncertainty
+can move it to **Open**, and a narrowed claim belongs under **Disputed** only
+in its narrowed form. A new objection raised in a round-2 response counts as
+that reviewer's position just as a round-1 point does. Where a reviewer has no
+round-2 response, or is silent on a point, that reviewer's round-1 position
+still stands — one reviewer conceding while another stays silent is not
+agreement.
+
 Do not restate the brief.
 ---
 {brief}
 
+## Round 1: independent positions
+
 {answers}
+{replies}
 """
 
 _BACKEND_NAME_WORDS = ("codex", "agy", "pi", "opencode", "copilot")
@@ -3034,21 +3051,34 @@ def _panel_cross_prompt(brief: str, own: str, others: str, me: str) -> str:
     return PANEL_CROSS_PROMPT.format(brief=brief, own=own, others=others, me=me)
 
 
-def _panel_summary_prompt(brief: str, answers: str, n: int) -> str:
-    return PANEL_SUMMARY_PROMPT.format(brief=brief, answers=answers, n=n)
+def _panel_summary_prompt(
+    brief: str, answers: str, n: int, *, replies: str = ""
+) -> str:
+    return PANEL_SUMMARY_PROMPT.format(
+        brief=brief, answers=answers, n=n, replies=replies
+    )
 
 
-def _answers_block(answers: Mapping[str, str], *, exclude: str | None = None) -> str:
-    """Render anonymised round-1 answers as ``Reviewer A/B/…`` blocks.
+def _answers_block(
+    answers: Mapping[str, str],
+    *,
+    exclude: str | None = None,
+    heading_suffix: str = "",
+) -> str:
+    """Render anonymised answers as ``Reviewer A/B/…`` blocks.
 
     Each answer's backend-name occurrences are redacted so no backend identity
-    leaks into the round-2 prompt.
+    leaks into the round-2 prompt. ``heading_suffix`` marks a block that is not
+    a round-1 position (``", round 2"`` for a cross-examination reply).
     """
     parts: list[str] = []
     for letter, text in answers.items():
         if exclude is not None and letter == exclude:
             continue
-        parts.append(f"### Reviewer {letter}\n\n{_redact_backend_identity(text)}\n")
+        parts.append(
+            f"### Reviewer {letter}{heading_suffix}\n\n"
+            f"{_redact_backend_identity(text)}\n"
+        )
     return "\n".join(parts)
 
 
@@ -3544,10 +3574,12 @@ def run_panel(
     """Run the panel and return ``(summary_text, failure_lines)``.
 
     Round 1 runs every backend in parallel on the same brief; round 2 (the
-    single cross-round) gives each survivor the others' round-1 answers
-    anonymised — the first survivor (the synthesizer) produces the final
-    Agreed/Disputed/Open summary, the rest cross-examine. Every reply is
-    appended to ``transcript_path`` as it lands. ``failure_lines`` holds the
+    single cross-round) gives each survivor but the synthesizer the others'
+    round-1 answers anonymised to cross-examine, and then, once that round has
+    finished, the first survivor (the synthesizer) produces the final
+    Agreed/Disputed/Open summary from the round-1 positions plus whatever
+    replies arrived. Every reply is appended to ``transcript_path`` as it
+    lands — including the synthesis, which therefore always lands last. ``failure_lines`` holds the
     deterministic "backend — round N (role): reason" records.
 
     Before anything is spawned, a configured-model preflight
@@ -3688,21 +3720,23 @@ def run_panel(
         _append_transcript(stream, "## Round 2: cross-examination\n")
         synthesizer = survivors[0]
         cross = survivors[1:]
+        round1_block = _answers_block({letters[b]: round1[b] for b in survivors})
 
-        syn_prompt = _panel_summary_prompt(
-            brief,
-            _answers_block({letters[b]: round1[b] for b in survivors}),
-            n=len(survivors),
+        # Check the round-1-only synthesis budget before spending any round-2
+        # call: an unfittable summary is fatal either way, and paying for the
+        # cross-examination first would only delay the same error.
+        round1_only_prompt = _panel_summary_prompt(
+            brief, round1_block, n=len(survivors)
         )
-        if not _prompt_fits(synthesizer, syn_prompt):
+        if not _prompt_fits(synthesizer, round1_only_prompt):
             failures.append(
                 f"{synthesizer} — round 2 (synthesis): prompt exceeds payload limit"
             )
             raise PanelError("synthesizer prompt exceeds payload limit")
 
-        round2_tasks: list[tuple[str, str, str]] = [
-            (synthesizer, syn_prompt, "synthesis")
-        ]
+        # Phase 1: cross-examination, every panelist but the synthesizer, in
+        # parallel.
+        cross_tasks: list[tuple[str, str]] = []
         for b in cross:
             own = (
                 f"### Your round-1 position (Reviewer {letters[b]})\n\n"
@@ -3717,11 +3751,11 @@ def run_panel(
                     f"{b} — round 2 (cross-examination): prompt exceeds payload limit"
                 )
                 continue
-            round2_tasks.append((b, prompt, "cross-examination"))
+            cross_tasks.append((b, prompt))
 
-        summary: str | None = None
+        round2_replies: dict[str, str] = {}
         pending = {}
-        for b, prompt, role in round2_tasks:
+        for b, prompt in cross_tasks:
             proc = _spawn_worker(
                 b,
                 prompt,
@@ -3730,17 +3764,13 @@ def run_panel(
                 prompt_dir=prompt_dir,
             )
             children.append(proc)
-            pending[proc] = (b, role)
+            pending[proc] = (b, "cross-examination")
         for proc, (b, role), out, err in _collect_children(pending):
             if proc.returncode == 0 and out.strip():
-                if role == "synthesis":
-                    summary = out.strip()
-                    _append_transcript(stream, f"### Final summary\n\n{out.strip()}\n")
-                else:
-                    _append_transcript(
-                        stream,
-                        f"### Panelist {letters[b]}, round 2\n\n{out.strip()}\n",
-                    )
+                round2_replies[b] = out.strip()
+                _append_transcript(
+                    stream, f"### Panelist {letters[b]}, round 2\n\n{out.strip()}\n"
+                )
             else:
                 reason = err.strip() or f"exited {proc.returncode} with no output"
                 failures.append(f"{b} — round 2 ({role}): {reason}")
@@ -3748,6 +3778,52 @@ def run_panel(
                     stream,
                     f"### Panelist {letters[b]}, round 2\n\n[failed] {reason}\n",
                 )
+
+        # Phase 2: synthesis, now that every cross-examination reply has landed.
+        # Iterate ``cross`` rather than the reply dict: replies arrive in
+        # completion order, and the prompt must read in Reviewer order.
+        reply_block = _answers_block(
+            {letters[b]: round2_replies[b] for b in cross if b in round2_replies},
+            heading_suffix=", round 2",
+        )
+        replies_section = (
+            f"## Round 2: cross-examination\n\n{reply_block}" if reply_block else ""
+        )
+        syn_prompt = _panel_summary_prompt(
+            brief, round1_block, n=len(survivors), replies=replies_section
+        )
+        if not _prompt_fits(synthesizer, syn_prompt):
+            # The round-1-only prompt is already known to fit, so degrade to it
+            # instead of failing a panel that could still be summarised. The
+            # failure line is how that surfaces: cmd_panel mirrors every failure
+            # line to stderr and lists it under Failures, so a summary built
+            # this way is never silently the stale round-1-only one.
+            failures.append(
+                f"{synthesizer} — round 2 (synthesis): prompt exceeds payload "
+                "limit with round-2 replies; summary built from round-1 "
+                "positions only"
+            )
+            syn_prompt = round1_only_prompt
+
+        summary: str | None = None
+        pending = {}
+        proc = _spawn_worker(
+            synthesizer,
+            syn_prompt,
+            text_only=True,
+            target_dir=target_dir,
+            prompt_dir=prompt_dir,
+        )
+        children.append(proc)
+        pending[proc] = (synthesizer, "synthesis")
+        for proc, (b, role), out, err in _collect_children(pending):
+            if proc.returncode == 0 and out.strip():
+                summary = out.strip()
+                _append_transcript(stream, f"### Final summary\n\n{out.strip()}\n")
+            else:
+                reason = err.strip() or f"exited {proc.returncode} with no output"
+                failures.append(f"{b} — round 2 ({role}): {reason}")
+                _append_transcript(stream, f"### Final summary\n\n[failed] {reason}\n")
 
         if summary is None:
             failures.append(f"{synthesizer} — round 2 (synthesis): no summary produced")

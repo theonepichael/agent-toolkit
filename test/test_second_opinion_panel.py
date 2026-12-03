@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 
 import llm_backends  # noqa: E402
 import second_opinion  # noqa: E402
+from pytest_shim import pytest  # noqa: E402
 
 # The real catalogue helper, captured before any class-level patch replaces it —
 # the parser tests exercise the production function, not a stub.
@@ -189,7 +190,12 @@ class PanelOrchestrationTests(_PanelTestCase):
         round1_spawns = [p for b, p in spawned if "independent reviewers" in p]
         self.assertEqual(len(round1_spawns), 3)
         syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
-        self.assertEqual(syn_prompt.count("### Reviewer "), 3)
+        # Per-section counts: the round-1 answers block, then the round-2
+        # replies block (n-1 replies, since the synthesizer does not cross-exam).
+        round1_section = syn_prompt.split("## Round 2")[0]
+        round2_section = syn_prompt.split("## Round 2")[1]
+        self.assertEqual(round1_section.count("### Reviewer "), 3)
+        self.assertEqual(round2_section.count("### Reviewer "), 2)
         cross_prompts = [
             p for b, p in spawned if "your own round-1 position" in p
         ]
@@ -197,6 +203,164 @@ class PanelOrchestrationTests(_PanelTestCase):
         for p in cross_prompts:
             self.assertIn("Your round-1 position", p)
             self.assertEqual(p.count("### Reviewer "), 2)
+
+    @pytest.mark.regression(
+        "panel-synthesis-omits-round2-concessions",
+        "AssertionError: Lists differ: [] != ['ROUND2-CONCEDED-BY-B', "
+        "'ROUND2-CONCEDED-BY-C']",
+    )
+    def test_synthesis_prompt_carries_each_round2_concession(self) -> None:
+        """A round-1 dispute fully conceded in round 2 reaches the synthesizer.
+
+        ``ROUND2-CONCEDED-BY-<letter>`` tokens are literals from this test, one
+        per cross-examiner, so a fix that forwards only one reply — or
+        attributes one to the wrong reviewer — fails here. Round 1 carries the
+        dispute the replies resolve (Reviewer B disputed retention, Reviewer C
+        disputed the schema).
+        """
+        _, _, _, spawned = _run_panel(
+            backends=("codex", "agy", "pi"),
+            round1={
+                "codex": "RETENTION-SAFE: keep deletions; schema needs a version",
+                "agy": "RETENTION-UNSAFE: drop deletions",
+                "pi": "SCHEMA-UNVERSIONED: no version field",
+            },
+            round2={
+                "codex": {"synthesis": "sum"},
+                "agy": {
+                    "cross-examination": (
+                        "ROUND2-CONCEDED-BY-B: RETENTION-SAFE is right, I withdraw"
+                    )
+                },
+                "pi": {
+                    "cross-examination": "ROUND2-CONCEDED-BY-C: version field accepted"
+                },
+            },
+        )
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        tokens = ("ROUND2-CONCEDED-BY-B", "ROUND2-CONCEDED-BY-C")
+        # A list-diff assertion keeps the failure message bounded, so the
+        # regression marker can carry the observed string verbatim.
+        self.assertEqual([t for t in tokens if t in syn_prompt], list(tokens))
+        b_heading = syn_prompt.index("### Reviewer B, round 2")
+        c_heading = syn_prompt.index("### Reviewer C, round 2")
+        self.assertLess(b_heading, syn_prompt.index("ROUND2-CONCEDED-BY-B"))
+        self.assertLess(syn_prompt.index("ROUND2-CONCEDED-BY-B"), c_heading)
+        self.assertLess(c_heading, syn_prompt.index("ROUND2-CONCEDED-BY-C"))
+
+    def test_synthesis_spawns_only_after_cross_exam_collect_exhausted(self) -> None:
+        """Synthesis is dispatched after the last cross-exam reply has landed."""
+        order = []
+
+        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+            order.append(("spawn", "synthesis" if "synthesizer of a panel" in prompt else "other"))
+            return _FakeProc(0)
+
+        def fake_collect(pending):
+            roles = {role for _proc, (_backend, role) in pending.items()}
+            for proc, (backend, role) in list(pending.items()):
+                if role == "position":
+                    yield proc, (backend, role), "pos", ""
+                else:
+                    yield proc, (backend, role), "reply", ""
+            if "cross-examination" in roles:
+                order.append(("collected", "cross-examination", len(pending)))
+
+        with tempfile.TemporaryDirectory() as d:
+            transcript = Path(d) / "t.md"
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=fake_collect
+                ),
+            ):
+                second_opinion.run_panel(
+                    "plan",
+                    ["codex", "agy", "pi"],
+                    focus_hints=None,
+                    transcript_path=transcript,
+                    target_dir=Path.cwd(),
+                    text_only=True,
+                )
+        # The exhaustion event is recorded only after every cross-exam reply
+        # was yielded, so a spawn recorded before it would mean synthesis
+        # started while replies were still pending. The batch size is part of
+        # the assertion: a sequential (one-at-a-time) collect regression would
+        # emit several smaller events, and the last one would be the only real
+        # exhaustion.
+        self.assertIn(("collected", "cross-examination", 2), order)
+        exhaustions = [
+            i
+            for i, entry in enumerate(order)
+            if entry[:2] == ("collected", "cross-examination")
+        ]
+        self.assertEqual(len(exhaustions), 1)
+        synthesis_spawns = [
+            i for i, entry in enumerate(order) if entry[:2] == ("spawn", "synthesis")
+        ]
+        self.assertEqual(len(synthesis_spawns), 1)
+        self.assertGreater(synthesis_spawns[0], exhaustions[0])
+
+    def test_synthesis_replies_render_in_reviewer_order_not_completion_order(
+        self,
+    ) -> None:
+        """Replies are rendered in Reviewer order whatever order they finish in."""
+
+        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+            spawned.append((backend, prompt))
+            return _FakeProc(0)
+
+        batches: list[list[str]] = []
+
+        def reverse_collect(pending):
+            replies = [
+                b for _p, (b, role) in pending.items() if role == "cross-examination"
+            ]
+            if replies:
+                batches.append(replies)
+            for proc, (backend, role) in reversed(list(pending.items())):
+                if role == "position":
+                    text = "position text"
+                else:
+                    text = "REPLY-FROM-" + ("B" if backend == "agy" else "C")
+                yield proc, (backend, role), text, ""
+
+        spawned: list[tuple[str, str]] = []
+        with tempfile.TemporaryDirectory() as d:
+            transcript = Path(d) / "t.md"
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=reverse_collect
+                ),
+            ):
+                second_opinion.run_panel(
+                    "plan",
+                    ["codex", "agy", "pi"],
+                    focus_hints=None,
+                    transcript_path=transcript,
+                    target_dir=Path.cwd(),
+                    text_only=True,
+                )
+        # Collect yields C, B for the cross-exam batch; the synthesizer's prompt
+        # must still present B before C. ``batches`` pins that the whole
+        # cross-exam batch really was collected in one call — a one-at-a-time
+        # collect would make ``reversed`` a no-op and leave the order untested.
+        self.assertEqual(batches, [["agy", "pi"]])
+        syn_prompt = next(p for _b, p in spawned if "synthesizer of a panel" in p)
+        self.assertLess(
+            syn_prompt.index("### Reviewer B, round 2"),
+            syn_prompt.index("### Reviewer C, round 2"),
+        )
+        self.assertLess(
+            syn_prompt.index("REPLY-FROM-B"), syn_prompt.index("REPLY-FROM-C")
+        )
 
     def test_round1_spawns_all_before_collecting(self) -> None:
         order = []
@@ -261,6 +425,120 @@ class PanelOrchestrationTests(_PanelTestCase):
             for name in ("codex", "agy", "pi", "opencode", "copilot"):
                 self.assertNotRegex(p, rf"\b{name}\b")
 
+    def test_round2_replies_are_redacted_and_still_forwarded(self) -> None:
+        """A reply's backend name is redacted while its content is forwarded.
+
+        The positive control (``CONCESSION-TEXT-KEPT``) is what stops this
+        passing vacuously against code that never puts the reply in the prompt
+        at all.
+        """
+        _, _, _, spawned = _run_panel(
+            backends=("codex", "agy"),
+            round1={"codex": "c1", "agy": "a1"},
+            round2={
+                "codex": {"synthesis": "summary"},
+                "agy": {
+                    "cross-examination": "CONCESSION-TEXT-KEPT — agy concedes here"
+                },
+            },
+        )
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        self.assertIn("CONCESSION-TEXT-KEPT", syn_prompt)
+        self.assertNotRegex(syn_prompt, r"\bagy\b")
+
+    def test_round1_only_synthesis_overflow_aborts_before_cross_exam(self) -> None:
+        """An unfittable round-1-only synthesis prompt spends no round-2 call."""
+        spawned: list[tuple[str, str]] = []
+
+        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+            spawned.append((backend, prompt))
+            return _FakeProc(0)
+
+        def fake_collect(pending):
+            for proc, (backend, role) in list(pending.items()):
+                if role == "position":
+                    yield proc, (backend, role), "p" * 15000, ""
+                else:
+                    yield proc, (backend, role), "reply", ""
+
+        with tempfile.TemporaryDirectory() as d:
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=fake_collect
+                ),
+            ):
+                with self.assertRaises(second_opinion.PanelError):
+                    second_opinion.run_panel(
+                        "plan",
+                        ["pi", "codex"],
+                        focus_hints=None,
+                        transcript_path=Path(d) / "t.md",
+                        target_dir=Path.cwd(),
+                        text_only=True,
+                    )
+        round1_spawns = [p for _b, p in spawned if "independent reviewers" in p]
+        self.assertEqual(len(round1_spawns), 2)
+        # No round-2 call was made: pi's round-1 answer blows the 14000-byte
+        # synthesis budget, and that is knowable before any cross-exam runs.
+        self.assertEqual(len(spawned), len(round1_spawns))
+
+    def test_all_cross_examiners_failing_still_produces_a_summary(self) -> None:
+        summary, failures, _, spawned = _run_panel(
+            backends=("codex", "agy", "pi"),
+            round1={"codex": "c1", "agy": "a1", "pi": "p1"},
+            round2={"codex": {"synthesis": "summary"}},
+            round2_fail={
+                "agy": {"cross-examination": "agy boom"},
+                "pi": {"cross-examination": "pi boom"},
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        self.assertIn("c1", syn_prompt)
+        self.assertIn("a1", syn_prompt)
+        self.assertIn("p1", syn_prompt)
+        self.assertNotIn("## Round 2", syn_prompt)
+        self.assertIn("round 2 (cross-examination)", failures[0])
+        self.assertIn("pi boom", failures[1])
+
+    def test_oversized_round2_replies_fall_back_to_round1_only(self) -> None:
+        """Overflow degrades to the round-1-only summary, not to a failure."""
+        summary, failures, text, spawned = _run_panel(
+            backends=("pi", "codex"),
+            round1={"pi": "ALPHA-POSITION", "codex": "BETA-POSITION"},
+            round2={
+                "pi": {"synthesis": "summary"},
+                "codex": {
+                    "cross-examination": "OVERSIZED-REPLY-MARKER" + "x" * 15000
+                },
+            },
+        )
+        self.assertEqual(summary, "summary")
+        syn_prompt = next(p for b, p in spawned if "synthesizer of a panel" in p)
+        # Both round-1 positions survive the fallback; neither the reply marker
+        # nor any run of its padding does.
+        self.assertIn("ALPHA-POSITION", syn_prompt)
+        self.assertIn("BETA-POSITION", syn_prompt)
+        self.assertNotIn("OVERSIZED-REPLY-MARKER", syn_prompt)
+        self.assertNotIn("x" * 200, syn_prompt)
+        self.assertLessEqual(
+            len(syn_prompt.encode("utf-8")),
+            second_opinion._prompt_limit("pi"),
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("round 2 (synthesis)", failures[0])
+        self.assertIn("round-1 positions only", failures[0])
+        # The cross-examination really ran and its reply was recorded; only the
+        # synthesis prompt dropped it.
+        cross_spawns = [p for _b, p in spawned if "your own round-1 position" in p]
+        self.assertEqual(len(cross_spawns), 1)
+        self.assertIn("### Panelist B, round 2", text)
+        self.assertIn("OVERSIZED-REPLY-MARKER", text)
+
     def test_failed_backend_continues_and_is_recorded(self) -> None:
         summary, failures, text, _ = _run_panel(
             backends=("codex", "agy", "pi"),
@@ -286,14 +564,45 @@ class PanelOrchestrationTests(_PanelTestCase):
                 round2={"codex": {"synthesis": "summary"}},
             )
 
-    def test_synthesis_failure_exits_with_error(self) -> None:
-        with self.assertRaises(second_opinion.PanelError):
-            _run_panel(
-                backends=("codex", "agy"),
-                round1={"codex": "c1", "agy": "a1"},
-                round2={"agy": {"cross-examination": "cross"}},
-                round2_fail={"codex": {"synthesis": "synthesis boom"}},
-            )
+    def test_synthesis_failure_is_recorded_as_the_final_summary(self) -> None:
+        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+            return _FakeProc(0)
+
+        def fake_collect(pending):
+            for proc, (backend, role) in list(pending.items()):
+                if role == "position":
+                    yield proc, (backend, role), "pos", ""
+                elif role == "synthesis":
+                    proc.returncode = 1
+                    yield proc, (backend, role), "", "synthesis boom"
+                else:
+                    yield proc, (backend, role), "reply", ""
+
+        with tempfile.TemporaryDirectory() as d:
+            transcript = Path(d) / "t.md"
+            with (
+                patch.object(
+                    llm_backends, "eligibility_report", side_effect=_eligible_report
+                ),
+                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(
+                    second_opinion, "_collect_children", side_effect=fake_collect
+                ),
+            ):
+                with self.assertRaises(second_opinion.PanelError):
+                    second_opinion.run_panel(
+                        "plan",
+                        ["codex", "agy"],
+                        focus_hints=None,
+                        transcript_path=transcript,
+                        target_dir=Path.cwd(),
+                        text_only=True,
+                    )
+            text = transcript.read_text(encoding="utf-8")
+        self.assertIn("### Final summary", text)
+        self.assertIn("synthesis boom", text)
+        # The synthesizer never cross-examines, so it is never a Panelist entry.
+        self.assertNotIn("### Panelist A, round 2", text)
 
     def test_transcript_records_replies_and_failures(self) -> None:
         _, _, text, _ = _run_panel(
