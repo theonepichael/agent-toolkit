@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Direct-call tests for guard_rails' git integration layer.
 
-``git``, ``repo_info``, ``common_dir_of``, ``_behind_base`` and
-``_session_identity`` were only ever reached through a mocked
-``guard_rails.git`` (``test_guard_rails.py``) or end to end through
-``evaluate()``, so every branch in them stayed alive under mutation. These
-call them directly, against real git.
+``repo_info``, ``common_dir_of``, ``_behind_base`` and ``_session_identity``
+were only ever reached through a mocked ``guard_rails.git``
+(``test_guard_rails.py``) or end to end through ``evaluate()``, so every branch
+in them stayed alive under mutation. These call them directly, against real
+git; the git runner they share is ``cli_common.run_git`` (whose own contract
+lives in ``test_cli_common.py``), asserted here where it feeds a guard decision.
 
 The topology assertions ``test_guard_rails_topology.py`` already makes about
 ``repo_info``/``common_dir_of`` in a main checkout, a linked worktree, a bare
@@ -26,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cli_common  # noqa: E402
 import dev_status_impl  # noqa: E402
 import guard_rails  # noqa: E402
 import worktree_provenance  # noqa: E402
@@ -51,27 +53,41 @@ def worktree(main_checkout: Path, tmp_path: Path) -> Path:
     return wt
 
 
-class TestGit:
-    def test_success_returns_stripped_stdout(self, main_checkout: Path) -> None:
-        out = guard_rails.git("-C", str(main_checkout), "rev-parse", "--show-toplevel")
-        # Stripped: git appends a newline, the caller gets the bare path.
-        assert out == str(main_checkout.resolve())
+class TestGitCallSites:
+    """The call sites own the reading of a git result now, not a wrapper."""
 
-    def test_a_failing_command_discards_the_stdout_it_produced(
-        self, main_checkout: Path
+    def test_stdout_is_stripped_for_the_caller(self, main_checkout: Path) -> None:
+        # git appends a newline; repo_info's toplevel must be the bare path.
+        info = guard_rails.repo_info(str(main_checkout))
+        assert info is not None
+        assert info.toplevel == str(main_checkout.resolve())
+
+    def test_a_nonzero_exit_is_not_a_repo(self, tmp_path: Path) -> None:
+        # Not a repository: git answers with a non-zero status and stderr, and
+        # the call site must read that as "no answer", not as empty success.
+        assert guard_rails.common_dir_of(str(tmp_path)) is None
+
+    def test_a_missing_directory_is_not_a_repo(self, tmp_path: Path) -> None:
+        # `git -C` on a directory that does not exist exits non-zero; the call
+        # site reads that as "no answer" rather than trusting its output.
+        assert guard_rails.common_dir_of(str(tmp_path / "gone")) is None
+
+    def test_a_runner_that_could_not_run_is_not_a_repo(self, monkeypatch) -> None:
+        # The other arm: a spawn failure or timeout comes back as None from the
+        # shared runner, and the call site must not reach for .stdout on it.
+        monkeypatch.setattr(cli_common, "run_git", lambda args, **kwargs: None)
+        assert guard_rails.common_dir_of("/repo") is None
+
+    def test_a_failing_probe_that_printed_a_path_is_not_an_answer(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        (main_checkout / "f.txt").write_text("changed\n")
-        # Positive control: this exact command writes a non-empty diff to stdout
-        # and still exits non-zero, so the None below is the returncode check
-        # discarding real output -- not a wrapper that discarded every answer.
-        diff_out = guard_rails.git("-C", str(main_checkout), "diff")
-        assert isinstance(diff_out, str) and diff_out
-        assert guard_rails.git("-C", str(main_checkout), "diff", "--exit-code") is None
+        # The return code is what decides: a non-zero probe with real stdout
+        # must not be accepted as a common directory.
+        def failing(args, **_kwargs):
+            return subprocess.CompletedProcess(["git", *args], 1, "/not/a/dir\n", "")
 
-    def test_a_cwd_git_cannot_enter_returns_none(self, tmp_path: Path) -> None:
-        # subprocess cannot chdir into a missing cwd and raises, so this is the
-        # OSError arm rather than git's own non-zero exit.
-        assert guard_rails.git("--version", cwd=str(tmp_path / "gone")) is None
+        monkeypatch.setattr(cli_common, "run_git", failing)
+        assert guard_rails.common_dir_of("/repo") is None
 
 
 class TestRepoInfoDirect:
@@ -152,21 +168,26 @@ class TestCommonDirFallback:
         monkeypatch.chdir(elsewhere)
 
         # The stub is the git on PATH, and it refuses the modern flag ...
-        assert (
-            guard_rails.git(
+        modern = cli_common.run_git(
+            [
                 "-C",
                 str(main_checkout),
                 "rev-parse",
                 "--path-format=absolute",
                 "--git-common-dir",
-            )
-            is None
+            ],
+            timeout=guard_rails.GIT_TIMEOUT,
         )
+        assert modern is not None
+        assert modern.returncode == 129
         # ... while delegating the plain form, which answers relatively.
-        assert (
-            guard_rails.git("-C", str(main_checkout), "rev-parse", "--git-common-dir")
-            == ".git"
+        plain = cli_common.run_git(
+            ["-C", str(main_checkout), "rev-parse", "--git-common-dir"],
+            timeout=guard_rails.GIT_TIMEOUT,
         )
+        assert plain is not None
+        assert plain.returncode == 0
+        assert plain.stdout.strip() == ".git"
 
         expected = os.path.realpath(main_checkout / ".git")
         assert guard_rails.common_dir_of(str(main_checkout)) == expected
@@ -204,12 +225,19 @@ class TestBehindBase:
         _git("checkout", "-q", "--orphan", "empty", cwd=worktree)
         # The ref still verifies while HEAD is unborn: rev-parse succeeds and
         # only rev-list fails, which is what the falsy-counts branch handles.
-        assert (
-            guard_rails.git(
-                "-C", str(worktree), "rev-parse", "--verify", "--quiet", "origin/main"
-            )
-            is not None
+        probe = cli_common.run_git(
+            [
+                "-C",
+                str(worktree),
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "origin/main",
+            ],
+            timeout=guard_rails.GIT_TIMEOUT,
         )
+        assert probe is not None
+        assert probe.returncode == 0
         assert guard_rails._behind_base(str(worktree), "origin/main") is None
 
 

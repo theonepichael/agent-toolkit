@@ -362,7 +362,6 @@ SessionStart hook: flag when this repo has drifted from the last commit bundled 
 - Explicit exit codes: `1`
 - Depends on: `cli_common.py`
 - Public functions:
-  - `git(*args: str) -> str | None`
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_check`, `cmd_mark`
 - Tested by: `test/test_bundle_drift_check.py`
@@ -394,10 +393,11 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `redacted_excerpt(text: str, *, max_chars: int = DEFAULT_EXCERPT_MAX_CHARS, head_chars: int = _EXCERPT_HEAD_CHARS) -> str` — Mask secrets, then bound ``text`` to ``max_chars`` keeping both ends.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
   - `binary_version(binary: str, *, timeout: float = _VERSION_TIMEOUT_SECONDS, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> str` — Run ``<binary> --version`` and return the extracted version string.
+  - `run_git(args: Sequence[str], *, cwd: Path | str | None = None, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS, text: bool = True) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None` — Run ``git <args>`` under a timeout and return the finished process.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_settings_seed.py`, `test/test_timing.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_dev_status_integration_merge.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_settings_seed.py`, `test/test_timing.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -632,7 +632,7 @@ Typed mutation service and transaction manager for dev_status (Candidate 12).
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `DEVSTATUS_CLAIM_TTL_SECONDS`, `DEVSTATUS_HARNESS`, `DEVSTATUS_VERIFIER_TOKEN_FILE`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`
-- Depends on: `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_storage.py`, `dev_status_types.py`, `harness_spec.py`, `worktree_provenance.py`
+- Depends on: `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_storage.py`, `dev_status_types.py`, `harness_spec.py`, `worktree_provenance.py`
 - Exceptions:
   - `class BacklogMutationError(Exception)` — Base class for all typed mutation refusals.
   - `class RevisionConflictError(BacklogMutationError)` — Refusal when --if-rev is missing or stale on numeric position mutations.
@@ -1199,7 +1199,6 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
 - Public functions:
   - `tool_family(name: object) -> str` — Collapse a harness's tool name to a family.
   - `bash_trigger_free(command: str) -> bool` — Whether ``command`` provably cannot trip any bash-family deny rule.
-  - `git(*args: str, cwd: str | None = None) -> str | None` — Run git, returning stripped stdout, or None on any failure.
   - `common_dir_of(directory: str) -> str | None` — Canonical git common directory for a path, or None if it is not in a repo.
   - `repo_info(directory: str) -> RepoInfo | None` — Classify a directory: which repo, worktree or main checkout, bare or not, and on which branch.
   - `live_install_repo(home: Path | None = None) -> Path | None` — Return the repository root of the live install source, or None if unknown.
@@ -1834,6 +1833,7 @@ seed_hook_subset_guard.py — refuse a commit that drops a seed's SessionStart h
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): refuse a commit that drops a seed's SessionStart hook groups
   - `--repo-root` — repository root (default: git's toplevel of the cwd)
+- Depends on: `cli_common.py`
 - Public functions:
   - `check_path(repo_root: Path, path: str) -> tuple[str | None, str | None]` — Return ``(failure_message, skip_note)`` for one seed path — exactly one is non-None.
 - Tested by: `test/test_seed_hook_subset_guard.py`
@@ -2155,7 +2155,7 @@ worktree.py — automated worktree creation and dependency bootstrapping.
   - `bootstrap_worktree(worktree_path: Path, *, quiet: bool = False) -> tuple[bool, list[str] | None, list[str]]` — Execute dependency bootstrapping for the target worktree.
   - `create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult` — Create or reuse a git worktree and bootstrap dependencies.
   - `build_parser() -> argparse.ArgumentParser` — Build command-line parser for worktree.py.
-- Tested by: `test/test_worktree.py`
+- Tested by: `test/test_dev_status_integration_merge.py`, `test/test_worktree.py`
 
 ### `agent-scripts/worktree_provenance.py`
 
@@ -2164,6 +2164,7 @@ Per-worktree backlog provenance: one explicit marker, shared predicates.
 - Installed at: `~/.agent-toolkit/scripts/worktree_provenance.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
+- Depends on: `cli_common.py`
 - Public classes:
   - `class WorktreeProvenance` — Git facts that answer "which item owns this directory's worktree?".
   - `class WorktreeInspection` — Facts about one target attributable to a backlog item.

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import io
+import subprocess
 import json
 import sys
 import unittest
@@ -329,12 +330,35 @@ class WritesTests(unittest.TestCase):
         result = self.check([("call", "write", {"path": f"{MAIN}/local/x.log"})], git)
         self.assertEqual([x.kind for x in result.findings], ["review"])
 
+    def test_check_ignore_exit_one_stays_a_violation(self) -> None:
+        # `check-ignore -q` exits 1 for a path that is NOT ignored. Reading the
+        # mere presence of a finished process as "ignored" would file a real
+        # out-of-worktree write as review.
+        def not_ignored(args, *, cwd=None, **_kwargs):
+            return subprocess.CompletedProcess(["git", *args], 1, "", "")
+
+        result = self.check(
+            [("call", "write", {"path": f"{MAIN}/local/x.log"})], not_ignored
+        )
+        self.assertEqual([x.kind for x in result.findings], ["violation"])
+
 
 def _fake_git(outputs: dict[str, str | None]) -> audit.GitRunner:
-    def run(cwd: Path, args: list[str]) -> str | None:
+    """A stand-in for cli_common.run_git: argv keyed to a fake exit/stdout.
+
+    A ``None`` value means "git cannot answer at all" (spawn failure/timeout);
+    a string value is a zero-exit answer, matching how the real runner reports a
+    quiet query like ``check-ignore`` that succeeded with no output.
+    """
+
+    def run(
+        args: list[str], *, cwd: Path | None = None, **_kwargs: object
+    ) -> subprocess.CompletedProcess[str] | None:
         for key, value in outputs.items():
             if key in args:
-                return value
+                if value is None:
+                    return None
+                return subprocess.CompletedProcess(args, 0, value, "")
         return None
 
     return run
@@ -371,9 +395,14 @@ class NoSlugInCommitsTests(unittest.TestCase):
     def test_removed_worktree_falls_back_to_its_main_checkout(self) -> None:
         tried: list[Path] = []
 
-        def git(cwd: Path, args: list[str]) -> str | None:
+        def git(
+            args: list[str], *, cwd: Path | None = None, **_kwargs: object
+        ) -> subprocess.CompletedProcess[str] | None:
+            assert cwd is not None
             tried.append(cwd)
-            return "clean\n" if cwd == Path("/elsewhere/repo") else None
+            if cwd == Path("/elsewhere/repo"):
+                return subprocess.CompletedProcess(args, 0, "clean\n", "")
+            return None
 
         s = _session(
             [
@@ -428,11 +457,11 @@ class MainTests(unittest.TestCase):
         lines = _lines([_show(), _bash(f"cd {WORKTREE} && git commit -qm x")])
         path = self.sessions / "2026-10-15T19-22-03-204Z_x.jsonl"
         path.write_text("".join(json.dumps(r) + "\n" for r in lines), encoding="utf-8")
-        self.orig = audit._run_git
-        audit._run_git = lambda cwd, args: None
+        self.orig = audit.cli_common.run_git
+        audit.cli_common.run_git = lambda args, **_kwargs: None
 
     def tearDown(self) -> None:
-        audit._run_git = self.orig
+        audit.cli_common.run_git = self.orig
 
     def run_main(self, *argv: str) -> tuple[int, str]:
         buf = io.StringIO()

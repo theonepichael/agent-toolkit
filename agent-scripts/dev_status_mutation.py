@@ -46,6 +46,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Final, Protocol, cast
 
+import cli_common
 import dev_status_commands
 import dev_status_formatting
 import dev_status_storage
@@ -4011,25 +4012,12 @@ def _is_zero_oid(oid: str) -> bool:
     return bool(oid) and set(oid) == {"0"}
 
 
-def _git_run(repo_dir: str, argv: list[str], *, timeout: int = 30) -> bytes | None:
-    """Run ``git -C repo_dir argv``; stdout bytes on success, ``None`` on failure."""
-    try:
-        r = subprocess.run(
-            ["git", "-C", repo_dir, *argv],
-            capture_output=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
-        return None
-    return r.stdout
-
-
 def _git_cat_file_blob(repo_dir: str, oid: str) -> bytes | None:
     """One immutable blob by object id; ``None`` on failure."""
-    return _git_run(repo_dir, ["cat-file", "blob", oid])
+    proc = cli_common.run_git(["cat-file", "blob", oid], cwd=repo_dir, text=False)
+    if proc is None or proc.returncode != 0:
+        return None
+    return proc.stdout
 
 
 def _git_blob_diff(repo_dir: str, old_oid: str, new_oid: str) -> bytes | None:
@@ -4039,8 +4027,7 @@ def _git_blob_diff(repo_dir: str, old_oid: str, new_oid: str) -> bytes | None:
     are not consulted — the caller decides binary-vs-text from the numstat
     snapshot and calls this only for files numstat classified as text.
     """
-    return _git_run(
-        repo_dir,
+    proc = cli_common.run_git(
         [
             "diff",
             "--unified=0",
@@ -4050,7 +4037,12 @@ def _git_blob_diff(repo_dir: str, old_oid: str, new_oid: str) -> bytes | None:
             old_oid,
             new_oid,
         ],
+        cwd=repo_dir,
+        text=False,
     )
+    if proc is None or proc.returncode != 0:
+        return None
+    return proc.stdout
 
 
 def _git_slug_check_snapshot(repo_dir: str) -> bytes | None:
@@ -4062,8 +4054,7 @@ def _git_slug_check_snapshot(repo_dir: str) -> bytes | None:
     by its immutable ``--raw`` OID, so nothing re-reads the live index per
     file. ``None`` on any git failure (never "clean").
     """
-    return _git_run(
-        repo_dir,
+    proc = cli_common.run_git(
         [
             "diff",
             "--cached",
@@ -4075,7 +4066,12 @@ def _git_slug_check_snapshot(repo_dir: str) -> bytes | None:
             "--no-ext-diff",
             "--no-textconv",
         ],
+        cwd=repo_dir,
+        text=False,
     )
+    if proc is None or proc.returncode != 0:
+        return None
+    return proc.stdout
 
 
 def _parse_slug_check_snapshot(

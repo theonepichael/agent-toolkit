@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -435,6 +435,13 @@ class VersionLookupError(RuntimeError):
 
 _VERSION_TIMEOUT_SECONDS = 10.0
 
+# Every git invocation routed through run_git is bounded, so a held index lock
+# or a credential prompt cannot stall a pre-commit hook, a guard, or the backlog
+# CLI indefinitely. Callers with a tighter budget (the guard path) pass their
+# own smaller value. The scripts that still spawn git directly are frozen by
+# the git-argv ratchet rule in test/test_smell_ratchet.py.
+GIT_DEFAULT_TIMEOUT_SECONDS = 30.0
+
 
 def extract_version(first_line: str) -> str:
     """Extract a ``X.Y.Z`` version string from the first line of
@@ -503,6 +510,59 @@ def binary_version(
     # Masked, not truncated: an unrecognized banner falls back to its raw first
     # line, which must never publish a credential the vendor printed.
     return _mask_secrets(extract_version(first))
+
+
+def run_git(
+    args: Sequence[str],
+    *,
+    cwd: Path | str | None = None,
+    timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS,
+    text: bool = True,
+) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None:
+    """Run ``git <args>`` under a timeout and return the finished process.
+
+    ``args`` excludes the leading ``git``; ``cwd`` becomes ``git -C <dir>``
+    rather than ``subprocess``'s ``cwd=``. That is deliberate: a relative entry
+    in ``PATH`` is resolved against the process's working directory, so
+    ``cwd=`` would look for git somewhere else than the caller's shell would
+    (and than ``git -C`` does). It also keeps a directory that does not exist a
+    git status (128) instead of a spawn failure.
+
+    Every invocation routed through here is bounded, which is what keeps a held
+    index lock from stalling a hook or the CLI. ``stdin`` is ``DEVNULL`` so a
+    git prompt that reads stdin gets EOF instead of the caller's own input;
+    git's *terminal* prompt (``/dev/tty``) is not covered by that -- the
+    timeout is what bounds it.
+
+    Returns ``None`` when git could not be started (``OSError``), could not be
+    given its argv (``ValueError``, e.g. an embedded NUL), or exceeded
+    ``timeout``. A non-zero exit is **not** a failure here: the process is
+    returned with its status and output intact, so each caller keeps its own
+    reading of what that status means (``git diff --exit-code`` exits 1 with a
+    real diff, ``show-ref --verify --quiet`` exits 1 for an absent ref).
+
+    ``text=False`` returns undecoded bytes, for callers that must not mistake a
+    filename's arbitrary bytes for text.
+    """
+    argv = ["git"]
+    if cwd is not None:
+        if not str(cwd):
+            # `git -C ""` is a documented no-op, not an error: it would run the
+            # command in whatever directory the caller happens to be in. An
+            # empty path is never a usable target, so fail as one.
+            return None
+        argv.extend(["-C", str(cwd)])
+    argv.extend(args)
+    try:
+        return subprocess.run(
+            argv,
+            capture_output=True,
+            text=text,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
 
 
 def state_dir() -> Path:

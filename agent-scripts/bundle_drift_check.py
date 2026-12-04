@@ -12,7 +12,6 @@ Flags
 """
 
 import argparse
-import subprocess
 import sys
 from pathlib import Path
 
@@ -29,18 +28,8 @@ REPO = Path(__file__).resolve().parents[1]
 STATE_DIR = Path.home() / ".local" / "state" / "agent-toolkit"
 MARKER = STATE_DIR / "last-bundled-commit"
 
-
-def git(*args: str) -> str | None:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(REPO), *args],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return result.stdout.strip() if result.returncode == 0 else None
+# This runs on every SessionStart, so its git queries get a tight budget.
+GIT_TIMEOUT = 5.0
 
 
 def cmd_check(quiet: bool = False) -> None:
@@ -49,10 +38,22 @@ def cmd_check(quiet: bool = False) -> None:
     marker_sha = MARKER.read_text().strip()
     if not marker_sha:
         return
-    head = git("rev-parse", "HEAD")
+    head_proc = cli_common.run_git(["rev-parse", "HEAD"], cwd=REPO, timeout=GIT_TIMEOUT)
+    head = (
+        head_proc.stdout.strip()
+        if head_proc is not None and head_proc.returncode == 0
+        else None
+    )
     if head is None or head == marker_sha:
         return
-    count = git("rev-list", "--count", f"{marker_sha}..{head}")
+    count_proc = cli_common.run_git(
+        ["rev-list", "--count", f"{marker_sha}..{head}"], cwd=REPO, timeout=GIT_TIMEOUT
+    )
+    count = (
+        count_proc.stdout.strip()
+        if count_proc is not None and count_proc.returncode == 0
+        else None
+    )
     if not count or count == "0":
         return
     cli_common.qprint(
@@ -62,7 +63,16 @@ def cmd_check(quiet: bool = False) -> None:
 
 
 def cmd_mark(sha: str | None, quiet: bool = False) -> None:
-    target = sha or git("rev-parse", "HEAD")
+    target = sha
+    if not target:  # omitted *or* an empty argument: both mean HEAD
+        head_proc = cli_common.run_git(
+            ["rev-parse", "HEAD"], cwd=REPO, timeout=GIT_TIMEOUT
+        )
+        target = (
+            head_proc.stdout.strip()
+            if head_proc is not None and head_proc.returncode == 0
+            else None
+        )
     if not target:
         print("bundle_drift_check: could not resolve HEAD", file=sys.stderr)
         sys.exit(1)

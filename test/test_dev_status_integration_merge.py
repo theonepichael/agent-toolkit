@@ -18,7 +18,9 @@ import sys
 if sys_path not in sys.path:
     sys.path.insert(0, sys_path)
 
+import cli_common
 import dev_status_impl
+import worktree
 import test_bootstrap
 
 pytestmark = pytest.mark.allow_real_subprocess
@@ -109,6 +111,52 @@ def test_integration_merge_refuses_when_no_integration_branch(tmp_path: Path, mo
     with pytest.raises(SystemExit) as exc:
         dev_status_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
+
+
+def test_integration_merge_fails_when_git_times_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A hung git must fail the merge with an error, never stall it.
+
+    Repo discovery is stubbed out of the way so this exercises the command's
+    own git calls: every one of them has to carry a finite timeout, and a
+    TimeoutExpired has to reach the error exit.
+    """
+    repo = _init_repo(tmp_path / "repo")
+    _git("branch", "release-1", cwd=repo)
+    feat_wt = tmp_path / "feat-wt"
+    _git("worktree", "add", "-q", "-b", "atk-timeout", str(feat_wt), "release-1", cwd=repo)
+    (feat_wt / "feat.txt").write_text("feature work\n")
+    _git("add", "feat.txt", cwd=feat_wt)
+    _git("commit", "-q", "-m", "feat: timeout item", cwd=feat_wt)
+    _git("worktree", "remove", str(feat_wt), cwd=repo)
+    _create_item("atk-timeout", "release-1", repo / "f.txt", monkeypatch)
+    monkeypatch.setattr(worktree, "find_repo_for_path", lambda p: repo)
+
+    seen: list[float] = []
+    real_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if argv and argv[0] == "git":
+            timeout = kwargs.get("timeout")
+            assert timeout is not None, f"unbounded git call: {argv}"
+            seen.append(timeout)
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    args = _Args(id="atk-timeout", repo=str(repo))
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(args)
+    assert exc.value.code == 1
+    assert seen
+    assert "not found" in capsys.readouterr().err
+
+    # Positive control: with git answering again the same merge completes, so
+    # the error above was the timeout and not a broken fixture.
+    monkeypatch.setattr(subprocess, "run", real_run)
+    dev_status_impl.cmd_integration_merge(_Args(id="atk-timeout", repo=str(repo)))
+    assert "atk-timeout" in _git("log", "--oneline", "release-1", cwd=repo)
 
 
 def test_integration_merge_with_push(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -238,16 +286,24 @@ def test_integration_merge_fails_on_concurrent_ref_move(
 
     _create_item("atk-concurrent-feat", "release-1", repo / "f.txt", monkeypatch)
 
-    # Monkeypatch _run_git so right after merge (in tmp_dir), release-1 in repo_root moves!
+    # Monkeypatch the shared runner so right after merge (in tmp_dir), release-1
+    # in repo_root moves!
     (repo / "other.txt").write_text("concurrent\n")
     _git("add", "other.txt", cwd=repo)
     _git("commit", "-q", "-m", "concurrent commit", cwd=repo)
 
-    orig_run_git = dev_status_impl._run_git
+    orig_run_git = cli_common.run_git
 
-    def hooked_run_git(cmd, cwd=None, **kwargs):
-        res = orig_run_git(cmd, cwd, **kwargs)
-        if cmd[0] == "merge":
+    def hooked_run_git(args, *, cwd=None, timeout=None, text=True):
+        res = orig_run_git(
+            args,
+            cwd=cwd,
+            timeout=(
+                timeout if timeout is not None else cli_common.GIT_DEFAULT_TIMEOUT_SECONDS
+            ),
+            text=text,
+        )
+        if args[0] == "merge":
             # Concurrently advance release-1 in repo_root to the new commit
             subprocess.run(
                 ["git", "branch", "-f", "release-1", "HEAD"],
@@ -257,7 +313,7 @@ def test_integration_merge_fails_on_concurrent_ref_move(
             )
         return res
 
-    monkeypatch.setattr(dev_status_impl, "_run_git", hooked_run_git)
+    monkeypatch.setattr(cli_common, "run_git", hooked_run_git)
 
     args = _Args(id="atk-concurrent-feat", repo=str(repo))
     with pytest.raises(SystemExit) as exc:

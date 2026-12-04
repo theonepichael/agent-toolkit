@@ -2434,15 +2434,6 @@ def cmd_worktree(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
-def _run_git(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *cmd],
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-    )
-
-
 def cmd_integration_merge(args: argparse.Namespace) -> None:
     """Handle ``integration-merge``: merge an integration-branch backlog item
     through a temporary detached worktree without switching or touching the
@@ -2517,14 +2508,20 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
 
     source_branch = getattr(args, "branch", None) or slug
 
-    # Verify source branch
-    cp = _run_git(["rev-parse", "--verify", f"refs/heads/{source_branch}"], repo_root)
-    if cp.returncode != 0:
-        cp_rem = _run_git(
-            ["rev-parse", "--verify", f"refs/remotes/origin/{source_branch}"], repo_root
+    # Verify source branch. A git that could not run reads as "not found":
+    # both end this command without touching a ref.
+    cp = cli_common.run_git(
+        ["rev-parse", "--verify", f"refs/heads/{source_branch}"], cwd=repo_root
+    )
+    if cp is None or cp.returncode != 0:
+        cp_rem = cli_common.run_git(
+            ["rev-parse", "--verify", f"refs/remotes/origin/{source_branch}"],
+            cwd=repo_root,
         )
-        if cp_rem.returncode == 0:
-            _run_git(["branch", source_branch, f"origin/{source_branch}"], repo_root)
+        if cp_rem is not None and cp_rem.returncode == 0:
+            cli_common.run_git(
+                ["branch", source_branch, f"origin/{source_branch}"], cwd=repo_root
+            )
         else:
             print(
                 f"[integration-merge] error: source branch '{source_branch}' not found in {repo_root}",
@@ -2533,13 +2530,18 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     # Verify target integration branch
-    cp = _run_git(["rev-parse", "--verify", f"refs/heads/{target_branch}"], repo_root)
-    if cp.returncode != 0:
-        cp_rem = _run_git(
-            ["rev-parse", "--verify", f"refs/remotes/origin/{target_branch}"], repo_root
+    cp = cli_common.run_git(
+        ["rev-parse", "--verify", f"refs/heads/{target_branch}"], cwd=repo_root
+    )
+    if cp is None or cp.returncode != 0:
+        cp_rem = cli_common.run_git(
+            ["rev-parse", "--verify", f"refs/remotes/origin/{target_branch}"],
+            cwd=repo_root,
         )
-        if cp_rem.returncode == 0:
-            _run_git(["branch", target_branch, f"origin/{target_branch}"], repo_root)
+        if cp_rem is not None and cp_rem.returncode == 0:
+            cli_common.run_git(
+                ["branch", target_branch, f"origin/{target_branch}"], cwd=repo_root
+            )
         else:
             print(
                 f"[integration-merge] error: target integration branch '{target_branch}' not found in {repo_root}",
@@ -2548,8 +2550,8 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             sys.exit(1)
 
     # Refuse if target branch is checked out in any worktree
-    wt_cp = _run_git(["worktree", "list", "--porcelain"], repo_root)
-    if wt_cp.returncode == 0:
+    wt_cp = cli_common.run_git(["worktree", "list", "--porcelain"], cwd=repo_root)
+    if wt_cp is not None and wt_cp.returncode == 0:
         current_wt: str | None = None
         for line in wt_cp.stdout.splitlines():
             if line.startswith("worktree "):
@@ -2565,26 +2567,40 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                     )
                     sys.exit(1)
 
-    cp_target_sha = _run_git(["rev-parse", f"refs/heads/{target_branch}"], repo_root)
-    if cp_target_sha.returncode != 0:
+    cp_target_sha = cli_common.run_git(
+        ["rev-parse", f"refs/heads/{target_branch}"], cwd=repo_root
+    )
+    if cp_target_sha is None or cp_target_sha.returncode != 0:
+        detail = (
+            cp_target_sha.stderr.strip()
+            if cp_target_sha is not None
+            else "git timed out or could not run"
+        )
         print(
-            f"[integration-merge] error resolving target branch sha: {cp_target_sha.stderr.strip()}",
+            f"[integration-merge] error resolving target branch sha: {detail}",
             file=sys.stderr,
         )
         sys.exit(1)
     target_old_sha = cp_target_sha.stdout.strip()
 
     # Check if already merged
-    cp_ancestor = _run_git(
-        ["merge-base", "--is-ancestor", source_branch, target_branch], repo_root
+    cp_ancestor = cli_common.run_git(
+        ["merge-base", "--is-ancestor", source_branch, target_branch], cwd=repo_root
     )
-    if cp_ancestor.returncode == 0:
+    if cp_ancestor is not None and cp_ancestor.returncode == 0:
         pushed = False
         if getattr(args, "push", False):
-            cp_push = _run_git(["push", "origin", target_branch], repo_root)
-            if cp_push.returncode != 0:
+            cp_push = cli_common.run_git(
+                ["push", "origin", target_branch], cwd=repo_root
+            )
+            if cp_push is None or cp_push.returncode != 0:
+                detail = (
+                    cp_push.stderr.strip()
+                    if cp_push is not None
+                    else "git timed out or could not run"
+                )
                 print(
-                    f"[integration-merge] error pushing to origin: {cp_push.stderr.strip()}",
+                    f"[integration-merge] error pushing to origin: {detail}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
@@ -2600,17 +2616,22 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
     tmp_dir = Path(tempfile.mkdtemp(prefix=f"merge-{target_branch}-"))
     new_head: str = ""
     try:
-        res = _run_git(
-            ["worktree", "add", "--detach", str(tmp_dir), target_branch], repo_root
+        res = cli_common.run_git(
+            ["worktree", "add", "--detach", str(tmp_dir), target_branch], cwd=repo_root
         )
-        if res.returncode != 0:
+        if res is None or res.returncode != 0:
+            detail = (
+                res.stderr.strip()
+                if res is not None
+                else "git timed out or could not run"
+            )
             print(
-                f"[integration-merge] error creating temporary worktree: {res.stderr.strip()}",
+                f"[integration-merge] error creating temporary worktree: {detail}",
                 file=sys.stderr,
             )
             sys.exit(1)
 
-        res_merge = _run_git(
+        res_merge = cli_common.run_git(
             [
                 "merge",
                 "--no-ff",
@@ -2618,42 +2639,61 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 "-m",
                 f"Merge branch '{source_branch}' into {target_branch}",
             ],
-            tmp_dir,
+            cwd=tmp_dir,
         )
-        if res_merge.returncode != 0:
-            _run_git(["merge", "--abort"], tmp_dir)
+        if res_merge is None or res_merge.returncode != 0:
+            cli_common.run_git(["merge", "--abort"], cwd=tmp_dir)
+            detail = (
+                res_merge.stderr.strip() or res_merge.stdout.strip()
+                if res_merge is not None
+                else "git timed out or could not run"
+            )
             print(
                 f"[integration-merge] error: merge conflict or failure merging '{source_branch}' into '{target_branch}':\n"
-                f"{res_merge.stderr.strip() or res_merge.stdout.strip()}",
+                f"{detail}",
                 file=sys.stderr,
             )
             sys.exit(1)
 
-        res_head = _run_git(["rev-parse", "HEAD"], tmp_dir)
-        new_head = res_head.stdout.strip()
-        res_update = _run_git(
+        res_head = cli_common.run_git(["rev-parse", "HEAD"], cwd=tmp_dir)
+        new_head = res_head.stdout.strip() if res_head is not None else ""
+        res_update = cli_common.run_git(
             ["update-ref", f"refs/heads/{target_branch}", new_head, target_old_sha],
-            repo_root,
+            cwd=repo_root,
         )
-        if res_update.returncode != 0:
+        if res_update is None or res_update.returncode != 0:
+            detail = (
+                res_update.stderr.strip()
+                if res_update is not None
+                else "git timed out or could not run"
+            )
             print(
-                f"[integration-merge] error updating branch '{target_branch}': {res_update.stderr.strip()}",
+                f"[integration-merge] error updating branch '{target_branch}': {detail}",
                 file=sys.stderr,
             )
             sys.exit(1)
     finally:
-        _run_git(["worktree", "remove", "--force", str(tmp_dir)], repo_root)
+        cli_common.run_git(
+            ["worktree", "remove", "--force", str(tmp_dir)], cwd=repo_root
+        )
         if tmp_dir.exists():
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     pushed = False
     if getattr(args, "push", False):
-        remotes_cp = _run_git(["remote"], repo_root)
-        if "origin" in remotes_cp.stdout.splitlines():
-            res_push = _run_git(["push", "origin", target_branch], repo_root)
-            if res_push.returncode != 0:
+        remotes_cp = cli_common.run_git(["remote"], cwd=repo_root)
+        if remotes_cp is not None and "origin" in remotes_cp.stdout.splitlines():
+            res_push = cli_common.run_git(
+                ["push", "origin", target_branch], cwd=repo_root
+            )
+            if res_push is None or res_push.returncode != 0:
+                detail = (
+                    res_push.stderr.strip()
+                    if res_push is not None
+                    else "git timed out or could not run"
+                )
                 print(
-                    f"[integration-merge] error pushing to origin: {res_push.stderr.strip()}",
+                    f"[integration-merge] error pushing to origin: {detail}",
                     file=sys.stderr,
                 )
                 sys.exit(1)

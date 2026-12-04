@@ -13,9 +13,19 @@ stable fingerprint (normalized matched text, never line numbers); the check
 fails on any hit without an entry, and on any entry whose hit no longer
 exists, so the list only shrinks as hits are fixed.
 
+It also carries one production-code rule: a git argv literal (a list or tuple
+whose first element is the string ``"git"``) under ``agent-scripts/`` outside
+``cli_common.py``. ``cli_common.run_git`` is the shared bounded runner the
+migrated scripts call, so a *new* place that builds a ``git`` argv needs to be
+looked at: it is either a duplicate of the runner or a git call whose budget
+nothing enforces. Counting literals (rather than the ``subprocess`` call that
+consumes one) is deliberate: it also catches argv built in a variable, a tuple,
+or a ``+`` concatenation.
+
 The scanner excludes its own file (by exact resolved path) because its
-detector pattern strings and short-token assertions are not test subjects.
-The allowlist is ``.json``, which none of the three scan globs selects.
+detector pattern strings and short-token assertions are not test subjects, and
+excludes ``agent-scripts/cli_common.py`` because that file *is* the runner.
+The allowlist is ``.json``, which none of the scan globs selects.
 """
 
 from __future__ import annotations
@@ -23,6 +33,8 @@ from __future__ import annotations
 import ast
 import json
 import re
+import sys
+import tokenize
 from collections import Counter
 from pathlib import Path
 
@@ -36,6 +48,14 @@ _SCAN_TARGETS = (
     ("pi/test/*.ts", "typescript"),
     ("opencode/test/*.ts", "typescript"),
 )
+
+# Production scripts: only the git-argv rule applies (a script legitimately
+# calls time.monotonic or asserts a long message; those rules are for tests).
+_GIT_SCAN_TARGETS = ("agent-scripts/*.py",)
+_GIT_SURFACE_PREFIX = "agent-scripts/"
+# The runner itself owns the one legitimate `["git", ...]`. Resolved against
+# REPO_ROOT at call time, so a test can point the discovery at a tmp tree.
+_GIT_RUNNER_REL = "agent-scripts/cli_common.py"
 
 _SLEEP_MODULES = {"time", "asyncio"}
 _CLOCK_ATTRS = {"time", "monotonic", "perf_counter"}
@@ -303,12 +323,53 @@ def _clock_fingerprint(node: ast.Call) -> str | None:
     return None
 
 
+def _starts_with_git(node: ast.List | ast.Tuple) -> bool:
+    """Whether a literal's first element is the string ``git``."""
+    if not node.elts:
+        return False
+    first = node.elts[0]
+    return isinstance(first, ast.Constant) and first.value == "git"
+
+
+def _git_argv_fingerprint(node: ast.List | ast.Tuple) -> str:
+    """``git-call: git -C … rev-parse --show-toplevel`` — literals kept, the
+    rest elided, so a moved line keeps its fingerprint and the entry says what
+    the command is."""
+    parts = [
+        element.value
+        if isinstance(element, ast.Constant) and isinstance(element.value, str)
+        else "…"
+        for element in node.elts
+    ]
+    return f"git-call: {' '.join(parts)}"
+
+
+def scan_git_file(path: Path) -> Counter[str]:
+    """Return a Counter of git-argv fingerprints for one shipped script."""
+    hits: Counter[str] = Counter()
+    # tokenize.open, not read_text("utf-8"): a BOM or a PEP 263 coding line is
+    # legal in a Python source file, and reading either as plain utf-8 would
+    # exempt the file from this rule — the one thing it must not do.
+    try:
+        with tokenize.open(path) as handle:
+            tree = ast.parse(handle.read(), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
+        return hits
+    for node in ast.walk(tree):
+        if isinstance(node, ast.List | ast.Tuple) and _starts_with_git(node):
+            hits[_git_argv_fingerprint(node)] += 1
+    return hits
+
+
 def scan_python_file(path: Path) -> Counter[str]:
     """Return a Counter of smell fingerprints for one Python test file."""
     hits: Counter[str] = Counter()
+    # tokenize.open for the same reason as scan_git_file: a BOM or coding line
+    # must not turn a scanned file into a silent zero-hit skip.
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    except (OSError, SyntaxError):
+        with tokenize.open(path) as handle:
+            tree = ast.parse(handle.read(), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
         return hits
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
@@ -395,12 +456,14 @@ def scan_typescript_file(path: Path) -> Counter[str]:
 
 
 def collect_targets() -> dict[str, Path]:
-    """Map relative path -> Path for every scanned file (self excluded)."""
+    """Map relative path -> Path for every scanned file (self and runner out)."""
     targets: dict[str, Path] = {}
-    for pattern, _lang in _SCAN_TARGETS:
+    excluded = {_SELF, (REPO_ROOT / _GIT_RUNNER_REL).resolve()}
+    patterns = [pattern for pattern, _lang in _SCAN_TARGETS]
+    patterns.extend(_GIT_SCAN_TARGETS)
+    for pattern in patterns:
         for path in sorted(REPO_ROOT.glob(pattern)):
-            resolved = path.resolve()
-            if resolved == _SELF:
+            if path.resolve() in excluded:
                 continue
             targets[path.relative_to(REPO_ROOT).as_posix()] = path
     return targets
@@ -412,7 +475,9 @@ def scan_surface(targets: dict[str, Path] | None = None) -> dict[str, Counter[st
         targets = collect_targets()
     result: dict[str, Counter[str]] = {}
     for rel, path in sorted(targets.items()):
-        if rel.endswith(".ts"):
+        if rel.startswith(_GIT_SURFACE_PREFIX):
+            result[rel] = scan_git_file(path)
+        elif rel.endswith(".ts"):
             result[rel] = scan_typescript_file(path)
         else:
             result[rel] = scan_python_file(path)
@@ -684,6 +749,99 @@ def test_blank_reason_is_rejected(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError, match="blank reason"):
         load_allowlist(path)
+
+
+def _plant(rel: str, body: str, root: Path) -> Path:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+def test_git_argv_literals_are_detected_in_every_shape(
+    tmp_path: Path,
+) -> None:
+    planted = _plant(
+        "agent-scripts/planted.py",
+        "def a(repo):\n"
+        '    return subprocess.run(["git", "-C", repo, "status"])\n'
+        "\n"
+        "def b(cmd):\n"
+        '    return subprocess.run(("git", "rev-parse", "HEAD"))\n'
+        "\n"
+        "def c():\n"
+        '    return ["git", "-C", "/x"] + more\n'
+        "\n"
+        "def d():\n"
+        '    return ["rev-parse", "HEAD"]\n',
+        tmp_path,
+    )
+    hits = scan_git_file(planted)
+    # The negative control: a non-git argv is not a hit.
+    assert "git-call: rev-parse HEAD" not in hits
+    assert hits["git-call: git -C … status"] == 1
+    assert hits["git-call: git rev-parse HEAD"] == 1
+    assert hits["git-call: git -C /x"] == 1
+
+    # A byte-order mark is legal in a Python file: it must not read as a
+    # SyntaxError skip and exempt the whole file from the rule.
+    bom = _plant(
+        "agent-scripts/bom.py", '\ufeffcmd = ["git", "status"]\n', tmp_path
+    )
+    assert scan_git_file(bom)["git-call: git status"] == 1
+
+    # A PEP 263 coding line is legal too: reading it as utf-8 would raise, and
+    # a scanner that swallowed the error would skip the file's literals.
+    latin = tmp_path / "agent-scripts" / "latin.py"
+    latin.write_bytes(
+        b"# -*- coding: latin-1 -*-\n# caf\xe9\ncmd = [\"git\", \"status\"]\n"
+    )
+    assert scan_git_file(latin)["git-call: git status"] == 1
+
+
+def test_planted_git_argv_outside_the_runner_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new git spawn under agent-scripts/ must be unlisted, not silent.
+
+    The offender goes through discovery and the allowlist diff, so this also
+    checks that the new rule is wired into both — a detector nothing calls
+    would pass a scan-only test.
+    """
+    _plant(
+        "agent-scripts/planted.py",
+        "import subprocess\n"
+        "\n"
+        "\n"
+        "def spawn(repo):\n"
+        "    return subprocess.run(\n"
+        '        ["git", "-C", repo, "status", "--porcelain"], capture_output=True\n'
+        "    )\n",
+        tmp_path,
+    )
+    # The runner itself is the one allowed place, and must stay excluded.
+    _plant(
+        "agent-scripts/cli_common.py",
+        "import subprocess\n"
+        "\n"
+        "\n"
+        "def run_git(args, *, cwd=None):\n"
+        '    return subprocess.run(["git", *args], cwd=cwd)\n',
+        tmp_path,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+
+    targets = collect_targets()
+    assert "agent-scripts/planted.py" in targets
+    assert "agent-scripts/cli_common.py" not in targets
+
+    hits = scan_surface(targets)
+    unlisted, stale = diff(hits, {})
+    assert any(
+        "agent-scripts/planted.py" in line and "git-call: git -C … status" in line
+        for line in unlisted
+    ), unlisted
+    assert not stale
 
 
 @pytest.mark.regression(

@@ -249,6 +249,89 @@ def test_unborn_head_passes(tmp_path: Path) -> None:
     assert _run_guard(repo).returncode == 0
 
 
+# ── bounded git ───────────────────────────────────────────────────────────
+
+
+class TestGitIsBounded:
+    """A git that never returns must fail the hook open, not stall the commit.
+
+    The fake runner is the pre-change code's own failure mode: it asserts every
+    git call carries a finite ``timeout`` and raises ``TimeoutExpired`` when it
+    does. Before the shared bounded runner existed this hook passed no timeout
+    at all, so the assert fired instead of the call hanging.
+    """
+
+    def test_a_timed_out_git_returns_zero_instead_of_hanging(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _init_repo(tmp_path)
+        _commit_seed(repo, {MAIN_SEED: _seed([(None, 1), ("*", 1)])})
+        # A genuinely lossy transition: with a working git this commit is
+        # refused, which is the positive control for the fail-open below.
+        _stage(repo, {MAIN_SEED: _seed([(None, 1)])})
+        assert _run_guard(repo).returncode == 1
+
+        seen: list[float] = []
+        real_run = subprocess.run
+
+        def fake_run(argv, *args, **kwargs):
+            if argv and argv[0] == "git":
+                timeout = kwargs.get("timeout")
+                assert timeout is not None, f"unbounded git call: {argv}"
+                seen.append(timeout)
+                raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+            return real_run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(
+            sys, "argv", ["seed_hook_subset_guard.py", "--repo-root", str(repo)]
+        )
+
+        assert guard.main() == 0  # fail open: an unreadable index blocks nothing
+        assert seen  # ... after having really tried, with a budget
+
+    def test_an_index_read_timeout_keeps_the_old_refusal(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture,
+    ) -> None:
+        """Discovery and HEAD succeed; only the index read hangs.
+
+        An unreadable index has always read as "nothing staged", which the
+        parser then refuses — the point here is that a timeout lands on that
+        same path instead of escaping as a hang or an exception.
+        """
+        repo = _init_repo(tmp_path)
+        _commit_seed(repo, {MAIN_SEED: _seed([(None, 1), ("*", 1)])})
+        _stage(repo, {MAIN_SEED: _seed([(None, 1)])})
+        assert _run_guard(repo).returncode == 1  # lossy when git answers
+
+        real_run = subprocess.run
+        seen: list[float] = []
+
+        def fake_run(argv, *args, **kwargs):
+            if argv and argv[0] == "git":
+                timeout = kwargs.get("timeout")
+                assert timeout is not None, f"unbounded git call: {argv}"
+                index_read = "ls-files" in argv or any(
+                    arg.startswith(":") for arg in argv
+                )
+                if index_read:
+                    seen.append(timeout)
+                    raise subprocess.TimeoutExpired(cmd=argv, timeout=timeout)
+            return real_run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        monkeypatch.setattr(
+            sys, "argv", ["seed_hook_subset_guard.py", "--repo-root", str(repo)]
+        )
+
+        assert guard.main() == 1  # the same refusal an unreadable index always got
+        assert seen
+        assert "cannot parse JSON" in capsys.readouterr().err
+
+
 # ── per-file coverage and aggregation ─────────────────────────────────────
 
 
@@ -391,10 +474,14 @@ def test_wired_hook_refuses_lossy_commit(tmp_path: Path) -> None:
     )
     (repo / "githooks" / "pre-commit").chmod(0o755)
     # The hook sources its guard from the repo itself, so the temp repo needs
-    # the script too.
+    # the script too — and its shared runner beside it, which is where the
+    # script's `import cli_common` resolves from.
     (repo / "agent-scripts").mkdir(parents=True)
     (repo / "agent-scripts" / "seed_hook_subset_guard.py").write_text(
         Path(guard.__file__).read_text()
+    )
+    (repo / "agent-scripts" / "cli_common.py").write_text(
+        Path(guard.cli_common.__file__).read_text()
     )
 
     result = subprocess.run(

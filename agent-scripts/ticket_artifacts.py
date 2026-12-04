@@ -66,7 +66,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -193,25 +192,13 @@ def resolve_root(flag: str | None, config: Config) -> Path | None:
     return config.root
 
 
-def _git(worktree: Path, *args: str) -> str | None:
-    """Run git in the worktree; stdout, or None on any failure."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(worktree), *args],
-            capture_output=True,
-            timeout=GIT_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
-        return None
-    # fsdecode, not text mode: a filename may hold any byte (a CR, invalid
-    # UTF-8), and it must round-trip back to the same path on disk.
-    return os.fsdecode(result.stdout)
-
-
 def worktree_root(path: Path) -> Path:
-    out = _git(path, "rev-parse", "--show-toplevel")
+    # text=False + os.fsdecode, not text mode: a filename may hold any byte (a
+    # CR, invalid UTF-8), and it must round-trip back to the same path on disk.
+    proc = cli_common.run_git(
+        ["rev-parse", "--show-toplevel"], cwd=path, timeout=GIT_TIMEOUT, text=False
+    )
+    out = os.fsdecode(proc.stdout) if proc is not None and proc.returncode == 0 else ""
     # Only the trailing newline: a directory name may end in a space.
     top = out.removesuffix("\n") if out else ""
     if not top:
@@ -220,8 +207,15 @@ def worktree_root(path: Path) -> Path:
 
 
 def current_branch(worktree: Path) -> str | None:
-    out = _git(worktree, "symbolic-ref", "--short", "-q", "HEAD")
-    return out.strip() or None if out else None
+    proc = cli_common.run_git(
+        ["symbolic-ref", "--short", "-q", "HEAD"],
+        cwd=worktree,
+        timeout=GIT_TIMEOUT,
+        text=False,
+    )
+    if proc is None or proc.returncode != 0:
+        return None
+    return os.fsdecode(proc.stdout).strip() or None
 
 
 def untracked_files(worktree: Path) -> list[str]:
@@ -230,10 +224,15 @@ def untracked_files(worktree: Path) -> list[str]:
     ``ls-files --others`` lists each file inside an untracked directory
     rather than the directory itself.
     """
-    out = _git(worktree, "ls-files", "--others", "--exclude-standard", "-z")
-    if out is None:
+    proc = cli_common.run_git(
+        ["ls-files", "--others", "--exclude-standard", "-z"],
+        cwd=worktree,
+        timeout=GIT_TIMEOUT,
+        text=False,
+    )
+    if proc is None or proc.returncode != 0:
         raise SetupError(f"git ls-files failed in {worktree}")
-    return sorted(entry for entry in out.split("\0") if entry)
+    return sorted(entry for entry in os.fsdecode(proc.stdout).split("\0") if entry)
 
 
 def classify(path: str, config: Config) -> str:

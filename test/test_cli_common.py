@@ -609,6 +609,86 @@ class BinaryVersionTests(unittest.TestCase):
                 cli_common.binary_version("/usr/bin/codex")
 
 
+class RunGitTests(unittest.TestCase):
+    """Tests for run_git: the one bounded git runner."""
+
+    def test_argv_is_prefixed_and_every_invocation_is_bounded(self) -> None:
+        proc = subprocess.CompletedProcess([], 0, stdout="main\n", stderr="")
+        with patch("subprocess.run", return_value=proc) as run:
+            result = cli_common.run_git(["rev-parse", "--abbrev-ref", "HEAD"])
+        self.assertIs(result, proc)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, ["git", "rev-parse", "--abbrev-ref", "HEAD"])
+        kwargs = run.call_args.kwargs
+        # The default timeout is a positive number: a git that cannot be
+        # reached must not stall the caller forever.
+        self.assertIsInstance(kwargs["timeout"], float)
+        self.assertGreater(kwargs["timeout"], 0)
+        self.assertEqual(kwargs["timeout"], cli_common.GIT_DEFAULT_TIMEOUT_SECONDS)
+        self.assertTrue(kwargs["capture_output"])
+        self.assertTrue(kwargs["text"])
+        # A credential prompt must fail on EOF rather than eat the caller's
+        # stdin or burn the whole budget waiting for an answer.
+        self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_cwd_becomes_git_dash_c_and_timeout_is_passed_through(self) -> None:
+        # `-C`, not subprocess's `cwd=`: a relative PATH entry resolves against
+        # the process cwd, so `cwd=` would look for git somewhere the caller's
+        # shell would not.
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=proc) as run:
+            cli_common.run_git(["status"], cwd="/tmp/placeholder", timeout=2.0)
+        argv = run.call_args.args[0]
+        self.assertEqual(argv, ["git", "-C", "/tmp/placeholder", "status"])
+        self.assertNotIn("cwd", run.call_args.kwargs)
+        self.assertEqual(run.call_args.kwargs["timeout"], 2.0)
+
+    def test_no_cwd_leaves_the_argv_without_dash_c(self) -> None:
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch("subprocess.run", return_value=proc) as run:
+            cli_common.run_git(["status"])
+        self.assertEqual(run.call_args.args[0], ["git", "status"])
+
+    def test_a_nonzero_exit_keeps_its_output_and_status(self) -> None:
+        # `git diff --exit-code` writes a real diff and exits 1: the caller
+        # decides what that means, so nothing is discarded or raised here.
+        proc = subprocess.CompletedProcess([], 1, stdout="diff text", stderr="")
+        with patch("subprocess.run", return_value=proc):
+            result = cli_common.run_git(["diff", "--exit-code"])
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "diff text")
+
+    def test_an_oserror_is_none(self) -> None:
+        with patch("subprocess.run", side_effect=OSError("no such file")):
+            self.assertIsNone(cli_common.run_git(["status"], cwd="/nonexistent"))
+
+    def test_a_timeout_is_none(self) -> None:
+        with patch(
+            "subprocess.run",
+            side_effect=subprocess.TimeoutExpired(cmd="git", timeout=1.0),
+        ):
+            self.assertIsNone(cli_common.run_git(["status"]))
+
+    def test_an_embedded_nul_is_none(self) -> None:
+        # git is documented to reject a NUL byte; run() raises ValueError before
+        # the process starts, which must read as "could not run", not crash.
+        with patch(
+            "subprocess.run", side_effect=ValueError("embedded null byte")
+        ):
+            self.assertIsNone(cli_common.run_git(["status\0bad"]))
+
+    def test_bytes_mode_requests_and_returns_bytes(self) -> None:
+        proc = subprocess.CompletedProcess([], 0, stdout=b"a\0b", stderr=b"")
+        with patch("subprocess.run", return_value=proc) as run:
+            result = cli_common.run_git(["ls-files", "-z"], text=False)
+        self.assertFalse(run.call_args.kwargs["text"])
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.stdout, b"a\0b")
+
+
 class AppendJsonlConcurrencyIntegrationTests(unittest.TestCase):
     """Real multi-process concurrency: no existing test covers this."""
 

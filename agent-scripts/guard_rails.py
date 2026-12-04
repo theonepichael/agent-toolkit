@@ -462,22 +462,6 @@ class RepoInfo:
     marker_slug: str | None = None
 
 
-def git(*args: str, cwd: str | None = None) -> str | None:
-    """Run git, returning stripped stdout, or None on any failure. Every call
-    is bounded: a guard that hangs is a guard that silently permits."""
-    try:
-        result = subprocess.run(
-            ["git", *args],
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT,
-            cwd=cwd,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return result.stdout.strip() if result.returncode == 0 else None
-
-
 def _absolutize(value: str, base: str) -> str:
     """``git -C <dir> rev-parse --git-common-dir`` prints relative to <dir>,
     not to this process's cwd, so a bare realpath() would resolve ``.git``
@@ -496,12 +480,19 @@ def common_dir_of(directory: str) -> str | None:
     same common dir, which is why toplevel comparison cannot be used."""
     if not directory:
         return None
-    out = git(
-        "-C", directory, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    proc = cli_common.run_git(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=directory,
+        timeout=GIT_TIMEOUT,
     )
+    out = None if proc is None or proc.returncode != 0 else proc.stdout.strip()
     if out:
         return os.path.realpath(out)
-    out = git("-C", directory, "rev-parse", "--git-common-dir")
+    # A git old enough to refuse --path-format still answers the plain form.
+    proc = cli_common.run_git(
+        ["rev-parse", "--git-common-dir"], cwd=directory, timeout=GIT_TIMEOUT
+    )
+    out = None if proc is None or proc.returncode != 0 else proc.stdout.strip()
     if not out:
         return None
     return _absolutize(out, directory)
@@ -514,14 +505,12 @@ def repo_info(directory: str) -> RepoInfo | None:
     in which case the guard says so on stderr rather than guessing."""
     if not directory:
         return None
-    out = git(
-        "-C",
-        directory,
-        "rev-parse",
-        "--git-dir",
-        "--git-common-dir",
-        "--is-bare-repository",
+    proc = cli_common.run_git(
+        ["rev-parse", "--git-dir", "--git-common-dir", "--is-bare-repository"],
+        cwd=directory,
+        timeout=GIT_TIMEOUT,
     )
+    out = None if proc is None or proc.returncode != 0 else proc.stdout.strip()
     if not out:
         return None
     lines = out.splitlines()
@@ -534,8 +523,22 @@ def repo_info(directory: str) -> RepoInfo | None:
     git_dir = _absolutize(lines[0], directory)
     common_dir = _absolutize(lines[1], directory)
     is_bare = lines[2].strip() == "true"
-    toplevel = git("-C", directory, "rev-parse", "--show-toplevel") or ""
-    branch = git("-C", directory, "branch", "--show-current") or ""
+    toplevel_proc = cli_common.run_git(
+        ["rev-parse", "--show-toplevel"], cwd=directory, timeout=GIT_TIMEOUT
+    )
+    toplevel = (
+        toplevel_proc.stdout.strip()
+        if toplevel_proc is not None and toplevel_proc.returncode == 0
+        else ""
+    )
+    branch_proc = cli_common.run_git(
+        ["branch", "--show-current"], cwd=directory, timeout=GIT_TIMEOUT
+    )
+    branch = (
+        branch_proc.stdout.strip()
+        if branch_proc is not None and branch_proc.returncode == 0
+        else ""
+    )
     is_worktree = git_dir != common_dir
     # Read the per-worktree provenance marker once, at snapshot time -- never
     # per in-progress item; _evaluate_claim's loop must stay git/disk-free.
@@ -901,11 +904,25 @@ def _behind_base(directory: str, ref: str) -> str | None:
     key, so a ref that moves between two lookups cannot record a commit newer
     than the one compared. A missing ref is never stale. Never fetches -- a
     guard must not need the network."""
-    base = git("-C", directory, "rev-parse", "--verify", "--quiet", ref)
+    base_proc = cli_common.run_git(
+        ["rev-parse", "--verify", "--quiet", ref], cwd=directory, timeout=GIT_TIMEOUT
+    )
+    base = (
+        base_proc.stdout.strip()
+        if base_proc is not None and base_proc.returncode == 0
+        else None
+    )
     if not base:
         return None
-    counts = git(
-        "-C", directory, "rev-list", "--left-right", "--count", f"{base}...HEAD"
+    counts_proc = cli_common.run_git(
+        ["rev-list", "--left-right", "--count", f"{base}...HEAD"],
+        cwd=directory,
+        timeout=GIT_TIMEOUT,
+    )
+    counts = (
+        counts_proc.stdout.strip()
+        if counts_proc is not None and counts_proc.returncode == 0
+        else None
     )
     if not counts:
         return None
@@ -1477,14 +1494,16 @@ def _checkout_off_default_reason(
                             is_tracked = False
                             if os.path.isdir(target_dir):
                                 try:
-                                    ls = git(
-                                        "-C",
-                                        target_dir,
-                                        "ls-files",
-                                        "--",
-                                        target_ref,
+                                    ls_proc = cli_common.run_git(
+                                        ["ls-files", "--", target_ref],
+                                        cwd=target_dir,
+                                        timeout=GIT_TIMEOUT,
                                     )
-                                    is_tracked = bool(ls and ls.strip())
+                                    is_tracked = bool(
+                                        ls_proc is not None
+                                        and ls_proc.returncode == 0
+                                        and ls_proc.stdout.strip()
+                                    )
                                 except Exception:
                                     is_tracked = False
                             if not is_tracked:

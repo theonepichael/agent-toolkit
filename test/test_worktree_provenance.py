@@ -16,6 +16,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
+import cli_common  # noqa: E402
 import pytest  # noqa: E402
 import worktree_provenance as wp  # noqa: E402
 
@@ -621,6 +622,32 @@ class TestBranchNameProblem:
         assert wp.branch_name_problem(value) is not None
 
 
+def test_every_probe_on_the_guard_path_keeps_the_two_second_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The 2 s budget used to live inside the deleted wrappers.
+
+    Each call site passes it explicitly now, so dropping one silently widens
+    that probe's stall budget to the runner's 30 s default. This pins every
+    probe these three entry points make.
+    """
+    repo = _init_repo(tmp_path / "proj-budget")
+    budgets: list[float | None] = []
+    real_run = cli_common.run_git
+
+    def recording(args, **kwargs):
+        budgets.append(kwargs.get("timeout"))
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(cli_common, "run_git", recording)
+    wp.classify(repo)
+    wp.read_head(repo)
+    wp.inspect_item_worktrees(related_files=[str(repo)], slug="slug-budget", cwd=tmp_path)
+
+    assert budgets
+    assert set(budgets) == {wp.GIT_TIMEOUT}
+
+
 class TestInspectFailurePaths:
     """Inspection failures deny; they never collapse into absence."""
 
@@ -636,7 +663,7 @@ class TestInspectFailurePaths:
         def boom(*args, **kwargs):
             raise subprocess.TimeoutExpired(cmd="git", timeout=2)
 
-        monkeypatch.setattr(wp.subprocess, "run", boom)
+        monkeypatch.setattr(cli_common.subprocess, "run", boom)
         out = wp.inspect_item_worktrees(
             related_files=[str(repo / "tracked.txt")], slug="slug-t", cwd=tmp_path
         )
@@ -644,14 +671,14 @@ class TestInspectFailurePaths:
 
     def test_malformed_worktree_record_is_a_problem(self, tmp_path, monkeypatch) -> None:
         repo, wt = self._repo_with_wt(tmp_path, "slug-u")
-        real_run = wp.subprocess.run
+        real_run = cli_common.subprocess.run
 
         def fake_run(cmd, *args, **kwargs):
             if "worktree" in cmd and "list" in cmd:
                 return subprocess.CompletedProcess(cmd, 0, "bogus\0", "")
             return real_run(cmd, *args, **kwargs)
 
-        monkeypatch.setattr(wp.subprocess, "run", fake_run)
+        monkeypatch.setattr(cli_common.subprocess, "run", fake_run)
         out = wp.inspect_item_worktrees(
             related_files=[str(repo / "tracked.txt")], slug="slug-u", cwd=tmp_path
         )
@@ -661,14 +688,14 @@ class TestInspectFailurePaths:
         repo, wt = self._repo_with_wt(tmp_path, "slug-v")
         _git("worktree", "remove", str(wt), cwd=repo)
 
-        real_run = wp.subprocess.run
+        real_run = cli_common.subprocess.run
 
         def fake_run(cmd, *args, **kwargs):
             if "show-ref" in cmd:
                 return subprocess.CompletedProcess(cmd, 2, "", "fatal: corrupt")
             return real_run(cmd, *args, **kwargs)
 
-        monkeypatch.setattr(wp.subprocess, "run", fake_run)
+        monkeypatch.setattr(cli_common.subprocess, "run", fake_run)
         out = wp.inspect_item_worktrees(
             related_files=[str(repo / "tracked.txt")], slug="slug-v", cwd=tmp_path
         )

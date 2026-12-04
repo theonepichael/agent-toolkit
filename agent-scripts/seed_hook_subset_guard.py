@@ -41,46 +41,64 @@ import argparse
 import collections
 import json
 import os
-import subprocess
 import sys
 from pathlib import Path
+
+import cli_common
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "harness-owned"
 
 SEED_PATHS = ("claude/settings.json", "claude/settings.work.json")
+# Runs on every commit: bound each git read tightly enough that a held index
+# lock cannot make a hook look like a hang.
+GIT_TIMEOUT = 5.0
 BYPASS_ENV = "SEED_HOOK_ALLOW_DROP"
 
 
-def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", *args], cwd=repo_root, capture_output=True, text=True)
-
-
 def _unborn_head(repo_root: Path) -> bool:
-    return _git(repo_root, "rev-parse", "--verify", "-q", "HEAD").returncode != 0
+    """Whether HEAD does not resolve yet.
+
+    A git that could not run reads the same way as an unborn HEAD: this guard
+    fails open (its documented posture), so an unreadable HEAD must never be
+    reported as a lost hook group.
+    """
+    head = cli_common.run_git(
+        ["rev-parse", "--verify", "-q", "HEAD"], cwd=repo_root, timeout=GIT_TIMEOUT
+    )
+    return head is None or head.returncode != 0
 
 
 def _staged_blob(repo_root: Path, path: str) -> tuple[str | None, str | None]:
     """The index version of ``path``. Returns ``(blob, note)``: a note means
     the file was skipped (unmerged index state) and contributes no verdict."""
-    ls = _git(repo_root, "ls-files", "--stage", "--", path)
-    entries = [line.split() for line in ls.stdout.splitlines() if line.strip()]
+    ls = cli_common.run_git(
+        ["ls-files", "--stage", "--", path], cwd=repo_root, timeout=GIT_TIMEOUT
+    )
+    # A git that could not answer yields no entries, exactly like the empty
+    # stdout this read has always produced for it.
+    ls_out = ls.stdout if ls is not None else ""
+    entries = [line.split() for line in ls_out.splitlines() if line.strip()]
     if not entries:
         return None, None  # absent from the index: deletion or new file
     if any(entry[2] != "0" for entry in entries):
         return None, f"  (skipped: {path} is unmerged — resolve the conflict first)"
-    show = _git(repo_root, "show", f":{path}")
-    if show.returncode != 0:
+    show = cli_common.run_git(["show", f":{path}"], cwd=repo_root, timeout=GIT_TIMEOUT)
+    if show is None or show.returncode != 0:
         return None, f"  (skipped: {path} could not be read from the index)"
     return show.stdout, None
 
 
 def _head_blob(repo_root: Path, path: str) -> str | None:
-    ls = _git(repo_root, "ls-tree", "HEAD", "--", path)
-    if not ls.stdout.strip():
+    ls = cli_common.run_git(
+        ["ls-tree", "HEAD", "--", path], cwd=repo_root, timeout=GIT_TIMEOUT
+    )
+    if not (ls.stdout if ls is not None else "").strip():
         return None  # not in HEAD: a new addition, nothing to lose
-    show = _git(repo_root, "show", f"HEAD:{path}")
-    return show.stdout if show.returncode == 0 else None
+    show = cli_common.run_git(
+        ["show", f"HEAD:{path}"], cwd=repo_root, timeout=GIT_TIMEOUT
+    )
+    return show.stdout if show is not None and show.returncode == 0 else None
 
 
 class _SeedParseError(ValueError):
@@ -170,9 +188,11 @@ def main() -> int:
     repo_root = _parse_args().repo_root or Path.cwd()
     if not repo_root.is_dir():
         return 0  # unusable root — fail open rather than block every commit
-    top = _git(repo_root, "rev-parse", "--show-toplevel")
-    if top.returncode != 0:
-        return 0  # not a git repo — nothing to guard
+    top = cli_common.run_git(
+        ["rev-parse", "--show-toplevel"], cwd=repo_root, timeout=GIT_TIMEOUT
+    )
+    if top is None or top.returncode != 0:
+        return 0  # not a git repo (or git could not run) — nothing to guard
     if _unborn_head(repo_root):
         return 0  # no HEAD yet — nothing to compare against
 

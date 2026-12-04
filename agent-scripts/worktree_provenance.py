@@ -56,10 +56,11 @@ Environment
 from __future__ import annotations
 
 import os
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+
+import cli_common
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
@@ -84,20 +85,6 @@ class WorktreeProvenance:
     branch: str
     marker_slug: str | None
     is_linked_worktree: bool
-
-
-def _git(*args: str, cwd: Path | str | None = None) -> list[str] | None:
-    """Run git, returning stdout lines, or None on any failure/timeout."""
-    cmd = ["git", *(["-C", str(cwd)] if cwd is not None else []), *args]
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    if result.returncode != 0:
-        return None
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
 
 
 def _absolutize(value: str, base: Path | str) -> Path:
@@ -134,7 +121,14 @@ def read_marker(git_dir: Path | None) -> str | None:
 
 def read_marker_for_worktree(worktree_dir: Path | str) -> str | None:
     """Resolve the worktree's own git dir, then read its marker."""
-    lines = _git("rev-parse", "--git-dir", cwd=worktree_dir)
+    proc = cli_common.run_git(
+        ["rev-parse", "--git-dir"], cwd=worktree_dir, timeout=GIT_TIMEOUT
+    )
+    lines = (
+        [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if proc is not None and proc.returncode == 0
+        else []
+    )
     if not lines:
         return None
     return read_marker(_absolutize(lines[0], worktree_dir))
@@ -146,8 +140,17 @@ def _resolve_roots(
     """(git_dir, common_dir) for a directory, or None when git cannot
     answer. Both outputs are absolutized against the -C directory, never the
     process cwd."""
-    lines = _git("rev-parse", "--git-dir", "--git-common-dir", cwd=directory)
-    if not lines or len(lines) < 2:
+    proc = cli_common.run_git(
+        ["rev-parse", "--git-dir", "--git-common-dir"],
+        cwd=directory,
+        timeout=GIT_TIMEOUT,
+    )
+    lines = (
+        [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+        if proc is not None and proc.returncode == 0
+        else []
+    )
+    if len(lines) < 2:
         return None
     git_dir = _absolutize(lines[0], directory)
     common_dir = _absolutize(lines[1], directory)
@@ -186,9 +189,23 @@ def classify(directory: str | Path) -> WorktreeProvenance | None:
         return None
     git_dir, common_dir = roots
     is_linked = git_dir != common_dir
-    lines = _git("rev-parse", "--show-toplevel", cwd=path)
-    toplevel = _absolutize(lines[0], path) if lines else None
-    branch_lines = _git("branch", "--show-current", cwd=path)
+    top_proc = cli_common.run_git(
+        ["rev-parse", "--show-toplevel"], cwd=path, timeout=GIT_TIMEOUT
+    )
+    top_lines = (
+        [line.strip() for line in top_proc.stdout.splitlines() if line.strip()]
+        if top_proc is not None and top_proc.returncode == 0
+        else []
+    )
+    toplevel = _absolutize(top_lines[0], path) if top_lines else None
+    branch_proc = cli_common.run_git(
+        ["branch", "--show-current"], cwd=path, timeout=GIT_TIMEOUT
+    )
+    branch_lines = (
+        [line.strip() for line in branch_proc.stdout.splitlines() if line.strip()]
+        if branch_proc is not None and branch_proc.returncode == 0
+        else []
+    )
     branch = branch_lines[0] if branch_lines else ""
     return WorktreeProvenance(
         git_dir=git_dir,
@@ -252,18 +269,6 @@ class WorktreeInspection:
     problem: str | None = None
 
 
-def _git_raw(*args: str) -> tuple[int, str, str] | None:
-    """(returncode, stdout, stderr), or None on spawn failure/timeout."""
-    cmd = ["git", *args]
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=GIT_TIMEOUT
-        )
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
-    return result.returncode, result.stdout, result.stderr
-
-
 def _one_line(text: str) -> str:
     for line in text.splitlines():
         line = line.strip()
@@ -323,34 +328,34 @@ def _discover_repos(
                 break
         if anchor is None:
             continue  # genuinely absent: no attributable work here
-        raw = _git_raw(
-            "-C",
-            str(anchor),
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-common-dir",
+        proc = cli_common.run_git(
+            ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            cwd=anchor,
+            timeout=GIT_TIMEOUT,
         )
-        if raw is None:
+        if proc is None:
             problems.append(
                 WorktreeInspection(
-                    target=raw,
+                    target=str(candidate),
                     source="path",
-                    problem=(f"git rev-parse timed out or could not run for {raw}"),
+                    problem=(
+                        f"git rev-parse timed out or could not run for {candidate}"
+                    ),
                 )
             )
             continue
-        rc, stdout, stderr = raw
-        if rc == 0 and stdout.strip():
-            repos.setdefault(Path(stdout.strip()).resolve(), anchor)
+        if proc.returncode == 0 and proc.stdout.strip():
+            repos.setdefault(Path(proc.stdout.strip()).resolve(), anchor)
             continue
-        if "not a git repository" in stderr:
+        if "not a git repository" in proc.stderr:
             continue  # proven non-repo — not an error
         problems.append(
             WorktreeInspection(
-                target=raw,
+                target=str(candidate),
                 source="path",
                 problem=(
-                    f"git could not classify {raw} (exit {rc}: {_one_line(stderr)})"
+                    f"git could not classify {candidate} "
+                    f"(exit {proc.returncode}: {_one_line(proc.stderr)})"
                 ),
             )
         )
@@ -363,16 +368,17 @@ def _worktree_records(
     """(checkout path, branch or "") for every listed worktree, from
     NUL-delimited ``git worktree list --porcelain -z``; or ([]) and a
     problem reason. A detached worktree's record has no branch line."""
-    raw = _git_raw("-C", str(anchor), "worktree", "list", "--porcelain", "-z")
-    if raw is None:
+    proc = cli_common.run_git(
+        ["worktree", "list", "--porcelain", "-z"], cwd=anchor, timeout=GIT_TIMEOUT
+    )
+    if proc is None:
         return [], "git worktree list timed out or could not run"
-    rc, stdout, _stderr = raw
-    if rc != 0:
-        return [], f"git worktree list failed (exit {rc})"
+    if proc.returncode != 0:
+        return [], f"git worktree list failed (exit {proc.returncode})"
     records: list[tuple[Path, str]] = []
     path: Path | None = None
     branch = ""
-    for tok in stdout.split("\0"):
+    for tok in proc.stdout.split("\0"):
         if not tok.strip():
             # an empty attribute terminates the current record (and a
             # trailing one ends the output)
@@ -400,32 +406,39 @@ def _local_default_ref(anchor: Path) -> tuple[str | None, str | None]:
     resolves to the LOCAL refs/heads branch first — a stale remote tracking
     commit is never the merge target — then local main, then master. Exit 1
     from --quiet symbolic-ref means unset; any other failure is an error."""
-    sym = _git_raw(
-        "-C", str(anchor), "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"
+    sym = cli_common.run_git(
+        ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+        cwd=anchor,
+        timeout=GIT_TIMEOUT,
     )
     if sym is None:
         return None, "git symbolic-ref timed out or could not run"
-    rc, stdout, _stderr = sym
-    if rc == 0:
-        name = stdout.strip()
+    if sym.returncode == 0:
+        name = sym.stdout.strip()
         if name.startswith("refs/remotes/origin/"):
             local = f"refs/heads/{name[len('refs/remotes/origin/') :]}"
-            ex = _git_raw("-C", str(anchor), "show-ref", "--verify", "--quiet", local)
+            ex = cli_common.run_git(
+                ["show-ref", "--verify", "--quiet", local],
+                cwd=anchor,
+                timeout=GIT_TIMEOUT,
+            )
             if ex is None:
                 return None, "git show-ref timed out or could not run"
-            if ex[0] == 0:
+            if ex.returncode == 0:
                 return local, None
-    elif rc != 1:
-        return None, f"git symbolic-ref failed (exit {rc})"
+    elif sym.returncode != 1:
+        return None, f"git symbolic-ref failed (exit {sym.returncode})"
     for candidate in ("main", "master"):
         ref = f"refs/heads/{candidate}"
-        ex = _git_raw("-C", str(anchor), "show-ref", "--verify", "--quiet", ref)
+        ex = cli_common.run_git(
+            ["show-ref", "--verify", "--quiet", ref], cwd=anchor, timeout=GIT_TIMEOUT
+        )
         if ex is None:
             return None, "git show-ref timed out or could not run"
-        if ex[0] == 0:
+        if ex.returncode == 0:
             return ref, None
-        if ex[0] != 1:
-            return None, f"git show-ref failed (exit {ex[0]})"
+        if ex.returncode != 1:
+            return None, f"git show-ref failed (exit {ex.returncode})"
     return None, None
 
 
@@ -446,12 +459,16 @@ def branch_name_problem(name: object) -> str | None:
         return "must be a bare branch name, not a refs/ path"
     if "@{" in name:
         return "must not contain '@{'"
-    raw = _git_raw("check-ref-format", "--branch", name)
-    if raw is None:
+    proc = cli_common.run_git(
+        ["check-ref-format", "--branch", name], timeout=GIT_TIMEOUT
+    )
+    if proc is None:
         return "git check-ref-format timed out or could not run"
-    rc, _stdout, stderr = raw
-    if rc != 0:
-        return _one_line(stderr) or f"git check-ref-format rejected it (exit {rc})"
+    if proc.returncode != 0:
+        return (
+            _one_line(proc.stderr)
+            or f"git check-ref-format rejected it (exit {proc.returncode})"
+        )
     return None
 
 
@@ -468,17 +485,19 @@ def _merge_target(
             problem = "no local default branch (main/master) to merge into"
         return default, problem
     ref = f"refs/heads/{target_branch}"
-    ex = _git_raw("-C", str(anchor), "show-ref", "--verify", "--quiet", ref)
+    ex = cli_common.run_git(
+        ["show-ref", "--verify", "--quiet", ref], cwd=anchor, timeout=GIT_TIMEOUT
+    )
     if ex is None:
         return None, "git show-ref timed out or could not run"
-    if ex[0] == 1:
+    if ex.returncode == 1:
         return None, (
             f"declared integration branch {ref} (a local branch) does not exist "
             "in this repository — create it, or clear the declaration with "
             "update <slug> '{\"integration_branch\": null}'"
         )
-    if ex[0] != 0:
-        return None, f"git show-ref failed (exit {ex[0]})"
+    if ex.returncode != 0:
+        return None, f"git show-ref failed (exit {ex.returncode})"
     return ref, None
 
 
@@ -497,14 +516,16 @@ def _status_and_ancestry(
     inspection failure surfaced as ``problem`` — never as absence."""
     tokens: list[str] = []
     if check_dirty:
-        st = _git_raw(
-            "-C",
-            git_dir_arg,
-            "status",
-            "--porcelain=v1",
-            "-z",
-            "--untracked-files=all",
-            "--ignore-submodules=none",
+        st = cli_common.run_git(
+            [
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
+            cwd=git_dir_arg,
+            timeout=GIT_TIMEOUT,
         )
         if st is None:
             return WorktreeInspection(
@@ -512,14 +533,15 @@ def _status_and_ancestry(
                 source=source,
                 problem="git status timed out or could not run",
             )
-        rc, stdout, stderr = st
-        if rc != 0:
+        if st.returncode != 0:
             return WorktreeInspection(
                 target=target,
                 source=source,
-                problem=f"git status failed (exit {rc}: {_one_line(stderr)})",
+                problem=(
+                    f"git status failed (exit {st.returncode}: {_one_line(st.stderr)})"
+                ),
             )
-        tokens = [t for t in stdout.split("\0") if t]
+        tokens = [t for t in st.stdout.split("\0") if t]
     default, problem = _merge_target(anchor, target_branch)
     if problem is not None or default is None:
         return WorktreeInspection(
@@ -527,23 +549,28 @@ def _status_and_ancestry(
             source=source,
             problem=problem or "no merge target could be resolved",
         )
-    mb = _git_raw("-C", git_dir_arg, "merge-base", "--is-ancestor", head_arg, default)
+    mb = cli_common.run_git(
+        ["merge-base", "--is-ancestor", head_arg, default],
+        cwd=git_dir_arg,
+        timeout=GIT_TIMEOUT,
+    )
     if mb is None:
         return WorktreeInspection(
             target=target,
             source=source,
             problem="git merge-base timed out or could not run",
         )
-    rc, _stdout, stderr = mb
-    if rc == 0:
+    if mb.returncode == 0:
         ancestor: bool | None = True
-    elif rc == 1:
+    elif mb.returncode == 1:
         ancestor = False
     else:
         return WorktreeInspection(
             target=target,
             source=source,
-            problem=f"git merge-base failed (exit {rc}: {_one_line(stderr)})",
+            problem=(
+                f"git merge-base failed (exit {mb.returncode}: {_one_line(mb.stderr)})"
+            ),
         )
     return WorktreeInspection(
         target=target,
@@ -606,8 +633,12 @@ def _inspect_one_worktree(
         )
     prov = classify(wt)
     if prov is None:
-        raw = _git_raw("-C", str(wt), "rev-parse", "--git-dir", "--git-common-dir")
-        if raw is not None and "safe.bareRepository" in raw[2]:
+        proc = cli_common.run_git(
+            ["rev-parse", "--git-dir", "--git-common-dir"],
+            cwd=wt,
+            timeout=GIT_TIMEOUT,
+        )
+        if proc is not None and "safe.bareRepository" in proc.stderr:
             return _OneWorktree()
         return _OneWorktree(
             WorktreeInspection(
@@ -674,20 +705,22 @@ def _inspect_branch_fallback(
     ancestry. Absence (exit 1) is no attributable work; any other failure
     is an error, never "branch absent"."""
     ref = f"refs/heads/{slug}"
-    ex = _git_raw("-C", str(anchor), "show-ref", "--verify", "--quiet", ref)
+    ex = cli_common.run_git(
+        ["show-ref", "--verify", "--quiet", ref], cwd=anchor, timeout=GIT_TIMEOUT
+    )
     if ex is None:
         return WorktreeInspection(
             target=ref,
             source="branch",
             problem="git show-ref timed out or could not run",
         )
-    if ex[0] == 1:
+    if ex.returncode == 1:
         return None
-    if ex[0] != 0:
+    if ex.returncode != 0:
         return WorktreeInspection(
             target=ref,
             source="branch",
-            problem=f"git show-ref failed (exit {ex[0]})",
+            problem=f"git show-ref failed (exit {ex.returncode})",
         )
     result = _status_and_ancestry(
         target=ref,
@@ -836,15 +869,19 @@ def _fallback_problem(
     if branch != wanted:
         return f"{main} is on {branch} but this item's work lands on {wanted}"
     ref = f"refs/heads/{slug}"
-    exists = _git_raw("-C", str(main), "show-ref", "--verify", "--quiet", ref)
-    if exists is None or exists[0] not in (0, 1):
+    exists = cli_common.run_git(
+        ["show-ref", "--verify", "--quiet", ref], cwd=main, timeout=GIT_TIMEOUT
+    )
+    if exists is None or exists.returncode not in (0, 1):
         return f"{main}: could not check for branch {slug}"
-    if exists[0] == 1:
+    if exists.returncode == 1:
         return None
-    merged = _git_raw("-C", str(main), "merge-base", "--is-ancestor", ref, "HEAD")
-    if merged is None or merged[0] not in (0, 1):
+    merged = cli_common.run_git(
+        ["merge-base", "--is-ancestor", ref, "HEAD"], cwd=main, timeout=GIT_TIMEOUT
+    )
+    if merged is None or merged.returncode not in (0, 1):
         return f"{main}: could not check whether {slug} is merged"
-    if merged[0] == 1:
+    if merged.returncode == 1:
         return f"branch {slug} is not merged into {main}'s HEAD"
     return None
 
@@ -926,10 +963,11 @@ def read_head(directory: Path) -> tuple[str | None, str | None]:
     """
     if not any(os.path.lexists(p / ".git") for p in (directory, *directory.parents)):
         return None, None
-    raw = _git_raw("-C", str(directory), "rev-parse", "--verify", "HEAD")
-    if raw is None:
+    proc = cli_common.run_git(
+        ["rev-parse", "--verify", "HEAD"], cwd=directory, timeout=GIT_TIMEOUT
+    )
+    if proc is None:
         return None, f"git rev-parse HEAD timed out or could not run in {directory}"
-    rc, out, err = raw
-    if rc != 0 or not out.strip():
-        return None, f"cannot read HEAD in {directory} ({_one_line(err)})"
-    return out.strip(), None
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None, f"cannot read HEAD in {directory} ({_one_line(proc.stderr)})"
+    return proc.stdout.strip(), None

@@ -22,6 +22,7 @@ import test_bootstrap  # noqa: E402
 import test_layouts  # noqa: E402
 
 import agent_toolkit_paths  # noqa: E402
+import cli_common  # noqa: E402
 import guard_rails  # noqa: E402
 import backlog_claim_lookup  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
@@ -269,7 +270,7 @@ class VerdictRenderingTests(unittest.TestCase):
 class EscapeHatchTests(unittest.TestCase):
     def test_guard_rails_off_short_circuits_every_rule(self) -> None:
         with mock.patch.dict("os.environ", {"GUARD_RAILS_OFF": "1"}):
-            with mock.patch.object(guard_rails, "git") as git:
+            with mock.patch.object(cli_common, "run_git") as git:
                 verdict = guard_rails.evaluate(
                     guard_rails.Request("write", "/repo", "/repo/a.py"), FakeLookup()
                 )

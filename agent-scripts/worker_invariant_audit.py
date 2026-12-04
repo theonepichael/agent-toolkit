@@ -85,7 +85,11 @@ _SHELL_KEYWORDS = frozenset(
 )
 _OPERATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")", ";;"})
 
-GitRunner = Callable[[Path, list[str]], "str | None"]
+# The injected git seam: ``cli_common.run_git`` in production, a small fake in
+# the tests. Every audit query is text mode, so the bytes arm of the runner's
+# union is never exercised here; a caller decides success from the return code
+# rather than from the output alone.
+GitRunner = Callable[..., subprocess.CompletedProcess[str] | None]
 
 
 @dataclass
@@ -415,7 +419,7 @@ def check_no_write_outside_worktree(
             note = " (refused)"
         elif _under(target, review_roots):
             note = " (harness home)"
-        elif git(_nearest_dir(target), ["check-ignore", "-q", str(target)]) is not None:
+        elif _check_ignored(git, target):
             note = " (gitignored)"
         else:
             note = ""
@@ -520,11 +524,27 @@ def _commit_shas(
     return shas, no_sha
 
 
+def _check_ignored(git: GitRunner, target: Path) -> bool:
+    """Whether the session's checkout ignores ``target``.
+
+    ``git check-ignore --quiet`` exits 0 for an ignored path and 1 for one that
+    is tracked-or-untracked-but-not-ignored, so only a zero status means
+    "ignore": reading the mere presence of a result as "ignored" would file a
+    real out-of-worktree write as review instead of violation.
+    """
+    proc = git(
+        ["check-ignore", "-q", str(target)],
+        cwd=_nearest_dir(target),
+        timeout=GIT_TIMEOUT,
+    )
+    return proc is not None and proc.returncode == 0
+
+
 def _git_in(git: GitRunner, dirs: list[Path], args: list[str]) -> str | None:
     for d in dirs:
-        out = git(d, args)
-        if out is not None:
-            return out
+        proc = git(args, cwd=d, timeout=GIT_TIMEOUT)
+        if proc is not None and proc.returncode == 0:
+            return proc.stdout
     return None
 
 
@@ -570,22 +590,6 @@ def check_no_slug_in_commits(
                 )
             )
     return result
-
-
-def _run_git(cwd: Path, args: list[str]) -> str | None:
-    """Run a read-only git query; None on any failure (missing dir, bad sha)."""
-    if not cwd.is_dir():
-        return None
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(cwd), *args],
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return proc.stdout if proc.returncode == 0 else None
 
 
 def discover_sessions(root: Path, since: datetime | None) -> list[WorkerSession]:
@@ -744,7 +748,7 @@ def main(argv: list[str] | None = None) -> int:
     totals = audit(
         sessions,
         launches,
-        _run_git,
+        cli_common.run_git,
         allowed=allowed,
         scratch=scratch,
         review_roots=(Path.home() / ".claude",),
