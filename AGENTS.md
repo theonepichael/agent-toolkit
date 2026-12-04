@@ -66,13 +66,12 @@ maintained across all six harnesses (`_ACTIVE_TIER = HARNESSES`).
 
 - **Actively maintained parity** — Claude Code, Copilot, opencode, agy, Pi,
   and Codex CLI. Every generated skill in `agent-scripts/gen_skills.py`'s
-  `SKILL_HARNESSES` except `swarm` and `foreman` covers all six harnesses; capability
+  `SKILL_HARNESSES` except `foreman` covers all six harnesses; capability
   facts (`CAPABILITY_TABLE` in `agent-scripts/gen_skills.py`, and its
   `gen_adversarial_review.py` analog) get kept current for all six.
-- **Exceptions** — `swarm` and `foreman` remain intentionally restricted to
-  `("claude", "copilot")` because Pi owns its own native TypeScript orchestration
-  layer (`swarm-tool.ts`, `--swarm[=N]`) and other harnesses do not have swarm
-  runner infrastructure; the foreman is the manual-scheduling sibling of `swarm`.
+- **Exception** — `foreman` is restricted to `("claude", "copilot")`, the
+  harnesses a foreman session runs in; the workers it launches run every
+  harness's `backlog-item`.
 
 ## Directory instructions — read before working in these
 

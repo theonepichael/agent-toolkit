@@ -137,6 +137,10 @@ is hand-authored in `copilot/extensions/swarm/`, built from
 covers only the original 7; the 5 newer ones haven't had an equivalent
 live-CLI recheck logged here yet.
 
+**Update, 2026-12-04:** `swarm`, its `copilot/extensions/swarm/` plugin and
+the build script were removed outright; the foreman (`copilot/skills/foreman/`)
+is how backlog items reach workers now. Mentions of swarm below are history.
+
 `backlog-item` orchestrates `grill-me`/`adversarial-review`/`spec`
 via mid-skill delegation (see the 2026-08-03 finding in section 3 below,
 verified the same day `backlog-item` was added — `spec` was added later,

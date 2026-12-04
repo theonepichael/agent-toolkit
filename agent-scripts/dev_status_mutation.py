@@ -143,7 +143,7 @@ HARNESS_REPO = "dotfiles"
 """The repo holding the harness itself.
 
 Named rather than assumed so anything needing "is this the harness?" -- a
-swarm deciding whether an item is safe for a worker, say -- derives it from
+launcher deciding whether an item is safe for a worker, say -- derives it from
 one place instead of hardcoding the prefix a second time.
 """
 
@@ -156,7 +156,7 @@ REPO_PREFIXES: dict[str, str] = {
 }
 """Repo directory name -> the slug prefix items targeting it should carry.
 
-A prefix names the repo an item targets, so a swarm scoped by prefix has an
+A prefix names the repo an item targets, so a queue scoped by prefix has an
 unambiguous signal for which items a worker may safely take: ``atk-`` work is
 ordinary code, while ``meta-`` work edits the harness the worker is itself
 running. ``meta-`` is the established name dotfiles goes by rather than a
@@ -171,12 +171,12 @@ the undocumented machine-dependent coupling that install contract removed.
 WORKER_SAFE_PREFIXES: frozenset[str] = frozenset(
     prefix for repo, prefix in REPO_PREFIXES.items() if repo != HARNESS_REPO
 )
-"""Prefixes a swarm worker may be given items under.
+"""Prefixes a worker may be given items under.
 
 A whitelist, not a blacklist. An unknown prefix is unsafe: `pi-` and
 `dotfiles-` are both real prefixes in the store and both name dotfiles work, so
 an "unsafe only if `meta-`" rule classed the harness's own backlog as
-swarmable. `work-` has its own policy and must never reach a swarm either.
+worker-safe. `work-` has its own policy and must never reach a worker either.
 Defaulting unknown to unsafe makes a new project explicitly opt in by being
 added to :data:`REPO_PREFIXES`, which is one edit in one place.
 """
@@ -568,7 +568,7 @@ def prefix_of(slug: str) -> str:
 
 
 def is_worker_safe(prefix: str) -> bool:
-    """Whether a swarm worker may be handed items under this prefix."""
+    """Whether a worker may be handed items under this prefix."""
     return prefix in WORKER_SAFE_PREFIXES
 
 
@@ -2238,7 +2238,7 @@ def update_item(
     here (see :class:`ItemUpdateRequest`); lifecycle transitions go through
     the validating command for the edge. ``resource_tags`` are frozen while
     an item is in-progress or in-review -- a mid-flight tag change would
-    leave the swarm scheduler's snapshot stale -- so such a patch is refused
+    leave a scheduler's snapshot stale -- so such a patch is refused
     here until the item is reopened (an in-review item must be rejected back
     to in-progress first).
     """

@@ -14,6 +14,24 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **Breaking — swarm removed (clean break):** the `/swarm` skill, pi's
+  orchestrator extension (`swarm-tool.ts`, `swarm-amend-ack.ts`, `swarm-lib/`),
+  the Copilot swarm plugin and its build script, `backlog-item --swarm`/`--serial`,
+  and `herdr_queue_runner.py launch --swarm`/`--serial`/`--items`/`--exclude`,
+  `restart` and `plan` are gone. `launch --slug` is now required, and Copilot
+  workers start without a plugin. The foreman is how backlog items reach
+  workers; an unattended foreman mode is tracked separately. The worker digest
+  capture variable is renamed `PI_SWARM_CAPTURE_FILE` → `PI_WORKER_CAPTURE_FILE`
+  (no fallback: only `launch --handoff` sets it). `fatal-error-exit.ts` still
+  exits a crashed unattended pi worker but no longer writes the swarm
+  outcome sidecar. `ready` still reports `serial_safe`, which agy/codex launches
+  use as their delegation check. **This machine:** after installing, the
+  orphaned links (`~/.claude/commands/swarm.md`,
+  `~/.pi/agent/extensions/swarm-tool.ts`, `swarm-amend-ack.ts`, `swarm-lib`)
+  are removed by `install.sh`. Before deleting leftover
+  `~/.pi/agent/state/swarm-*` run files by hand, check any
+  `swarm-*-capture-*.json` for offers a closed orchestrator never relayed.
+
 - **`settings_seed_drift_check.py`:** `check` now compares Claude's
   `permissions.allow`/`deny`/`ask` rule lists unordered (via
   `settings_seed.settings_drift_keys`), so the order `fix` itself appends

@@ -29,11 +29,8 @@ PI_DIR = Path(__file__).resolve().parent.parent / "pi"
 
 # Every tool a stage resolves from the local install must exist as a
 # node_modules/.bin marker; a missing marker means "run scripts/
-# bootstrap-worktree.sh (or `npm install` in pi/)". `esbuild` is listed here
-# too because scripts/build-copilot-swarm.sh invokes that binary directly from
-# pi/node_modules/.bin rather than through a package script, so an incomplete
-# install would otherwise surface as a confusing bundler error instead.
-REQUIRED_BINARIES = ("prettier", "oxlint", "tsc", "esbuild")
+# bootstrap-worktree.sh (or `npm install` in pi/)".
+REQUIRED_BINARIES = ("prettier", "oxlint", "tsc")
 
 STAGES = ("test", "typecheck", "lint", "format:check")
 
@@ -108,12 +105,6 @@ class TestGateAsymmetry:
 
         with pytest.raises(pytest.skip.Exception):
             test_pi_ts_stage("test", subtests=None)  # type: ignore[arg-type]
-
-    def test_esbuild_is_a_required_marker(self) -> None:
-        # The bundler moved from a global `bun build` to pi/node_modules/.bin,
-        # so an incomplete install must be caught by the gate, not by the
-        # build script failing mid-suite.
-        assert "esbuild" in REQUIRED_BINARIES
 
     def test_stages_match_package_scripts(self) -> None:
         package_json = (PI_DIR / "package.json").read_text()

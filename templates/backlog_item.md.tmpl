@@ -138,7 +138,7 @@ failure's message), not the full stream — "should work" is not verification
 ## `--handoff`
 
 Valid only as `/backlog-item --auto <slug> --handoff`: one named item, with no
-batch, `--swarm`, or `--serial` — every other combination is a usage error.
+or batch — every other combination is a usage error.
 It makes the worker stop for the foreman: run `land` through its commit step
 (step 11's commit gate) only, then stop **before** the merge/push/cleanup gate
 and never run Close. The worker's last line must be exactly:
@@ -199,4 +199,3 @@ show a dashboard-style summary of every item processed — done, skipped
 (with reason), or failed after retries — then walk the accumulated digest:
 {{AUTO_END_BLOCK}}
 
-{{SWARM_SECTION}}

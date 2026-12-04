@@ -38,8 +38,6 @@ export const ALLOW_PATTERNS: string[] = [
   "python3 ~/.agent-toolkit/scripts/worktree.py *",
   "./scripts/bootstrap-worktree.sh*",
   "scripts/bootstrap-worktree.sh*",
-  "./scripts/build-copilot-swarm.sh*",
-  "scripts/build-copilot-swarm.sh*",
   "npm install*",
   "npm test*",
   "npm run test*",
@@ -325,11 +323,11 @@ export function classify(command: string): Verdict {
 /**
  * Whether this pi session runs with no human watching it.
  *
- * A swarm worker lives in a herdr tab nobody is looking at, so a confirmation
+ * An unattended worker lives in a herdr tab nobody is looking at, so a confirmation
  * dialog there is a question addressed to no one -- the worker waits forever
  * while `agent_status` still reads "working". So the gate is never armed in
- * such a session, rather than armed and then talked down: swarm-tool.ts
- * spawns each worker tab with `herdr tab create --env PI_AGENT_UNATTENDED=1`,
+ * such a session, rather than armed and then talked down: herdr_queue_runner.py
+ * creates each worker tab with `herdr tab create --env PI_AGENT_UNATTENDED=1`,
  * and this is read at module load, before the first tool_call can arrive.
  *
  * This replaces a slash-command handshake (a token, an acknowledgement file,

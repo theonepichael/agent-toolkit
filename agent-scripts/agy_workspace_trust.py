@@ -11,8 +11,8 @@ before launching agy. This module does that edit atomically (mkstemp +
 fails closed on any shape it does not recognise: agy owns this file, so we never
 guess its schema.
 
-The lock serialises this module's own concurrent writers (swarm workers launching
-agy at once). It does not serialise agy itself (agy never takes the lock); the
+The lock serialises this module's own concurrent writers (several agy workers
+launching at once). It does not serialise agy itself (agy never takes the lock); the
 residual race is a lost agy edit only if agy rewrites the file during our
 millisecond critical section. The ``(size, mtime_ns)`` re-check before replace
 shrinks that window but cannot close it — the guarantee is "never torn", not

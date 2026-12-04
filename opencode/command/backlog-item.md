@@ -233,7 +233,7 @@ Delegate to the `land` skill via opencode's native skill tool (`skill({ name: "l
 ## `--handoff`
 
 Valid only as `/backlog-item --auto <slug> --handoff`: one named item, with no
-batch, `--swarm`, or `--serial` — every other combination is a usage error.
+or batch — every other combination is a usage error.
 It makes the worker stop for the foreman: run `land` through its commit step
 (step 11's commit gate) only, then stop **before** the merge/push/cleanup gate
 and never run Close. The worker's last line must be exactly:

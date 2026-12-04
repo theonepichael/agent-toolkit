@@ -66,10 +66,6 @@ Three distinct senses share this word — know which one a given doc means:
 - **Cross-harness dispatch.** In README.md ("a review whose dispatched
   backend..."), dispatch means picking which harness/backend a request
   runs against — the `adversarial_review.py`/`herdr_queue_runner.py` sense.
-- **Swarm fan-out.** Related to but not synonymous with the swarm skill's
-  fan-out (one orchestrator spreading a queue across N workers) — a swarm
-  worker is one thing a dispatch can send work to, not the definition of
-  dispatch itself.
 
 ## `handoff`
 
@@ -94,8 +90,8 @@ docstrings (`argv0.removeprefix`, line-prefix rendering, "prefix onto the
 error message"). The one domain-specific sense is the **backlog item
 prefix**: the kebab-case string at the front of a backlog id (`atk-`,
 `iron-lb-`, `meta-`, ...) that maps 1:1 to a repo, per the prefix table in
-`claude/CORE_INSTRUCTIONS.md`, and gates which items `--swarm[=N]` is
-allowed to pull in. When
+`claude/CORE_INSTRUCTIONS.md`, and gates which items a worker may be
+launched on. When
 this file or any other doc says "prefix" without qualification, check which
 sense is meant — don't assume the domain one.
 
@@ -167,15 +163,12 @@ a staged code change, not the docs.
 
 ## `herdr queue runner` (`herdr_queue_runner.py`)
 
-The launcher that starts agent workers in herdr tabs. It plans the READY
-queue, launches a pi or copilot queue orchestrator (`--swarm`, `--serial`) or
-a single-item worker (`--slug`, any supported harness), relaunches a live
-orchestrator (`restart`), and backs `/foreman` with `watch`, `answer`,
-`handoff` and `close`. `herdr` is the external terminal multiplexer it
+The launcher that starts agent workers in herdr tabs: one single-item worker
+per `launch --slug`, on any supported harness. It backs `/foreman` with
+`watch`, `answer`, `handoff` and `close`. `herdr` is the external terminal multiplexer it
 drives; `HERDR_*` environment variables belong to that product and keep their
 names. Distinct
-from **dispatch** (any hand-off to an external executor) and from Pi's own
-`swarm_spawn` fan-out, which runs inside the orchestrator it launches.
+from **dispatch** (any hand-off to an external executor).
 
 ## `decision registry` (`decision_registry.py`, Pi's `decision_registry` tool)
 

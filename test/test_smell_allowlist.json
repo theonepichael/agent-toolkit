@@ -47,28 +47,6 @@
       "reason": "buildMergedNextSteps exact formatted output (existing text + separator + compaction block)."
     }
   ],
-  "pi/test/copilot-swarm.test.ts": [
-    {
-      "fingerprint": "--resume=123e4567-e89b-12d3-a456-426614174000",
-      "reason": "Constructed argv flag (--resume=<uuid>)."
-    },
-    {
-      "fingerprint": "COPILOT_SWARM_CAPTURE_FILE=/tmp/capture.json",
-      "reason": "Env-var assignment in constructed argv."
-    },
-    {
-      "fingerprint": "Continue working on this backlog item where you left off.",
-      "reason": "Resume re-prompt instruction sentence (exact worker prompt text)."
-    },
-    {
-      "fingerprint": "agent\", \"start\", \"worker-1\", \"--kind\", \"copilot",
-      "reason": "Constructed subprocess argv (agent start)."
-    },
-    {
-      "fingerprint": "copilot/extensions/swarm/lib/swarm-herdr.js",
-      "reason": "Filesystem path in the stale-file check."
-    }
-  ],
   "pi/test/cwd.test.ts": [
     {
       "fingerprint": "Current working directory: ${subDir}\\nDo work.",
@@ -251,68 +229,6 @@
     {
       "fingerprint": "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS=120",
       "reason": "Env-var assignment in constructed argv."
-    }
-  ],
-  "pi/test/swarm-tool.test.ts": [
-    {
-      "fingerprint": "--\", \"--model\", \"opencode-go/glm-5.3-flash",
-      "reason": "Constructed argv after the -- separator (model passthrough)."
-    },
-    {
-      "fingerprint": "Merge to main and push and remove the worktree and delete the local branch afterwards",
-      "reason": "parsePicker reassembled label (exact wrapped-label reassembly)."
-    },
-    {
-      "fingerprint": "No active workers to poll (all tracked workers vanished or were cleared before settling):",
-      "reason": "Message string (exact wording)."
-    },
-    {
-      "fingerprint": "OK\", \"Cancel\", \"Something else (type it)",
-      "reason": "pickerLabels parsed option labels (data)."
-    },
-    {
-      "fingerprint": "PI_SWARM_CAPTURE_FILE=/state/swarm-r1-capture-my-slug.json",
-      "reason": "Env-var assignment in tab-create argv."
-    },
-    {
-      "fingerprint": "[outcome=fatal_error/fatal_sidecar backlog=failed]",
-      "reason": "Rendered outcome line (key=value status encoding)."
-    },
-    {
-      "fingerprint": "[outcome=fatal_error/fatal_sidecar backlog=in-review]",
-      "reason": "Rendered outcome line (key=value status encoding)."
-    },
-    {
-      "fingerprint": "agent_not_found: agent target w1 not found",
-      "reason": "waitResultDetail exact output (error code + message)."
-    },
-    {
-      "fingerprint": "backlog\", id: \"meta-thing\", summary: \"a thing worth doing",
-      "reason": "Structured capture-offer object (parsed fields)."
-    },
-    {
-      "fingerprint": "backlog\", id: \"meta-thing\", summary: \"a thing worth doing",
-      "reason": "Structured capture-offer object (parsed fields)."
-    },
-    {
-      "fingerprint": "candidate meta-a (selected earlier this wave)",
-      "reason": "Deferral reason message (wording test: identifies the earlier-selected candidate)."
-    },
-    {
-      "fingerprint": "meta-a\", reason: \"related_files resolve to multiple repositories",
-      "reason": "Refused entry (parsed data; serial-safety refusal reason)."
-    },
-    {
-      "fingerprint": "unknown_crash\", evidence: \"pane_sentinel",
-      "reason": "classifyOutcomeDraft result (status enum identifiers)."
-    },
-    {
-      "fingerprint": "unknown_crash\", evidence: \"provider_wording",
-      "reason": "classifyOutcomeDraft result (status enum identifiers)."
-    },
-    {
-      "fingerprint": "setTimeout",
-      "reason": "Deliberate interleaving: the third (correction-watch) settle is delayed so the poll's re-arm chain observes the hold-then-turn-finish transition in a fixed order; no injected clock orders two concurrent async settles without a real yield, and the ordering (not the 40ms) is the subject."
     }
   ],
   "pi/test/decision-registry-tool.test.ts": [
@@ -714,38 +630,6 @@
     }
   ],
   "test/test_herdr_queue_runner.py": [
-    {
-      "fingerprint": "/backlog-item --serial --prefix atk --items atk-a",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --serial resume r1 --prefix atk",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 --prefix atk --exclude atk-x",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 --prefix atk --items atk-a atk-b",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 --prefix atk --items atk-a atk-b",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 resume r1 --prefix atk",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 resume r1 --prefix atk",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
-    {
-      "fingerprint": "/backlog-item --swarm=3 resume r1 --prefix atk",
-      "reason": "Exact prompt string returned by a prompt-builder function; the command line is the contract under test."
-    },
     {
       "fingerprint": "Do you trust the contents of this project?",
       "reason": "agy's workspace-trust prompt; the exact prompt wording is what trust_prompt_refusal detects and reports (wording is the contract)."

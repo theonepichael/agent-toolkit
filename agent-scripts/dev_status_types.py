@@ -161,13 +161,13 @@ class BacklogItem(TypedDict):
     ``integration_branch`` is absent unless declared via ``update``: a bare
     local branch name that replaces the default branch as the merge target
     of the review/approve/done committed-work guard. ``no_worker`` is absent
-    unless an item opts out of every worker queue (concurrent swarm, serial
-    queue, and single-item ``launch --slug``); when ``true``, ``ready`` stamps
+    unless an item opts out of worker delegation (``launch --slug``); when
+    ``true``, ``ready`` stamps
     both ``worker_safe`` and ``serial_safe`` false regardless of prefix.
     ``no_worker_reason`` is an optional human-readable explanation surfaced
     in refusal messages, only meaningful while ``no_worker`` is truthy.
     ``resource_tags`` is absent unless the item declares exclusive resource
-    claims for the swarm scheduler (see ``swarm-scheduling.ts``): a list of
+    claims a scheduler can read: a list of
     short identifier strings, each matching ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``,
     validated and de-duplicated on write by ``dev_status_mutation`` and
     emitted verbatim in ``ready`` output so ``selectSchedulable`` can hold two

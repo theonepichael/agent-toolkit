@@ -55,7 +55,7 @@ House style for these interfaces is in `STYLE.md`.
 | [`gen_keybinds.py`](#agentscriptsgenkeybindspy) | Regenerate the opencode leader-chord table in the parity doc from an opencode binary. |
 | [`gen_permissions.py`](#agentscriptsgenpermissionspy) | gen_permissions.py — compile the shared bash-permission matrix into every seed. |
 | [`gen_shell_completion.py`](#agentscriptsgenshellcompletionpy) | Generate a zsh `#compdef` completion file for a harness CLI. |
-| [`gen_skills.py`](#agentscriptsgenskillspy) | gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; swarm covers only claude/copilot (user-directed; pi already owns the orchestration surface) — see AGENTS.md's "Harness maintenance tiers" section. |
+| [`gen_skills.py`](#agentscriptsgenskillspy) | gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; foreman covers only claude/copilot — see AGENTS.md's "Harness maintenance tiers" section. |
 | [`gen_skills_params.py`](#agentscriptsgenskillsparamspy) | gen_skills_params.py — per-(skill, harness) content tables for gen_skills.py. |
 | [`grill.py`](#agentscriptsgrillpy) | grill.py — grill-me session state CLI. All session mutations go through here. |
 | [`guard_rails.py`](#agentscriptsguardrailspy) | Pre-tool guard shared by every harness: refuse a write into a repository's main checkout while a backlog item for that repository is in progress (except a write under a repo-declared, gitignored provenance root -- see ``.guard-rails.json`` and the module's ``_declared_provenance_roots``), warn when the current worktree's base has fallen behind ``origin/main`` (or ``origin/<integration_branch>`` for an item that declares one), (Bash, Claude Code and agy) deny the git-native ways to defeat the no-commit-on-main git hook (``githooks/pre-commit`` / ``githooks-global/pre-commit``), and require an active backlog-item claim before a write that points at an in-progress item. |
@@ -63,7 +63,7 @@ House style for these interfaces is in `STYLE.md`.
 | [`guidance_audit.py`](#agentscriptsguidanceauditpy) | guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs. |
 | [`harness_discovery_check.py`](#agentscriptsharnessdiscoverycheckpy) | SessionStart hook + CLI: detect when a harness's instruction-file discovery behavior changes, without pinning harness versions in the repo. |
 | [`harness_spec.py`](#agentscriptsharnessspecpy) | Declarative harness specification registry. |
-| [`herdr_picker.py`](#agentscriptsherdrpickerpy) | Behavioral twin of ``pi/extensions/swarm-lib/swarm-picker.ts``. |
+| [`herdr_picker.py`](#agentscriptsherdrpickerpy) | Parse and navigate ``question-tool.ts``'s rendered option picker. |
 | [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items. |
 | [`link_drift_check.py`](#agentscriptslinkdriftcheckpy) | SessionStart hook + CLI: flag when a managed symlink on this machine no longer points where links.toml says it should. |
 | [`link_inspect.py`](#agentscriptslinkinspectpy) | link_inspect.py — link inspection, path classification, drift finding, and the self-contained audit assembly for install.py's ``--check-links`` audit and link_drift_check.py's SessionStart hook. |
@@ -664,7 +664,7 @@ Typed mutation service and transaction manager for dev_status (Candidate 12).
   - `effective_blockers(item: BacklogItem, index: BacklogIndex) -> list[str]` — Return ``item``'s ``blocked_by`` slugs whose referent isn't terminal.
   - `detect_cycle(start: str, new_dep: str, index: BacklogIndex) -> bool` — Check whether adding ``new_dep`` as a blocker of ``start`` would cycle.
   - `prefix_of(slug: str) -> str` — The slug's prefix, preferring the longest known one.
-  - `is_worker_safe(prefix: str) -> bool` — Whether a swarm worker may be handed items under this prefix.
+  - `is_worker_safe(prefix: str) -> bool` — Whether a worker may be handed items under this prefix.
   - `resolve_id(arg: str, items: list[BacklogItem], pending_items: list[PendingItem]) -> tuple[str, str]` — Resolve a display number or slug to a ``(kind, slug)`` pair.
   - `require_kind(cmd: str, arg: str, kind: str, expected: str) -> None` — Raise ValidationError if ``kind`` doesn't match ``expected``.
   - `enforce_rev_guard(cmd: str, id_arg: str, if_rev_arg: int | None, current_rev: int, items: list[BacklogItem], pending_items: list[PendingItem]) -> None` — Refuse a numeric-id mutation that lacks a fresh --if-rev.
@@ -1055,7 +1055,7 @@ Generate a zsh `#compdef` completion file for a harness CLI.
 
 ### `agent-scripts/gen_skills.py`
 
-gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; swarm covers only claude/copilot (user-directed; pi already owns the orchestration surface) — see AGENTS.md's "Harness maintenance tiers" section.
+gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; foreman covers only claude/copilot — see AGENTS.md's "Harness maintenance tiers" section.
 
 - Installed at: `~/.agent-toolkit/scripts/gen_skills.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
@@ -1356,7 +1356,7 @@ Declarative harness specification registry.
 
 ### `agent-scripts/herdr_picker.py`
 
-Behavioral twin of ``pi/extensions/swarm-lib/swarm-picker.ts``.
+Parse and navigate ``question-tool.ts``'s rendered option picker.
 
 - Installed at: `~/.agent-toolkit/scripts/herdr_picker.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
@@ -1380,17 +1380,11 @@ Launch supported agents in herdr tabs to work backlog items.
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
-  - `plan` — READY queue grouped by prefix, as JSON
-  - `launch [--slug <SLUG>] [--swarm <SWARM>] [--serial] [--prefix <PREFIX>] [--items <ITEMS>] [--exclude <EXCLUDE>] [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker, or a pi/copilot queue orchestrator
-    - `--slug` — single item for one unattended worker
-    - `--swarm` — fan out across N workers
-    - `--serial` — run a prefix queue one worker at a time
-    - `--prefix` — queue scope, required with --swarm or --serial
-    - `--items` — explicit slugs for the queue (with --swarm or --serial)
-    - `--exclude` — slugs to skip in the prefix queue (with --swarm or --serial)
+  - `launch --slug <SLUG> [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
+    - `--slug` — the backlog item the worker runs (required)
     - `--model` — model passed through to harness after a bare --
     - `--cwd` — working directory for pi/copilot (--slug launches default to the item's repository main checkout)
-    - `--kind` — agent harness (agy/codex support --slug only; default: pi) (choices: pi, copilot, agy, codex; default: pi)
+    - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|agy only)
   - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
@@ -1428,25 +1422,15 @@ Launch supported agents in herdr tabs to work backlog items.
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
     - `--force` — operator override: skip the item-done and agent-status checks (never the pane, tab or exclusivity checks)
-  - `restart [--swarm <SWARM>] [--serial] [--prefix <PREFIX>] [--run-id <RUN_ID>] [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot}]` — close a live swarm orchestrator's tab, relaunch it, resume the same run
-    - `--swarm` — fan out across N workers
-    - `--serial` — resume a one-worker serial queue
-    - `--prefix` — queue scope, required with --swarm or --serial
-    - `--run-id` — runId to resume; discovered from persisted state when omitted
-    - `--model` — model passed through to harness after a bare --
-    - `--cwd` — working directory
-    - `--kind` — agent harness (pi or copilot; default: pi) (choices: pi, copilot; default: pi)
   - `probe --kind {pi,copilot,agy,codex} [--model <MODEL>] [--cwd <CWD>]` — verify agent readiness and prompt receipt in a scratch tab
     - `--kind` — agent harness to probe (choices: pi, copilot, agy, codex; required)
     - `--model` — model passed through to harness after a bare --
     - `--cwd` — scratch tab working directory
-- Environment: `COPILOT_SWARM_STATE_DIR`, `PI_SWARM_STATE_DIR`
 - Filesystem constants:
   - `DEV_STATUS = Path(__file__).parent / 'dev_status.py'`
-  - `COPILOT_PLUGIN_DIR = str(Path(__file__).resolve().parent.parent / 'copilot' / 'extensions' / 'swarm')`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `backlog_claim_lookup.py`, `cli_common.py`, `dev_status.py`, `dev_status_impl.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_types.py`, `herdr_picker.py`, `migration_lock.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `dev_status.py`, `dev_status_impl.py`, `dev_status_storage.py`, `dev_status_types.py`, `herdr_picker.py`, `migration_lock.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1458,26 +1442,14 @@ Launch supported agents in herdr tabs to work backlog items.
   - `require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None` — Refuse unless this process is inside a herdr-managed pane.
   - `check_launchable(*, slug: str | None = None, prefix: str | None = None) -> None` — Refuse a launch that targets the harness's own repo.
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
-  - `check_serial_prefix(prefix: str) -> str` — Return a known canonical prefix; item-level serial safety is separate.
-  - `group_by_prefix(slugs: list[str]) -> list[dict[str, object]]` — Group slugs by prefix, worker-safe prefixes first, then largest first.
   - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.
   - `build_tab_list_argv() -> list[str]` — `herdr tab list` argv.
   - `build_agent_list_argv() -> list[str]` — `herdr agent list` argv.
-  - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, plugin_dir: str | None = None, writable_roots: list[str] | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
+  - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
   - `worker_prompt(slug: str, kind: str = 'pi', handoff: bool = False) -> str` — One worker, one item, unattended.
-  - `orchestrator_prompt(concurrency: int, prefix: str, kind: str = 'pi', items: list[str] | None = None, exclude: list[str] | None = None) -> str` — One orchestrator; `swarm_spawn` owns the fan-out from here.
-  - `orchestrator_resume_prompt(concurrency: int, run_id: str, prefix: str, kind: str = 'pi') -> str` — One orchestrator, resuming an interrupted run.
-  - `serial_orchestrator_prompt(prefix: str, items: list[str] | None = None, exclude: list[str] | None = None) -> str` — One orchestrator running the shared scheduler with a single worker.
-  - `serial_orchestrator_resume_prompt(run_id: str, prefix: str) -> str` — Resume one serial orchestrator without changing its run identity.
-  - `validate_run_id(run_id: str) -> str` — Refuse a runId the queue runner cannot safely pass through.
-  - `swarm_state_dir(kind: str = 'pi') -> Path` — Where swarm state is persisted for kind (same override, same default).
-  - `state_matches_prefix(state: object, prefix: str, mode: str = 'concurrent') -> bool` — Whether one parsed state file belongs to a run scoped to ``prefix``.
-  - `discover_run_id(prefix: str, kind: str = 'pi', mode: str = 'concurrent') -> str` — The runId of the newest state file belonging to ``prefix``.
-  - `resolve_resume_run_id(prefix: str, run_id: str | None, kind: str = 'pi', mode: str = 'concurrent') -> str` — The runId a restart will resume.
   - `parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]` — Tabs out of a `herdr tab list` envelope; [] on anything unexpected.
   - `live_tab_ids_with_label(label: str) -> list[str]` — Ids of every live tab carrying exactly ``label``.
-  - `live_queue_orchestrators(prefix: str) -> list[tuple[str, str]]` — Live serial or concurrent orchestrator tabs for one canonical prefix.
   - `parse_agent_names(listing: dict[str, object]) -> list[str]` — Agent names out of a `herdr agent list` envelope; [] on anything unexpected.
   - `parse_agent_status(listing: dict[str, object], name: str) -> str | None` — Agent status for ``name`` out of a `herdr agent list` envelope; None if absent.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
@@ -1489,14 +1461,11 @@ Launch supported agents in herdr tabs to work backlog items.
   - `validate_answer_text(text: str) -> None` — Refuse --text outside the accepted contract (printable ASCII, single spaces, no leading/trailing space, at most 120 chars, not blank).
   - `load_backlog_items() -> list[dict[str, object]]` — Every backlog item, archived ones included, read fresh from the store.
   - `parse_tab_get(listing: dict[str, object]) -> dict[str, object] | None` — Label and pane count out of a `herdr tab get` envelope; None if malformed.
-  - `wait_agent_deregistered(name: str, *, retry_advice: str = 'Retry `restart` (it relaunches once the name frees)') -> None` — Poll until no live agent carries ``name``, bounded; refuse if it persists.
+  - `wait_agent_deregistered(name: str, *, retry_advice: str) -> None` — Poll until no live agent carries ``name``, bounded; refuse if it persists.
   - `resolve_worker_cwd(slug: str) -> str` — The item's repository main checkout, as a worker tab's starting cwd.
   - `prepare_worker_worktree(slug: str) -> str` — Validate one item and bootstrap its exact worktree before agent startup.
   - `codex_writable_roots() -> list[str]` — Runtime paths a backlog worker writes outside its worktree.
-  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, plugin_dir: str | None = None, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker') -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
-  - `select_ready(prefix: str | None = None, claims: BacklogClaimLookup | None = None) -> list[BacklogItem]` — Select open backlog items matching an optional prefix using claims lookup.
-  - `build_launch_plan(items: list[BacklogItem], *, kind: str = 'pi', cwd: str = '.') -> list[list[str]]` — Construct herdr tab-creation argvs for a list of backlog items.
-  - `ready_slugs(claims: BacklogClaimLookup | None = None) -> list[str]` — Slugs currently in READY, sourced via select_ready().
+  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker') -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
   - `herdr(argv: list[str]) -> dict[str, object]` — Run a herdr command and return its parsed JSON result.
   - `read_pane_text(pane: str, *, source: str = 'visible') -> str` — Read a pane's terminal snapshot via `herdr pane read`.
   - `trust_prompt_refusal(*, pane: str, kind: str, exc: RefusedError) -> RefusedError` — Upgrade an agy ``agent_not_ready`` refusal to a trust-prompt message.
@@ -1504,7 +1473,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `trust_agy_dir(dir_path: str) -> None` — Ensure agy's trustedWorkspaces lists ``dir_path`` before an agy launch.
   - `prune_agy_trust_entries() -> None` — Best-effort prune of vanished agy trusted-workspace entries.
   - `confirm_prompt_receipt(*, pane: str, tab: str, name: str, prompt: str, timeout_s: float = AGY_PROMPT_TIMEOUT_S, poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S, max_resends: int = 1) -> None` — Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_plan`, `cmd_launch`, `cmd_restart`, `cmd_probe`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
 - Tested by: `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/link_drift_check.py`
@@ -2214,7 +2183,6 @@ the workflow's template plus its generator's capability/parameter tables.
 | `/skill-map` | hand-authored | yes | — | — | — | — | — |
 | `/spec` | template | yes | yes | yes | yes | yes | yes |
 | `/standup` | template | yes | yes | yes | yes | yes | yes |
-| `/swarm` | template | yes | yes | — | — | — | — |
 | `/to-tickets` | template | yes | yes | yes | yes | yes | yes |
 
 - **`/adversarial-review`** — Send a plan to a non-Claude model for adversarial critique, then iterate — revise, re-send, repeat — until the critique stops surfacing anything new or a round cap is hit. Use when the user wants a second opinion, an outside critique, or to stress-test a plan against a different model.
@@ -2236,7 +2204,7 @@ the workflow's template plus its generator's capability/parameter tables.
 - **`/draft-voice`** — Apply the user's own voice and formatting rules when drafting an outgoing informal peer message on their behalf — a Teams reply, a Slack-style ping, a PR comment to a teammate. Use when asked to 'draft a reply', 'write a Teams message', 'draft a Slack message to my teammate', 'write a PR comment', 'respond to this PR comment', 'draft a message to my coworker', or similar. Do not use for formal drafts (email to a director, a written PR description, a public README) — ask before applying these rules there.
   - Source: `claude/commands/draft-voice.md` (hand-authored)
   - Installed at: `~/.claude/commands/draft-voice.md` (claude)
-- **`/foreman`** — Manually schedule single-item pi workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants one interactive session to act as scheduler and reviewer instead of the hands-off /swarm orchestrator, or says 'foreman', 'run this like a foreman', 'review and send back'.
+- **`/foreman`** — Schedule single-item pi or agy workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
   - Generated from: `templates/foreman.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/foreman.md` (claude)
@@ -2290,10 +2258,6 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/standup.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/standup.md` (claude)
-- **`/swarm`** — Hand READY backlog items to pi or copilot queue agents, or one item to an agy or codex worker, in herdr tabs. Use when the user says 'swarm', 'run the queue serially', 'hand this to pi', 'hand this to copilot', 'hand this to agy', 'hand this to codex', or 'delegate to a worker'. Requires HERDR_ENV=1; says so and stops otherwise.
-  - Generated from: `templates/swarm.md.tmpl` by `gen_skills.py`
-  - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
-  - Installed at: `~/.claude/commands/swarm.md` (claude)
 - **`/to-tickets`** — Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets.
   - Generated from: `templates/to_tickets.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
@@ -2325,13 +2289,6 @@ are copy-once seeds for exactly that reason.
 | `copilot/CLAUDE.md` | not symlinked by `links.toml` |
 | `copilot/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
 | `copilot/aliases.zsh` | `~/.copilot_aliases` (copilot) |
-| `copilot/extensions/swarm/extensions/swarm/extension.mjs` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/lib/swarm-herdr.js` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/lib/swarm-picker.js` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/lib/swarm-scheduling.js` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/lib/swarm-tool-logic.js` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/plugin.json` | not symlinked by `links.toml` |
-| `copilot/extensions/swarm/src/extension.ts` | not symlinked by `links.toml` |
 | `copilot/hooks/agent-stop.json` | `~/.copilot/hooks/agent-stop.json` (copilot, mac, linux) |
 | `copilot/hooks/post-tool-use.json` | `~/.copilot/hooks/post-tool-use.json` (copilot, mac, linux) |
 | `copilot/hooks/pre-tool-use.json` | `~/.copilot/hooks/pre-tool-use.json` (copilot, mac, linux) |
@@ -2383,13 +2340,6 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/question-tool.ts` | `~/.pi/agent/extensions/question-tool.ts` (pi) |
 | `pi/extensions/ruff-format-on-edit.ts` | `~/.pi/agent/extensions/ruff-format-on-edit.ts` (pi) |
 | `pi/extensions/standup-tool.ts` | `~/.pi/agent/extensions/standup-tool.ts` (pi) |
-| `pi/extensions/swarm-amend-ack.ts` | `~/.pi/agent/extensions/swarm-amend-ack.ts` (pi) |
-| `pi/extensions/swarm-lib/swarm-herdr.ts` | not symlinked by `links.toml` |
-| `pi/extensions/swarm-lib/swarm-picker-copilot.ts` | not symlinked by `links.toml` |
-| `pi/extensions/swarm-lib/swarm-picker.ts` | not symlinked by `links.toml` |
-| `pi/extensions/swarm-lib/swarm-scheduling.ts` | not symlinked by `links.toml` |
-| `pi/extensions/swarm-lib/swarm-tool-context.ts` | not symlinked by `links.toml` |
-| `pi/extensions/swarm-tool.ts` | `~/.pi/agent/extensions/swarm-tool.ts` (pi) |
 | `pi/extensions/to-tickets-tool.ts` | `~/.pi/agent/extensions/to-tickets-tool.ts` (pi) |
 | `pi/extensions/trust-session.ts` | `~/.pi/agent/extensions/trust-session.ts` (pi) |
 | `pi/package-lock.json` | not symlinked by `links.toml` |
@@ -2413,8 +2363,6 @@ are copy-once seeds for exactly that reason.
 | `pi/settings.json` | not symlinked by `links.toml` |
 | `pi/test/adversarial-review-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/compaction-backlog-sync.test.ts` | not symlinked by `links.toml` |
-| `pi/test/copilot-plugin-dir.test.ts` | not symlinked by `links.toml` |
-| `pi/test/copilot-swarm.test.ts` | not symlinked by `links.toml` |
 | `pi/test/cwd.test.ts` | not symlinked by `links.toml` |
 | `pi/test/decision-registry-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/delegate-tool.test.ts` | not symlinked by `links.toml` |
@@ -2434,9 +2382,6 @@ are copy-once seeds for exactly that reason.
 | `pi/test/render-picker-fixtures.ts` | not symlinked by `links.toml` |
 | `pi/test/ruff-format-on-edit.test.ts` | not symlinked by `links.toml` |
 | `pi/test/standup-tool.test.ts` | not symlinked by `links.toml` |
-| `pi/test/swarm-amend-ack.test.ts` | not symlinked by `links.toml` |
-| `pi/test/swarm-module-surface.test.ts` | not symlinked by `links.toml` |
-| `pi/test/swarm-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/test-env.test.ts` | not symlinked by `links.toml` |
 | `pi/test/to-tickets-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/toggle-check.test.ts` | not symlinked by `links.toml` |
@@ -2742,7 +2687,6 @@ named doc, not regenerating this file.
 | `claude/commands/recap.md` | OK |
 | `claude/commands/shunt-artifacts.md` | OK |
 | `claude/commands/standup.md` | OK |
-| `claude/commands/swarm.md` | OK |
 | `claude/commands/to-tickets.md` | OK |
 | `codex/skills/adversarial-review/SKILL.md` | OK |
 | `codex/skills/backlog-item/SKILL.md` | OK |
@@ -2762,7 +2706,6 @@ named doc, not regenerating this file.
 | `copilot/skills/recap/SKILL.md` | OK |
 | `copilot/skills/shunt-artifacts/SKILL.md` | OK |
 | `copilot/skills/standup/SKILL.md` | OK |
-| `copilot/skills/swarm/SKILL.md` | OK |
 | `copilot/skills/to-tickets/SKILL.md` | OK |
 | `opencode/command/adversarial-review.md` | OK |
 | `opencode/command/backlog-item.md` | OK |
@@ -2865,10 +2808,7 @@ named doc, not regenerating this file.
 | Doc | Status |
 | --- | --- |
 | `claude/commands/foreman.md` | OK |
-| `claude/commands/swarm.md` | OK |
-| `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
-| `copilot/skills/swarm/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
 
 ### `standup.py`
@@ -2936,7 +2876,7 @@ new one, `--check` catches it the same as any other stale content.
 | `/backlog-item` | `adversarial-review`, `dashboard`, `foreman`, `grill-me`, `land`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/dashboard` | `recap` |
 | `/draft-voice` | — |
-| `/foreman` | `backlog-item`, `land`, `review-diff`, `shunt-artifacts`, `spec`, `swarm` |
+| `/foreman` | `backlog-item`, `land`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/grill-me` | `adversarial-review`, `spec` |
 | `/guidance-audit` | — |
 | `/land` | `backlog-item`, `dashboard`, `review-diff`, `shunt-artifacts`, `spec` |
@@ -2950,5 +2890,4 @@ new one, `--check` catches it the same as any other stale content.
 | `/skill-map` | — |
 | `/spec` | `adversarial-review`, `backlog-item`, `grill-me` |
 | `/standup` | `dashboard`, `land` |
-| `/swarm` | `backlog-item`, `foreman` |
 | `/to-tickets` | `adversarial-review`, `grill-me`, `spec` |

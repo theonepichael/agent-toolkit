@@ -56,7 +56,7 @@ The repository is structured into distinct functional layers:
 
 - **`agent-scripts/`**: Standard-library-only Python tools implementing core workflow logic (`dev_status.py`, `grill.py`, `adversarial_review.py`, `guidance_audit.py`) and artifact generators (`gen_skills.py`, `gen_interfaces.py`, `gen_adversarial_review.py`). `dev_status.py`'s own backend is itself split across several modules (`dev_status_impl.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_formatting.py`, `dev_status_read.py`, `dev_status_types.py`) — see `agent-scripts/AGENTS.md`'s "dev_status stack: module map" for what each owns.
 - **`claude/`**, **`copilot/`**, **`opencode/`**, **`agy/`**, **`pi/`**, **`codex/`**: Harness-specific configuration adapters, prompts, slash commands, and plugins mapped into user environments via [links.toml](../../links.toml).
-- **`pi/`**: TypeScript ecosystem for the Pi assistant, housing custom extensions (such as `question-tool.ts` and `swarm-tool.ts`) with a dedicated Node test suite run through `node:test` + the `expect` package.
+- **`pi/`**: TypeScript ecosystem for the Pi assistant, housing custom extensions (such as `question-tool.ts` and `permission-gate.ts`) with a dedicated Node test suite run through `node:test` + the `expect` package.
 - **`opencode/`**: Opencode's plugin/config port, with a separate npm toolchain and Node smoke suite that typechecks and loads each plugin factory against the exactly pinned `@opencode/plugin` v2 SDK (TUI plugins included).
 - **`herdr_remote/`**: Independent remote-control bridge daemon (`aiohttp`) and static PWA for monitoring and prompting headless agent sessions over Tailscale (see [herdr-remote.md](herdr-remote.md)).
 - **`githooks/`**: Repository pre-commit hooks preventing direct commits on `main`, enforcing seed SessionStart hook retention, and verifying documentation freshness.
@@ -112,15 +112,10 @@ flowchart TD
 - **Spec & Gate Classification**: Tasks involving design choices or requirement interpretation trigger gate criteria (`gate-set`) and require an adversarial critique pass (`adversarial_review.py`).
 - **Explicit Approval Gates**: Commits and repository merges require mandatory, separate user approval pauses.
 
-The Pi and Copilot queue runners wrap this same lifecycle rather than replacing
-it. `herdr_queue_runner.py` starts one orchestrator, while the shared TypeScript
-scheduler re-reads `dev_status.py ready --prefix` after each terminal worker.
-Concurrent mode admits only `worker_safe` items up to its configured cap;
-serial mode admits only `serial_safe` items, holds exactly one worker or relay
-tab, and waits for confirmed teardown before advancing through the dynamic
-topological READY frontier. Attempted and permanently refused items are
-persisted per run, and approval relays and capture offers retain the ordinary
-backlog-item gates.
+Workers run this same lifecycle rather than replacing it. The foreman launches
+one worker per item (`herdr_queue_runner.py launch --slug`), only for
+`worker_safe` items, and reviews and lands each one itself; capture offers
+reach it through the worker's digest file.
 
 ---
 

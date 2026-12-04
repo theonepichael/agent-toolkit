@@ -956,13 +956,6 @@ class HandoffTests(unittest.TestCase):
             return int(e.code or 0), out.getvalue(), err.getvalue()
         return 0, out.getvalue(), err.getvalue()
 
-    def test_handoff_rejects_swarm(self) -> None:
-        code, _, err = self.run_main(
-            ["launch", "--swarm", "3", "--prefix", "atk", "--handoff"]
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("--slug", err)
-
     def test_handoff_rejects_non_pi_kind(self) -> None:
         code, _, err = self.run_main(
             ["launch", "--slug", "atk-example", "--kind", "copilot", "--handoff"]
@@ -1000,7 +993,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(code, 0)
         create = next(c for c in fake.calls if c[0] == "tab" and c[1] == "create")
         self.assertIn("PI_AGENT_UNATTENDED=1", create)
-        self.assertTrue(any(arg.startswith("PI_SWARM_CAPTURE_FILE=") for arg in create))
+        self.assertTrue(any(arg.startswith("PI_WORKER_CAPTURE_FILE=") for arg in create))
         prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
         self.assertEqual(prompt[3], "/backlog-item --auto atk-example --handoff")
 
@@ -1050,14 +1043,14 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(code, 0)
         create = next(c for c in fake.calls if c[0] == "tab" and c[1] == "create")
         self.assertTrue(
-            any(arg.startswith("PI_SWARM_CAPTURE_FILE=") for arg in create)
+            any(arg.startswith("PI_WORKER_CAPTURE_FILE=") for arg in create)
         )
         prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
         self.assertEqual(prompt[3], "/backlog-item --auto atk-example --handoff")
 
     def test_handoff_without_flag_omits_capture_env(self) -> None:
         argv = herdr_queue_runner.build_tab_argv(cwd="/tmp", label="x", kind="pi")
-        self.assertNotIn("PI_SWARM_CAPTURE_FILE", " ".join(argv))
+        self.assertNotIn("PI_WORKER_CAPTURE_FILE", " ".join(argv))
 
     def test_worker_prompt_handoff(self) -> None:
         self.assertEqual(

@@ -1383,8 +1383,6 @@ _APPROVED_BASH_PATTERNS = frozenset(
         # local scripts
         "./scripts/bootstrap-worktree.sh*",
         "scripts/bootstrap-worktree.sh*",
-        "./scripts/build-copilot-swarm.sh*",
-        "scripts/build-copilot-swarm.sh*",
         # git: read, stage, and listing/creation forms only (plain and -C <dir>)
         *(
             prefix + rest

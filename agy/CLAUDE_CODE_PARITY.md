@@ -79,9 +79,9 @@ and `opencode/command` (all 7 at the time).
 **Update, 2026-09-18:** `agy/skills/` now has 11, not 7 — `analyze-sessions`,
 `recap`, `refresh-guidance`, and `to-tickets` were added since (all
 generated via `agent-scripts/gen_skills.py`, same mechanism as the
-original 7). agy has no `swarm` (that skill is restricted to Claude Code
-and Copilot only), so 11 is agy's full current count, not a gap relative
-to another harness.
+original 7). agy has no `foreman` (that skill is restricted to Claude Code
+and Copilot only); `swarm`, once also restricted that way, was removed on
+2026-12-04.
 
 The open question this port had been
 waiting on — whether agy's model-decision-only skill activation (no

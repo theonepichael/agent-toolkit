@@ -170,12 +170,13 @@ tracking agent-toolkit's own backlog with `dev_status.py`, pick a prefix
 for it too, the same as any other repo — don't assume one is already
 defined for you.
 
-Why the repo and not the topic: a swarm scopes its queue by prefix, and pi's
-`--swarm[=N]` requires one because selecting the whole READY queue unscoped
-pulls unrelated projects into a single run. So the prefix is load-bearing for
-safety. An item touching two repos at once is not made safe by any single
-prefix — pick one repo's prefix as the deliberate catch-all for cross-repo
-work in your own table, and never hand those items to a swarm worker.
+Why the repo and not the topic: whether an item may go to a worker is
+decided from its prefix (`dev_status.py ready` reports `worker_safe`, and
+`herdr_queue_runner.py launch` refuses an unsafe one), and queues are scoped
+by it (`ready --prefix`). So the prefix is load-bearing for safety. An item
+touching two repos at once is not made safe by any single prefix — pick one
+repo's prefix as the deliberate catch-all for cross-repo work in your own
+table, and never hand those items to a worker.
 
 `add` prints a reminder when a new item's prefix disagrees with the repo its
 `related_files` live in. It never blocks the add, and — unlike the other

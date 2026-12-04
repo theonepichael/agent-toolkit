@@ -8,7 +8,7 @@ four worker invariants, from the logs plus read-only git queries:
                              the default branch (branch -f, checkout -B,
                              update-ref; git merge-base is not a merge)
   no-write-outside-worktree  write/edit tool paths stay under the item
-                             worktree, the toolkit data dir, the pi swarm state
+                             worktree, the toolkit data dir, pi's agent state
                              dir, or the temp dir (a gitignored, refused, or
                              ~/.claude write is review); bash-tool
                              writes are counted unchecked, never passing
@@ -742,7 +742,7 @@ def main(argv: list[str] | None = None) -> int:
     scratch = tuple({Path("/tmp"), Path(tempfile.gettempdir())})
     allowed = (
         agent_toolkit_paths.toolkit_root() / "data",
-        Path.home() / ".pi" / "agent" / "state",  # swarm worker capture files
+        Path.home() / ".pi" / "agent" / "state",  # pi's own agent state
         *scratch,
     )
     totals = audit(

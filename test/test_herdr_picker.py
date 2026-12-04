@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for agent-scripts/herdr_picker.py — the Python twin of
-pi/extensions/swarm-lib/swarm-picker.ts.
+"""Tests for agent-scripts/herdr_picker.py.
 
-The shared fixtures in test/fixtures/picker/ are iterated here and by
-pi/test/swarm-tool.test.ts; a fixture without an expected file (or an expected
-file without a fixture) fails both suites. Pure functions, no I/O, no herdr.
+The fixtures in test/fixtures/picker/ are iterated here; a fixture without an
+expected file (or an expected file without a fixture) fails. Pure functions, no I/O, no herdr.
 """
 
 import json

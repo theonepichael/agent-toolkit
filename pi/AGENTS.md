@@ -21,8 +21,9 @@ installed link dangled and the extension silently stopped loading.
 `~/.pi/agent/extensions/herdr-agent-state.ts` is the one regular file in the
 installed extensions directory that this repo does not own. herdr installs it
 itself (`herdr integration install pi`) and keeps it versioned there —
-`herdr integration status` reports `pi: current (vN)` for it. The swarm
-toolset's blocked-worker reporting depends on it.
+`herdr integration status` reports `pi: current (vN)` for it. herdr's
+`blocked`/`working` status for a pi worker, which the foreman's `watch`
+reads, depends on it.
 
 So don't vendor it into `pi/extensions/` — that would fight herdr's
 installer on every `herdr integration` upgrade — and don't remove the
@@ -50,9 +51,9 @@ Repointing the installed symlink instead is the trap. It works, the live
 test passes, and then the worktree is removed at cleanup and the link
 dangles — pi stops registering whatever that file provided, silently, long
 after the change that caused it. This has now happened three times:
-`custom-footer.ts` (above), then `permission-gate.ts` and `swarm-tool.ts`
-on 2026-09-02, the latter pair taking the permission gate and the entire
-swarm toolset down with them.
+`custom-footer.ts` (above), then `permission-gate.ts` and the since-removed
+swarm orchestrator extension on 2026-09-02, taking the permission gate down
+with them.
 
 `install.py --check-links` reports a link pointing into a worktree as
 `wrong-target`, and `link_drift_check.py` surfaces that at the start of
@@ -62,20 +63,6 @@ creating the state at all.
 ## Pi's TypeScript toolchain
 
 Pi and opencode each have their own npm dependency root and four-stage gate.
-The separate `copilot/extensions/swarm/src/*.ts` tree is built by
-`scripts/build-copilot-swarm.sh` (`esbuild` straight to plain JS) rather than
-loaded live the way pi loads its own extensions — Copilot CLI extensions must
-be `.mjs`/`.cjs`, not TypeScript, so pi's live-TS-loading approach does not
-apply there. That build is not covered by the four stages below.
-
-`pi/extensions/swarm-lib/` is the single shared source for scheduling,
-herdr recovery, and `SwarmToolContext`. The context receives a host picker
-adapter: `swarm-picker.ts` supplies Pi's real interactive-terminal parser,
-while `swarm-picker-copilot.ts` supplies Copilot's `needs_human` stub because
-Copilot workers never render Pi's picker. `pi/extensions/swarm-tool.ts` and
-Copilot's `extension.ts` are thin host registration adapters;
-`build-copilot-swarm.sh` builds Copilot's artifacts straight from the shared
-source, so there is no copied swarm implementation to drift.
 
 `pi/package.json` drives four stages, all run by
 `test/test_pi_ts_checks.py` via `npm run <stage>`:
@@ -91,9 +78,8 @@ The suite runs on `node:test` for structure and the `expect` package for
 matchers, both reached through `pi/test/helpers/tap.ts`, which re-exports them
 under the names the specs import. `--test-concurrency=1` is not a
 performance knob: Bun ran every spec in one process, and `node --test`
-defaults to a concurrent child per file, which would let
-`copilot-swarm.test.ts` rewrite the tracked Copilot artifacts while another
-file is reading them. `--test-timeout=5000` carries over Bun's per-test cap
+defaults to a concurrent child per file; this flag keeps Bun's one-at-a-time
+behaviour. `--test-timeout=5000` carries over Bun's per-test cap
 (so a hang fails the gate instead of blocking it forever).
 
 Run them from `pi/`, not the repo root. A fresh worktree has no
@@ -133,8 +119,8 @@ or `pi/test/` would start failing `format:check`. Leave them where they are.
   Skills with an entry in `gen_skills.py`'s `TEMPLATE_PATH_OVERRIDES` render
   from a dedicated `templates/{name}_pi_native.md.tmpl` file for both `pi`
   and `"pi-prompt"`, since both surfaces integrate pi-native extension tools
-  (`dev_status`, `grill`, `standup`, `question`, `delegate`,
-  `swarm_resolve_blocked`) rather than CLI subprocesses — their markdown
+  (`dev_status`, `grill`, `standup`, `question`, `delegate`) rather than CLI
+  subprocesses — their markdown
   bodies are identical, differing only in frontmatter. A skill without an
   override (e.g. `make-skill`) has no native-tool content and reuses its
   shared template unchanged for all harnesses. Before this was unified,

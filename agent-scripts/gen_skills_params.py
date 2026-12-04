@@ -837,13 +837,12 @@ the queue.""",
 in one pass via `AskUserQuestion`, offering each queued item exactly as its
 originating CLAUDE.md protocol specifies (a backlog `add`, a `pending add`,
 an `out-of-scope add`), confirming or declining each in turn.""",
-        "SWARM_SECTION": "",
     },
     "copilot": {
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 allowed-tools: shell
 ---""",
         "OPENING_PARAGRAPH": """\
@@ -851,9 +850,7 @@ The target item is whatever slug or integer N the user named in their
 prompt (e.g. `/backlog-item 4`, "work on backlog item 4"). If the prompt
 also names `--auto` (with or without a target item), skip straight to the
 `--auto mode` section at the end of this file instead of running the
-numbered steps live. If the prompt names `--swarm` (e.g. `/backlog-item --swarm=3`)
-or `--serial`, skip straight to the queue-runner modes section at the end of
-this file. Both require `--prefix` and neither accepts a single-item target.
+numbered steps live.
 Otherwise, if no target item was named, ask which item — never guess.
 
 Work the named item to done, one step at a time. Every user-approval gate
@@ -1027,145 +1024,10 @@ queue.""",
    genuinely open design branch, that inner session should also run
    `grill-me --auto` rather than stopping for live Q&A.""",
         "AUTO_END_BLOCK": """\
-subject to the mandatory digest-offer check below:
-
-**Digest-offer check — mandatory, before the run may be reported
-finished.** A digest entry that exists only in this session's context is
-a finding that dies with the session: in a swarm worker, ending the turn
-to "ask in plain text" is indistinguishable from finishing, so the entry
-never reaches the orchestrator's relay and a manual end-of-run audit
-becomes the only backstop. Which branch applies is decided by one
-environment variable:
-
-- **`COPILOT_SWARM_CAPTURE_FILE` set** — this session is a swarm worker, and
-  the plain-text walk cannot work here. Write every queued digest entry
-  to that file, verbatim as this shape:
-
-  ```json
-  {"offers": [{"kind": "backlog", "id": "<slug>", "summary": "<one line>"}]}
-  ```
-
-  `kind` mirrors the shared instructions file protocol each entry would otherwise have
-  been offered under: `backlog` for a backlog `add`, `pending` for a
-  pending-item `add`, `out-of-scope` for a rejected concept; `id` is the
-  slug (or concept slug); `summary` is the one-line offer text, verdict included. Write the
-  file only when there is at least one entry — an absent file already
-  means "nothing to offer" downstream. Do NOT also ask the entries in
-  plain text: the orchestrator reads this file when the worker settles
-  and owns the single end-of-run ask for the whole run. Before ending,
-  re-check every queued entry against the file — refuse to report the
-  item finished with a queued-but-unwritten entry still pending.
-- **Unset** — this is an ordinary attended `--auto` session: walk the
-  accumulated digest in one pass, asking in plain text for each queued
-  item exactly as its originating shared-instructions protocol specifies (a backlog
-  `add`, a `pending add`, an `out-of-scope add`), stating a recommendation
-  first and confirming or declining each in turn.""",
-        "SWARM_SECTION": """\
----
-
-## `--swarm[=N]` and `--serial` queue-runner modes
-
-Runs the READY queue through recursive Copilot workers, each in its own herdr
-tab and running `/backlog-item --auto <slug>`. `--swarm=N` runs up to N
-concurrently (default 3); `--serial` uses the same scheduler with
-`mode="serial"`, forces concurrency one, and waits for confirmed teardown
-before selecting another item. Both require
-`HERDR_ENV=1` (this session must itself be running inside a herdr-managed
-pane); if it isn't, say so and stop rather than falling back to `--auto`
-silently.
-
-Queue selection is delegated to `swarm_spawn`. Pass it a `prefix` scoping
-the run (`meta-` for tooling work, `iron-lb-` for that project, and so on)
-rather than a fixed list of slugs: it re-reads the READY set from
-`dev_status.py` on every call, so an item unblocked by a worker that just
-finished is picked up on the next spawn without you naming it. A `prefix` is
-required when you do not pass `items` — selecting from the whole READY queue
-unscoped would pull unrelated projects into one run. Neither mode takes a
-single-item target. If the invocation carried `--items <slug...>` or
-`--exclude <slug...>`, pass those through to `swarm_spawn` (`items` /
-`exclude`) alongside the prefix; the run's scope persists once the first spawn
-sets it, so later spawns (and a resume) reuse it. Concurrent mode requires `worker_safe: true`; serial mode
-requires `serial_safe: true`, allowing single-repository harness work while
-refusing cross-repo, work/unknown, pathless, unresolved, or mismatched items.
-
-Uses the `swarm_spawn`, `swarm_poll`, `swarm_amend`, and `swarm_resolve_blocked` tools
-provided by the Copilot swarm extension (`copilot/extensions/swarm/`) — never hand-compose
-`herdr` bash commands for this; the tools own argv safety, state persistence across
-a crash/restart, crash recovery, and concurrency-cap accounting.
-
-1. Pick a `runId` for this invocation (e.g. a short timestamp-based slug)
-   and call `swarm_spawn` with the run's `prefix`, explicit `mode`, (for
-   concurrent mode) concurrency, and any `items`/`exclude` from the invocation
-   tail — it
-   spawns up to the cap, reporting any items skipped (cap), deferred (file
-   overlap) or failed to spawn.
-
-   **`pluginDir`.** Every worker is started with `--plugin-dir <pluginDir>`.
-   Omitted, it is the swarm plugin the tool itself was loaded from, located
-   from its own install. Pass it on the first `swarm_spawn` call for a `runId`
-   only to run workers against a different checkout -- e.g. a worktree's
-   `copilot/extensions/swarm` (via `git rev-parse --show-toplevel` plus that
-   suffix). It persists on the run's state, so later `swarm_spawn` calls for
-   the same `runId` (and crash recovery) reuse it automatically -- no need to
-   repeat it.
-
-   **Resume.** If the invocation carried `resume <runId> --prefix <prefix>`
-   (sent by `herdr_queue_runner.py restart`, which closed and relaunched this
-   orchestrator), do not pick a fresh runId: call `swarm_spawn` and
-   `swarm_poll` with that exact runId, prefix, and mode. State persistence loads the
-   persisted state for that runId, reconciles it against herdr's live agent
-   list, and keeps already-tried items from being re-selected. Resuming an
-   unknown runId degrades safely to a fresh state under that id. The persisted
-   mode is sticky and an explicit mismatch refuses. Say in your
-   first turn that you are resuming `<runId>` rather than starting fresh.
-
-   **Deferred is not skipped.** Two items whose `related_files` name the same
-   file — or that declare the same `resource_tags` value, which the scheduler
-   treats as an exclusive-resource claim through the same collision check —
-   are never spawned into the same wave: each worker gets its own worktree,
-   so the second to merge would conflict, and two items needing the same
-   exclusive resource would contend for it. A deferred item is still owed
-   and becomes schedulable once the worker it collided with finishes; a
-   skipped one was only held back by the concurrency cap and is coming next
-   wave regardless. Both are named in the tool's result text. `resource_tags`
-   are fixed once an item is in progress; change them by reopening the item
-   first.
-
-   Each worker's agent is started with `--allow-all-tools`, which auto-approves
-   every tool call -- unlike pi, Copilot CLI has no separate unattended-mode
-   env var, so `tab create` sets nothing extra.
-
-2. Loop: call `swarm_poll`. It blocks until at least one worker settles and
-   returns every event that settled in that window (process all of them
-   before polling again):
-   - **`blocked`** — a worker hit an approval gate (almost always
-     `land`'s commit or merge/push gate in step 11, or another stop). `swarm_poll` reports that
-     event with the quoted prompt. Never answer commit or merge gates on the
-     user's behalf. Call `swarm_resolve_blocked` with the agent id and prompt.
-     Note: Copilot swarm currently delegates option matching to manual
-     resolution (`needs_manual:`), reporting the worker tab id and prompt so
-     the user can attach directly (`herdr agent attach <id>`) or answer.
-   - **`still_working`** — a check-in, **not an outcome**. The worker is still
-     active and within its working budget. Relay check-in status to the user
-     if appropriate, then continue polling. It frees no concurrency slot.
-   - **`finished`** / **`timed_out`** / **`error`** — record the outcome for
-     the end-of-run digest; all three normally close that worker's tab and free
-     its slot. In serial mode, `teardown_ambiguous` still occupies the slot:
-     follow the exact close-and-reconcile instruction before continuing. A
-     freed slot is the cue to call `swarm_spawn` again with the same `runId`,
-     `prefix`, and mode to re-read the dynamic topological READY frontier.
-
-3. Repeat steps 1 and 2 — spawn, poll, spawn again — until `swarm_spawn`
-   reports nothing left to spawn, `swarm_poll` reports no active workers, and
-   the digest accounts for the whole queue. Serial quiescence includes a fresh
-   dashboard so descendants left BLOCKED by a failed item remain visible.
-
-4. **End of run** — a dashboard-style summary of every item processed (done,
-   flagged, stopped on budget, failed), then walk any accumulated
-   proactive-capture digest entries (including those captured from workers via
-   `COPILOT_SWARM_CAPTURE_FILE`).
-
-Step 11's (`land`'s) live-approval requirement is never bypassed in this mode.""",
+then walk the accumulated digest in one pass, asking in plain text for each
+queued item exactly as its originating shared-instructions protocol
+specifies (a backlog `add`, a `pending add`, an `out-of-scope add`),
+stating a recommendation first and confirming or declining each in turn.""",
     },
     "opencode": {
         "FRONTMATTER": """\
@@ -1298,7 +1160,6 @@ procedure below across the queue.""",
 in one pass via the `question` tool, offering each queued item exactly as
 its originating CLAUDE.md protocol specifies (a backlog `add`, a
 `pending add`, an `out-of-scope add`), confirming or declining each in turn.""",
-        "SWARM_SECTION": "",
     },
     "agy": {
         "FRONTMATTER": """\
@@ -1474,7 +1335,6 @@ exactly as its originating shared-instructions protocol specifies (a
 backlog `add`, a `pending add`, an `out-of-scope add`), stating a
 recommendation first, then stopping and waiting for an actual reply before
 each next entry.""",
-        "SWARM_SECTION": "",
     },
     "codex": {
         # Mechanics mirror agy's: no discrete Skill tool call (skills load by
@@ -1649,13 +1509,12 @@ exactly as its originating shared-instructions protocol specifies (a
 backlog `add`, a `pending add`, an `out-of-scope add`), stating a
 recommendation first, then stopping and waiting for an actual reply before
 each next entry.""",
-        "SWARM_SECTION": "",
     },
     "pi": {
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr; see pi/prompts/backlog-item.md for the full procedure."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the invocation names
@@ -1666,14 +1525,7 @@ one — never guess. Every user-approval gate in step 11 (`land`'s commit and me
 and waits for the user — never collapse two gates into one approval.
 Distinct from those: the item's own `gate` field in `dev_status.py` (step
 5, and `land`'s close in step 11) is a judgment-step verification checkpoint, not a
-user-approval stop — same word, different mechanism, don't conflate them.
-
-There is also a `--swarm[=N]` mode -- `N` concurrent recursive pi workers
-via herdr fanning out over the full READY queue, instead of one item at a
-time. This generated copy doesn't carry that procedure (avoids a second copy
-drifting out of sync); type `/backlog-item --swarm[=N]` directly, which runs
-`pi/prompts/backlog-item.md` -- read that file for the full `--swarm[=N]
-mode` section.""",
+user-approval stop — same word, different mechanism, don't conflate them.""",
         "STEP1_BODY": """\
 Call the `dev_status` tool with `action: "show", slug: "<slug|N>"` (works
 whether the identifier is a real slug or a numeric position — `show` is
@@ -1809,15 +1661,14 @@ subject to the mandatory digest-offer check below:
 
 **Digest-offer check — mandatory, before the run may be reported
 finished.** A digest entry that exists only in this session's context is
-a finding that dies with the session: in a swarm worker, ending the turn
+a finding that dies with the session: in a foreman worker, ending the turn
 to "ask in plain text" is indistinguishable from finishing, so the entry
-never reaches the orchestrator's relay and a manual end-of-run audit
-becomes the only backstop (the 2026-09-07 full atk run lost two real
-findings this way and recovered them only by that audit). Which branch
-applies is decided by one environment variable:
+never reaches the foreman's relay. Which branch applies is decided by one
+environment variable:
 
-- **`PI_SWARM_CAPTURE_FILE` set** — this session is a swarm worker, and
-  the plain-text walk cannot work here. Write every queued digest entry
+- **`PI_WORKER_CAPTURE_FILE` set** — this session is a foreman worker
+  (`herdr_queue_runner.py launch --handoff` sets it), and the plain-text
+  walk cannot work here. Write every queued digest entry
   to that file, verbatim as this shape:
 
   ```json
@@ -1830,30 +1681,21 @@ applies is decided by one environment variable:
   slug (or concept slug); `summary` is the one-line offer text, verdict included. Write the
   file only when there is at least one entry — an absent file already
   means "nothing to offer" downstream. Do NOT also ask the entries in
-  plain text: the orchestrator reads this file when the worker settles
-  and owns the single end-of-run ask for the whole run. Before ending,
+  plain text: the foreman reads this file when it lands the item and
+  relays the offers. Before ending,
   re-check every queued entry against the file — refuse to report the
   item finished with a queued-but-unwritten entry still pending.
-- **`PI_SWARM_CAPTURE_FILE` unset** (ordinary unattended run) — walk the
+- **`PI_WORKER_CAPTURE_FILE` unset** (ordinary unattended run) — walk the
   accumulated digest in one pass, asking in plain text for each queued
   item exactly as its originating CLAUDE.md protocol specifies (a backlog
   `add`, a `pending add`, an `out-of-scope add`), stating a recommendation
   first and confirming or declining each in turn.""",
-        "SWARM_SECTION": """\
----
-
-## `--swarm[=N]` and `--serial` queue-runner modes
-
-Runs the READY queue through recursive pi workers via herdr, concurrently for
-`--swarm=N` or one worker at a time for `--serial`. This generated copy only points at
-`pi/prompts/backlog-item.md` (the file `/backlog-item` actually runs in Pi) —
-read that file for the full queue-runner procedure.""",
     },
     "pi-prompt": {
         "FRONTMATTER": """\
 ---
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work, --swarm[=N] for a concurrent prefix queue, or --serial for a one-worker prefix queue. Queue modes require HERDR_ENV=1."
-argument-hint: "[--auto] [--swarm[=N] | --serial] [--prefix <prefix>] [slug|N]"
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work."
+argument-hint: "[--auto] [slug|N]"
 ---""",
     },
 }
@@ -2177,7 +2019,7 @@ being mid-pipeline, and no exception for code an external executor wrote
 herdr's pi integration reports as agent state `blocked` — asking in plain
 text instead ends the turn like normal completion does, leaving this gate
 indistinguishable from the agent simply finishing, to anything watching
-over herdr's socket API (`--swarm` mode's relay, in particular).
+over herdr's socket API (the foreman's `watch`, in particular).
 
 `herdr-blocked-bridge.ts` is what raises that state, not the question tool
 itself: it listens to pi's own `ui_prompt_start`/`ui_prompt_end` events, so
@@ -3391,62 +3233,19 @@ description: "Decompose a plan or spec into multiple linked dev_status.py backlo
     },
 }
 
-SWARM_PARAMS: dict[str, dict[str, str]] = {
-    "claude": {
-        "FRONTMATTER": """\
----
-name: swarm
-description: "Hand READY backlog items to pi or copilot queue agents, or one item to an agy or codex worker, in herdr tabs. Use when the user says 'swarm', 'run the queue serially', 'hand this to pi', 'hand this to copilot', 'hand this to agy', 'hand this to codex', or 'delegate to a worker'. Requires HERDR_ENV=1; says so and stops otherwise."
----""",
-        # Transcribed verbatim from the hand-authored original this
-        # generated output replaces (ff05d19) -- byte-for-byte, so the
-        # generated claude/commands/swarm.md differs from that original by
-        # the do-not-edit marker only.
-        "SWARM_SCOPE_ASK": """\
-Otherwise **ask via AskUserQuestion**, one option per eligible prefix labelled
-with its real count, recommending the first row. For concurrent mode eligible
-means `worker_safe`; for an explicitly serial queue include every known
-personal prefix and let per-item `serial_safe` enforce the narrower boundary.
-Never pick a prefix silently — the user asked for a queue, not for a guess
-about which project.""",
-    },
-    "copilot": {
-        "FRONTMATTER": """\
----
-name: swarm
-description: "Hand READY backlog items to pi or copilot queue agents, or one item to an agy or codex worker, in herdr tabs. Use when the user says 'swarm', 'run the queue serially', 'hand this to pi', 'hand this to copilot', 'hand this to agy', 'hand this to codex', or 'delegate to a worker'. Requires HERDR_ENV=1; says so and stops otherwise."
-allowed-tools: shell
----""",
-        # Same mechanics adaptation as every copilot params entry: no
-        # AskUserQuestion widget -- the ask goes out as a plain-text numbered
-        # list with the recommendation first (the shared instructions file's
-        # convention). Everything else in the body is harness-neutral: the
-        # herdr/pi command surface and the HERDR_ENV preflight are identical,
-        # and the unattended-worker env mechanics belong to pi's
-        # permission-gate.ts, not to the launching harness.
-        "SWARM_SCOPE_ASK": """\
-Otherwise ask in plain text, listing the eligible prefixes together in the
-same message, numbered, each labelled with its real count and stating your
-recommendation first. For concurrent mode eligible means `worker_safe`; for
-an explicitly serial queue include every known personal prefix and let
-per-item `serial_safe` enforce the narrower boundary. Never pick a prefix
-silently — the user asked for a queue, not for a guess about which project.""",
-    },
-}
-
 FOREMAN_PARAMS: dict[str, dict[str, str]] = {
     "claude": {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Manually schedule single-item pi workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants one interactive session to act as scheduler and reviewer instead of the hands-off /swarm orchestrator, or says 'foreman', 'run this like a foreman', 'review and send back'."
+description: "Schedule single-item pi or agy workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
 ---""",
     },
     "copilot": {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Manually schedule single-item pi workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants one interactive session to act as scheduler and reviewer instead of the hands-off /swarm orchestrator, or says 'foreman', 'run this like a foreman', 'review and send back'."
+description: "Schedule single-item pi or agy workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
 allowed-tools: shell
 ---""",
     },
@@ -3693,7 +3492,6 @@ SKILL_PARAMS: dict[str, dict[str, dict[str, str]]] = {
     "spec": SPEC_PARAMS,
     "standup": STANDUP_PARAMS,
     "to-tickets": TO_TICKETS_PARAMS,
-    "swarm": SWARM_PARAMS,
     "foreman": FOREMAN_PARAMS,
     "analyze-sessions": ANALYZE_SESSIONS_PARAMS,
     "guidance-audit": GUIDANCE_AUDIT_PARAMS,

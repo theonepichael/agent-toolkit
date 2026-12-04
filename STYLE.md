@@ -48,7 +48,7 @@ Tests & CI
 - test/run.sh drives the containerized install.sh scenario suite (test/scenarios.sh) against Ubuntu and Fedora images. It needs Docker/Podman and is run locally, not in CI. Never run scenarios.sh directly on a real machine — it mutates real state.
 
 TypeScript
-- Two live TypeScript trees have npm toolchains: `pi/` (extensions plus specs under `pi/test/`) and `opencode/` (plugins plus specs under `opencode/test/`). `agy/hooks/*.js` remains a single-file outlier with no toolchain. The separate `copilot/extensions/swarm/src/` build is a host adapter bundled by `scripts/build-copilot-swarm.sh`; scheduling, recovery, the shared `SwarmToolContext`, and both picker adapters still have one source under `pi/extensions/swarm-lib/`. See the directory agent files for details.
+- Two live TypeScript trees have npm toolchains: `pi/` (extensions plus specs under `pi/test/`) and `opencode/` (plugins plus specs under `opencode/test/`). `agy/hooks/*.js` remains a single-file outlier with no toolchain. See the directory agent files for details.
 - Toolchains are npm-driven and declared independently in `pi/package.json` and `opencode/package.json`: `node:test` via `tsx`, `tsc --noEmit`, oxlint, and Prettier. Run each from its own project root.
 - `test/test_pi_ts_checks.py` and `test/test_opencode_ts_checks.py` drive all four stages from pytest, so both toolchains gate CI. Each **fails** rather than skips when its untracked `node_modules` tree is absent.
 - Lint and format are deliberately scoped to each project's source and test directories, keeping directory-level markdown and symlinks out of Prettier's TypeScript path.

@@ -5,10 +5,9 @@
 ## Responsibilities & Boundary
 
 This directory is the GitHub Copilot CLI harness port: generated skills
-(`copilot/skills/`), the swarm build output (`copilot/extensions/swarm/`),
-hooks (`copilot/hooks/`), and shell aliases (`copilot/aliases.zsh`). It owns
-Copilot-specific packaging only — the shared workflow logic these skills
-wrap lives elsewhere (`agent-scripts/`, `pi/extensions/swarm-lib/`).
+(`copilot/skills/`), hooks (`copilot/hooks/`), and shell aliases
+(`copilot/aliases.zsh`). It owns Copilot-specific packaging only — the shared
+workflow logic these skills wrap lives in `agent-scripts/`.
 
 ## Hazards & Signposts
 
@@ -23,10 +22,6 @@ wrap lives elsewhere (`agent-scripts/`, `pi/extensions/swarm-lib/`).
   matches. The alias pre-approves `python3` broadly instead — see the
   comment at the top of the file before tightening or copying this
   pattern.
-- `copilot/extensions/swarm/` is build output from
-  `scripts/build-copilot-swarm.sh`, which bundles
-  `pi/extensions/swarm-lib/` — it is not hand-authored here; rebuild via
-  that script after changing the shared swarm-lib source.
 - Full porting/parity record (confirmed facts, verification results,
   install-state notes) lives in `copilot/CLAUDE_CODE_PARITY.md` — read it
   before changing how a skill or hook behaves relative to Claude Code.
@@ -36,5 +31,4 @@ wrap lives elsewhere (`agent-scripts/`, `pi/extensions/swarm-lib/`).
 No local test tier of its own — Copilot-specific behavior is covered by
 `agent-scripts/` tests that assert on generated output for all harnesses
 (see `agent-scripts/AGENTS.md`). Regenerate skills with
-`python3 agent-scripts/gen_skills.py`; rebuild the swarm extension with
-`scripts/build-copilot-swarm.sh`.
+`python3 agent-scripts/gen_skills.py`.

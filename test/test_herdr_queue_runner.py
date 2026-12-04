@@ -8,17 +8,13 @@ worktree setup subprocesses are mocked. Nothing here reaches the real herdr
 socket or mutates a real worktree, so the conftest sandbox needs no marking.
 
 Covered: the CLI contract (help, usage errors), the launch-path failure
-cleanup, and the `restart` subcommand's whole decision tree --
-HERDR_ENV/prefix refusals, resolution-before-close ordering,
-close-exactly-one-by-label, the deregistration poll, zero-match/multi-match
-handling, runId discovery (explicit wins; persisted `prefix` field first,
-legacy slug-scan fallback; refusal rather than a fresh launch), and
-prompt-contract exact-match.
+cleanup and agent-start retry, and prompt-contract exact-match.
 """
 
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -207,7 +203,7 @@ class LaunchFailureCleanupTests(unittest.TestCase):
     freshly created tab behind: the caller created it solely for this agent,
     and herdr leaves pane cleanup to the caller on that error, so nobody else
     will close it -- the contentless unknown-status tab seen after a failed
-    2026-09-07 swarm launch.
+    2026-09-07 launch.
     """
 
     def test_agent_start_failure_closes_the_created_tab(self) -> None:
@@ -419,13 +415,12 @@ class AgentStartRetryTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(_named(argvs, "agent", "list")), 2)
 
-    def test_deregistration_exhaustion_uses_retry_loop_advice_not_restart(self) -> None:
+    def test_deregistration_exhaustion_names_the_retry_loop(self) -> None:
         fake, _ = make_fake_herdr(
             start_error_script=[("timed out", "timeout"), None],
             agent_list_script=[[{"name": "atk-example"}]] * 100,
         )
         _, err = self._run_main_capturing(fake, expect_exit=True)
-        self.assertNotIn("`restart`", err)
         self.assertIn("retry loop", err)
 
     def test_tab_create_failure_propagates_unretried(self) -> None:
@@ -502,9 +497,12 @@ class SmokeTests(DelegateTests):
     def test_help_exits_zero_and_names_all_subcommands(self) -> None:
         code, out, _ = self.run_main(["--help"])
         self.assertEqual(code, 0)
-        self.assertIn("plan", out)
-        self.assertIn("launch", out)
-        self.assertIn("restart", out)
+        choices = re.search(r"\{([a-z,]+)\}", out)
+        self.assertIsNotNone(choices)
+        self.assertEqual(
+            set(choices.group(1).split(",")),
+            {"launch", "watch", "answer", "handoff", "close", "probe"},
+        )
 
     def test_bad_usage_exits_two(self) -> None:
         code, _, _ = self.run_main(["--no-such-flag"])
@@ -515,98 +513,12 @@ class SmokeTests(DelegateTests):
         self.assertEqual(code, 2)
         self.assertIn("--slug", err)
 
-    def test_launch_requires_prefix_with_swarm(self) -> None:
-        code, _, err = self.run_main(["launch", "--swarm", "3"])
-        self.assertEqual(code, 2)
-        self.assertIn("--prefix", err)
-
-    def test_launch_requires_prefix_with_serial(self) -> None:
-        code, _, err = self.run_main(["launch", "--serial"])
-        self.assertEqual(code, 2)
-        self.assertIn("--prefix", err)
-
-    def test_launch_items_and_exclude_are_mutually_exclusive(self) -> None:
-        code, _, err = self.run_main(
-            [
-                "launch", "--swarm", "3", "--prefix", "atk",
-                "--items", "atk-a", "--exclude", "atk-b",
-            ]
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("mutually exclusive", err)
-
-    def test_launch_items_with_slug_is_refused(self) -> None:
-        code, _, err = self.run_main(["launch", "--slug", "atk-a", "--items", "atk-b"])
-        self.assertEqual(code, 2)
-        self.assertIn("--items", err)
-
-    def test_launch_items_requires_valid_slug(self) -> None:
-        code, _, err = self.run_main(
-            ["launch", "--swarm", "3", "--prefix", "atk", "--items", "Not A Slug"]
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("slug", err)
-
-    def test_launch_serial_is_mutually_exclusive(self) -> None:
-        code, _, err = self.run_main(
-            ["launch", "--serial", "--swarm", "1", "--prefix", "atk"]
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("exactly one", err)
-
-    def test_restart_requires_prefix_with_swarm(self) -> None:
-        code, _, err = self.run_main(["restart", "--swarm", "3"])
-        self.assertEqual(code, 2)
-        self.assertIn("--prefix", err)
-
 
 class PromptContractTests(unittest.TestCase):
     def test_worker_prompt(self) -> None:
         self.assertEqual(
             herdr_queue_runner.worker_prompt("atk-example"),
             "/backlog-item --auto atk-example",
-        )
-
-    def test_orchestrator_prompt(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.orchestrator_prompt(3, "atk"),
-            "/backlog-item --swarm=3 --prefix atk",
-        )
-
-    def test_orchestrator_resume_prompt(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.orchestrator_resume_prompt(3, "r1", "atk"),
-            "/backlog-item --swarm=3 resume r1 --prefix atk",
-        )
-
-    def test_serial_orchestrator_prompt(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.serial_orchestrator_prompt("atk-"),
-            "/backlog-item --serial --prefix atk",
-        )
-
-    def test_serial_orchestrator_resume_prompt(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.serial_orchestrator_resume_prompt("r1", "atk-"),
-            "/backlog-item --serial resume r1 --prefix atk",
-        )
-
-    def test_orchestrator_prompt_with_items(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.orchestrator_prompt(3, "atk", items=["atk-a", "atk-b"]),
-            "/backlog-item --swarm=3 --prefix atk --items atk-a atk-b",
-        )
-
-    def test_orchestrator_prompt_with_exclude(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.orchestrator_prompt(3, "atk", exclude=["atk-x"]),
-            "/backlog-item --swarm=3 --prefix atk --exclude atk-x",
-        )
-
-    def test_serial_orchestrator_prompt_with_items(self) -> None:
-        self.assertEqual(
-            herdr_queue_runner.serial_orchestrator_prompt("atk", items=["atk-a"]),
-            "/backlog-item --serial --prefix atk --items atk-a",
         )
 
 
@@ -621,38 +533,6 @@ class LaunchTests(DelegateTests):
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
 
-    def test_swarm_launch_prompts_with_prefix(self) -> None:
-        code, out, _ = self.run_main(
-            ["launch", "--swarm", "3", "--prefix", "atk", "--cwd", "/tmp"]
-        )
-        self.assertEqual(code, 0)
-        prompts = self.fake.named("agent", "prompt")
-        self.assertEqual(len(prompts), 1)
-        self.assertEqual(prompts[0][2], "swarm-atk")
-        self.assertEqual(prompts[0][3], "/backlog-item --swarm=3 --prefix atk")
-
-    def test_swarm_launch_with_items_prompts_scope(self) -> None:
-        code, out, _ = self.run_main(
-            [
-                "launch", "--swarm", "3", "--prefix", "atk",
-                "--items", "atk-a", "atk-b", "--cwd", "/tmp",
-            ]
-        )
-        self.assertEqual(code, 0)
-        prompts = self.fake.named("agent", "prompt")
-        self.assertEqual(
-            prompts[0][3], "/backlog-item --swarm=3 --prefix atk --items atk-a atk-b"
-        )
-
-    def test_swarm_launch_accepts_mvc2_prefix(self) -> None:
-        code, _, _ = self.run_main(
-            ["launch", "--swarm", "2", "--prefix", "mvc2", "--cwd", "/tmp"]
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(
-            self.fake.named("agent", "prompt")[0][3],
-            "/backlog-item --swarm=2 --prefix mvc2",
-        )
 
     def test_launch_slug_refuses_no_worker_item(self) -> None:
         with mock.patch.object(
@@ -767,358 +647,6 @@ class LaunchTests(DelegateTests):
         create = self.fake.named("tab", "create")[-1]
         self.assertEqual(create[create.index("--cwd") + 1], "/tmp")
 
-    def test_serial_launch_allows_meta_and_uses_distinct_label(self) -> None:
-        code, out, _ = self.run_main(
-            ["launch", "--serial", "--prefix", "meta-", "--cwd", "/tmp"]
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["agent"], "serial-meta")
-        prompt = self.fake.named("agent", "prompt")[0]
-        self.assertEqual(prompt[2], "serial-meta")
-        self.assertEqual(prompt[3], "/backlog-item --serial --prefix meta")
-
-    def test_serial_launch_refuses_a_live_orchestrator_for_the_same_prefix(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tS", "label": "serial-meta"}]
-
-        code, _, err = self.run_main(
-            ["launch", "--serial", "--prefix", "meta", "--cwd", "/tmp"]
-        )
-
-        self.assertEqual(code, 1)
-        self.assertIn("serial-meta", err)
-        self.assertIn("already live", err)
-        self.assertEqual(self.fake.named("tab", "create"), [])
-
-    def test_serial_launch_also_refuses_a_live_concurrent_orchestrator(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tC", "label": "swarm-atk"}]
-
-        code, _, err = self.run_main(
-            ["launch", "--serial", "--prefix", "atk", "--cwd", "/tmp"]
-        )
-
-        self.assertEqual(code, 1)
-        self.assertIn("swarm-atk", err)
-        self.assertEqual(self.fake.named("tab", "create"), [])
-
-    def test_swarm_launch_refuses_a_live_serial_orchestrator(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tS", "label": "serial-atk"}]
-
-        code, _, err = self.run_main(
-            ["launch", "--swarm", "2", "--prefix", "atk", "--cwd", "/tmp"]
-        )
-
-        self.assertEqual(code, 1)
-        self.assertIn("serial-atk", err)
-        self.assertEqual(self.fake.named("tab", "create"), [])
-
-
-@mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
-class RestartTests(DelegateTests):
-    """The restart decision tree, against the in-process fake."""
-
-    def setUp(self) -> None:
-        self.fake = FakeHerdr()
-        patcher = mock.patch.object(herdr_queue_runner, "herdr", self.fake)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        sleep_patcher = mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None)
-        sleep_patcher.start()
-        self.addCleanup(sleep_patcher.stop)
-        self.state_dir = Path(tempfile.mkdtemp(prefix="swarm-state-"))
-        env_patcher = mock.patch.dict(
-            os.environ, {"PI_SWARM_STATE_DIR": str(self.state_dir)}
-        )
-        env_patcher.start()
-        self.addCleanup(env_patcher.stop)
-        self.addCleanup(
-            lambda: __import__("shutil").rmtree(self.state_dir, ignore_errors=True)
-        )
-
-    def restart(self, *extra: str) -> tuple[int, str, str]:
-        return self.run_main(["restart", "--swarm", "3", "--prefix", "atk", *extra])
-
-    # -- gating ---------------------------------------------------------------
-
-    def test_refuses_outside_herdr(self) -> None:
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("HERDR_ENV", None)
-            code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("HERDR_ENV", err)
-
-    def test_refuses_unsafe_prefix(self) -> None:
-        code, _, err = self.run_main(["restart", "--swarm", "3", "--prefix", "meta"])
-        self.assertEqual(code, 1)
-        self.assertIn("not a worker-safe", err)
-
-    def test_refuses_unknown_prefix(self) -> None:
-        code, _, err = self.run_main(["restart", "--swarm", "3", "--prefix", "nope"])
-        self.assertEqual(code, 1)
-        self.assertIn("not a worker-safe", err)
-
-    # -- run-id validation (before anything closes) ---------------------------
-
-    def test_run_id_with_path_separator_exits_two(self) -> None:
-        code, _, _ = self.restart("--run-id", "a/b")
-        self.assertEqual(code, 2)
-
-    def test_run_id_empty_exits_two(self) -> None:
-        code, _, _ = self.restart("--run-id", "")
-        self.assertEqual(code, 2)
-
-    def test_run_id_overlong_exits_two(self) -> None:
-        code, _, _ = self.restart("--run-id", "r" * 65)
-        self.assertEqual(code, 2)
-
-    # -- discovery ------------------------------------------------------------
-
-    def test_explicit_run_id_wins_without_reading_state(self) -> None:
-        # A corrupt state dir must not matter when the runId is explicit.
-        (self.state_dir / "swarm-broken.json").write_text("{not json")
-        code, out, _ = self.restart("--run-id", "r1")
-        self.assertEqual(code, 0)
-        summary = json.loads(out)
-        self.assertEqual(summary["resumed"], "r1")
-        prompt = self.fake.named("agent", "prompt")[0]
-        self.assertEqual(prompt[3], "/backlog-item --swarm=3 resume r1 --prefix atk")
-
-    def test_discovery_prefers_persisted_prefix_field(self) -> None:
-        # A legacy file (slug-scan match) older than the exact-field one: the
-        # newest exact-field match wins.
-        write_state(
-            self.state_dir,
-            "swarm-legacy.json",
-            json.dumps({"runId": "legacy", "workers": [], "attempted": ["atk-old"]}),
-            mtime_offset_s=-100,
-        )
-        write_state(
-            self.state_dir,
-            "swarm-current.json",
-            json.dumps({"runId": "current", "prefix": "atk", "workers": []}),
-        )
-        code, out, _ = self.restart()
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["resumed"], "current")
-
-    def test_discovery_falls_back_to_legacy_slug_scan(self) -> None:
-        write_state(
-            self.state_dir,
-            "swarm-legacy.json",
-            json.dumps(
-                {
-                    "runId": "legacy",
-                    "workers": [{"agent": "w1", "slug": "atk-foo"}],
-                }
-            ),
-        )
-        code, out, _ = self.restart()
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["resumed"], "legacy")
-
-    def test_serial_discovery_refuses_multiple_runs_with_worker_records(self) -> None:
-        for run_id in ("serial-a", "serial-b"):
-            write_state(
-                self.state_dir,
-                f"swarm-{run_id}.json",
-                json.dumps(
-                    {
-                        "runId": run_id,
-                        "prefix": "meta",
-                        "mode": "serial",
-                        "workers": [{"slug": f"meta-{run_id}"}],
-                    }
-                ),
-            )
-
-        code, _, err = self.run_main(
-            ["restart", "--serial", "--prefix", "meta"]
-        )
-
-        self.assertEqual(code, 1)
-        self.assertIn("serial-a", err)
-        self.assertIn("serial-b", err)
-        self.assertEqual(self.fake.named("tab", "close"), [])
-
-    def test_prefix_field_mismatch_never_matches(self) -> None:
-        # Exact field beats slug-scan even when it does NOT match: a run
-        # scoped to another prefix must not be adopted by slug luck.
-        write_state(
-            self.state_dir,
-            "swarm-other.json",
-            json.dumps({"runId": "other", "prefix": "iron-lb", "workers": []}),
-            mtime_offset_s=-5,
-        )
-        write_state(
-            self.state_dir,
-            "swarm-newer.json",
-            json.dumps({"runId": "newer", "prefix": "iron-lb", "workers": []}),
-        )
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("--run-id", err)
-        self.assertIn("launch", err)
-
-    def test_discovery_failure_refuses_without_closing_anything(self) -> None:
-        # An empty state dir and a live orchestrator tab: the refusal must
-        # leave the tab untouched (resolution-before-close ordering).
-        self.fake.tabs = [{"tab_id": "w1:tO", "label": "swarm-atk"}]
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("--run-id", err)
-        self.assertEqual(self.fake.named("tab", "close"), [])
-
-    def test_no_state_dir_refuses(self) -> None:
-        import shutil
-
-        shutil.rmtree(self.state_dir)
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("state", err.lower())
-
-    def test_corrupt_state_files_are_skipped_and_named(self) -> None:
-        (self.state_dir / "swarm-broken.json").write_text("{not json")
-        write_state(
-            self.state_dir,
-            "swarm-unrelated.json",
-            json.dumps({"runId": "u", "prefix": "iron-lb", "workers": []}),
-        )
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("swarm-broken.json", err)
-
-    # -- tab selection ---------------------------------------------------------
-
-    def test_closes_exactly_one_matching_tab_and_relaunches(self) -> None:
-        self.fake.tabs = [
-            {"tab_id": "w1:tO", "label": "swarm-atk"},
-            {"tab_id": "w2:tX", "label": "swarm-iron-lb"},
-            {"tab_id": "w3:tW", "label": "some worker tab"},
-        ]
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        code, out, _ = self.restart()
-        self.assertEqual(code, 0)
-        closes = self.fake.named("tab", "close")
-        self.assertEqual(closes, [["tab", "close", "w1:tO"]])
-        summary = json.loads(out)
-        self.assertEqual(summary["closed_tab"], "w1:tO")
-        self.assertEqual(summary["resumed"], "r1")
-        # Relaunch uses launch's exact builders: env on the tab, model after
-        # the separator only when given (not given here).
-        create = self.fake.named("tab", "create")[0]
-        self.assertIn("--label", create)
-        self.assertEqual(create[create.index("--label") + 1], "swarm-atk")
-        self.assertIn("PI_AGENT_UNATTENDED=1", create)
-        start = self.fake.named("agent", "start")[0]
-        self.assertEqual(start[2], "swarm-atk")
-        prompt = self.fake.named("agent", "prompt")[0]
-        self.assertEqual(prompt[2], "swarm-atk")
-        self.assertEqual(prompt[3], "/backlog-item --swarm=3 resume r1 --prefix atk")
-
-    def test_zero_matching_tabs_still_relaunches(self) -> None:
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        code, out, _ = self.restart()
-        self.assertEqual(code, 0)
-        self.assertEqual(self.fake.named("tab", "close"), [])
-        self.assertEqual(json.loads(out)["closed_tab"], None)
-
-    def test_multiple_matching_tabs_refuse_without_closing(self) -> None:
-        self.fake.tabs = [
-            {"tab_id": "w1:tA", "label": "swarm-atk"},
-            {"tab_id": "w2:tB", "label": "swarm-atk"},
-        ]
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("swarm-atk", err)
-        self.assertEqual(self.fake.named("tab", "close"), [])
-        self.assertEqual(self.fake.named("tab", "create"), [])
-
-    def test_serial_restart_refuses_a_live_concurrent_orchestrator(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tC", "label": "swarm-meta"}]
-        write_state(
-            self.state_dir,
-            "swarm-serial.json",
-            json.dumps(
-                {
-                    "runId": "serial",
-                    "prefix": "meta",
-                    "mode": "serial",
-                    "workers": [],
-                }
-            ),
-        )
-
-        code, _, err = self.run_main(
-            ["restart", "--serial", "--prefix", "meta"]
-        )
-
-        self.assertEqual(code, 1)
-        self.assertIn("swarm-meta", err)
-        self.assertEqual(self.fake.named("tab", "close"), [])
-
-    # -- deregistration poll ---------------------------------------------------
-
-    def test_deregistration_poll_waits_for_name_to_clear(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tO", "label": "swarm-atk"}]
-        # The name is still registered for two polls, then clears.
-        self.fake.agent_list_script = [
-            [{"name": "swarm-atk"}],
-            [{"name": "swarm-atk"}],
-            [],
-        ]
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        code, out, _ = self.restart()
-        self.assertEqual(code, 0)
-        # Three agent list calls happened between close and relaunch.
-        lists = self.fake.named("agent", "list")
-        close_idx = self.fake.calls.index(["tab", "close", "w1:tO"])
-        self.assertTrue(all(self.fake.calls.index(c) > close_idx for c in lists))
-        self.assertEqual(json.loads(out)["closed_tab"], "w1:tO")
-
-    def test_deregistration_poll_exhaustion_refuses(self) -> None:
-        self.fake.tabs = [{"tab_id": "w1:tO", "label": "swarm-atk"}]
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        # Every poll still shows the agent live.
-        self.fake.agent_list_script = [[{"name": "swarm-atk"}]] * 100
-        code, _, err = self.restart()
-        self.assertEqual(code, 1)
-        self.assertIn("swarm-atk", err)
-        self.assertIn("restart", err)
-        # Nothing was relaunched into the contested name.
-        self.assertEqual(self.fake.named("agent", "start"), [])
-
-    def test_model_passthrough_reaches_the_separator(self) -> None:
-        write_state(
-            self.state_dir,
-            "swarm-r1.json",
-            json.dumps({"runId": "r1", "prefix": "atk", "workers": []}),
-        )
-        code, _, _ = self.restart("--model", "opencode-go/glm-5.2")
-        self.assertEqual(code, 0)
-        start = self.fake.named("agent", "start")[0]
-        sep = start.index("--")
-        self.assertEqual(start[sep:], ["--", "--model", "opencode-go/glm-5.2"])
-
 
 class LaunchLogTests(DelegateTests):
     """The launch ledger: one well-formed record per completed launch."""
@@ -1178,14 +706,6 @@ class LaunchLogTests(DelegateTests):
         record = json.loads(self._log_lines()[0])
         self.assertIsNotNone(record["worker_session"])
 
-    def test_orchestrator_launch_logs_kind_and_no_slug(self) -> None:
-        code, _out, _err = self.run_main(
-            ["launch", "--swarm", "3", "--prefix", "atk", "--cwd", "/tmp"]
-        )
-        self.assertEqual(code, 0)
-        record = json.loads(self._log_lines()[0])
-        self.assertEqual(record["kind"], "orchestrator")
-        self.assertIsNone(record["slug"])
 
     def test_launch_log_write_failure_never_fails_the_launch(self) -> None:
         with mock.patch.object(
@@ -1222,7 +742,6 @@ class CopilotKindTests(DelegateTests):
             kind="copilot",
             session_id="123e4567-e89b-12d3-a456-426614174000",
             allow_all_tools=True,
-            plugin_dir="/custom/plugins",
         )
         self.assertEqual(argv[:5], ["agent", "start", "copilot-worker", "--kind", "copilot"])
         self.assertEqual(argv[5:7], ["--pane", "w:p1"])
@@ -1234,8 +753,7 @@ class CopilotKindTests(DelegateTests):
             "123e4567-e89b-12d3-a456-426614174000",
         )
         self.assertIn("--allow-all-tools", passthrough)
-        self.assertIn("--plugin-dir", passthrough)
-        self.assertEqual(passthrough[passthrough.index("--plugin-dir") + 1], "/custom/plugins")
+        self.assertNotIn("--plugin-dir", passthrough)
         self.assertIn("--model", passthrough)
         self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-5")
 
@@ -1253,20 +771,8 @@ class CopilotKindTests(DelegateTests):
             ["agent", "start", "pi-worker", "--kind", "pi", "--pane", "w:p1", "--", "--model", "claude-3-7-sonnet"],
         )
 
-    def test_swarm_state_dir_copilot(self) -> None:
-        with mock.patch.dict(os.environ, {"COPILOT_SWARM_STATE_DIR": "/custom/copilot/state"}):
-            self.assertEqual(herdr_queue_runner.swarm_state_dir("copilot"), Path("/custom/copilot/state"))
-        # An explicit fake HOME, not Path.home() recomputed inside the block:
-        # the assertion then proves the fallback follows HOME instead of
-        # comparing the real home against itself.
-        fake_home = Path(tempfile.gettempdir()) / f"atk-fake-home-{os.getpid()}"
-        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=True):
-            self.assertEqual(
-                herdr_queue_runner.swarm_state_dir("copilot"),
-                fake_home / ".copilot" / "state",
-            )
 
-    def test_launch_copilot_passes_plugin_dir_and_flags(self) -> None:
+    def test_launch_copilot_passes_flags_without_a_plugin(self) -> None:
         fake = FakeHerdr()
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
@@ -1294,14 +800,12 @@ class CopilotKindTests(DelegateTests):
             sep = start.index("--")
             passthrough = start[sep + 1 :]
             self.assertIn("--allow-all-tools", passthrough)
-            self.assertIn("--plugin-dir", passthrough)
-            self.assertEqual(passthrough[passthrough.index("--plugin-dir") + 1], herdr_queue_runner.COPILOT_PLUGIN_DIR)
+            self.assertNotIn("--plugin-dir", passthrough)
             self.assertIn("--model", passthrough)
             self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-5")
 
-            # copilot/skills/swarm/SKILL.md lists --session-id as a "key
-            # invariant" for every copilot `agent start` -- this launch is
-            # one, same as a swarm_spawn worker.
+            # Every copilot `agent start` carries --session-id so the launch
+            # is nameable for a later --resume=<id>.
             self.assertIn("--session-id", passthrough)
             session_id = passthrough[passthrough.index("--session-id") + 1]
             self.assertEqual(uuid.UUID(session_id).version, 4)
@@ -1330,47 +834,6 @@ class CopilotKindTests(DelegateTests):
             start = fake.named("agent", "start")[0]
             self.assertNotIn("--session-id", start)
             self.assertNotIn("session_id", json.loads(out))
-
-    def test_restart_copilot_reads_copilot_state_dir(self) -> None:
-        fake = FakeHerdr()
-        state_dir = Path(tempfile.mkdtemp(prefix="copilot-swarm-state-"))
-        self.addCleanup(lambda: __import__("shutil").rmtree(state_dir, ignore_errors=True))
-        write_state(
-            state_dir,
-            "swarm-c1.json",
-            json.dumps({"runId": "c1", "prefix": "atk", "workers": []}),
-        )
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1", "COPILOT_SWARM_STATE_DIR": str(state_dir)}),
-        ):
-            code, out, _ = self.run_main([
-                "restart",
-                "--swarm",
-                "3",
-                "--prefix",
-                "atk",
-                "--kind",
-                "copilot",
-            ])
-            self.assertEqual(code, 0)
-            summary = json.loads(out)
-            self.assertEqual(summary["resumed"], "c1")
-            create = fake.named("tab", "create")[0]
-            self.assertNotIn("PI_AGENT_UNATTENDED=1", create)
-            start = fake.named("agent", "start")[0]
-            self.assertIn("--kind", start)
-            self.assertEqual(start[start.index("--kind") + 1], "copilot")
-
-            # The relaunched orchestrator is a brand new copilot process, so
-            # it gets its own fresh --session-id, same as cmd_launch.
-            sep = start.index("--")
-            passthrough = start[sep + 1 :]
-            self.assertIn("--session-id", passthrough)
-            session_id = passthrough[passthrough.index("--session-id") + 1]
-            self.assertEqual(uuid.UUID(session_id).version, 4)
-            self.assertEqual(summary["session_id"], session_id)
 
 
 class NewWorkerKindTests(DelegateTests):
@@ -1410,19 +873,6 @@ class NewWorkerKindTests(DelegateTests):
             "$backlog-item --auto iron-lb-example",
         )
 
-    def test_new_kinds_reject_queues_before_herdr(self) -> None:
-        fake = FakeHerdr()
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            for kind in ("agy", "codex"):
-                code, _, err = self.run_main(
-                    ["launch", "--swarm", "2", "--prefix", "iron-lb", "--kind", kind]
-                )
-                self.assertEqual(code, 2)
-                self.assertIn("single-item", err)
-            self.assertEqual(fake.calls, [])
 
     def test_launch_new_kinds_uses_prepared_worktree(self) -> None:
         for kind in ("agy", "codex"):
@@ -1570,96 +1020,6 @@ class FakeClaimsLookup:
 
     def get_item(self, slug: str) -> None:
         return None
-
-
-class QueueFacadeTests(unittest.TestCase):
-    """Unit tests for select_ready, build_launch_plan, and ready_slugs."""
-
-    def test_select_ready_unscoped(self) -> None:
-        fake = FakeClaimsLookup([
-            {"id": "atk-one", "status": "open"},
-            {"id": "iron-lb-two", "status": "open"},
-        ])
-        items = herdr_queue_runner.select_ready(None, fake)
-        self.assertEqual([i["id"] for i in items], ["atk-one", "iron-lb-two"])
-
-    def test_select_ready_prefix_scoped(self) -> None:
-        fake = FakeClaimsLookup([
-            {"id": "atk-one", "status": "open"},
-            {"id": "iron-lb-two", "status": "open"},
-            {"id": "atk-three", "status": "open"},
-        ])
-        items = herdr_queue_runner.select_ready("atk", fake)
-        self.assertEqual([i["id"] for i in items], ["atk-one", "atk-three"])
-
-    def test_select_ready_empty(self) -> None:
-        fake = FakeClaimsLookup([])
-        items = herdr_queue_runner.select_ready("iron-lb", fake)
-        self.assertEqual(items, [])
-
-    def test_ready_slugs_with_claims(self) -> None:
-        fake = FakeClaimsLookup([
-            {"id": "atk-one", "status": "open"},
-            {"id": "atk-two", "status": "open"},
-        ])
-        slugs = herdr_queue_runner.ready_slugs(fake)
-        self.assertEqual(slugs, ["atk-one", "atk-two"])
-
-    def test_build_launch_plan_pi(self) -> None:
-        items = [
-            {"id": "atk-one", "status": "open"},
-            {"id": "atk-two", "status": "open"},
-        ]
-        plan = herdr_queue_runner.build_launch_plan(items, kind="pi", cwd="/workspace")
-        self.assertEqual(len(plan), 2)
-        self.assertEqual(
-            plan[0],
-            [
-                "tab",
-                "create",
-                "--cwd",
-                "/workspace",
-                "--label",
-                "atk-one",
-                "--env",
-                "PI_AGENT_UNATTENDED=1",
-                "--no-focus",
-            ],
-        )
-        self.assertEqual(
-            plan[1],
-            [
-                "tab",
-                "create",
-                "--cwd",
-                "/workspace",
-                "--label",
-                "atk-two",
-                "--env",
-                "PI_AGENT_UNATTENDED=1",
-                "--no-focus",
-            ],
-        )
-
-    def test_build_launch_plan_copilot(self) -> None:
-        items = [{"id": "iron-lb-one", "status": "open"}]
-        plan = herdr_queue_runner.build_launch_plan(
-            items, kind="copilot", cwd="/custom/dir"
-        )
-        self.assertEqual(len(plan), 1)
-        self.assertEqual(
-            plan[0],
-            [
-                "tab",
-                "create",
-                "--cwd",
-                "/custom/dir",
-                "--label",
-                "iron-lb-one",
-                "--no-focus",
-            ],
-        )
-        self.assertNotIn("--env", plan[0])
 
 
 class AgyPromptReceiptTests(DelegateTests):

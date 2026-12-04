@@ -49,7 +49,7 @@ CHANGED_PATHS=(links.toml ':(glob)codex/skills/*/SKILL.md')
 # The src of every `dir = true` row in links.toml: adding or removing a file
 # under one changes the set of links. test_post_merge_hook.py fails when a
 # dir row is missing here.
-DIR_LINK_ROOTS=(pi/skills pi/extensions/swarm-lib)
+DIR_LINK_ROOTS=(pi/skills)
 
 git diff --quiet ORIG_HEAD HEAD -- "${CHANGED_PATHS[@]}" 2>/dev/null
 content_status=$?

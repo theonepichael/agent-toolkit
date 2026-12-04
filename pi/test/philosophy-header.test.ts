@@ -60,7 +60,7 @@ describe("renderHeaderLines", () => {
   test("no line exceeds the given width, for any tagline", () => {
     // pi's renderer throws an uncaughtException when a header line is wider
     // than the terminal, killing the session before the prompt appears. A
-    // swarm worker pane is routinely narrower than the longest tagline, so
+    // worker pane is routinely narrower than the longest tagline, so
     // every tagline must survive every width.
     for (const tagline of TAGLINES) {
       for (const width of [1, 10, 17, 30, 39, 40, 42, 45, 66, 80]) {

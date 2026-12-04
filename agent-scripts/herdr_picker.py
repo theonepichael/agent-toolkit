@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Behavioral twin of ``pi/extensions/swarm-lib/swarm-picker.ts``.
+"""Parse and navigate ``question-tool.ts``'s rendered option picker.
 
-Pure parsing and navigation for ``question-tool.ts``'s rendered option picker
--- the same surface the swarm's blocked-relay reads off a worker pane, ported
-to Python so ``herdr_queue_runner.py answer`` (the foreman's supported way to drive
-a live worker's picker) and the Python test suite share one implementation.
-No module state, no I/O. The fixtures live under ``test/fixtures/picker/`` next
-to the TS suite's; both suites iterate the same files and must agree.
+Pure parsing and navigation for the picker a worker pane shows, so
+``herdr_queue_runner.py answer`` (the foreman's supported way to drive a live
+worker's picker) and the Python test suite share one implementation. No module
+state, no I/O. The fixtures live under ``test/fixtures/picker/``.
 
 The two ports are deliberately kept line-for-line parallel so a drift is a
 diff, not a semantics bug. ``navigation_keys`` returns the arrow prefix only

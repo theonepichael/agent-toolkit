@@ -758,24 +758,6 @@ class CapabilityFixtureTests(unittest.TestCase):
 
     # -- swarm --------------------------------------------------------------
 
-    def test_swarm_claude(self) -> None:
-        text = self._render("swarm", "claude")
-        self.assertIn("name: swarm", text)
-        self.assertIn("HERDR_ENV=1", text)
-        self.assertIn("herdr_queue_runner.py", text)
-        # claude keeps the widget-based ask mechanism, verbatim from the
-        # hand-authored copy this output replaces.
-        self.assertIn("AskUserQuestion", text)
-
-    def test_swarm_copilot(self) -> None:
-        text = self._render("swarm", "copilot")
-        self.assertIn("allowed-tools: shell", text)
-        self.assertIn("HERDR_ENV=1", text)
-        self.assertIn("herdr_queue_runner.py", text)
-        # copilot has no structured-choice widget: the ask is a plain-text
-        # numbered list, recommendation first.
-        self.assertIn("ask in plain text", text)
-        self.assertNotIn("AskUserQuestion", text)
 
     # -- analyze-sessions ---------------------------------------------------
 
@@ -891,32 +873,6 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn("herdr_queue_runner.py answer <agent>", text, path)
             self.assertIn("**Finished or idle worker**", text, path)
             self.assertIn('herdr agent prompt <agent> "', text, path)
-        self.assertGreater(seen, 0)
-
-
-class ForemanTakeoverTests(unittest.TestCase):
-    """Every foreman copy documents the stranded-capture takeover step.
-
-    When a foreman takes over from a pi orchestrator that was closed before
-    it could relay its workers' capture offers, those offers are still owed.
-    The step must list the stranded capture files, relay each offer
-    deduplicated against the backlog, and delete each file only after
-    relaying -- the same read-relay-delete discipline as step 6's per-slug
-    digest files.
-    """
-
-    def test_takeover_step_in_every_foreman_output(self) -> None:
-        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
-        seen = 0
-        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
-            if skill != "foreman":
-                continue
-            seen += 1
-            text = " ".join(rendered[path].split())
-            self.assertIn("swarm-*-capture-*.json", text, path)
-            self.assertIn("well-formed", text, path)
-            self.assertIn("already taken", text, path)
-            self.assertIn("Delete the file only after", text, path)
         self.assertGreater(seen, 0)
 
 
@@ -1273,7 +1229,6 @@ class OpencodeSkillSurfaceTests(unittest.TestCase):
             self.assertEqual(
                 rows[src]["dest"], f"~/.config/opencode/skills/{skill}/SKILL.md"
             )
-
 
 
 class SpecHasNoPlumbingSectionTests(unittest.TestCase):

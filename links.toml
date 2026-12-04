@@ -115,14 +115,6 @@ src = "claude/commands/shunt-artifacts.md"
 dest = "~/.claude/commands/shunt-artifacts.md"
 harness = "claude"
 
-# Generated from templates/swarm.md.tmpl (gen_skills.py SWARM_PARAMS). The
-# toolkit's own generated copy superseded the origin repo's hand-authored original --
-# the swarm/herdr source-of-truth verdict leaves this repo as sole author.
-[[link]]
-src = "claude/commands/swarm.md"
-dest = "~/.claude/commands/swarm.md"
-harness = "claude"
-
 # Generated from templates/foreman.md.tmpl (gen_skills.py FOREMAN_PARAMS).
 [[link]]
 src = "claude/commands/foreman.md"
@@ -985,33 +977,8 @@ dest = "~/.pi/agent/extensions/delegate-tool.ts"
 harness = "pi"
 
 [[link]]
-src = "pi/extensions/swarm-tool.ts"
-dest = "~/.pi/agent/extensions/swarm-tool.ts"
-harness = "pi"
-
-[[link]]
-# swarm-tool.ts's internal helper modules (picker relay, scheduling
-# decisions, herdr protocol argv/response helpers). Linked as a whole
-# directory, not per-file: pi loads every *.ts directly in extensions/ as
-# its own extension, and none of these three export a factory function --
-# a per-file link here reintroduces the "Failed to load extension" errors
-# this arrangement exists to avoid. A bare subdirectory with no index.ts/
-# package.json is silently skipped by pi's one-level discovery scan, so
-# swarm-tool.ts's `./swarm-lib/...` imports resolve without pi ever trying
-# to load anything inside it as its own extension.
-src = "pi/extensions/swarm-lib"
-dest = "~/.pi/agent/extensions/swarm-lib"
-harness = "pi"
-dir = true
-
-[[link]]
 src = "pi/extensions/exit-alias.ts"
 dest = "~/.pi/agent/extensions/exit-alias.ts"
-harness = "pi"
-
-[[link]]
-src = "pi/extensions/swarm-amend-ack.ts"
-dest = "~/.pi/agent/extensions/swarm-amend-ack.ts"
 harness = "pi"
 
 [[link]]

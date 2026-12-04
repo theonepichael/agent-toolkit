@@ -2,9 +2,8 @@
 """gen_skills.py — regenerate the generated skill copies (every skill in
 `SKILLS`) from one template per skill, plus a shared per-harness capability
 table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`:
-most cover every harness in `harness_spec.ALL_NAMES`; swarm covers only
-claude/copilot (user-directed; pi already owns the orchestration surface) —
-see AGENTS.md's "Harness maintenance tiers" section.
+most cover every harness in `harness_spec.ALL_NAMES`; foreman covers only
+claude/copilot — see AGENTS.md's "Harness maintenance tiers" section.
 
 dashboard/recap/grill-me/backlog-item used to live as hand-forked copies,
 one per harness, with no mechanism keeping them in sync (see `meta-pi-skill-content-mismatch`'s
@@ -73,7 +72,6 @@ SKILLS = (
     "spec",
     "standup",
     "to-tickets",
-    "swarm",
     "foreman",
     "analyze-sessions",
     "guidance-audit",
@@ -86,21 +84,12 @@ SKILLS = (
 HARNESSES = harness_spec.ALL_NAMES
 
 # Per skill, which harnesses get a generated copy. All 6 harnesses are in
-# _ACTIVE_TIER (full active parity, decided 2026-09-08). swarm deviates:
-# claude/copilot only, user-directed: copilot was explicitly requested,
-# opencode/agy/codex were not, and pi already owns the swarm orchestration
-# surface (pi/prompts/backlog-item.md's --swarm[=N] section plus
-# pi/extensions/swarm-tool.ts), so a pi copy would be exactly the
-# "second copy is a second thing to drift" problem swarm.md's own closing
-# section warns against.
+# _ACTIVE_TIER (full active parity, decided 2026-09-08). foreman deviates:
+# claude/copilot only, the harnesses a foreman session runs in.
 _ACTIVE_TIER = HARNESSES
-# Every gen_skills.py-managed skill except swarm gets a second pi output --
+# Every gen_skills.py-managed skill except foreman gets a second pi output --
 # pi/prompts/{name}.md, the "pi-prompt" synthetic harness (see
 # TEMPLATE_PATH_OVERRIDES) -- alongside their pi/skills/{name}/SKILL.md.
-# swarm doesn't: pi already owns the swarm orchestration surface natively
-# (pi/prompts/backlog-item.md's --swarm[=N] section), so a swarm-specific
-# pi/prompts output would be exactly the "second copy is a second thing to
-# drift" problem this fix exists to close, not extend.
 #
 # opencode likewise has two surfaces: `opencode/command/{name}.md` (its
 # `/name` slash command) and `opencode/skills/{name}/SKILL.md`, which its
@@ -121,7 +110,6 @@ SKILL_HARNESSES: dict[str, tuple[str, ...]] = {
     "spec": _ACTIVE_TIER + ("pi-prompt", "opencode-skill"),
     "standup": _ACTIVE_TIER + ("pi-prompt",),
     "to-tickets": _ACTIVE_TIER + ("pi-prompt",),
-    "swarm": ("claude", "copilot"),
     "foreman": ("claude", "copilot"),
     "analyze-sessions": HARNESSES + ("pi-prompt",),
     "guidance-audit": HARNESSES + ("pi-prompt",),
@@ -141,7 +129,6 @@ TEMPLATE_PATHS: dict[str, str] = {
     "spec": "templates/spec.md.tmpl",
     "standup": "templates/standup.md.tmpl",
     "to-tickets": "templates/to_tickets.md.tmpl",
-    "swarm": "templates/swarm.md.tmpl",
     "foreman": "templates/foreman.md.tmpl",
     "analyze-sessions": "templates/analyze_sessions.md.tmpl",
     "guidance-audit": "templates/guidance_audit.md.tmpl",
@@ -156,8 +143,8 @@ TEMPLATE_PATHS: dict[str, str] = {
 # skill: `pi/prompts/{name}.md` binds pi's literal `/name` slash command
 # (prompt-template mechanism), and `pi/skills/{name}/SKILL.md` binds
 # `/skill:name` or semantic match. Some skills integrate pi-native
-# extension tools (`dev_status`, `grill`, `standup`, `question`, `delegate`,
-# `swarm_resolve_blocked`) that the generic bash-oriented templates never
+# extension tools (`dev_status`, `grill`, `standup`, `question`, `delegate`)
+# that the generic bash-oriented templates never
 # reference. Both Pi surfaces (`pi` and `pi-prompt`) render from the dedicated
 # native template for those skills, unifying Pi's behavior across `/name`
 # and `/skill:name`. A skill absent below (e.g. `make-skill`) has no

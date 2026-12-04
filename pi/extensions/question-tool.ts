@@ -534,7 +534,7 @@ export default function (pi: ExtensionAPI) {
       // event by hand so herdr would report the picker as blocked, which
       // worked but covered only this one call site -- permission-gate's
       // confirm and every other ctx.ui.* prompt stayed invisible, and that
-      // is what stranded swarm workers on 2026-09-02. herdr-blocked-bridge.ts
+      // is what stranded unattended workers on 2026-09-02. herdr-blocked-bridge.ts
       // now drives it from pi's own `ui_prompt_start`/`ui_prompt_end` events,
       // which fire for this picker too, so emitting here as well would just
       // double-count. Nothing is lost when that bridge is absent: it goes

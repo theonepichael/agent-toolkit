@@ -1,18 +1,15 @@
 # Picker fixtures
 
-Shared by both picker ports: `pi/test/swarm-tool.test.ts` (TypeScript) and
-`test/test_herdr_picker.py` (Python). Each `<name>.txt` is a `question-tool.ts`
+Read by `test/test_herdr_picker.py`. Each `<name>.txt` is a `question-tool.ts`
 picker capture (plain text, ANSI stripped); `<name>.expected.json` is the
-behaviour both ports must agree on:
+behaviour the parser must produce:
 
 - `selectedIndex` — the highlighted option, or `null`;
 - `options` — the reassembled option labels, in order;
-- `match` — `{answer, expect}` cases for `matchOption`/`match_option`
+- `match` — `{answer, expect}` cases for `match_option`
   (`expect` is the matched label, or `null` for "refuses");
-- `navigation` — `{from, to, arrows}` cases for the arrow-key prefix of
-  `navigationKeys`/`navigation_keys` (the TS `navigationKeys` appends
-  `"enter"`; the Python twin returns the arrows alone, and parity is asserted
-  on the prefix only).
+- `navigation` — `{from, to, arrows}` cases for `navigation_keys`'s arrow
+  keys.
 
 Both suites iterate this directory: a `.txt` with no `.expected.json` (or an
 expected file with no `.txt`) fails both suites. The `edit-*.txt` fixtures are

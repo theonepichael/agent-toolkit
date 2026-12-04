@@ -152,8 +152,6 @@ RULES: tuple[Rule, ...] = (
         "repo-scripts",
         "./scripts/bootstrap-worktree.sh*",
         "scripts/bootstrap-worktree.sh*",
-        "./scripts/build-copilot-swarm.sh*",
-        "scripts/build-copilot-swarm.sh*",
     ),
     *_allow(
         "npm",

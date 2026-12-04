@@ -14,8 +14,6 @@
       "Bash(env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *)",
       "Bash(./scripts/bootstrap-worktree.sh*)",
       "Bash(scripts/bootstrap-worktree.sh*)",
-      "Bash(./scripts/build-copilot-swarm.sh*)",
-      "Bash(scripts/build-copilot-swarm.sh*)",
       "Bash(npm install*)",
       "Bash(npm test*)",
       "Bash(npm run test*)",

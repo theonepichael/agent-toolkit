@@ -1023,7 +1023,7 @@ def _prefix_check_reminder(
     print(
         f"[{cmd}] {slug} carries the prefix '{actual}-', but its related_files "
         f"are in {repo}, whose prefix is '{expected}-'. A prefix names the "
-        f"target repo so a swarm can scope itself safely. Rename with: "
+        f"target repo so worker eligibility can be decided from it. Rename with: "
         f"dev_status.py rename {slug} {expected}-<rest-of-slug>",
         file=stream,
     )
@@ -2919,8 +2919,7 @@ def cmd_ready(args: argparse.Namespace) -> None:
     exposes the bucket :func:`_render_order` already builds for the dashboard,
     rather than leaving each consumer to derive it.
 
-    Full records, not ids: the caller this exists for (``swarm_spawn``'s
-    scheduler, via ``pi/extensions/swarm-tool.ts``) needs ``related_files`` to
+    Full records, not ids: a scheduler (the foreman) needs ``related_files`` to
     tell whether two items would edit the same file, and a second round-trip
     per item to fetch that would be both slower and racier.
 
@@ -2935,9 +2934,8 @@ def cmd_ready(args: argparse.Namespace) -> None:
     _in_progress, ready, _blocked, _in_review, _done = _render_order(items)
     if args.prefix:
         ready = [item for item in ready if item["id"].startswith(args.prefix)]
-    # Stamped here rather than derived by each consumer: swarm_spawn lives in
-    # TypeScript and cannot import this module, and a second copy of the prefix
-    # scheme there would drift the moment REPO_PREFIXES changed. Every item
+    # Stamped here rather than derived by each consumer: a second copy of the
+    # prefix scheme elsewhere would drift the moment REPO_PREFIXES changed. Every item
     # carries it, because the consumer fails closed on a missing field.
     stamped: list[dict[str, object]] = []
     for item in ready:

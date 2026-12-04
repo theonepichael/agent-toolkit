@@ -50,7 +50,7 @@ being mid-pipeline, and no exception for code an external executor wrote
 herdr's pi integration reports as agent state `blocked` — asking in plain
 text instead ends the turn like normal completion does, leaving this gate
 indistinguishable from the agent simply finishing, to anything watching
-over herdr's socket API (`--swarm` mode's relay, in particular).
+over herdr's socket API (the foreman's `watch`, in particular).
 
 `herdr-blocked-bridge.ts` is what raises that state, not the question tool
 itself: it listens to pi's own `ui_prompt_start`/`ui_prompt_end` events, so

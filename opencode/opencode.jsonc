@@ -15,8 +15,6 @@
       "env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
       "./scripts/bootstrap-worktree.sh*": "allow",
       "scripts/bootstrap-worktree.sh*": "allow",
-      "./scripts/build-copilot-swarm.sh*": "allow",
-      "scripts/build-copilot-swarm.sh*": "allow",
       "npm install*": "allow",
       "npm test*": "allow",
       "npm run test*": "allow",

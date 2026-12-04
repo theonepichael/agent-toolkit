@@ -85,7 +85,7 @@ class CompileTests(unittest.TestCase):
             self.assertEqual(
                 perms["allow"], [f"Bash({p})" for p in neutral[Tier.ALLOW]], rel
             )
-            self.assertEqual(len(perms["allow"]), 75)
+            self.assertEqual(len(perms["allow"]), 73)
             self.assertEqual(len(perms["ask"]), 18)
             self.assertEqual(len(perms["deny"]), 2)
             self.assertIn("Bash(git commit*)", perms["ask"])
@@ -102,7 +102,7 @@ class CompileTests(unittest.TestCase):
         verdicts = [v for _, v in items[1:]]
         # allows, then asks, then denies, so last-match-wins gives deny>ask>allow
         self.assertEqual(verdicts, sorted(verdicts, key=["allow", "ask", "deny"].index))
-        self.assertEqual(verdicts.count("allow"), 74)
+        self.assertEqual(verdicts.count("allow"), 72)
         self.assertEqual(verdicts.count("ask"), 18)
         self.assertEqual(verdicts.count("deny"), 2)
         self.assertEqual(bash["git commit*"], "ask")
