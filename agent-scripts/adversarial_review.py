@@ -997,6 +997,8 @@ Be specific and concrete:
 - What did the author miss or assume without justification?
 - Where do you disagree, and why?
 - Is there a simpler approach?
+- Does the plan change the mechanism that causes the problem, or work around
+  its symptom downstream?
 
 Keep critiques focused and concise: do not emit full replacement implementations,
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
@@ -1023,6 +1025,8 @@ Be specific and concrete:
 - What did the author miss or assume without justification?
 - Where do you disagree, and why?
 - Is there a simpler approach?
+- Does the plan change the mechanism that causes the problem, or work around
+  its symptom downstream?
 
 Keep critiques focused and concise: do not emit full replacement implementations,
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
@@ -1097,7 +1101,8 @@ this diff adds that could be removed, or replaced by a smaller change,
 without dropping any required behavior: stated contracts, invariants,
 safety and data-integrity properties, or evidence checks, whether tested or
 not. Look especially for code that only handles side effects of the diff's
-own approach. Give file:line, what would replace it, and which contract or
+own approach, and for a helper the diff adds that duplicates one the
+codebase already has. Give file:line, what would replace it, and which contract or
 invariant the code serves, if any. These are suggestions, not defects. If
 there are none, write "Simplifications: none."
 {spec_section}{focus_section}
@@ -1110,9 +1115,11 @@ If you find no defects, answer "No findings." on the first line, then give the S
 DIFF_SPEC_SECTION = """
 Then add a section headed "Spec:". Check the diff against the spec below,
 which says what this change was asked to do. Report numbered findings of
-three kinds: a requirement that is missing or partial; behavior the diff
+four kinds: a requirement that is missing or partial; behavior the diff
 adds that the spec has not asked for; a requirement that looks implemented
-but is implemented wrongly. Quote the spec line each finding rests on, or,
+but is implemented wrongly; a mechanism the spec's "Root cause" line names
+that the diff leaves unchanged, adding a catch, retry, or special case
+downstream of it instead. Quote the spec line each finding rests on, or,
 for unrequested behavior, the diff hunk that adds it. Keep these
 apart from the bug findings above, and do not rank one list against the
 other. If the diff meets the spec, write "Spec: no findings."

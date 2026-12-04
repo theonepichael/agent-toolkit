@@ -5127,6 +5127,8 @@ class DiffReviewTests(unittest.TestCase):
         prompt = adversarial_review.build_prompt("+x = 1\n", None, diff=True)
         self.assertIn('headed "Simplifications:"', prompt)
         self.assertIn("then give the Simplifications section", prompt)
+        # Wording test: size alone misses a small copy of an existing helper.
+        self.assertIn("duplicates one the", prompt)
         self.assertNotIn('answer exactly "No findings." and stop', prompt)
         self.assertNotIn("If you find nothing real", prompt)
 
@@ -5160,6 +5162,10 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("missing or partial", prompt)
         self.assertIn("not asked for", prompt)
         self.assertIn("implemented wrongly", prompt)
+        # Wording test: this kind is what flags a downstream band-aid — a
+        # diff that leaves the spec's named root-cause mechanism unchanged.
+        self.assertIn('"Root cause" line', prompt)
+        self.assertIn("downstream of it instead", prompt)
         self.assertIn('"Spec: no findings."', prompt)
         # The diff stays last, after the spec, as the material under review.
         self.assertLess(prompt.index("Export writes CSV."), prompt.index("+x\n"))
@@ -5167,6 +5173,17 @@ class DiffReviewTests(unittest.TestCase):
     def test_build_prompt_diff_without_spec_has_no_spec_section(self) -> None:
         prompt = adversarial_review.build_prompt("+x\n", None, diff=True)
         self.assertNotIn('headed "Spec:"', prompt)
+        self.assertNotIn('"Root cause" line', prompt)
+
+    def test_build_prompt_plan_critique_asks_cause_or_symptom(self) -> None:
+        # Wording test: the plan critic is the earliest point a band-aid plan
+        # (working around a symptom downstream) can be caught, in both modes.
+        for grounded in (True, False):
+            with self.subTest(grounded=grounded):
+                prompt = adversarial_review.build_prompt(
+                    "the plan", None, grounded=grounded
+                )
+                self.assertIn("its symptom downstream", prompt)
 
     def test_cmd_review_spec_reaches_the_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

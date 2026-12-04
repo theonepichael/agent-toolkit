@@ -133,9 +133,13 @@ python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --ki
   item's contract acceptance:
   `python3 ~/.agent-toolkit/scripts/dev_status.py acceptance-set <slug> '{"criteria": [{"text": "...", "refs": [{"repo": "<main checkout root>", "path": "<repo-relative path>", "clause": "<clause>"}]}], "independent_verifier": true}' --if-rev <rev>`
   — criteria drawn from the repo's written contract (AGENTS.md/README/
-  PROJECT_PLAN.md), each citing the clause it covers; `independent_verifier:
-  true` when a non-worker verifier must gate-pass. The command prints the
-  token-file path (`<data dir>/verifier/<slug>.token`). Keep that path
+  PROJECT_PLAN.md), each citing the clause it covers. For a bug whose root
+  cause the item's record already confirms, at least one criterion names
+  that mechanism and the seam the fix changes, not only the symptom — a
+  symptom-only criterion is met by a downstream catch. Criteria freeze when
+  work starts, so leave an unconfirmed cause out; step 4's cause check
+  covers it. `independent_verifier: true` when a non-worker verifier must
+  gate-pass. The command prints the token-file path (`<data dir>/verifier/<slug>.token`). Keep that path
   **private** — never put it in item notes, feedback files, or worker
   prompts; a worker that holds it is the verifier and self-grades.
 
@@ -297,6 +301,19 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
+- **Fix at the cause** — the diff changes the mechanism the spec's **Root
+  cause** line names. A catch, retry, fallback, or special case added
+  downstream while the mechanism stays as it was goes back via step 5, as
+  does a bug spec with no confirmed Root cause line.
+- **No bigger than the Simplest fix** — compare the diff with the spec's
+  **Simplest fix** line. A larger diff needs the spec's stated reason the
+  smaller fix fails; without one, send it back naming each removable part
+  (speculative options, extra layers, unused flexibility, redundant checks).
+  A new helper that re-implements one the repo already has goes back too:
+  reuse or extend the existing one, however small the copy.
+  Robustness the item needs — fail-closed paths, error handling a real input
+  reaches — is not bloat. Apply or reject, with a reason, every review-diff
+  `would-apply` simplification.
 - **Claims vs raw output** — a "verified"/"passing" claim is checked against
   the actual command output, not the worker's summary.
 - **Negative control present and non-circular** — a check that can only pass
@@ -317,7 +334,8 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 When a worker blocks on its commit picker: review `git diff --cached` in the
-worker's worktree against the repo contract and the minimal-code bar. When
+worker's worktree against the repo contract and step 4's cause and size
+checks. When
 commit authority is delegated (step 7), approve by answering `--index 1`:
 
 ```bash

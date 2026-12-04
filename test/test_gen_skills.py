@@ -149,10 +149,11 @@ class CapabilityFixtureTests(unittest.TestCase):
                 "never recomputed the way the code computes them",
                 "diff it against an untouched copy",
                 "fails on the assertion you meant",
+                "revise that line and its reason",
             ):
                 self.assertIn(rule, step8, path)
             step7 = text.split("## 7. Handoff", 1)[1].split("## 8. Red, green", 1)[0]
-            self.assertIn("append step 8's three rules", step7, path)
+            self.assertIn("append step 8's four rules", step7, path)
 
     @pytest.mark.regression(
         "backlog-item-claims-spec-skill-missing",
