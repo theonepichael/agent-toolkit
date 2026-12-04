@@ -1181,6 +1181,122 @@ def test_opencode_generic_drift_when_no_bypass(home):
     assert drift == "theme"
 
 
+# ── the managed cli.json merge (opencode v2) ──────────────────────────────────
+#
+# v2 ignores tui.json whenever a migrated cli.json exists, so the TUI
+# keybind must be merged into the user's own cli.json instead of shipped as
+# a repo file. The plugins themselves need no cli.json entry (v2
+# auto-discovers plugins/<name>/tui.ts), but ctrl+o for cycling transcript
+# verbosity -- the v2 successor of v1's session_toggle_generic_tool_output
+# -- only exists as a cli.json keybind, and v2's migration from tui.json
+# wrote "keybinds": {} even when tui.json carried one.
+
+
+def _live_like_cli_json() -> dict:
+    """The shape of the real ~/.config/opencode/cli.json after v2 migration.
+
+    Includes the entries the merge must never touch (theme, herdr plugin,
+    session/diffs settings) and the stale per-file ./tui/*.ts plugin paths
+    the pre-v2 layout installed, which v2 skips with warnings.
+    """
+    return {
+        "$schema": "https://opencode.ai/v2/cli.json",
+        "theme": {"name": "osaka-jade"},
+        "keybinds": {},
+        "plugins": [
+            "./tui/permission-gate.ts",
+            "./tui/trust-session.ts",
+            "./tui/model-picker.ts",
+            "./herdr-opencode",
+        ],
+        "diffs": {"wrap": "word"},
+        "session": {"sidebar": "hide", "scrollbar": False, "thinking": "hide"},
+        "animations": True,
+    }
+
+
+def test_cli_merge_creates_a_minimal_cli_json_when_absent(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    install.merge_opencode_cli_config(make_ctx(home, harnesses=("opencode",)))
+
+    doc = json.loads(dest.read_text())
+    assert doc["$schema"] == "https://opencode.ai/v2/cli.json"
+    assert doc["keybinds"] == {"session.verbosity.cycle": "ctrl+o"}
+    assert (os.stat(dest).st_mode & 0o777) == 0o600
+
+
+def test_cli_merge_preserves_user_entries_and_cleans_stale_plugins(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(_live_like_cli_json(), indent=2) + "\n")
+
+    install.merge_opencode_cli_config(make_ctx(home, harnesses=("opencode",)))
+
+    doc = json.loads(dest.read_text())
+    assert doc["theme"] == {"name": "osaka-jade"}
+    assert doc["plugins"] == ["./herdr-opencode"]
+    assert doc["diffs"] == {"wrap": "word"}
+    assert doc["session"] == {"sidebar": "hide", "scrollbar": False, "thinking": "hide"}
+    assert doc["animations"] is True
+    assert doc["keybinds"] == {"session.verbosity.cycle": "ctrl+o"}
+    # the user's key order survives the round-trip
+    assert list(doc) == list(_live_like_cli_json())
+
+
+def test_cli_merge_is_idempotent(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(_live_like_cli_json(), indent=2) + "\n")
+    ctx = make_ctx(home, harnesses=("opencode",))
+
+    install.merge_opencode_cli_config(ctx)
+    once = dest.read_text()
+    install.merge_opencode_cli_config(ctx)
+    assert dest.read_text() == once
+
+
+def test_cli_merge_respects_a_user_set_keybind(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    live = _live_like_cli_json()
+    live["keybinds"] = {"session.verbosity.cycle": "ctrl+f"}
+    dest.write_text(json.dumps(live))
+
+    install.merge_opencode_cli_config(make_ctx(home, harnesses=("opencode",)))
+
+    doc = json.loads(dest.read_text())
+    assert doc["keybinds"] == {"session.verbosity.cycle": "ctrl+f"}
+
+
+def test_cli_merge_leaves_an_unparseable_cli_json_untouched(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("{not json")
+    ctx = make_ctx(home, harnesses=("opencode",))
+
+    install.merge_opencode_cli_config(ctx)
+
+    assert dest.read_text() == "{not json"
+    assert len(ctx.reporter.skipped) >= 1
+
+
+def test_cli_merge_dry_run_writes_nothing(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(_live_like_cli_json(), indent=2) + "\n")
+
+    ctx = make_ctx(home, harnesses=("opencode",), dry_run=True)
+    install.merge_opencode_cli_config(ctx)
+
+    assert json.loads(dest.read_text()) == _live_like_cli_json()
+
+
+def test_cli_merge_noop_without_the_opencode_harness(home):
+    dest = home / ".config" / "opencode" / "cli.json"
+    install.merge_opencode_cli_config(make_ctx(home, harnesses=("claude",)))
+    assert not dest.exists()
+
+
 def test_drift_helpers_on_raw_dicts():
     assert install.json_key_drift({"a": 1, "b": 2}, {"a": 1, "b": 3}) == ["b"]
     assert install.opencode_bypass_drift(

@@ -117,7 +117,7 @@ class TestHarnessFeatureCoverage(unittest.TestCase):
         opencode_path = REPO_ROOT / "opencode" / "plugin" / "notify.ts"
         opencode_text = opencode_path.read_text()
         self.assertIn("notify.py", opencode_text)
-        self.assertIn("session.idle", opencode_text)
+        self.assertIn("experimental.idle", opencode_text)
 
         # 4. AGY: agy/hooks.json Stop hook invokes notify.py
         agy_path = REPO_ROOT / "agy" / "hooks.json"

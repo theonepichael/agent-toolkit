@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { test } from "node:test"
 
 import { GuardRails } from "../plugin/guard-rails"
@@ -19,17 +19,26 @@ with open(os.environ["GUARD_STUB_ARGV"], "a") as f:
 print(json.dumps({"decision": "allow"}))
 `
 
-type ExecuteBefore = (
-  input: { tool?: string; sessionID?: string },
-  output: { args?: Record<string, unknown> },
-) => Promise<void>
+// Real opencode v2 tool payloads (measured against 2.4.4): the shell tool is
+// named "shell" and carries {command}; write carries {path, content}; edit
+// carries {path, oldString, newString}. "path" is relative to the session
+// directory, which the in-process plugin sees as process.cwd().
+type ExecuteBefore = (event: { tool: string; sessionID: string; input: unknown }) => Promise<void>
 
-// The plugin's factory ignores its PluginInput argument, so narrow it to the
-// zero-arg shape its implementation actually has (matching the handler types
-// declared in plugin/guard-rails.ts, which are looser than the SDK's Hooks).
-const GuardRailsPlugin = GuardRails as unknown as () => Promise<{
-  "tool.execute.before": ExecuteBefore
-}>
+async function executeBeforeHandler(): Promise<ExecuteBefore> {
+  let handler: ExecuteBefore | undefined
+  const context = {
+    tool: {
+      hook: async (name: string, callback: ExecuteBefore) => {
+        if (name === "execute.before") handler = callback
+        return { dispose: async () => {} }
+      },
+    },
+  }
+  await GuardRails.setup(context as unknown as Parameters<typeof GuardRails.setup>[0])
+  assert.ok(handler, "guard-rails must register an execute.before hook")
+  return handler
+}
 
 function recordArgv(home: string, argvLog: string): void {
   const scriptDir = join(home, ".agent-toolkit", "scripts")
@@ -46,22 +55,29 @@ function readArgvLines(argvLog: string): string[][] {
     .map((line) => JSON.parse(line) as string[])
 }
 
-test("opencode guard-rails passes --harness opencode at both call sites", async () => {
+test("opencode guard-rails passes v2 tool names and resolves a relative write path", async () => {
   const originalHome = process.env.HOME
+  const originalCwd = process.cwd()
   const originalArgvLog = process.env.GUARD_STUB_ARGV
   const home = mkdtempSync(join(tmpdir(), "opencode-guard-rails-"))
+  const sessionDir = join(home, "session")
   const argvLog = join(home, "argv.jsonl")
   try {
+    mkdirSync(sessionDir, { recursive: true })
     recordArgv(home, argvLog)
     process.env.HOME = home
+    process.chdir(sessionDir)
 
-    const plugin = await GuardRailsPlugin()
-    const handler = plugin["tool.execute.before"]
+    const handler = await executeBeforeHandler()
 
-    // Bash hook: --tool bash --cwd <cwd> --command <command>
-    await handler({ tool: "bash" }, { args: { command: "ls" } })
-    // Write-family hook: --tool write --cwd <dirname> --path <filePath>
-    await handler({ tool: "write" }, { args: { filePath: "/tmp/opencode/reports/x.py" } })
+    // Shell hook: --tool bash --cwd <cwd> --command <command>
+    await handler({ tool: "shell", sessionID: "ses_test", input: { command: "ls" } })
+    // Write-family hook: --tool write --cwd <resolved dirname> --path <absolute>
+    await handler({
+      tool: "write",
+      sessionID: "ses_test",
+      input: { path: "reports/x.py", content: "print(1)\n" },
+    })
 
     const calls = readArgvLines(argvLog)
     assert.equal(calls.length, 2)
@@ -72,10 +88,13 @@ test("opencode guard-rails passes --harness opencode at both call sites", async 
     }
     const [bashCall, writeCall] = calls
     assert.equal(bashCall![bashCall!.indexOf("--tool") + 1], "bash")
+    assert.equal(bashCall![bashCall!.indexOf("--cwd") + 1], sessionDir)
     assert.equal(bashCall![bashCall!.indexOf("--command") + 1], "ls")
     assert.equal(writeCall![writeCall!.indexOf("--tool") + 1], "write")
-    assert.equal(writeCall![writeCall!.indexOf("--path") + 1], "/tmp/opencode/reports/x.py")
+    assert.equal(writeCall![writeCall!.indexOf("--path") + 1], resolve(sessionDir, "reports/x.py"))
+    assert.equal(writeCall![writeCall!.indexOf("--cwd") + 1], resolve(sessionDir, "reports"))
   } finally {
+    process.chdir(originalCwd)
     if (originalHome === undefined) delete process.env.HOME
     else process.env.HOME = originalHome
     if (originalArgvLog === undefined) delete process.env.GUARD_STUB_ARGV

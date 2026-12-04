@@ -7,7 +7,7 @@ docs (opencode.ai/docs/*).
 
 This is a planning/reference doc, not applied config yet. Once decisions
 below are made, the actual config files should live alongside this one
-(`opencode/agent/`, `opencode/command/`, `opencode/plugin/`, `opencode/tui.json`,
+(`opencode/agent/`, `opencode/command/`, `opencode/plugin/`,
 `opencode/opencode.json`) mirroring the existing `claude/` and `copilot/`
 directories in this repo, and get symlinked into `~/.config/opencode/` by
 `install.sh` the same way `claude/settings.json` etc. are wired up.
@@ -366,9 +366,9 @@ Free letters: `d f i j k o p v w z`.
 
 ### Harness-owned chords
 
-All live in `opencode/tui/*.ts` as `keymap.registerLayer` bindings, not in
-`tui.json`'s `keybinds` block — see §8 for why, and for why they are not typed
-slash commands.
+All live in `opencode/tui/*/tui.ts` as v2 `ctx.keymap.layer` bindings, never
+in a config file's `keybinds` block — see §8 for why, and for why they are
+not typed slash commands.
 
 <!-- leader-chords-harness:begin -->
 
@@ -391,13 +391,23 @@ against Claude Code's actual shortcuts (corrected from an earlier draft of
 this doc, which had `Ctrl+R`/`Ctrl+O` swapped):
 
 - **Claude Code `Ctrl+O`** = transcript/log viewer (verbose tool output,
-  thinking tokens). **Clean 1:1 in opencode** — `session_toggle_generic_tool_output`
-  is unbound by default. **Done (2026-07-24)**: bound to `ctrl+o` in
-  `opencode/tui.json`, symlinked into `~/.config/opencode/tui.json` via
-  `install.sh`:
+  thinking tokens). Clean 1:1 in opencode: v1's
+  `session_toggle_generic_tool_output` became `session.verbosity.cycle`
+  ("Cycle transcript verbosity", unbound by default in v2 — verified in an
+  isolated 2.4.4 TUI: each press cycles the transcript between `+ 1 command`
+  and the expanded `$ <command>`/output rendering). **Done (2026-12-04,
+  mechanism changed for v2)**: v2 ignores `tui.json` whenever a migrated
+  `cli.json` exists and, worse, its one-time migration of a `tui.json`
+  writes `"keybinds": {}` even when the source carried one — measured both
+  ways. So the repo ships no `tui.json`; the binding is merged into the
+  user's own `~/.config/opencode/cli.json` by
+  `install.py:merge_opencode_cli_config` (set-if-absent — a deliberate user
+  binding always wins):
   ```json
-  { "$schema": "https://opencode.ai/tui.json", "keybinds": { "session_toggle_generic_tool_output": "ctrl+o" } }
+  { "keybinds": { "session.verbosity.cycle": "ctrl+o" } }
   ```
+  Note v2 re-assigned `ctrl+o` to `open.menu` by default; the explicit
+  binding above overrides it (verified — no menu opens).
 
 - **Claude Code `Ctrl+R`** = fuzzy search through past prompt history
   (`Ctrl+S` cycles scope: session/project/all). opencode's `Ctrl+R` is
@@ -430,10 +440,14 @@ this doc, which had `Ctrl+R`/`Ctrl+O` swapped):
   leader-key paradigm at all, so this is pure upside: opencode-only
   shortcuts on top of everything else.
 
-Config file: `tui.json` (global: `~/.config/opencode/tui.json`, project:
-`.opencode/tui.json` — mirrors `opencode.json`'s global/project split).
-Syntax: `"action": "key"`, comma-separated for multiple bindings, array
-form also accepted, `"action": "none"` or `false` to disable a bind.
+Config file (v2): `cli.json` (global: `~/.config/opencode/cli.json`, project:
+`.opencode/cli.json`). v1's `tui.json` is read only when no `cli.json`
+exists yet — a fresh config migrates it into a `cli.json` once (dropping
+its `keybinds`); after that `tui.json` is ignored entirely. Syntax:
+`"command.id": "key"`, comma-separated for multiple bindings, array
+form also accepted, `"command.id": "none"` or `false` to disable a bind.
+Command ids are dotted (`session.verbosity.cycle`), not v1's snake_case;
+unknown ids are ignored.
 
 Other keybinds worth knowing about (not necessarily changes, just
 awareness — full list in this doc's source research, available on request):
@@ -451,7 +465,21 @@ awareness — full list in this doc's source research, available on request):
 Claude Code hooks (`settings.json` — `SessionStart`, `PreToolUse`,
 `PostToolUse`, etc., declarative JSON shelling out to scripts) have **no
 declarative equivalent** in opencode. The analog is a TypeScript **plugin**
-system:
+system.
+
+> **Shape changed in opencode v2.4.4 (2026-12-04).** The bullets and probe
+> records below describe the pre-v2 plugin API. Server plugins now
+> default-export a Plugin.define definition with an id and a setup function
+> from the @opencode/plugin package, and register hooks through the setup
+> context's per-domain hook method instead of returning a hooks object. TUI
+> plugins are the same Plugin.define shape from @opencode/plugin/tui, and
+> need no config entry at all: v2 auto-discovers
+> `~/.config/opencode/plugins/<name>/tui.ts` (verified in an isolated
+> live-like setup with a migrated cli.json present — the three ported
+> plugins load and their slash commands dispatch). The ported files
+> under opencode/plugin/, opencode/plugins/, and opencode/tui/*/ follow
+> that shape; links.toml maps the TUI sources into the auto-discovery
+> directory.
 
 - **Location**: `~/.config/opencode/plugin/*.ts` (global) or
   `.opencode/plugin/*.ts` (project) — or an npm package referenced in config
@@ -506,6 +534,13 @@ for `pyproject.toml`). Verified end-to-end: introduced a real formatting
 violation, ran a live `opencode run --auto` edit, confirmed the hook
 auto-fixed it before the next tool call saw the file.
 
+> **v2 correction (2026-12-04).** In opencode 2.4.4 the `.after` hook
+> receives one event object (`event.tool`, `event.input`), the target path is
+> `input.path` (relative to `process.cwd()`), not `input.args.filePath`, and
+> `write` carries `{path, content}`. `ruff-format-on-edit.ts` resolves the
+> path against `process.cwd()`; `test/ruff-format-on-edit.test.ts` covers the
+> red-first v2 shape.
+
 ---
 
 ## 6. Config file location reference
@@ -513,7 +548,7 @@ auto-fixed it before the next tool call saw the file.
 | File | Global | Project |
 |---|---|---|
 | Main config | `~/.config/opencode/opencode.json` | `opencode.json` in repo root |
-| Keybinds/TUI | `~/.config/opencode/tui.json` | `.opencode/tui.json` |
+| Keybinds/TUI | `~/.config/opencode/cli.json` | `.opencode/cli.json` |
 | Commands | `~/.config/opencode/commands/` | `.opencode/commands/` |
 | Agents | `~/.config/opencode/agents/` (or inline in `opencode.json`) | inline in project `opencode.json` |
 | Plugins | `~/.config/opencode/plugin/` | `.opencode/plugin/` |
@@ -530,8 +565,9 @@ conflicting keys), same pattern as Claude Code's `~/.claude/settings.json` +
 1. ~~Which extra permission-mode agents to define beyond Build/Plan~~ —
    **decided: none, 2-state Build/Plan cycle is fine as-is (see §3)**
 2. ~~Bind `session_toggle_generic_tool_output` → `ctrl+o` (no conflict,
-   low-risk) — yes/no?~~ **Done (2026-07-24): yes — applied in
-   opencode/tui.json, wired through install.sh** (see §4)
+   low-risk) — yes/no?~~ **Done: yes — under v2, merged into the user's
+   `~/.config/opencode/cli.json` as `session.verbosity.cycle` → `ctrl+o`
+   by `install.py:merge_opencode_cli_config`** (see §4)
 3. ~~Remap the leader key off `ctrl+x`~~ — **decided: no, keep default**
    (no tmux collision, user wants the shortcuts as-is)
 4. ~~Scope of command porting~~ — **decided/done: all 6 commands already
@@ -570,21 +606,54 @@ so `opencode/plugin/` (singular) and `opencode/plugins/` (plural) are
 equivalent. The official docs list only the plural form; the implementation
 accepts either.
 
-### The TUI plugin layer (`opencode/tui/`) — palette commands, not slash commands
+### The TUI plugin layer (`opencode/tui/`) — v2 keymap commands
 
-`opencode/tui/trust-session.ts`, `opencode/tui/permission-gate.ts`, and
-`opencode/tui/model-picker.ts` are **TUI** plugins, a different layer from the
-ones above. Each registers a `keymap` command with a `slashName`, which
-surfaces it in two places:
+`opencode/tui/trust-session/tui.ts`, `opencode/tui/permission-gate/tui.ts`,
+and `opencode/tui/model-picker/tui.ts` are **TUI** plugins, a different layer
+from the ones above. Each default-exports the same v2 definition shape as the
+server plugins, imported from `@opencode/plugin/tui`:
 
-- the **`ctrl+p` command palette** (`command_list`, default `ctrl+p`), and
-- the prompt's slash **completion overlay**, whose `onSelect` dispatches the
-  command.
+```ts
+export const PermissionGate = Plugin.define({
+  id: "permission-gate-tui",
+  setup(ctx) {
+    ctx.keymap.layer(() => ({
+      mode: "global",
+      commands: [{ id, title, group, bind, palette: true, slash: { name }, run }],
+      bindings: [id],
+    }))
+  },
+})
+```
 
-**They are not typed slash commands.** Typing `/trust-session` and pressing
-enter submits the text to the model as an ordinary prompt. The overlay entry
-works when *selected*; typing the name out and submitting blind does not. The
-supported invocations are:
+- `mode: "global"` is required. The default `base` mode made the command
+  invisible to the palette and slash registry in an isolated probe ("No
+  matching commands"); `global` reaches both from the home screen and a
+  session.
+- **Loading needs no config entry.** v2 auto-discovers
+  `~/.config/opencode/plugins/<name>/tui.ts`; links.toml installs each
+  `opencode/tui/<name>/tui.ts` there. This was verified in a live-like
+  isolated setup (a copy of the real migrated `cli.json`, whose stale
+  `./tui/*.ts` file entries v2 skips): all three plugins load and their
+  slash commands dispatch with zero cli.json plugin entries. The repo ships
+  no `tui.json` — v2 ignores it whenever a migrated `cli.json` exists, and
+  its one-time migration of a `tui.json` drops `keybinds` (a source that
+  carried one still migrated to `"keybinds": {}`), so a shipped `tui.json`
+  is dead weight at best and a fresh machine's migration trap at worst. (A
+  bare
+  `.ts` file path in a config `plugins` array is skipped with a warning in
+  v2; entries must name directories.)
+- `ctx.ui.toast.show({ title, message, variant })` replaces v1's
+  `api.ui.toast(...)`.
+- `ctx.ui.router.current()` returns the active route; the session id is on a
+  `{ type: "session", sessionID }` route. In v2 the hook payload always
+  carries `sessionID`, so the TUI toggle only has to handle the "no session
+  open" case.
+- `ctx.keymap.layer` with `mode: "global"` registers real palette and typed
+  slash entries in an isolated v2 probe: typing the slash name and pressing
+  enter dispatched the command (v1's overlay-only `slashName` did not).
+
+The supported invocations are:
 
 <!-- cheatsheet-chords:begin -->
 
@@ -594,27 +663,25 @@ supported invocations are:
 | Permission gate for this session | `<leader>p` |
 | Model comparison overlay | `<leader>i` |
 | Any, discovered | `ctrl+p`, then search `trust` / `permission` / `model` |
-| Any, by typing | `/trust`, `/permission`, `/model-info`, then select the overlay entry (do not just hit enter) |
+| Any, by typing | `/trust-session`, `/permission-gate`, `/model-info`, then enter |
 
 <!-- cheatsheet-chords:end -->
 
-This is distinct from `opencode/command/*.md`, which *are* real typed slash
-commands: typing the name and pressing enter dispatches them. It is also
-distinct from built-ins like `/undo` and `/redo`, which have their own typed
-surface — so "nothing maps a typed `/name` onto a keymap command" is a statement
-about *plugin* `slashName` commands only, not a general rule.
+This is distinct from `opencode/command/*.md`, which are prompt templates sent
+to the model: typing one of those and pressing enter dispatches a prompt, not
+a TUI command.
 
-**Why these two are not `command/*.md` files.** A command body becomes a
+**Why these are not `command/*.md` files.** A command body becomes a
 prompt template sent to the LLM, and the documented placeholders
 (`$ARGUMENTS`, `$1`…`$n`, ``!`shell` ``, `@file`) include **no session-ID
 substitution**. Trust state is per-session by design, so a command file could
 not address the right session; it would also cost a full model round-trip to
 flip a boolean and would pollute session context. Hence a TUI plugin.
 
-**Known gap:** whether the `tui.json` `keybinds` block accepts a *plugin*
-command name (so a user could rebind these without editing the repo) is
+**Known gap:** whether `cli.json`'s `keybinds` block accepts a *plugin*
+command id (so a user could rebind these without editing the repo) is
 unverified. The `ctrl+o` precedent above binds a *core* name
-(`session_toggle_generic_tool_output`), which is not evidence either way. Until
+(`session.verbosity.cycle`), which is not evidence either way. Until
 that is demonstrated, do not document an override path here.
 
 ### Applying model/variant changes to a live TUI (2026-09-24 probe)
@@ -650,10 +717,16 @@ shapes are not safe to depend on. Model-variant application remains
 live variant selection was established, so variant support must not be
 inferred from model switching.
 
-For `atk-opencode-model-picker`, Enter should hand off to the built-in model
-dialog after showing the comparison overlay. Do not call `switchModel` and
-present the result as an applied live switch. Keep the `/models` collision
-intentional and use a distinct command/slash for the overlay.
+**v2 re-probe (2026-12-04).** The v2 client exposes
+`session.switchModel({ sessionID, model: { id, providerID, variant? } })`, and
+`client.tui.openModels()` no longer exists. The port calls `switchModel`
+directly, and the switch **applies for real**: in an isolated v2 TUI probe
+(fake provider, two models), selecting the second model from the overlay
+produced both the plugin's "Switched session model" toast and opencode's own
+"Switched model" toast, the footer changed from "Fake Model" to "Fake Model
+Two", and the next completion request hit the provider with
+`model: fake-model-2` in the request body. The v1 gap above did not
+reappear under v2.
 
 ## Sources
 
@@ -706,3 +779,18 @@ against a real `opencode run --auto` bash call):
 
 No `cwd` field, same as the write-family payload — the guard-rails plugin
 uses `process.cwd()` for the bash-family call.
+
+**v2 payload (2026-12-04, opencode 2.4.4).** Re-measured with an isolated
+OpenAI-compatible provider and a proof-logging plugin:
+
+    shell  -> event.input = {command}
+    write  -> event.input = {path, content}
+    edit   -> event.input = {path, oldString, newString}
+
+The tool is named `shell`, not `bash`. `path` is relative to the session
+directory, which the in-process plugin sees as `process.cwd()`; the plugin
+resolves it to an absolute path before calling `guard_rails.py --path/--cwd`,
+because the Python guard runs in a different process. The v1 `filePath` field
+is not present in v2. Blocking is still "throw an Error in `execute.before`",
+and the permission action for the shell tool is `"shell"` (a config
+`permission.bash` key does not match it).

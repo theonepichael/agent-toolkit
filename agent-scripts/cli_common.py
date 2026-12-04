@@ -15,8 +15,10 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -312,6 +314,38 @@ def _report_jsonl_failure(exc: Exception, path: Path, on_error: OnError) -> None
     get_logger(_MODULE_LOGGER_NAME, verbose=True).debug(
         "append_jsonl failed for %s: %s", path, exc
     )
+
+
+def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
+    """Atomically replace ``path``'s whole content with ``text``.
+
+    The one shared temp-file + ``os.replace`` writer (agent-scripts has
+    eight older private copies that predate it; new code uses this one).
+    A symlinked ``path`` is resolved to its target first —
+    ``os.replace`` on a symlink detaches it into a plain file, which has
+    already bitten this repo once — so the link stays a link and the
+    target gets the new bytes. The temp file is written in the target's
+    directory, fsynced, and chmod'ed to ``mode``; without ``mode`` the
+    existing file's mode is preserved, and a new file gets 0600. Missing
+    parent directories are created. The temp file is removed if any step
+    fails, leaving the original content untouched.
+    """
+    target = path.resolve() if path.is_symlink() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if mode is None:
+        mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp, mode)
+        os.replace(temp, target)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 # Named, high-confidence, structural secret patterns only. Deliberately no

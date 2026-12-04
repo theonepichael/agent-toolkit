@@ -29,8 +29,14 @@ def test_opencode_trust_files_are_installed() -> None:
             "opencode/plugins/trust-session.ts",
             "~/.config/opencode/plugins/trust-session.ts",
         ),
-        ("opencode/tui/permission-gate.ts", "~/.config/opencode/tui/permission-gate.ts"),
-        ("opencode/tui/trust-session.ts", "~/.config/opencode/tui/trust-session.ts"),
+        (
+            "opencode/tui/permission-gate/tui.ts",
+            "~/.config/opencode/plugins/permission-gate/tui.ts",
+        ),
+        (
+            "opencode/tui/trust-session/tui.ts",
+            "~/.config/opencode/plugins/trust-session/tui.ts",
+        ),
         ("opencode/trust-state.ts", "~/.config/opencode/trust-state.ts"),
         (
             "agent-scripts/opencode_trust.py",
@@ -38,6 +44,11 @@ def test_opencode_trust_files_are_installed() -> None:
         ),
     ):
         assert (source, dest) in installed
+    # v2 ignores tui.json when a migrated cli.json exists, so the repo must
+    # not ship one at all: the plugins load through v2's plugins/<name>
+    # auto-discovery, and the only managed cli.json content is the keybind
+    # merge in install.py.
+    assert not (REPO_ROOT / "opencode/tui.json").exists()
 
 
 def test_state_path_has_one_definition() -> None:
@@ -45,8 +56,8 @@ def test_state_path_has_one_definition() -> None:
     assert ".local/state/agent-toolkit/trust-sessions" in state
     for path in (
         "opencode/plugins/trust-session.ts",
-        "opencode/tui/permission-gate.ts",
-        "opencode/tui/trust-session.ts",
+        "opencode/tui/permission-gate/tui.ts",
+        "opencode/tui/trust-session/tui.ts",
         "opencode/plugin/guard-rails.ts",
     ):
         assert ".local/state/agent-toolkit/trust-sessions" not in _source(path)
@@ -54,25 +65,46 @@ def test_state_path_has_one_definition() -> None:
 
 def test_permission_plugin_only_handles_permission_events() -> None:
     source = _source("opencode/plugins/trust-session.ts")
-    assert 'permissionEvent.type !== "permission.asked"' in source
-    assert "postSessionIdPermissionsPermissionId" in source
-    assert 'response: "once"' in source
+    # v2 registers a hook on the permission domain, so it only ever sees
+    # permission evaluations; it must allow trusted sessions and leave
+    # everything else (including question prompts) to core.
+    assert 'ctx.permission.hook("evaluate"' in source
+    assert 'event.effect = "allow"' in source
     assert "question" not in source
 
 
 def test_tui_plugins_declare_palette_commands() -> None:
-    permission = _source("opencode/tui/permission-gate.ts")
-    trust = _source("opencode/tui/trust-session.ts")
-    model_picker = _source("opencode/tui/model-picker.ts")
-    tui_config = __import__("json").loads(_source("opencode/tui.json"))
-    assert 'slashName: "permission-gate"' in permission
-    assert 'slashName: "trust-session"' in trust
-    assert 'slashName: "model-info"' in model_picker
-    assert "./tui/permission-gate.ts" in tui_config["plugin"]
-    assert "./tui/trust-session.ts" in tui_config["plugin"]
-    assert "./tui/model-picker.ts" in tui_config["plugin"]
+    permission = _source("opencode/tui/permission-gate/tui.ts")
+    trust = _source("opencode/tui/trust-session/tui.ts")
+    model_picker = _source("opencode/tui/model-picker/tui.ts")
+    assert 'slash: { name: "permission-gate" }' in permission
+    assert 'slash: { name: "trust-session" }' in trust
+    assert 'slash: { name: "model-info" }' in model_picker
     assert "writeTrustState" in permission
     assert "writeTrustState" in trust
+
+
+def test_tui_plugins_are_auto_discovered_and_the_keybind_is_managed() -> None:
+    """v2 loads the TUI plugins with no config entry; the keybind is a merge.
+
+    With a migrated cli.json present, v2 ignores tui.json entirely, so the
+    install contract is: plugin files land in ``plugins/<name>/tui.ts``
+    (v2 auto-discovery), and the ``ctrl+o`` transcript-verbosity keybind
+    -- the v2 successor of v1's session_toggle_generic_tool_output -- is
+    merged into the user's own cli.json by install.py, never shipped as a
+    repo file.
+    """
+    installer = _source("install.py")
+    assert 'OPENCODE_CLI_KEYBIND: tuple[str, str] = ("session.verbosity.cycle", "ctrl+o")' in installer
+    assert "merge_opencode_cli_config(ctx)" in installer
+    for name in ("permission-gate", "trust-session", "model-picker"):
+        source = f"opencode/tui/{name}/tui.ts"
+        dest = f"~/.config/opencode/plugins/{name}/tui.ts"
+        assert (source, dest) in {
+            (link["src"], link["dest"])
+            for link in LINKS
+            if link.get("harness") == "opencode"
+        }, f"{source} must install into v2's auto-discovery plugins/ dir"
 
 
 def test_model_picker_is_installed() -> None:
@@ -82,26 +114,28 @@ def test_model_picker_is_installed() -> None:
         if link.get("harness") == "opencode"
     }
     assert (
-        "opencode/tui/model-picker.ts",
-        "~/.config/opencode/tui/model-picker.ts",
+        "opencode/tui/model-picker/tui.ts",
+        "~/.config/opencode/plugins/model-picker/tui.ts",
     ) in installed
 
 
 
 def test_server_guard_uses_session_scoped_trust_state() -> None:
     source = _source("opencode/plugin/guard-rails.ts")
-    assert "readTrustState(input.sessionID)" in source
-    assert "input: { tool?: string; sessionID?: string }" in source
+    assert "readTrustState(event.sessionID)" in source
+    assert 'ctx.tool.hook("execute.before"' in source
 
 
-# ── capability invariant: a slashName must be dispatchable ───────────────────
+# ── capability invariant: a slash command must be dispatchable ───────────────
 #
-# A TUI plugin's `slashName` only adds a completion-overlay entry and a ctrl+p
-# palette row. It is NOT a typed slash command: those are opencode/command/*.md,
-# and none exists for these toggles. So a plugin that advertises a slashName and
-# binds nothing is a feature the user cannot reliably reach -- typing the name
-# submits the text to the model instead. Requiring a real keybinding is what
-# makes the advertised invocation path exist.
+# Under v2, a TUI plugin command's `slash: { name }` registers a real typed
+# slash command (verified in an isolated v2 probe: typing the name and
+# pressing enter dispatched it) as well as a ctrl+p palette row. A command
+# that advertises a slash name and binds nothing is still a feature the
+# user cannot reliably discover -- the palette and the cheatsheet in
+# opencode/CLAUDE_CODE_PARITY.md document a keybinding as the primary
+# invocation. Requiring a real keybinding is what keeps that documented
+# path honest.
 
 TUI_PLUGIN_DIR = REPO_ROOT / "opencode" / "tui"
 
@@ -241,58 +275,96 @@ def _balanced(text: str, opener: str, closer: str, start: int) -> str:
     raise AssertionError(f"unbalanced {opener}{closer} starting at offset {start}")
 
 
-def _array_after(source: str, key: str) -> str:
-    match = re.search(rf"\b{key}\s*:\s*\[", source)
+def _keymap_layer(source: str) -> str:
+    """The object literal passed to ctx.keymap.layer(() => ({ ... }))."""
+    match = re.search(r"\.keymap\.layer\s*\(", source)
+    assert match is not None, "no ctx.keymap.layer call found"
+    start = source.index("{", match.end())
+    return _balanced(source, "{", "}", start)
+
+
+def _object_array_items(body: str, key: str) -> list[str]:
+    """Balanced object literals inside the array assigned to `key`.
+
+    A bare ``{...}`` regex would stop at the nested ``slash: { name }``
+    object and split a command in half, so track brace depth.
+    """
+    match = re.search(rf"\b{key}\s*:\s*\[", body)
     assert match is not None, f"no {key}: [ array found"
-    return _balanced(source, "[", "]", match.end() - 1)
+    array = _balanced(body, "[", "]", match.end() - 1)
+    items: list[str] = []
+    depth = 0
+    start: int | None = None
+    for index, char in enumerate(array):
+        if char == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif char == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start is not None:
+                items.append(array[start : index + 1])
+                start = None
+    return items
 
 
-def _register_layer(source: str) -> str:
-    match = re.search(r"\bregisterLayer\s*\(\s*\{", source)
-    assert match is not None, "no keymap.registerLayer call found"
-    return _balanced(source, "{", "}", match.end() - 1)
+def _string_array(body: str, key: str) -> list[str]:
+    match = re.search(rf"\b{key}\s*:\s*\[", body)
+    assert match is not None, f"no {key}: [ array found"
+    return re.findall(r'"([^"]+)"', _balanced(body, "[", "]", match.end() - 1))
+
+
+def _command_id(entry: str) -> str:
+    match = re.search(r'\bid\s*:\s*"([^"]+)"', entry)
+    assert match is not None, f"command without an id: {entry!r}"
+    return match.group(1)
+
+
+def _command_bind(entry: str) -> str | None:
+    match = re.search(r'\bbind\s*:\s*"([^"]+)"', entry)
+    return None if match is None else match.group(1)
 
 
 def _slash_name_commands(layer: str) -> list[str]:
-    """Names of commands in this layer that advertise a slashName."""
-    names = []
-    for entry in re.findall(r"\{[^{}]*\}", _array_after(layer, "commands")):
-        if "slashName:" not in entry:
-            continue
-        name = re.search(r'\bname\s*:\s*"([^"]+)"', entry)
-        assert name is not None, f"slashName command without a name: {entry!r}"
-        names.append(name.group(1))
-    return names
+    """Command ids in this layer that advertise a slash name."""
+    return [
+        _command_id(entry)
+        for entry in _object_array_items(layer, "commands")
+        if re.search(r"\bslash\s*:\s*\{", entry)
+    ]
 
 
 def _binding_cmds(layer: str) -> list[str]:
-    """Command names targeted by this layer's bindings."""
-    return [
-        match.group(1)
-        for match in re.finditer(
-            r'\bcmd\s*:\s*"([^"]+)"', _array_after(layer, "bindings")
-        )
-    ]
+    """Command ids reachable by a keybinding in this layer.
+
+    v2 puts the binding on the command (``bind: "<leader>p"``) and lists the
+    command ids in the layer's ``bindings`` array; either makes it dispatchable.
+    """
+    ids = set(_string_array(layer, "bindings"))
+    for entry in _object_array_items(layer, "commands"):
+        if _command_bind(entry) is not None:
+            ids.add(_command_id(entry))
+    return sorted(ids)
 
 
 def _binding_keys(layer: str) -> list[str]:
-    return [
-        match.group(1)
-        for match in re.finditer(
-            r'\bkey\s*:\s*"([^"]+)"', _array_after(layer, "bindings")
-        )
-    ]
+    keys = []
+    for entry in _object_array_items(layer, "commands"):
+        bind = _command_bind(entry)
+        if bind is not None:
+            keys.append(bind)
+    return keys
 
 
 def _tui_plugin_files() -> list[Path]:
-    files = sorted(TUI_PLUGIN_DIR.glob("*.ts"))
+    files = sorted(TUI_PLUGIN_DIR.glob("*/tui.ts"))
     # Floor, so a rename or an emptied directory cannot make the invariant below
     # pass by finding nothing. The glob is kept as well, so a newly added plugin
     # is covered without editing this test.
-    assert {path.name for path in files} >= {
-        "trust-session.ts",
-        "permission-gate.ts",
-    }, f"opencode/tui/ no longer holds the known plugins; found {[p.name for p in files]}"
+    assert {path.parent.name for path in files} >= {
+        "trust-session",
+        "permission-gate",
+    }, f"opencode/tui/ no longer holds the known plugins; found {[p.parent.name for p in files]}"
     return files
 
 
@@ -310,11 +382,11 @@ def test_every_tui_slash_command_has_a_keybinding() -> None:
     joined the same layer -- reproducing this exact bug. Pair them instead.
     """
     for path in _tui_plugin_files():
-        layer = _register_layer(path.read_text())
+        layer = _keymap_layer(path.read_text())
         bound = set(_binding_cmds(layer))
         for name in _slash_name_commands(layer):
             assert name in bound, (
-                f"{path.name}: command {name!r} advertises a slashName but no binding "
+                f"{path.parent.name}: command {name!r} advertises a slashName but no binding "
                 f"in its layer dispatches it; bound commands are {sorted(bound) or 'none'}. "
                 "Add a binding whose cmd is that command's name, or drop the slashName."
             )
@@ -373,15 +445,15 @@ def test_tui_bindings_use_unclaimed_leader_chords() -> None:
     core = _core_chords()
     taken = _taken_chords()
     for path in _tui_plugin_files():
-        for key in _binding_keys(_register_layer(path.read_text())):
+        for key in _binding_keys(_keymap_layer(path.read_text())):
             if not key.startswith("<leader>"):
                 continue
             token = _chord_token(key)
             assert token is not None, f"unnormalizable binding key {key!r}"
             assert token not in taken, (
-                f"{path.name}: binds {key!r}, but opencode already owns that leader "
+                f"{path.parent.name}: binds {key!r}, but opencode already owns that leader "
                 f"chord: {', '.join(sorted(core.get(token, {'a non-letter chord'})))}. "
-                f"Pick a free letter or move the core command in tui.json instead of "
+                f"Pick a free letter or move the core command in cli.json instead of "
                 f"shadowing it."
             )
 
@@ -421,19 +493,19 @@ def test_bound_chords_are_documented_exactly_once() -> None:
     rows = [row for row in _anchored_block("leader-chords-harness").splitlines() if row.strip().startswith("|")]
     checked = 0
     for path in _tui_plugin_files():
-        for key in _binding_keys(_register_layer(path.read_text())):
+        for key in _binding_keys(_keymap_layer(path.read_text())):
             checked += 1
             pattern = re.compile(rf"^\|\s*`?{re.escape(key)}`?\s*\|")
             entries = [row for row in rows if pattern.match(row.strip())]
             assert len(entries) == 1, (
-                f"{path.name}: binds {key!r} but the harness chord table has "
+                f"{path.parent.name}: binds {key!r} but the harness chord table has "
                 f"{len(entries)} row(s) for it; expected exactly 1. Rows: {entries}"
             )
     # Floor. Without it this test passes vacuously the moment a plugin loses its
     # bindings -- nothing left to check, so the loop body never runs and it reports
     # green while verifying nothing.
     assert checked > 0, (
-        "no keybindings found in opencode/tui/*.ts, so doc/code chord consistency "
+        "no keybindings found in opencode/tui/*/tui.ts, so doc/code chord consistency "
         "was not checked at all"
     )
 

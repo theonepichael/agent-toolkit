@@ -1411,6 +1411,129 @@ def seed_opencode_config(ctx: Context) -> tuple[str, str]:
     )
 
 
+# The v2 successor of v1 tui.json's "session_toggle_generic_tool_output":
+# "ctrl+o" binding. Verified against opencode 2.4.4 in an isolated TUI --
+# cycling the transcript between "+ 1 command" and the expanded
+# "$ <command> / output" rendering. Bound explicitly it also overrides v2's
+# new default of ctrl+o for open.menu.
+OPENCODE_CLI_KEYBIND: tuple[str, str] = ("session.verbosity.cycle", "ctrl+o")
+
+# Per-file TUI plugin paths from the pre-v2 layout, left behind in cli.json
+# by v2's tui.json migration. v2 skips them with a warning on every start
+# ("configured local paths must name directories"); the ported plugins are
+# auto-discovered from plugins/<name>/tui.ts and need no cli.json entry.
+OPENCODE_STALE_CLI_PLUGIN_ENTRIES: tuple[str, ...] = (
+    "./tui/permission-gate.ts",
+    "./tui/trust-session.ts",
+    "./tui/model-picker.ts",
+)
+
+
+def merge_opencode_cli_config(ctx: Context) -> None:
+    """Manage the agent-toolkit keybind inside the user's ``cli.json``.
+
+    opencode v2 ignores ``tui.json`` whenever a migrated ``cli.json``
+    exists (and a fresh ``tui.json`` is migrated into a ``cli.json`` that
+    drops its keybinds entirely), so the repo cannot ship the TUI keybind
+    as a file the way v1 did. Instead the installer merges one managed
+    entry into ``~/.config/opencode/cli.json``:
+
+    - ``keybinds["session.verbosity.cycle"] = "ctrl+o"`` -- set only when
+      the user has not bound that command themselves; a deliberate user
+      binding (including ``"none"``/``false``) always wins.
+    - the stale ``./tui/*.ts`` plugin entries above are removed from
+      ``plugins``; everything else -- theme, session, diffs, other plugin
+      entries -- is preserved byte-for-byte in its original order.
+
+    The file is a user-owned config, not a repo seed: a missing file is
+    created (mode 0600, matching opencode's own), an unparseable one is
+    skipped loudly rather than clobbered, and the write is atomic
+    (temp file + ``os.replace``). Uninstall leaves the file alone for the
+    same reason -- the merge never owns more than the one keybind.
+    """
+    if not ctx.has_harness("opencode"):
+        return
+    dest = ctx.home / ".config" / "opencode" / "cli.json"
+    if not dest.exists():
+        doc: dict[str, object] = {
+            "$schema": "https://opencode.ai/v2/cli.json",
+            "keybinds": {OPENCODE_CLI_KEYBIND[0]: OPENCODE_CLI_KEYBIND[1]},
+        }
+        if ctx.opts.dry_run:
+            _preview(
+                f"would create {ctx.display(dest)} with the managed "
+                f"{OPENCODE_CLI_KEYBIND[0]} keybind",
+                quiet=ctx.opts.quiet,
+            )
+            return
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        cli_common.atomic_write_text(dest, json.dumps(doc, indent=2) + "\n", mode=0o600)
+        cli_common.qprint(
+            PALETTE.ok(
+                f"  created {ctx.display(dest)} with the managed "
+                f"{OPENCODE_CLI_KEYBIND[0]} keybind"
+            ),
+            quiet=ctx.opts.quiet,
+        )
+        return
+
+    try:
+        parsed: object = json.loads(dest.read_text(encoding="utf-8"))
+    except ValueError:
+        ctx.reporter.skip(
+            "cli.json keybind merge",
+            f"{ctx.display(dest)} is not valid JSON; left untouched",
+        )
+        return
+    if not isinstance(parsed, dict):
+        ctx.reporter.skip(
+            "cli.json keybind merge",
+            f"{ctx.display(dest)} is not a JSON object; left untouched",
+        )
+        return
+    doc = parsed
+
+    changes: list[str] = []
+    plugins = doc.get("plugins")
+    if isinstance(plugins, list):
+        kept = [
+            entry
+            for entry in plugins
+            if not (
+                isinstance(entry, str) and entry in OPENCODE_STALE_CLI_PLUGIN_ENTRIES
+            )
+        ]
+        if kept != plugins:
+            doc["plugins"] = kept
+            changes.append("removed stale ./tui/*.ts plugin entries")
+
+    keybinds = doc.get("keybinds")
+    if not isinstance(keybinds, dict):
+        keybinds = {}
+        doc["keybinds"] = keybinds
+    if OPENCODE_CLI_KEYBIND[0] not in keybinds:
+        keybinds[OPENCODE_CLI_KEYBIND[0]] = OPENCODE_CLI_KEYBIND[1]
+        changes.append(f"bound {OPENCODE_CLI_KEYBIND[0]} to {OPENCODE_CLI_KEYBIND[1]}")
+
+    if not changes:
+        return
+    if ctx.opts.dry_run:
+        for change in changes:
+            _preview(
+                f"would update {ctx.display(dest)}: {change}", quiet=ctx.opts.quiet
+            )
+        return
+    # The shared writer preserves the file's own permissions (its default
+    # mode behavior) and resolves a symlinked dest to its target, so the
+    # merge never re-chowns a user config to the installer's defaults.
+    cli_common.atomic_write_text(dest, json.dumps(doc, indent=2) + "\n")
+    for change in changes:
+        cli_common.qprint(
+            PALETTE.ok(f"  {ctx.display(dest)}: {change}"),
+            quiet=ctx.opts.quiet,
+        )
+
+
 def sync_codex_skills(ctx: Context) -> list[str]:
     """Copy each ``codex/skills/<name>/SKILL.md`` into ``~/.codex/skills/<name>/``.
 
@@ -2791,6 +2914,7 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
     run_data_transforms(ctx)
     sync_codex_skills(ctx)
     opencode_drift = seed_opencode_config(ctx)
+    merge_opencode_cli_config(ctx)
     settings_drift = seed_claude_settings(ctx)
     pi_settings_drift = seed_pi_settings(ctx)
 

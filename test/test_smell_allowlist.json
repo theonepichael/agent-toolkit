@@ -1,8 +1,22 @@
 {
   "opencode/test/guard-rails.test.ts": [
     {
-      "fingerprint": "--path\") + 1], \"/tmp/opencode/reports/x.py",
-      "reason": "Path forwarded verbatim: the write hook's constructed argv carries the --path file value through unchanged."
+      "fingerprint": "--path\") + 1], resolve(sessionDir, \"reports/x.py",
+      "reason": "Path forwarded verbatim: the write hook's constructed argv carries the --path file value through unchanged, resolved against the session dir like the v2 plugin does."
+    },
+    {
+      "fingerprint": "--cwd\") + 1], resolve(sessionDir, \"reports",
+      "reason": "Path forwarded verbatim: the write hook's constructed argv carries the --cwd session value through unchanged, resolved against the session dir like the v2 plugin does."
+    }
+  ],
+  "opencode/test/model-picker.test.ts": [
+    {
+      "fingerprint": "anthropic\", \"sonnet\"), \"anthropic/sonnet",
+      "reason": "Exact output data: modelRef's provider/id reference format is the wiring contract under test."
+    },
+    {
+      "fingerprint": "anthropic\", id: \"sonnet\" }), \"anthropic/sonnet",
+      "reason": "Exact output data: modelRef's provider/id reference format is the wiring contract under test."
     }
   ],
   "opencode/test/trust-state.test.ts": [
@@ -971,12 +985,12 @@
       "reason": "Source-code path token whose exact presence (and absence in other files) is the wiring contract under test."
     },
     {
-      "fingerprint": "input: { tool?: string; sessionID?: string }",
-      "reason": "Source-code type-signature token whose exact presence is the wiring contract under test."
+      "fingerprint": "~/.config/opencode/plugins/model-picker/tui.ts",
+      "reason": "Install-dest path data: the wiring test asserts model-picker lands in v2's auto-discovery plugins/ dir."
     },
     {
-      "fingerprint": "permissionEvent.type !== \"permission.asked\"",
-      "reason": "Source-code guard token whose exact presence is the wiring contract under test."
+      "fingerprint": "OPENCODE_CLI_KEYBIND: tuple[str, str] = (\"session.verbosity.cycle\", \"ctrl+o\")",
+      "reason": "Source-code constant token: the installer's managed keybind is the wiring contract under test."
     }
   ],
   "test/test_question_tool_doc_drift.py": [

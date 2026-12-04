@@ -1,12 +1,20 @@
+import { execFile } from "node:child_process"
 import { existsSync } from "node:fs"
-import { dirname, join } from "node:path"
-import type { Plugin } from "@opencode-ai/plugin"
+import { dirname, isAbsolute, join, resolve } from "node:path"
+import { promisify } from "node:util"
+import { Plugin } from "@opencode/plugin"
 
-// Confirmed empirically (probing a diagnostic tool.execute.after hook, not
-// from docs alone): the "edit" and "write" tools both put the target path
-// at input.args.filePath. The doc examples for this hook show no args at
-// all on the input type -- the real payload does carry them, same shape
-// as tool.execute.before's documented example.
+const run = promisify(execFile)
+
+// opencode v2 hands write/edit a path relative to the session directory
+// (process.cwd() for an in-process plugin); v1 used an absolute filePath.
+function targetPath(input: unknown): string | undefined {
+  const bag = input as { path?: unknown; filePath?: unknown } | undefined
+  const raw = typeof bag?.path === "string" ? bag.path : bag?.filePath
+  if (typeof raw !== "string" || !raw) return undefined
+  return isAbsolute(raw) ? raw : resolve(process.cwd(), raw)
+}
+
 function findPyprojectRoot(startDir: string): string | null {
   let dir = startDir
   while (true) {
@@ -17,21 +25,23 @@ function findPyprojectRoot(startDir: string): string | null {
   }
 }
 
-export const RuffFormatOnEdit: Plugin = async ({ $ }) => {
-  return {
-    "tool.execute.after": async (input) => {
-      if (input.tool !== "edit" && input.tool !== "write") return
-      const filePath: string | undefined = input.args?.filePath
+export const RuffFormatOnEdit = Plugin.define({
+  id: "ruff-format-on-edit",
+  async setup(ctx) {
+    await ctx.tool.hook("execute.after", async (event) => {
+      if (event.tool !== "edit" && event.tool !== "write") return
+      const filePath = targetPath(event.input)
       if (!filePath || !filePath.endsWith(".py")) return
       const root = findPyprojectRoot(dirname(filePath))
       if (!root) return
       try {
-        await $`cd ${root} && uv run ruff format ${filePath} && uv run ruff check --fix ${filePath}`.quiet()
+        await run("uv", ["run", "ruff", "format", filePath], { cwd: root })
+        await run("uv", ["run", "ruff", "check", "--fix", filePath], { cwd: root })
       } catch {
         // Best-effort -- never block the agent loop on a lint failure.
       }
-    },
-  }
-}
+    })
+  },
+})
 
 export default RuffFormatOnEdit

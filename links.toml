@@ -531,11 +531,6 @@ harness = "copilot"
 # ── opencode ─────────────────────────────────────────────────────────────
 
 [[link]]
-src = "opencode/tui.json"
-dest = "~/.config/opencode/tui.json"
-harness = "opencode"
-
-[[link]]
 src = "opencode/command/dashboard.md"
 dest = "~/.config/opencode/commands/dashboard.md"
 harness = "opencode"
@@ -671,18 +666,18 @@ dest = "~/.config/opencode/plugins/trust-session.ts"
 harness = "opencode"
 
 [[link]]
-src = "opencode/tui/permission-gate.ts"
-dest = "~/.config/opencode/tui/permission-gate.ts"
+src = "opencode/tui/permission-gate/tui.ts"
+dest = "~/.config/opencode/plugins/permission-gate/tui.ts"
 harness = "opencode"
 
 [[link]]
-src = "opencode/tui/trust-session.ts"
-dest = "~/.config/opencode/tui/trust-session.ts"
+src = "opencode/tui/trust-session/tui.ts"
+dest = "~/.config/opencode/plugins/trust-session/tui.ts"
 harness = "opencode"
 
 [[link]]
-src = "opencode/tui/model-picker.ts"
-dest = "~/.config/opencode/tui/model-picker.ts"
+src = "opencode/tui/model-picker/tui.ts"
+dest = "~/.config/opencode/plugins/model-picker/tui.ts"
 harness = "opencode"
 
 [[link]]

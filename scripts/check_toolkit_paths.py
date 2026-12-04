@@ -142,17 +142,17 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "no-toolkit-data",
         "reads per-session trust state; does not write toolkit data",
     ),
-    "opencode/tui/permission-gate.ts": (
+    "opencode/tui/permission-gate/tui.ts": (
         "no-toolkit-data",
         "toggles only explicit per-session trust state",
     ),
-    "opencode/tui/trust-session.ts": (
+    "opencode/tui/trust-session/tui.ts": (
         "no-toolkit-data",
         "toggles only explicit per-session trust state",
     ),
-    "opencode/tui/model-picker.ts": (
+    "opencode/tui/model-picker/tui.ts": (
         "no-toolkit-data",
-        "read-only model comparison overlay; delegates model switch to built-in dialog and defaults to global config",
+        "model comparison overlay; switches the open session model through the client",
     ),
     "opencode/trust-state.ts": (
         "no-toolkit-data",

@@ -389,6 +389,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `preview(message: str, *, quiet: bool = False) -> None` — Print a dry-run preview line.
   - `get_logger(name: str, *, verbose: bool = False, quiet: bool = False) -> logging.Logger` — Return a stderr-only diagnostic logger, a structured complement to vprint.
   - `append_jsonl(path: Path, record: dict[str, object], *, on_error: OnError = 'log', mode: int = 438, max_bytes: int | None = None) -> None` — Append one JSON record to ``path`` as a single JSONL line, opt-in failure reporting.
+  - `atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None` — Atomically replace ``path``'s whole content with ``text``.
   - `redact_secrets(text: str, *, max_length: int = 200) -> str` — Mask secret-shaped substrings, then truncate to max_length.
   - `redacted_excerpt(text: str, *, max_chars: int = DEFAULT_EXCERPT_MAX_CHARS, head_chars: int = _EXCERPT_HEAD_CHARS) -> str` — Mask secrets, then bound ``text`` to ``max_chars`` keeping both ends.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
@@ -2345,13 +2346,13 @@ are copy-once seeds for exactly that reason.
 | `opencode/test/guard-rails.test.ts` | not symlinked by `links.toml` |
 | `opencode/test/model-picker.test.ts` | not symlinked by `links.toml` |
 | `opencode/test/plugins.test.ts` | not symlinked by `links.toml` |
+| `opencode/test/ruff-format-on-edit.test.ts` | not symlinked by `links.toml` |
 | `opencode/test/trust-state.test.ts` | not symlinked by `links.toml` |
 | `opencode/trust-state.ts` | `~/.config/opencode/trust-state.ts` (opencode) |
 | `opencode/tsconfig.json` | not symlinked by `links.toml` |
-| `opencode/tui/model-picker.ts` | `~/.config/opencode/tui/model-picker.ts` (opencode) |
-| `opencode/tui/permission-gate.ts` | `~/.config/opencode/tui/permission-gate.ts` (opencode) |
-| `opencode/tui/trust-session.ts` | `~/.config/opencode/tui/trust-session.ts` (opencode) |
-| `opencode/tui.json` | `~/.config/opencode/tui.json` (opencode) |
+| `opencode/tui/model-picker/tui.ts` | `~/.config/opencode/plugins/model-picker/tui.ts` (opencode) |
+| `opencode/tui/permission-gate/tui.ts` | `~/.config/opencode/plugins/permission-gate/tui.ts` (opencode) |
+| `opencode/tui/trust-session/tui.ts` | `~/.config/opencode/plugins/trust-session/tui.ts` (opencode) |
 | `agy/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
 | `agy/hooks/agy-elapsed.js` | `~/.agent-toolkit/hooks/agy-elapsed.js` (agy) |
 | `agy/hooks/agy-elapsed.test.js` | not symlinked by `links.toml` |
@@ -2499,6 +2500,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `seed_claude_settings(ctx: Context) -> tuple[str, str]` — Seed ~/.claude/settings.json, if Claude Code was selected.
   - `seed_pi_settings(ctx: Context) -> tuple[str, str]` — Seed ~/.pi/agent/settings.json, if Pi was selected.
   - `seed_opencode_config(ctx: Context) -> tuple[str, str]` — Seed ~/.config/opencode/opencode.jsonc, if opencode was selected.
+  - `merge_opencode_cli_config(ctx: Context) -> None` — Manage the agent-toolkit keybind inside the user's ``cli.json``.
   - `sync_codex_skills(ctx: Context) -> list[str]` — Copy each ``codex/skills/<name>/SKILL.md`` into ``~/.codex/skills/<name>/``.
   - `capture_service_baseline(ctx: Context) -> None` — Capture every managed service's service/linger state, immediately before :func:`enable_managed_services` runs — capturing any later would record the post-install enabled state as baseline and uninstall would never disable anything.
   - `enable_managed_services(ctx: Context) -> None` — Enable and start every managed systemd --user unit (Linux, non-work).

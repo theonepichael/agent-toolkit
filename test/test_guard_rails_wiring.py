@@ -52,7 +52,7 @@ def test_copilot_declares_a_pretooluse_guard() -> None:
 
 def test_opencode_plugin_exists_and_uses_the_before_hook() -> None:
     src = (REPO_ROOT / "opencode/plugin/guard-rails.ts").read_text()
-    assert "tool.execute.before" in src
+    assert 'ctx.tool.hook("execute.before"' in src
     assert SCRIPT in src
     # opencode blocks by throwing; anything else is silently ignored upstream.
     assert "throw new Error" in src

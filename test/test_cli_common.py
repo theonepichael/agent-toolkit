@@ -652,5 +652,66 @@ class AppendJsonlConcurrencyIntegrationTests(unittest.TestCase):
                 self.assertIn("proc", record)
 
 
+class AtomicWriteTextTests(unittest.TestCase):
+    """The one shared temp-file + os.replace text writer.
+
+    Contract load-bearing beyond convenience: os.replace on a symlink
+    detaches it into a plain file (a real past bug in this repo), so the
+    writer must resolve the symlink and replace the *target*. Every
+    hand-rolled copy in agent-scripts/ predates this helper; new code uses
+    this one.
+    """
+
+    def test_new_file_gets_mode_0600(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cli.json"
+            cli_common.atomic_write_text(path, "{}\n")
+            self.assertEqual(path.read_text(), "{}\n")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+
+    def test_existing_mode_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cli.json"
+            path.write_text("old\n")
+            os.chmod(path, 0o644)
+            cli_common.atomic_write_text(path, "new\n")
+            self.assertEqual(path.read_text(), "new\n")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644)
+
+    def test_explicit_mode_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cli.json"
+            path.write_text("old\n")
+            cli_common.atomic_write_text(path, "new\n", mode=0o640)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+
+    def test_symlinked_path_stays_a_symlink_and_writes_the_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.json"
+            real.write_text("old\n")
+            link = Path(tmp) / "link.json"
+            link.symlink_to(real)
+            cli_common.atomic_write_text(link, "new\n")
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.read_text(), "new\n")
+            self.assertEqual(real.read_text(), "new\n")
+
+    def test_failed_replace_leaves_no_temp_file_and_original_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "cli.json"
+            path.write_text("old\n")
+            with patch("os.replace", side_effect=OSError("disk gone")):
+                with self.assertRaises(OSError):
+                    cli_common.atomic_write_text(path, "new\n")
+            self.assertEqual(path.read_text(), "old\n")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_creates_missing_parent_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "nested" / "dir" / "cli.json"
+            cli_common.atomic_write_text(path, "{}\n")
+            self.assertEqual(path.read_text(), "{}\n")
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main(verbosity=1)
