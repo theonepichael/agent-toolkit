@@ -27,3 +27,19 @@ def test_state_filename_encodes_session_id(tmp_path, monkeypatch):
     assert path.parent == tmp_path / opencode_trust.STATE_RELATIVE
     assert "/" not in path.name
     assert opencode_trust.read_state("../outside")["trusted"] is True
+
+
+def test_write_state_through_a_symlinked_state_file_keeps_the_link(
+    tmp_path, monkeypatch
+):
+    # The shared atomic writer resolves a symlinked destination, so a
+    # state file symlinked elsewhere keeps its link and the target is updated.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    destination = opencode_trust.state_path("linked")
+    destination.parent.mkdir(parents=True)
+    real = tmp_path / "real-state.json"
+    real.write_text("{}")
+    destination.symlink_to(real)
+    opencode_trust.write_state("linked", True)
+    assert destination.is_symlink()
+    assert opencode_trust.read_state("linked")["trusted"] is True

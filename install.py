@@ -38,7 +38,6 @@ import platform
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field, replace
@@ -381,8 +380,8 @@ class Manifest:
         from disk, so leaving their entries would make a later
         ``--rollback`` try (harmlessly, but confusingly) to remove
         something that no longer exists. A whole-file rewrite rather than
-        an append, since this drops entries instead of adding one — same
-        temp-file + ``os.replace`` convention as :func:`settings_seed._adopt_file`.
+        an append, since this drops entries instead of adding one — through
+        ``cli_common.atomic_write_text``, like :func:`settings_seed._adopt_file`.
         """
         if self.dry_run or not self.path.is_file():
             return
@@ -395,18 +394,11 @@ class Manifest:
                 and entry.get("dest") in dest_strs
             )
         ]
-        fd, temp_name = tempfile.mkstemp(prefix=".history.jsonl-", dir=self.path.parent)
-        temp_path = Path(temp_name)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                for entry in kept:
-                    handle.write(json.dumps(entry) + "\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temp_path, self.path)
-        except OSError:
-            temp_path.unlink(missing_ok=True)
-            raise
+        cli_common.atomic_write_text(
+            self.path,
+            "".join(json.dumps(entry) + "\n" for entry in kept),
+            mode=0o600,
+        )
 
     def has_backup(self, dest: Path) -> bool:
         """Return whether a ``file-backed-up`` entry exists for ``dest``.
@@ -428,9 +420,8 @@ class Manifest:
     def _append(self, entry: dict[str, object]) -> None:
         """Durably append one JSON object as a line.
 
-        Appends (rather than the temp-file + ``os.replace`` dance the repo's
-        other Python scripts use for whole-file writes) because a single
-        ``write`` of one short line under ``O_APPEND`` is already atomic
+        Appends (rather than the whole-file write ``cli_common`` does) because
+        a single ``write`` of one short line under ``O_APPEND`` is already atomic
         with respect to other appenders; flush + fsync is what makes it
         survive a crash. The containing directory is fsynced the first time
         the file is created so the new directory entry is durable too.
@@ -1594,15 +1585,18 @@ def sync_codex_skills(ctx: Context) -> list[str]:
                 f"codex skill {name}", "could not create parent directory"
             )
             continue
-        temp = dest.parent / f".{dest.name}.tmp-{os.getpid()}-{uuid4().hex}"
         try:
-            temp.write_bytes(src_bytes)
-            os.replace(temp, dest)
+            # follow_symlinks=False: a destination still holding the old
+            # (pre-fix) symlink must end up a real file, never a symlink left
+            # in place — so the write replaces the directory entry itself.
+            # mode=0o644 matches what the old temp file + rename produced under
+            # the usual umask, so the installed skill's mode does not change.
+            cli_common.atomic_write_bytes(
+                dest, src_bytes, mode=0o644, follow_symlinks=False
+            )
         except OSError:
             ctx.reporter.skip(f"codex skill {name}", "copy failed")
             continue
-        finally:
-            temp.unlink(missing_ok=True)
         ctx.manifest.record_copy(dest)
         cli_common.qprint(
             PALETTE.ok(f"  synced {ctx.display(dest)}"), quiet=ctx.opts.quiet

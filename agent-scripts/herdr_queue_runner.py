@@ -311,9 +311,7 @@ def _update_launch_record_session(path: Path, pane: str, session_id: str) -> boo
             return False  # a different, already-recorded session: not this one yet
         record["worker_session"] = session_id
         lines[idx] = json.dumps(record)
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        cli_common.atomic_write_text(path, "\n".join(lines) + "\n", mode=0o600)
         return True
     return False
 
@@ -833,11 +831,9 @@ def _load_watch_state(path: Path) -> dict[str, object]:
 
 
 def _save_watch_state(path: Path, state: dict[str, object]) -> None:
-    """Atomic write: temp file + ``os.replace``, so an interrupted write cannot
+    """Atomic write through ``cli_common``, so an interrupted write cannot
     leave a half-written state (the previous state survives)."""
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    cli_common.atomic_write_text(path, json.dumps(state, indent=2) + "\n", mode=0o600)
 
 
 @contextlib.contextmanager

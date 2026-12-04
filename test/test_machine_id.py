@@ -395,7 +395,25 @@ class TestRepair(MachineIdFixture):
         self.assertEqual(result.backup, backup)
         self.assertEqual(self.call(), result.machine_id)
 
-    @unittest.skipIf(os.geteuid() == 0, "root ignores file permissions")
+    def test_repair_publishes_through_a_symlinked_id_and_keeps_the_backup(
+        self,
+    ) -> None:
+        # The shared writer resolves a symlinked destination, so the id lands in
+        # the referent and the link survives. The backup is a hard link to the
+        # referent's OLD inode, so the write (a fresh inode renamed over the
+        # referent) cannot disturb the invalid bytes it captured.
+        self.data_dir.mkdir(parents=True)
+        real = self.data_dir / "real-id"
+        real.write_bytes(b"\xff\xfe garbage")
+        self.mid_file.symlink_to(real)
+        result = self.repair()
+        self.assertEqual(result.action, "replaced")
+        self.assertTrue(self.mid_file.is_symlink())
+        self.assertEqual(real.read_text(), result.machine_id)
+        self.assertEqual(result.backup.read_bytes(), b"\xff\xfe garbage")
+        self.assertEqual(self.call(), result.machine_id)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores directory permissions")
     def test_unreadable_id_is_refused_and_untouched(self) -> None:
         self.data_dir.mkdir(parents=True)
         self.mid_file.write_text("0ee2ec8d")

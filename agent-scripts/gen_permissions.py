@@ -51,10 +51,8 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -215,19 +213,6 @@ def compile_permissions(repo_root: Path) -> dict[Path, str]:
             "permission_matrix.py is invalid:\n  " + "\n  ".join(problems)
         )
     return {path: render() for path, render in _renderers(repo_root).items()}
-
-
-def _atomic_write(path: Path, content: str) -> None:
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(content)
-        if path.exists():
-            os.chmod(tmp, path.stat().st_mode & 0o7777)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
 
 
 # ── matchers (models of each harness, used by tests and --audit-live) ───────
@@ -609,7 +594,7 @@ def main(argv: list[str] | None = None) -> int:
         for path, render in _renderers(repo_root).items():
             content = render()
             if path.read_text(encoding="utf-8") != content:
-                _atomic_write(path, content)
+                cli_common.atomic_write_text(path, content)
                 cli_common.vprint(
                     f"Wrote {path.relative_to(repo_root)}", verbose=args.verbose
                 )

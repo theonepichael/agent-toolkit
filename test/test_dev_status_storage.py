@@ -47,7 +47,6 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
 
     def test_storage_module_import_and_exports(self):
         expected_exports = [
-            "atomic_write_json",
             "load_items",
             "save_items",
             "load_pending",

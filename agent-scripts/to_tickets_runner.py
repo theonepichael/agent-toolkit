@@ -63,6 +63,7 @@ from typing import NotRequired, TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_toolkit_paths  # noqa: E402 — must follow the sys.path.insert above
+import cli_common  # noqa: E402
 import dev_status  # noqa: E402
 import dev_status_mutation  # noqa: E402
 import dev_status_storage  # noqa: E402
@@ -286,10 +287,9 @@ def load_state(batch_path: Path) -> dict[str, object] | None:
 
 def write_state(batch_path: Path, state: dict[str, object]) -> None:
     """Atomically write ``state`` to ``batch_path``'s state file."""
-    state_path = _state_path(batch_path)
-    tmp_path = state_path.with_name(state_path.name + ".tmp")
-    tmp_path.write_text(json.dumps(state, indent=2))
-    tmp_path.replace(state_path)
+    cli_common.atomic_write_text(
+        _state_path(batch_path), json.dumps(state, indent=2), mode=0o600
+    )
 
 
 def delete_state(batch_path: Path) -> None:

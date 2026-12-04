@@ -23,11 +23,16 @@ import hashlib
 import json
 import os
 import shutil
+import sys
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "agent-scripts"))
+
+import cli_common  # noqa: E402 — sibling dir inserted above
 
 STATE_PRESENT = "present"
 STATE_ABSENT = "absent"
@@ -511,16 +516,14 @@ def baseline_from_dict(data: dict[str, object]) -> Baseline:
 
 
 def save_baseline(state_dir: Path, baseline: Baseline) -> None:
-    """Durably write ``baseline.json`` via a temp-file-then-replace swap."""
+    """Durably write ``baseline.json`` through the shared atomic writer."""
 
     path = baseline_path(state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(
+    cli_common.atomic_write_text(
+        path,
         json.dumps(baseline_to_dict(baseline), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
+        mode=0o600,
     )
-    os.replace(tmp, path)
 
 
 def load_baseline(state_dir: Path) -> Baseline | None:

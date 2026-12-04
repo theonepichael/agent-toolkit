@@ -39,6 +39,7 @@ import settings_seed_drift_check  # noqa: E402 — must follow sys.path.insert a
 
 import uninstall_state  # noqa: E402 — must follow sys.path.insert above
 import uninstall_exec  # noqa: E402 — must follow sys.path.insert above
+import cli_common  # noqa: E402
 import install  # noqa: E402 — must follow sys.path.insert above
 import agent_toolkit_paths  # noqa: E402 — must follow sys.path.insert above
 import link_inspect  # noqa: E402 — must follow sys.path.insert above
@@ -1522,6 +1523,44 @@ def _stub_clean_git(monkeypatch, *, status=""):
     monkeypatch.setattr(install, "run_command", _run)
 
 
+def test_sync_codex_skills_keeps_the_installed_file_mode(tmp_path, home):
+    """The copy an install produces keeps the 0644 a plain file write gave it.
+
+    A skill installed as 0600 would be an observable mode change against the
+    pre-consolidation writer (temp file + rename produced the umask default).
+    """
+    repo = tmp_path / "repo"
+    skill = repo / "codex" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo\n---\n")
+    ctx = make_ctx(home, harnesses=("codex",), repo_root=repo)
+
+    assert install.sync_codex_skills(ctx) == ["demo"]
+
+    dest = home / ".codex" / "skills" / "demo" / "SKILL.md"
+    assert dest.read_text() == skill.read_text()
+    assert dest.stat().st_mode & 0o777 == 0o644
+
+
+def test_sync_codex_skills_replaces_a_stale_symlink_with_a_real_file(tmp_path, home):
+    repo = tmp_path / "repo"
+    skill = repo / "codex" / "skills" / "demo" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("---\nname: demo\n---\n")
+    dest = home / ".codex" / "skills" / "demo" / "SKILL.md"
+    dest.parent.mkdir(parents=True)
+    elsewhere = home / "old-copy.md"
+    elsewhere.write_text("stale\n")
+    dest.symlink_to(elsewhere)
+    ctx = make_ctx(home, harnesses=("codex",), repo_root=repo)
+
+    assert install.sync_codex_skills(ctx) == ["demo"]
+
+    assert not dest.is_symlink()
+    assert dest.read_text() == skill.read_text()
+    assert elsewhere.read_text() == "stale\n"
+
+
 def _adopt_repo(tmp_path, *, name, content):
     """Create a minimal fake checkout containing one tracked seed."""
     repo = tmp_path / "repo"
@@ -1793,7 +1832,8 @@ def test_adopt_atomic_failure_preserves_seed(tmp_path, home, monkeypatch, capsys
     dest.parent.mkdir(parents=True)
     dest.write_text('{"model":"live"}\n')
     _stub_clean_git(monkeypatch)
-    monkeypatch.setattr(install.os, "replace", _raise_oserror)
+    monkeypatch.setattr(cli_common.os, "replace", _raise_oserror)
+    before = sorted(p.name for p in seed.parent.iterdir())
 
     ctx = make_ctx(home, harnesses=("claude",), adopt=True, repo_root=repo)
     _, drift = install.seed_claude_settings(ctx)
@@ -1801,7 +1841,8 @@ def test_adopt_atomic_failure_preserves_seed(tmp_path, home, monkeypatch, capsys
     assert drift == "model"
     assert seed.read_text() == '{"model":"repo"}\n'
     assert "atomically write" in capsys.readouterr().out
-    assert not list(seed.parent.glob(f".{seed.name}.adopt-*"))
+    # The whole seed directory entry set: no leaked temp, whatever its name.
+    assert sorted(p.name for p in seed.parent.iterdir()) == before
 
 
 def test_manifest_entries_and_has_backup_with_no_history_file(home):

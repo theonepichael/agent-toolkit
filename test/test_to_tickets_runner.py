@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
+import cli_common  # noqa: E402
 import dev_status
 import to_tickets_runner as runner
 
@@ -217,11 +218,33 @@ class StateFileTests(unittest.TestCase):
         self.assertEqual(state, {"batch_hash": "abc", "added": {"x": True}})
 
     def test_write_state_is_atomic_no_tmp_file_left_behind(self):
+        state_path = runner._state_path(self.batch_path)
+        before = {p.name for p in state_path.parent.iterdir()}
         runner.write_state(self.batch_path, {"batch_hash": "abc", "added": {}})
-        tmp_leftover = runner._state_path(self.batch_path).with_name(
-            runner._state_path(self.batch_path).name + ".tmp"
+        # Published, and exactly one new entry — no temp file under any name
+        # (the retired fixed "<name>.tmp" included), and the write really ran.
+        self.assertEqual(
+            runner.load_state(self.batch_path),
+            {"batch_hash": "abc", "added": {}},
         )
-        self.assertFalse(tmp_leftover.exists())
+        self.assertTrue(state_path.is_file())
+        after = {p.name for p in state_path.parent.iterdir()}
+        self.assertEqual(after - before, {state_path.name})
+        self.assertEqual(after, before | {state_path.name})
+
+    def test_failed_write_leaves_the_previous_state_and_no_temp(self):
+        state_path = runner._state_path(self.batch_path)
+        runner.write_state(self.batch_path, {"batch_hash": "old", "added": {}})
+        before = {p.name for p in state_path.parent.iterdir()}
+        with patch.object(cli_common.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                runner.write_state(self.batch_path, {"batch_hash": "new", "added": {}})
+        self.assertEqual(
+            runner.load_state(self.batch_path),
+            {"batch_hash": "old", "added": {}},
+        )
+        after = {p.name for p in state_path.parent.iterdir()}
+        self.assertEqual(after, before)
 
     def test_delete_state_removes_file(self):
         runner.write_state(self.batch_path, {"batch_hash": "abc", "added": {}})

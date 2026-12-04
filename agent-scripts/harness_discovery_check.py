@@ -88,7 +88,6 @@ Flags
 from __future__ import annotations
 
 import argparse
-import contextlib
 import fcntl
 import hashlib
 import json
@@ -342,18 +341,7 @@ def write_record(name: str, record: dict[str, object]) -> bool:
     ``False`` instead of raising when the state dir is not writable."""
     path = _record_path(name)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w") as handle:
-                json.dump(record, handle)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        cli_common.atomic_write_text(path, json.dumps(record), mode=0o600)
     except OSError:
         return False
     return True

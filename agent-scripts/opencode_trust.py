@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
+
+import cli_common
 
 TOOLKIT_DATA = "none"
 STATE_RELATIVE = Path(".local/state/agent-toolkit/trust-sessions")
@@ -31,22 +31,8 @@ def read_state(session_id: str) -> dict[str, object]:
 
 def write_state(session_id: str, trusted: bool) -> None:
     destination = state_path(session_id)
-    destination.parent.mkdir(parents=True, exist_ok=True)
     payload = {"trusted": trusted, "updatedAt": time.time_ns()}
-    fd, temporary = tempfile.mkstemp(
-        prefix=f".{destination.name}.", dir=destination.parent
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(payload, stream)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, destination)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    cli_common.atomic_write_text(destination, json.dumps(payload) + "\n", mode=0o600)
 
 
 def main() -> int:

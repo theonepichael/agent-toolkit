@@ -6,10 +6,10 @@ project?" dialog unless the startup directory is listed verbatim in
 ``~/.gemini/antigravity-cli/settings.json`` under ``trustedWorkspaces`` (an
 undocumented key — see the atk-delegate-agy-workspace-trust spec). There is no
 parent-dir/glob trust and no skip flag, so callers pre-populate the exact path
-before launching agy. This module does that edit atomically (mkstemp +
-``os.replace``) under a sidecar ``fcntl.flock``, preserving every other key, and
-fails closed on any shape it does not recognise: agy owns this file, so we never
-guess its schema.
+before launching agy. This module does that edit atomically, through
+``cli_common.atomic_write_text`` (mkstemp + ``os.replace``), under a sidecar
+``fcntl.flock``, preserving every other key, and fails closed on any shape it
+does not recognise: agy owns this file, so we never guess its schema.
 
 The lock serialises this module's own concurrent writers (several agy workers
 launching at once). It does not serialise agy itself (agy never takes the lock); the
@@ -26,11 +26,11 @@ import contextlib
 import fcntl
 import json
 import os
-import stat
 import sys
-import tempfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+import cli_common
 
 TOOLKIT_DATA = "none"
 
@@ -161,43 +161,6 @@ def _locked(path: Path) -> Iterator[None]:
             os.close(fd)
 
 
-def _atomic_rewrite(path: Path, new_obj: dict[str, object]) -> None:
-    """Atomically replace ``path`` with ``new_obj``, preserving the existing mode.
-
-    ``path`` is resolved first: when settings.json is a symlink, ``os.replace``
-    on the link would replace the link itself with a regular file and detach it
-    from its target, so the write goes to the real target path instead.
-    """
-    path = path.resolve()
-    parent = path.parent
-    mode = 0o644
-    with contextlib.suppress(OSError):
-        mode = stat.S_IMODE(path.stat().st_mode)
-    fd = -1
-    temporary: str | None = None
-    try:
-        fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=parent)
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            fd = -1  # now owned by the stream
-            json.dump(new_obj, stream, indent=2)
-            stream.write("\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    except OSError as exc:
-        raise TrustSettingsError(
-            f"cannot write agy settings file {path}: {exc}"
-        ) from exc
-    finally:
-        if fd != -1:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        if temporary is not None:
-            with contextlib.suppress(OSError):
-                os.unlink(temporary)
-
-
 def _locked_write[Result](
     path: Path,
     transform: Callable[[dict[str, object]], tuple[dict[str, object] | None, Result]],
@@ -216,7 +179,19 @@ def _locked_write[Result](
                 return result
             if _stat_identity(path) != before:
                 continue
-            _atomic_rewrite(path, new_obj)
+            # The shared writer resolves a symlinked settings.json (so the link
+            # survives) and preserves an existing file's mode with mode=None.
+            # Only the new-file default differs: agy's 0644, not 0600.
+            try:
+                cli_common.atomic_write_text(
+                    path,
+                    json.dumps(new_obj, indent=2) + "\n",
+                    mode=None if path.exists() else 0o644,
+                )
+            except OSError as exc:
+                raise TrustSettingsError(
+                    f"cannot write agy settings file {path}: {exc}"
+                ) from exc
             return result
         raise TrustSettingsError(
             f"agy settings file {path} changed concurrently; gave up after "

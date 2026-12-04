@@ -1509,20 +1509,14 @@ def _normalize_backends(raw: object) -> list[str]:
 
 
 def _save_run_state(path: Path, state: dict[str, object]) -> None:
-    """Atomically write one run's state (temp file + rename).
+    """Atomically write one run's state through the shared writer.
 
-    The temp file is unique per call: a fixed name let two concurrent runs
-    with the same key write the same temp path, and the second rename then
-    failed because the first had already moved it away.
+    ``cli_common.atomic_write_bytes`` gives the temp file a unique name per
+    call: a fixed name let two concurrent runs with the same key write the
+    same temp path, and the second rename then failed because the first had
+    already moved it away.
     """
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(json.dumps(state))
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
+    cli_common.atomic_write_text(path, json.dumps(state), mode=0o600)
 
 
 def _prune_stale_runs(runs_dir: Path) -> None:

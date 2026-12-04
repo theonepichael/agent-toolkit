@@ -608,6 +608,7 @@ class BacklogTestCase(BacklogFixture):
         items = [make_item("my-item")]
         self.write_items(items)
         original_content = self.items_file.read_text()
+        before = sorted(p.name for p in self.data_dir.iterdir())
 
         with (
             patch("os.replace", side_effect=OSError("disk full")),
@@ -616,8 +617,9 @@ class BacklogTestCase(BacklogFixture):
             dev_status.save_items(items)
 
         self.assertEqual(self.items_file.read_text(), original_content)
-        tmp_files = list(self.data_dir.glob(".items_tmp_*"))
-        self.assertEqual(tmp_files, [])
+        # The whole directory entry set, not just "a temp with the expected
+        # prefix": any leaked or unexpected entry fails this.
+        self.assertEqual(sorted(p.name for p in self.data_dir.iterdir()), before)
 
     def test_14b_fsync_called_before_replace(self):
         """Ensure the implementation fsyncs the temp file (and directory) before/after replace.
@@ -664,11 +666,7 @@ class BacklogTestCase(BacklogFixture):
             manager.attach_mock(fsync_mock, "fsync")
             manager.attach_mock(replace_mock, "replace")
             manager.attach_mock(open_mock, "open")
-            dev_status._atomic_write_json(
-                self.items_file,
-                json.dumps({"schema_version": 2, "items": []}),
-                ".items_tmp_",
-            )
+            dev_status.save_items([make_item("my-item")])
 
         call_strs = [str(c) for c in manager.mock_calls]
         fsync_positions = [

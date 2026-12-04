@@ -58,7 +58,6 @@ import contextlib
 import hashlib
 import json
 import os
-import tempfile
 from pathlib import Path
 
 import cli_common
@@ -109,22 +108,10 @@ def _read_cache(path: Path) -> dict[str, object]:
 
 
 def _write_cache(path: Path, entries: dict[str, object]) -> None:
-    """Atomically replace the cache file (temp file + rename)."""
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            dir=path.parent, prefix=f"{path.name}.", suffix=".tmp"
-        )
-        try:
-            with os.fdopen(fd, "w") as handle:
-                json.dump(entries, handle)
-            os.replace(tmp, path)
-        except BaseException:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
-    except OSError:
-        pass
+    """Atomically replace the cache file (best effort: an unwritable cache is
+    not an audit failure)."""
+    with contextlib.suppress(OSError):
+        cli_common.atomic_write_text(path, json.dumps(entries), mode=0o600)
 
 
 def _py_dir_records(directory: Path) -> list[object]:

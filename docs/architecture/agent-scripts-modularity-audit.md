@@ -280,8 +280,8 @@ domain errors) that later waves reuse.
   delegate to `settings_seed.py`'s already-public equivalents instead of
   reimplementing them locally.
 - **Effect boundary:** unchanged — file reads/writes stay exactly where
-  they are today (`_atomic_write`, `_atomic_write_text` in
-  `settings_seed_drift_check.py`; `_adopt_seed`, `_reseed_file` in
+  they are today (both atomic writers in that module are now
+  `cli_common.atomic_write_text` calls; `_adopt_seed`, `_reseed_file` in
   `settings_seed.py`).
 - **Error/result model:** unchanged; this candidate is a de-duplication,
   not a new API surface.

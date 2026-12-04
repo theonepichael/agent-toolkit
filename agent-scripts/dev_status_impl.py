@@ -663,14 +663,6 @@ def load_items() -> list[BacklogItem]:
     return dev_status_storage.load_items()
 
 
-def _atomic_write_json(path: Path, payload: str, prefix: str) -> None:
-    """Write text to ``path`` via a temp file in its directory + ``os.replace``."""
-    dev_status_storage.atomic_write_json(path, payload, prefix)
-
-
-atomic_write_json = _atomic_write_json
-
-
 def save_items(items: list[BacklogItem]) -> None:
     """Atomically persist ``items`` to :func:`dev_status_storage.items_file`."""
     dev_status_storage.save_items(items)
@@ -4416,7 +4408,7 @@ def cmd_out_of_scope_add(args: argparse.Namespace) -> None:
 
         rejected = today()
         content = f"# {slug}\n\nRejected: {rejected}\n\n{reason}"
-        _atomic_write_json(md_path, content, f".oos_{slug}_tmp_")
+        cli_common.atomic_write_text(md_path, content, mode=0o600)
         index[slug] = {"rejected": rejected, "related_items": related_items}
         _save_out_of_scope_index(index)
 

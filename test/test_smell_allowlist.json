@@ -1049,6 +1049,22 @@
     {
       "fingerprint": "git-call: git -C … show --first-parent --name-status --format= -z -M -C …",
       "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
+    },
+    {
+      "fingerprint": "os.replace in _publish_verifier_token",
+      "reason": "Verifier-token publication renames the in-flight '.token.new' into place after the item save succeeds, so the old token stays valid until the new item is persisted — the same hash-gated rename protocol, not a content write."
+    },
+    {
+      "fingerprint": "os.replace in _recover_verifier_token",
+      "reason": "Verifier-token recovery promotes a staged '.token.new' into place only when its hash matches the item's persisted verifier_token_sha256 — a hash-gated rename of an existing file, not a temp-file content write the shared writer could express."
+    },
+    {
+      "fingerprint": "os.replace in rename_item",
+      "reason": "Item rename moves the existing verifier-token files to the new slug's paths. Two hits: the token and its in-flight '.token.new' sibling. Straight renames of existing files, no new content."
+    },
+    {
+      "fingerprint": "os.replace in rename_item",
+      "reason": "Second of two: the in-flight '.token.new' sibling follows the token to the new slug's path. Same rename-only operation, no new content."
     }
   ],
   "agent-scripts/gen_interfaces.py": [
@@ -1139,6 +1155,36 @@
     {
       "fingerprint": "git-call: git -C … worktree add",
       "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
+    }
+  ],
+  "agent-scripts/rename_transition.py": [
+    {
+      "fingerprint": "os.rename in run_transforms",
+      "reason": "Store-directory moves (os.rename(old, new) on whole directories) inside migration_lock.exclusive — not a file-content publish."
+    }
+  ],
+  "agent-scripts/test_bootstrap.py": [
+    {
+      "fingerprint": "Path.rename in _probe_path_rename",
+      "reason": "Sandbox API probe: the pathlib Path.rename counterpart of _probe_os_rename."
+    },
+    {
+      "fingerprint": "Path.replace in _probe_path_replace",
+      "reason": "Sandbox API probe: the pathlib Path.replace counterpart of _probe_os_replace. Not a production write."
+    },
+    {
+      "fingerprint": "os.rename in _probe_os_rename",
+      "reason": "Sandbox API probe: exercises the guarded os.rename — a rename, not a temp-file content write."
+    },
+    {
+      "fingerprint": "os.replace in _probe_os_replace",
+      "reason": "Sandbox API probe: exercises what the guarded os.replace does when a test calls it, so the guard's coverage can be asserted. Not a production write."
+    }
+  ],
+  "install.py": [
+    {
+      "fingerprint": "os.replace in symlink",
+      "reason": "Atomic symlink repoint: stages a symlink under a dot-prefixed sibling name and renames it over the dest. The temp object is a link, not file bytes, and rename(2) never descends into a directory symlink — the shared writer cannot do this."
     }
   ]
 }

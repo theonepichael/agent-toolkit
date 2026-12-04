@@ -736,10 +736,12 @@ class AtomicWriteTextTests(unittest.TestCase):
     """The one shared temp-file + os.replace text writer.
 
     Contract load-bearing beyond convenience: os.replace on a symlink
-    detaches it into a plain file (a real past bug in this repo), so the
-    writer must resolve the symlink and replace the *target*. Every
-    hand-rolled copy in agent-scripts/ predates this helper; new code uses
-    this one.
+    detaches it into a plain file (a real past bug in this repo), so by
+    default the writer resolves the symlink and replaces the *target*.
+    ``follow_symlinks=False`` is the opt-out for the one caller whose policy
+    is the opposite (a stale symlink becomes a real file). Every atomic
+    whole-file write in agent-scripts/, install.py and uninstall_state.py
+    goes through this module.
     """
 
     def test_new_file_gets_mode_0600(self) -> None:
@@ -791,6 +793,123 @@ class AtomicWriteTextTests(unittest.TestCase):
             path = Path(tmp) / "nested" / "dir" / "cli.json"
             cli_common.atomic_write_text(path, "{}\n")
             self.assertEqual(path.read_text(), "{}\n")
+
+    def test_follow_symlinks_false_replaces_the_entry(self) -> None:
+        # The Codex skill copy's policy: a stale symlink must end up a real
+        # file, and the replacement must not inherit the referent's mode.
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real.json"
+            real.write_text("old\n")
+            os.chmod(real, 0o644)
+            link = Path(tmp) / "link.json"
+            link.symlink_to(real)
+            cli_common.atomic_write_text(link, "new\n", follow_symlinks=False)
+            self.assertFalse(link.is_symlink())
+            self.assertEqual(link.read_text(), "new\n")
+            self.assertEqual(real.read_text(), "old\n")
+            self.assertEqual(os.stat(link).st_mode & 0o777, 0o600)
+
+
+class AtomicWriteBytesTests(unittest.TestCase):
+    """atomic_write_bytes: the core every text write delegates to."""
+
+    def test_writes_exact_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            payload = b"\x00\xffraw bytes\r\n"
+            cli_common.atomic_write_bytes(path, payload)
+            self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_new_file_gets_mode_0600_and_existing_mode_is_preserved(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            cli_common.atomic_write_bytes(path, b"a")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            os.chmod(path, 0o640)
+            cli_common.atomic_write_bytes(path, b"b")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+
+    def test_explicit_mode_applies_to_a_new_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            cli_common.atomic_write_bytes(path, b"a", mode=0o640)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o640)
+
+    def test_chmod_precedes_the_file_fsync_and_order_is_file_replace_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            path = directory / "blob.bin"
+            path.write_bytes(b"old")
+
+            manager = unittest.mock.Mock()
+            with (
+                unittest.mock.patch("os.fchmod", wraps=os.fchmod) as chmod_mock,
+                unittest.mock.patch("os.fsync", wraps=os.fsync) as fsync_mock,
+                unittest.mock.patch("os.replace", wraps=os.replace) as replace_mock,
+            ):
+                manager.attach_mock(chmod_mock, "fchmod")
+                manager.attach_mock(fsync_mock, "fsync")
+                manager.attach_mock(replace_mock, "replace")
+                cli_common.atomic_write_bytes(path, b"new")
+
+            order = [name for name, _args, _kwargs in manager.mock_calls]
+            fsyncs = [i for i, name in enumerate(order) if name == "fsync"]
+            replaces = [i for i, name in enumerate(order) if name == "replace"]
+            chmods = [i for i, name in enumerate(order) if name == "fchmod"]
+            self.assertEqual(len(fsyncs), 2, order)
+            self.assertEqual(len(replaces), 1, order)
+            self.assertEqual(len(chmods), 1, order)
+            # The final mode must be inside the fsynced metadata.
+            self.assertLess(chmods[0], fsyncs[0], order)
+            self.assertLess(fsyncs[0], replaces[0], order)
+            self.assertLess(replaces[0], fsyncs[1], order)
+            self.assertEqual(path.read_bytes(), b"new")
+
+    def test_directory_fsync_failure_still_reports_success(self) -> None:
+        # Best effort: the bytes are already durable via the file fsync, and
+        # raising here would make ~20 call sites report a failed write whose
+        # content landed (install.py's manifest would never record the file).
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            path.write_bytes(b"old")
+            real_fsync = os.fsync
+            calls: list[int] = []
+
+            def fsync_side_effect(fd: int) -> None:
+                calls.append(fd)
+                if len(calls) == 2:
+                    raise OSError("directory fsync failed")
+                real_fsync(fd)
+
+            with unittest.mock.patch("os.fsync", side_effect=fsync_side_effect):
+                cli_common.atomic_write_bytes(path, b"new")
+
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(path.read_bytes(), b"new")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_failed_replace_leaves_no_temp_and_original_content(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            path.write_bytes(b"old")
+            with unittest.mock.patch("os.replace", side_effect=OSError("disk gone")):
+                with self.assertRaises(OSError):
+                    cli_common.atomic_write_bytes(path, b"new")
+            self.assertEqual(path.read_bytes(), b"old")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
+
+    def test_failure_before_publication_leaves_no_temp(self) -> None:
+        # The temp must be cleaned up when the failure lands mid-write, not
+        # only when os.replace itself fails.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "blob.bin"
+            path.write_bytes(b"old")
+            with unittest.mock.patch("os.fchmod", side_effect=OSError("nope")):
+                with self.assertRaises(OSError):
+                    cli_common.atomic_write_bytes(path, b"new", mode=0o600)
+            self.assertEqual(path.read_bytes(), b"old")
+            self.assertEqual(list(Path(tmp).iterdir()), [path])
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ import pytest
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "agent-scripts"))
 
+import cli_common  # noqa: E402
 import migration_lock  # noqa: E402
 import rename_transition as rt  # noqa: E402
 
@@ -524,7 +525,7 @@ def test_write_failure_becomes_transform_error(tmp_path, monkeypatch):
     def fail(path: Path, data: bytes) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(rt, "atomic_write_bytes", fail)
+    monkeypatch.setattr(cli_common, "atomic_write_bytes", fail)
     with pytest.raises(rt.TransformError, match="disk full"):
         _run(tmp_path)
 

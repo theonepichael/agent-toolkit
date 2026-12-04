@@ -41,11 +41,9 @@ Flags
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
 import stat
 import sys
-import tempfile
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,6 +52,7 @@ from typing import Protocol
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import agent_toolkit_paths  # noqa: E402 — sibling dir inserted above
+import cli_common  # noqa: E402 — sibling dir inserted above
 
 # Rewrites store files during a transform (see check_toolkit_paths).
 TOOLKIT_DATA = "writer"
@@ -496,35 +495,6 @@ def pending_transforms(
     return lines
 
 
-def atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Replace ``path`` durably, keeping its mode.
-
-    Same shape as ``dev_status_storage.atomic_write_json``: temp file in the
-    same directory, fsync it, ``os.replace``, fsync the directory.
-    """
-    mode = None
-    with contextlib.suppress(FileNotFoundError):
-        mode = path.stat().st_mode & 0o7777
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            if mode is not None:
-                os.fchmod(handle.fileno(), mode)
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        dir_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-
-
 def run_transforms(
     home: Path,
     *,
@@ -607,7 +577,7 @@ def run_transforms(
                     f"expected {target}; nothing written"
                 )
             try:
-                atomic_write_bytes(path, out)
+                cli_common.atomic_write_bytes(path, out)
             except OSError as exc:
                 raise TransformError(f"{path}: could not write: {exc}") from exc
             applied.append(f"applied {adapter.name} v{version}->v{target} to {path}")

@@ -143,7 +143,7 @@ Subcommands
 
             Backs up the prior live file to
             ``<path>.bak.YYYYmmdd-HHMMSS`` first; writes atomically
-            (tmp + ``os.replace`` in the same dir, defense in depth
+            (``cli_common.atomic_write_text``, defense in depth
             against torn reads). Refuses to run while any Claude Code
             session is active — Claude Code holds settings in memory
             for the session's lifetime and serializes its in-memory state
@@ -244,8 +244,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
-from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 
@@ -1097,46 +1095,6 @@ def _merge_opencode_permission(
     return new, applied, skipped
 
 
-def _atomic_write(path: Path, data: dict[str, object]) -> None:
-    """Write ``data`` as JSON to ``path`` atomically (tmp in the same dir +
-    ``os.replace``). Defense in depth against torn reads — does NOT solve
-    the semantic race with a live Claude Code session (see cmd_fix's
-    refusal gate)."""
-    text = json.dumps(data, indent=2) + "\n"
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    fd, tmppath = tempfile.mkstemp(prefix=path.name + ".", dir=parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmppath, path)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(tmppath)
-        raise
-
-
-def _atomic_write_text(path: Path, text: str) -> None:
-    """Write ``text`` verbatim to ``path`` atomically (tmp in the same dir
-    + ``os.replace``), same pattern as ``_atomic_write`` but for a raw
-    string instead of a JSON-serialized dict. Used for VS Code's
-    settings/keybindings files, which must be copied byte-for-byte — a
-    JSON parse-and-reserialize round-trip would break on native JSONC
-    (comments, trailing commas) and silently reformat the user's file even
-    when it didn't break."""
-    parent = path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    fd, tmppath = tempfile.mkstemp(prefix=path.name + ".", dir=parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmppath, path)
-    except BaseException:
-        with suppress(OSError):
-            os.unlink(tmppath)
-        raise
-
-
 def _fix_settings_file(live_path: Path, seed_path: Path, quiet: bool = False) -> int:
     """Additively fix settings.json drift. Return 0 on success or
     no-action, 1 on parse failure."""
@@ -1221,7 +1179,9 @@ def _fix_settings_file(live_path: Path, seed_path: Path, quiet: bool = False) ->
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     backup = live_path.with_suffix(live_path.suffix + f".bak.{stamp}")
     shutil.copy2(live_path, backup)
-    _atomic_write(live_path, live)
+    cli_common.atomic_write_text(
+        live_path, json.dumps(live, indent=2) + "\n", mode=0o600
+    )
     cli_common.qprint(
         f"settings_seed_drift_check: repaired {live_path} "
         f"(applied: {', '.join(applied)}) — backup at {backup}",
@@ -1278,7 +1238,9 @@ def _fix_opencode_file(live_path: Path, seed_path: Path, quiet: bool = False) ->
     stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
     backup = live_path.with_suffix(live_path.suffix + f".bak.{stamp}")
     shutil.copy2(live_path, backup)
-    _atomic_write(live_path, live)
+    cli_common.atomic_write_text(
+        live_path, json.dumps(live, indent=2) + "\n", mode=0o600
+    )
     cli_common.qprint(
         f"settings_seed_drift_check: repaired {live_path} "
         f"(applied: {', '.join(applied)}) — backup at {backup}",
@@ -1340,7 +1302,9 @@ def _sync_settings_to_seed(
         stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
         backup = seed_path.with_suffix(seed_path.suffix + f".bak.{stamp}")
         shutil.copy2(seed_path, backup)
-        _atomic_write(seed_path, seed)
+        cli_common.atomic_write_text(
+            seed_path, json.dumps(seed, indent=2) + "\n", mode=0o600
+        )
         cli_common.qprint(
             f"settings_seed_drift_check: synced {seed_path} "
             f"({hook_desc}) — backup at {backup}",
@@ -1394,10 +1358,10 @@ def _sync_vscode_to_seed(live_path: Path, seed_path: Path, quiet: bool = False) 
     (this only writes the seed) and no parse-failure path to fail on,
     since this never parses JSON.
 
-    Whole-file copy, raw text not a JSON round-trip (see
-    ``_atomic_write_text``): VS Code's live files are legal JSONC
-    (comments, trailing commas) that a parse-and-reserialize round-trip
-    would break on, or silently reformat even when it didn't break.
+    Whole-file copy of the raw text through ``cli_common.atomic_write_text``,
+    never a JSON round-trip: VS Code's live files are legal JSONC (comments,
+    trailing commas) that a parse-and-reserialize round-trip would break on,
+    or silently reformat even when it didn't break.
     """
     if not live_path.is_file():
         return 0  # nothing live to sync
@@ -1415,7 +1379,7 @@ def _sync_vscode_to_seed(live_path: Path, seed_path: Path, quiet: bool = False) 
         backup = seed_path.with_suffix(seed_path.suffix + f".bak.{stamp}")
         shutil.copy2(seed_path, backup)
         backup_msg = f" — backup at {backup}"
-    _atomic_write_text(seed_path, live_text)
+    cli_common.atomic_write_text(seed_path, live_text, mode=0o600)
     cli_common.qprint(
         f"settings_seed_drift_check: synced {seed_path} (from {live_path}){backup_msg}",
         quiet=quiet,
@@ -1733,7 +1697,7 @@ def cmd_push_vscode(repo_root: Path, quiet: bool = False, yes: bool = False) -> 
             stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
             backup = live.with_suffix(live.suffix + f".bak.{stamp}")
             shutil.copy2(live, backup)
-        _atomic_write_text(live, seed.read_text(encoding="utf-8"))
+        cli_common.atomic_write_text(live, seed.read_text(encoding="utf-8"), mode=0o600)
         pushed.append(live.name)
 
     cli_common.qprint(

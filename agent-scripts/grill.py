@@ -33,12 +33,10 @@ Requires Python 3.12+.
 import argparse
 import fcntl
 import json
-import os
 import re
 import sys
-import tempfile
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from datetime import date, datetime
 from pathlib import Path
 from typing import NoReturn, NotRequired, TypedDict, cast
@@ -370,16 +368,9 @@ def save_session(session: Session, data_dir: Path | None = None) -> None:
     """Atomically persist ``session`` to its slug-derived path."""
     base = data_dir if data_dir is not None else _data_dir()
     ensure_data_dir(base)
-    payload = json.dumps(session, indent=2)
-    fd, tmp_path = tempfile.mkstemp(dir=base, prefix=".session_tmp_")
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(payload)
-        os.replace(tmp_path, session_path(session["slug"], base))
-    except Exception:
-        with suppress(OSError):
-            os.unlink(tmp_path)
-        raise
+    cli_common.atomic_write_text(
+        session_path(session["slug"], base), json.dumps(session, indent=2), mode=0o600
+    )
 
 
 def all_session_slugs(data_dir: Path | None = None) -> list[str]:

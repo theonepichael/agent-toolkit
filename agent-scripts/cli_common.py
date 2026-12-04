@@ -316,36 +316,76 @@ def _report_jsonl_failure(exc: Exception, path: Path, on_error: OnError) -> None
     )
 
 
-def atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None:
-    """Atomically replace ``path``'s whole content with ``text``.
+def atomic_write_bytes(
+    path: Path, data: bytes, *, mode: int | None = None, follow_symlinks: bool = True
+) -> None:
+    """Atomically replace ``path``'s whole content with ``data``.
 
-    The one shared temp-file + ``os.replace`` writer (agent-scripts has
-    eight older private copies that predate it; new code uses this one).
-    A symlinked ``path`` is resolved to its target first —
-    ``os.replace`` on a symlink detaches it into a plain file, which has
-    already bitten this repo once — so the link stays a link and the
-    target gets the new bytes. The temp file is written in the target's
-    directory, fsynced, and chmod'ed to ``mode``; without ``mode`` the
-    existing file's mode is preserved, and a new file gets 0600. Missing
-    parent directories are created. The temp file is removed if any step
-    fails, leaving the original content untouched.
+    The one shared temp-file + ``os.replace`` writer for this repo's
+    scripts: every atomic whole-file write in ``agent-scripts/``,
+    ``install.py`` and ``uninstall_state.py`` goes through it (or through
+    :func:`atomic_write_text`, which delegates here), and
+    ``test/test_smell_ratchet.py`` flags a new hand-rolled copy.
+
+    The temp file is written in the destination's directory, chmod'ed
+    *before* it is fsynced (so the final mode is part of the fsynced
+    metadata), ``os.replace``d onto the destination, and the containing
+    directory is fsynced afterwards — that last step is best effort: the
+    bytes are already durable from the file fsync, and raising after the
+    replace would make callers report a failed write whose content landed.
+    Without ``mode`` an existing file's mode is preserved and a new file
+    gets 0600. Missing parent directories are created. The temp file is
+    removed if any step fails, leaving the original content untouched.
+
+    ``follow_symlinks`` decides whether a symlinked ``path`` is resolved to
+    its target first — ``os.replace`` on a symlink detaches it into a plain
+    file, which has already bitten this repo once — so by default the link
+    stays a link and the target gets the new bytes. Pass ``False`` when the
+    caller's policy is the opposite: replace the directory entry itself
+    (install.py's Codex skill copy turns a stale symlink into a real file).
+    A destination whose entry is being replaced never inherits the mode of
+    the file a symlink points at.
     """
-    target = path.resolve() if path.is_symlink() else path
+    target = path.resolve() if follow_symlinks and path.is_symlink() else path
     target.parent.mkdir(parents=True, exist_ok=True)
     if mode is None:
-        mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+        replaceable = target.exists() and not target.is_symlink()
+        mode = stat.S_IMODE(target.stat().st_mode) if replaceable else 0o600
     fd, temp = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
+            os.fchmod(handle.fileno(), mode)
             os.fsync(handle.fileno())
-        os.chmod(temp, mode)
         os.replace(temp, target)
     except BaseException:
         with suppress(OSError):
             os.unlink(temp)
         raise
+    with suppress(OSError):
+        dir_fd = os.open(
+            str(target.parent), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+        )
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+
+
+def atomic_write_text(
+    path: Path, text: str, *, mode: int | None = None, follow_symlinks: bool = True
+) -> None:
+    """Atomically replace ``path``'s whole content with ``text``.
+
+    Encodes UTF-8 and delegates to :func:`atomic_write_bytes`, so it picks up
+    that writer's whole contract: symlink resolution (see
+    ``follow_symlinks``), mode preservation, missing-parent creation, file +
+    best-effort directory fsync, and temp-file cleanup on failure.
+    """
+    atomic_write_bytes(
+        path, text.encode("utf-8"), mode=mode, follow_symlinks=follow_symlinks
+    )
 
 
 # Named, high-confidence, structural secret patterns only. Deliberately no

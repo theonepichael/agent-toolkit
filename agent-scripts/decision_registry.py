@@ -82,9 +82,8 @@ import json
 import os
 import stat
 import sys
-import tempfile
 from collections import Counter
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from datetime import datetime
 from pathlib import Path
 from typing import TextIO, TypedDict, cast
@@ -232,24 +231,6 @@ def build_decision_lookup(sessions: list[Session]) -> dict[DecisionKey, Decision
         for decision in session["decisions"]:
             lookup[(session["slug"], decision["id"])] = decision
     return lookup
-
-
-def atomic_write_json(path: Path, payload: object) -> None:
-    """Write ``payload`` atomically, creating the parent directory if needed.
-
-    This ``mkdir`` is the module's only one, and this is reached only from
-    ``promote()``'s write loop -- so a dry run cannot create the store.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=path.parent, prefix=".registry_tmp_")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(payload, f, indent=2)
-        os.replace(tmp_path, path)
-    except Exception:
-        with suppress(OSError):
-            os.unlink(tmp_path)
-        raise
 
 
 def load_registry_file(path: Path) -> list[RegistryRecord]:
@@ -580,10 +561,10 @@ def classify(sessions: list[Session], *, registry_dir: Path) -> Report:
     """Run the whole pass read-only: report what it *would* promote and supersede.
 
     Read-only by construction, not by a flag -- there is no write call here, and
-    it cannot create ``registry_dir`` (the only ``mkdir`` is inside
-    ``atomic_write_json``, reached only from ``promote()``). Pass a complete
-    session list: an incomplete one previews a bogus set of supersedes (the CLI
-    guards this; see the Service API section of the module docstring).
+    it cannot create ``registry_dir`` (the parent ``mkdir`` lives in
+    ``cli_common.atomic_write_text``, reached only from ``promote()``). Pass a
+    complete session list: an incomplete one previews a bogus set of supersedes
+    (the CLI guards this; see the Service API section of the module docstring).
     """
     report, _store = _plan(sessions, registry_dir)
     return report
@@ -598,7 +579,12 @@ def promote(sessions: list[Session], *, registry_dir: Path) -> Report:
     """
     report, store = _plan(sessions, registry_dir)
     for path in report["dirty_registry_paths"]:
-        atomic_write_json(path, store[path])
+        # cli_common.atomic_write_text creates the parent directory, and this
+        # is reached only from promote()'s write loop -- so a dry run cannot
+        # create the store.
+        cli_common.atomic_write_text(
+            path, json.dumps(store[path], indent=2), mode=0o600
+        )
     return report
 
 

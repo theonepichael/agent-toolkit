@@ -425,20 +425,7 @@ def repair_machine_id(
                 return MachineIdRepair("unchanged", text)
             backup = _backup_invalid_machine_id(mid_file)
             new_id = secrets.token_hex(4)
-            fd, tmp = tempfile.mkstemp(dir=mid_file.parent, prefix=".machine_id_tmp_")
-            try:
-                try:
-                    os.fchmod(fd, 0o644)
-                    os.write(fd, new_id.encode())
-                    os.fsync(fd)
-                finally:
-                    os.close(fd)
-                os.replace(tmp, mid_file)
-            except BaseException:
-                with suppress(OSError):
-                    os.unlink(tmp)
-                raise
-            _fsync_dir(mid_file.parent)
+            cli_common.atomic_write_text(mid_file, new_id, mode=0o644)
             return MachineIdRepair("replaced", new_id, raw, backup)
     except MachineIdError:
         raise
@@ -454,42 +441,6 @@ _machine_id = machine_id
 
 
 # ── atomic file operations ───────────────────────────────────────────────────
-
-
-def atomic_write_json(path: Path, payload: str, prefix: str) -> None:
-    """Write text to ``path`` via a temp file in its directory + ``os.replace``.
-
-    Cleans up the temp file on failure so a crash mid-write never leaves
-    debris behind or corrupts the destination. Ensures the temp file is
-    fsynced before rename and the containing directory is fsynced after.
-    """
-    directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=prefix)
-    try:
-        with os.fdopen(fd, "w") as f:
-            f.write(payload)
-            f.flush()
-            os.fsync(f.fileno())
-
-        os.replace(tmp_path, path)
-
-        dir_fd = None
-        try:
-            dir_fd = os.open(
-                str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
-            )
-            os.fsync(dir_fd)
-        finally:
-            if dir_fd is not None:
-                os.close(dir_fd)
-    except Exception:
-        with suppress(OSError):
-            os.unlink(tmp_path)
-        raise
-
-
-_atomic_write_json = atomic_write_json
 
 
 def backup_before_bulk_delete(path: Path) -> None:
@@ -534,7 +485,7 @@ def save_items(items: list[BacklogItem], path: Path | None = None) -> None:
     """Atomically persist ``items`` to ``path`` (defaults to :func:`items_file`)."""
     target = path or _items_file()
     payload = json.dumps({"schema_version": 2, "items": items}, indent=2)
-    atomic_write_json(target, payload, ".items_tmp_")
+    cli_common.atomic_write_text(target, payload, mode=0o600)
 
 
 def load_archive(path: Path | None = None) -> list[BacklogItem]:
@@ -564,7 +515,7 @@ def save_archive(items: list[BacklogItem], path: Path | None = None) -> None:
     """Atomically persist ``items`` to ``path`` (defaults to :func:`archive_file`)."""
     target = path or _archive_file()
     payload = json.dumps({"schema_version": 2, "items": items}, indent=2)
-    atomic_write_json(target, payload, ".archive_tmp_")
+    cli_common.atomic_write_text(target, payload, mode=0o600)
 
 
 def archived_ids(path: Path | None = None) -> set[str]:
@@ -616,7 +567,7 @@ def save_pending(pending_items: list[PendingItem], path: Path | None = None) -> 
     """Atomically persist ``pending_items`` to ``path`` (defaults to :func:`pending_file`)."""
     target = path or _pending_file()
     payload = json.dumps({"schema_version": 1, "items": pending_items}, indent=2)
-    atomic_write_json(target, payload, ".pending_tmp_")
+    cli_common.atomic_write_text(target, payload, mode=0o600)
 
 
 # ── revision management ──────────────────────────────────────────────────────
@@ -647,7 +598,7 @@ def bump_rev(meta_file: Path | None = None) -> int:
     m_file = meta_file or _meta_file()
     rev = load_rev(m_file) + 1
     payload = json.dumps({"rev": rev})
-    atomic_write_json(m_file, payload, ".meta_tmp_")
+    cli_common.atomic_write_text(m_file, payload, mode=0o600)
     return rev
 
 
@@ -840,7 +791,7 @@ def save_out_of_scope_index(
     """Atomically persist the out-of-scope concept index."""
     target = path or _out_of_scope_index_file()
     payload = json.dumps(index, indent=2)
-    atomic_write_json(target, payload, ".oos_index_tmp_")
+    cli_common.atomic_write_text(target, payload, mode=0o600)
 
 
 _save_out_of_scope_index = save_out_of_scope_index
@@ -1118,7 +1069,7 @@ def write_runs_file(
     """Atomically rewrite :func:`runs_file` with ``runs``."""
     r_file = runs_file or _runs_file()
     payload = "".join(json.dumps(run, sort_keys=True) + "\n" for run in runs)
-    atomic_write_json(r_file, payload, ".runs_tmp_")
+    cli_common.atomic_write_text(r_file, payload, mode=0o600)
 
 
 def append_run_record(
@@ -1177,7 +1128,7 @@ def save_recap_cache(
             "board_fingerprint": board_fingerprint,
         }
     )
-    atomic_write_json(target, payload, ".recap_tmp_")
+    cli_common.atomic_write_text(target, payload, mode=0o600)
 
 
 _save_recap_cache = save_recap_cache

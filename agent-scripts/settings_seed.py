@@ -38,10 +38,8 @@ machinery goes through the sibling ``cli_common`` (``qprint``, the canonical
 """
 
 import json
-import os
 import shutil
 import stat
-import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -530,17 +528,9 @@ def _adopt_file(ctx: Context, seed: Path, live_text: str, *, skip_label: str) ->
             f"repo seed {ctx.display(seed)} is a symlink — resolve manually",
         )
         return False
-    temp_path: Path | None = None
     try:
         mode = stat.S_IMODE(seed.stat().st_mode)
-        fd, temp_name = tempfile.mkstemp(prefix=f".{seed.name}.adopt-", dir=seed.parent)
-        temp_path = Path(temp_name)
-        os.close(fd)
-        temp_path.write_text(
-            _normalize_seed_text(live_text), encoding="utf-8", newline=""
-        )
-        os.chmod(temp_path, mode)
-        os.replace(temp_path, seed)
+        cli_common.atomic_write_text(seed, _normalize_seed_text(live_text), mode=mode)
     except OSError:
         ctx.reporter.skip(
             skip_label,
@@ -548,14 +538,6 @@ def _adopt_file(ctx: Context, seed: Path, live_text: str, *, skip_label: str) ->
             "repair the writable directory or disk before rerunning",
         )
         return False
-    finally:
-        if temp_path is not None:
-            try:
-                temp_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
     return True
 
 

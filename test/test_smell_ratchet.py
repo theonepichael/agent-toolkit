@@ -22,9 +22,18 @@ nothing enforces. Counting literals (rather than the ``subprocess`` call that
 consumes one) is deliberate: it also catches argv built in a variable, a tuple,
 or a ``+`` concatenation.
 
+It also carries a second production-code rule: an atomic whole-file publish
+(a literal ``os.replace``/``os.rename``, the same through an import alias, or a
+``pathlib``-shaped ``Path.replace``/``Path.rename``) under ``agent-scripts/``,
+``install.py`` or ``uninstall_state.py``. ``cli_common.atomic_write_bytes`` is
+the one shared writer those scripts are supposed to call, so a new hand-rolled
+copy needs an allowlist entry and a reason — that is what keeps a
+privately-implemented atomic write from reappearing beside the shared one.
+
 The scanner excludes its own file (by exact resolved path) because its
 detector pattern strings and short-token assertions are not test subjects, and
-excludes ``agent-scripts/cli_common.py`` because that file *is* the runner.
+excludes ``agent-scripts/cli_common.py`` because that file *is* the atomic
+writer's (and the bounded git runner's) home.
 The allowlist is ``.json``, which none of the scan globs selects.
 """
 
@@ -49,13 +58,27 @@ _SCAN_TARGETS = (
     ("opencode/test/*.ts", "typescript"),
 )
 
-# Production scripts: only the git-argv rule applies (a script legitimately
+# Production scripts: only the production rules apply (a script legitimately
 # calls time.monotonic or asserts a long message; those rules are for tests).
 _GIT_SCAN_TARGETS = ("agent-scripts/*.py",)
 _GIT_SURFACE_PREFIX = "agent-scripts/"
 # The runner itself owns the one legitimate `["git", ...]`. Resolved against
 # REPO_ROOT at call time, so a test can point the discovery at a tmp tree.
 _GIT_RUNNER_REL = "agent-scripts/cli_common.py"
+
+# The atomic-write rule: every atomic whole-file publish in the shipped
+# scripts goes through cli_common's writer. install.py and its installer
+# sibling uninstall_state.py are scanned too — they are not under
+# agent-scripts/, but they are the same "shipped scripts" surface.
+_ATOMIC_WRITE_SCAN_TARGETS = (
+    "agent-scripts/*.py",
+    "install.py",
+    "uninstall_state.py",
+)
+_ATOMIC_WRITE_ROOT_FILES = ("install.py", "uninstall_state.py")
+# cli_common.py is the writer's home and is excluded from discovery entirely
+# (see _GIT_RUNNER_REL); that exclusion covers this rule too.
+_ATOMIC_WRITE_FUNCS = ("replace", "rename")
 
 _SLEEP_MODULES = {"time", "asyncio"}
 _CLOCK_ATTRS = {"time", "monotonic", "perf_counter"}
@@ -361,6 +384,69 @@ def scan_git_file(path: Path) -> Counter[str]:
     return hits
 
 
+def _enclosing_qualname(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
+    """The dotted chain of enclosing function names (``<module>`` at top)."""
+    names: list[str] = []
+    current = node
+    while current in parents:
+        current = parents[current]
+        if isinstance(current, ast.FunctionDef | ast.AsyncFunctionDef):
+            names.append(current.name)
+    return ".".join(reversed(names)) or "<module>"
+
+
+def _atomic_write_fingerprint(node: ast.Call) -> str | None:
+    """Classify one call as an atomic-publish shape, or ``None``.
+
+    Recognized: a literal ``os.replace``/``os.rename`` call, and a
+    ``pathlib``-shaped ``.replace``/``.rename`` — exactly one positional
+    argument or a ``target=`` keyword, which is what distinguishes it from
+    ``str.replace(old, new)`` and ``datetime.replace(year=...)``. A call
+    reached through a rebound name or an import alias (``from os import
+    replace``, ``import os as o``) is not recognized; the rule's claim is
+    exactly the shapes above.
+    """
+    func = node.func
+    if not (isinstance(func, ast.Attribute) and func.attr in _ATOMIC_WRITE_FUNCS):
+        return None
+    if isinstance(func.value, ast.Name) and func.value.id == "os":
+        return f"os.{func.attr}"
+    path_shaped = len(node.args) == 1 or any(
+        kw.arg == "target" for kw in node.keywords
+    )
+    return f"Path.{func.attr}" if path_shaped else None
+
+
+def scan_atomic_write_file(path: Path) -> Counter[str]:
+    """Count atomic-write fingerprints for one shipped script.
+
+    One fingerprint per call: ``os.replace in <qualname>``,
+    ``Path.rename in <qualname>``, and so on, where ``<qualname>`` is the
+    enclosing function chain. Counting per enclosing function (rather than per
+    file) means a *second* call added inside an allowlisted function still
+    changes the count and is reported.
+    """
+    hits: Counter[str] = Counter()
+    # tokenize.open, not read_text: a BOM or PEP 263 coding line is legal and
+    # would otherwise silently exempt the whole file from the rule.
+    try:
+        with tokenize.open(path) as handle:
+            tree = ast.parse(handle.read(), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
+        return hits
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        shape = _atomic_write_fingerprint(node)
+        if shape is not None:
+            hits[f"{shape} in {_enclosing_qualname(node, parents)}"] += 1
+    return hits
+
+
 def scan_python_file(path: Path) -> Counter[str]:
     """Return a Counter of smell fingerprints for one Python test file."""
     hits: Counter[str] = Counter()
@@ -461,6 +547,7 @@ def collect_targets() -> dict[str, Path]:
     excluded = {_SELF, (REPO_ROOT / _GIT_RUNNER_REL).resolve()}
     patterns = [pattern for pattern, _lang in _SCAN_TARGETS]
     patterns.extend(_GIT_SCAN_TARGETS)
+    patterns.extend(_ATOMIC_WRITE_SCAN_TARGETS)
     for pattern in patterns:
         for path in sorted(REPO_ROOT.glob(pattern)):
             if path.resolve() in excluded:
@@ -477,6 +564,9 @@ def scan_surface(targets: dict[str, Path] | None = None) -> dict[str, Counter[st
     for rel, path in sorted(targets.items()):
         if rel.startswith(_GIT_SURFACE_PREFIX):
             result[rel] = scan_git_file(path)
+            result[rel] += scan_atomic_write_file(path)
+        elif rel in _ATOMIC_WRITE_ROOT_FILES:
+            result[rel] = scan_atomic_write_file(path)
         elif rel.endswith(".ts"):
             result[rel] = scan_typescript_file(path)
         else:
@@ -842,6 +932,181 @@ def test_planted_git_argv_outside_the_runner_is_reported(
         for line in unlisted
     ), unlisted
     assert not stale
+
+
+def test_atomic_write_shapes_are_detected_in_every_form(tmp_path: Path) -> None:
+    planted = _plant(
+        "agent-scripts/planted.py",
+        "import os\n"
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "def literal(tmp, dest):\n"
+        "    os.replace(tmp, dest)\n"
+        "\n"
+        "\n"
+        "def literal_rename(tmp, dest):\n"
+        "    os.rename(tmp, dest)\n"
+        "\n"
+        "\n"
+        "def path_method(tmp, dest):\n"
+        "    tmp.replace(dest)\n"
+        "\n"
+        "\n"
+        "def path_rename(tmp, dest):\n"
+        "    Path(tmp).rename(target=dest)\n"
+        "\n"
+        "\n"
+        "class Writer:\n"
+        "    def save(self, path, text):\n"
+        "        os.replace(path, path)\n"
+        "\n"
+        "\n"
+        "if True:\n"
+        "    def nested_in_if(tmp, dest):\n"
+        "        os.replace(tmp, dest)\n"
+        "\n"
+        "\n"
+        "def kw_default(*, out=os.replace('a', 'b')):\n"
+        "    return out\n"
+        "\n"
+        "\n"
+        "def not_a_hit(value, other, os_module, alias_fn):\n"
+        "    label = 'abc'.replace('a', 'b')\n"
+        "    when = value.replace(year=2020)\n"
+        "    dest = other.with_name('x').replace('-', '_')\n"
+        "    os_module.replace('a', 'b')\n"
+        "    alias_fn(tmp=None, dest=None)\n"
+        "    return label, when, dest\n",
+        tmp_path,
+    )
+    hits = scan_atomic_write_file(planted)
+    assert hits["os.replace in literal"] == 1
+    assert hits["os.rename in literal_rename"] == 1
+    assert hits["Path.replace in path_method"] == 1
+    assert hits["Path.rename in path_rename"] == 1
+    assert hits["os.replace in nested_in_if"] == 1
+    assert hits["os.replace in kw_default"] == 1
+    # Methods fingerprint by their own name (the spec's function-only chain).
+    assert hits["os.replace in save"] == 1
+    # The negative controls: str.replace / datetime.replace / a non-`os`
+    # object's one-arg `.replace` / an aliased publish are not hits.
+    assert sum(hits.values()) == 7, hits
+
+    # A byte-order mark is legal in a Python file: it must not read as a
+    # SyntaxError skip and exempt the whole file from the rule.
+    bom = _plant(
+        "agent-scripts/bom.py", '\ufeffimport os\nos.replace(1, 2)\n', tmp_path
+    )
+    assert scan_atomic_write_file(bom)["os.replace in <module>"] == 1
+
+
+def test_planted_atomic_write_outside_the_writer_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new hand-rolled atomic publish must be unlisted, not silent.
+
+    The offender goes through discovery and the allowlist diff, so this also
+    checks that the new rule is wired into both — a detector nothing calls
+    would pass a scan-only test.
+    """
+    _plant(
+        "agent-scripts/planted.py",
+        "import os\n"
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "def save(tmp, dest, other):\n"
+        "    os.replace(tmp, dest)\n"
+        "    os.replace(other, dest)\n"
+        "\n"
+        "\n"
+        "def literal_rename(tmp, dest):\n"
+        "    os.rename(tmp, dest)\n"
+        "\n"
+        "\n"
+        "def path_method(tmp, dest):\n"
+        "    tmp.replace(dest)\n"
+        "\n"
+        "\n"
+        "def path_rename(tmp, dest):\n"
+        "    Path(tmp).rename(dest)\n",
+        tmp_path,
+    )
+    # A root-level installer sibling and install.py itself are scanned too.
+    _plant(
+        "install.py",
+        "import os\n"
+        "\n"
+        "\n"
+        "def publish(tmp, dest):\n"
+        "    os.replace(tmp, dest)\n",
+        tmp_path,
+    )
+    _plant(
+        "uninstall_state.py",
+        "from pathlib import Path\n"
+        "\n"
+        "\n"
+        "def publish(tmp, dest):\n"
+        "    Path(tmp).replace(dest)\n",
+        tmp_path,
+    )
+    # The shared writer's home must stay excluded from discovery.
+    _plant(
+        "agent-scripts/cli_common.py",
+        "import os\n"
+        "\n"
+        "\n"
+        "def atomic_write_bytes(path, data):\n"
+        "    os.replace(path, data)\n",
+        tmp_path,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+
+    targets = collect_targets()
+    assert "agent-scripts/planted.py" in targets
+    assert "install.py" in targets
+    assert "uninstall_state.py" in targets
+    assert "agent-scripts/cli_common.py" not in targets
+
+    hits = scan_surface(targets)
+    unlisted, stale = diff(hits, {})
+    for shape in (
+        "os.rename in literal_rename",
+        "Path.replace in path_method",
+        "Path.rename in path_rename",
+    ):
+        assert any(
+            "agent-scripts/planted.py" in line and repr(shape) in line
+            for line in unlisted
+        ), (shape, unlisted)
+    # Two calls in one function are two hits, reported as such.
+    assert any(
+        "agent-scripts/planted.py" in line and "2x 'os.replace in save'" in line
+        for line in unlisted
+    ), unlisted
+    assert any("install.py" in line and "'os.replace in publish'" in line
+               for line in unlisted), unlisted
+    assert any(
+        "uninstall_state.py" in line and "'Path.replace in publish'" in line
+        for line in unlisted
+    ), unlisted
+    assert not stale
+
+    # One allowlist entry for save's fingerprint still leaves its second call
+    # unlisted: a new copy cannot inherit an existing exemption.
+    one_entry = {
+        "agent-scripts/planted.py": [
+            {"fingerprint": "os.replace in save", "reason": "test fixture"}
+        ]
+    }
+    partially_allowed, _stale = diff(hits, one_entry)
+    assert any(
+        "agent-scripts/planted.py" in line
+        and "1x 'os.replace in save'" in line
+        for line in partially_allowed
+    ), partially_allowed
 
 
 @pytest.mark.regression(

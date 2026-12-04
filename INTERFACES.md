@@ -215,6 +215,7 @@ Read-modify-write agy's ``trustedWorkspaces`` list safely.
   - `list` — print trusted workspace entries
 - Filesystem constants:
   - `SETTINGS_DEFAULT = Path.home() / '.gemini' / 'antigravity-cli' / 'settings.json'`
+- Depends on: `cli_common.py`
 - Exceptions:
   - `class TrustSettingsError(RuntimeError)` — A settings edit that must not proceed, with a reason fit to show the user.
 - Public functions:
@@ -388,7 +389,8 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `preview(message: str, *, quiet: bool = False) -> None` — Print a dry-run preview line.
   - `get_logger(name: str, *, verbose: bool = False, quiet: bool = False) -> logging.Logger` — Return a stderr-only diagnostic logger, a structured complement to vprint.
   - `append_jsonl(path: Path, record: dict[str, object], *, on_error: OnError = 'log', mode: int = 438, max_bytes: int | None = None) -> None` — Append one JSON record to ``path`` as a single JSONL line, opt-in failure reporting.
-  - `atomic_write_text(path: Path, text: str, *, mode: int | None = None) -> None` — Atomically replace ``path``'s whole content with ``text``.
+  - `atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``data``.
+  - `atomic_write_text(path: Path, text: str, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``text``.
   - `redact_secrets(text: str, *, max_length: int = 200) -> str` — Mask secret-shaped substrings, then truncate to max_length.
   - `redacted_excerpt(text: str, *, max_chars: int = DEFAULT_EXCERPT_MAX_CHARS, head_chars: int = _EXCERPT_HEAD_CHARS) -> str` — Mask secrets, then bound ``text`` to ``max_chars`` keeping both ends.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
@@ -397,7 +399,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_dev_status_integration_merge.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_settings_seed.py`, `test/test_timing.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_dev_status_integration_merge.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_harness_discovery_check.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -424,7 +426,6 @@ decision_registry.py — promote settled grill decisions into the decision regis
 - Public functions:
   - `now_iso() -> str`
   - `build_decision_lookup(sessions: list[Session]) -> dict[DecisionKey, Decision]`
-  - `atomic_write_json(path: Path, payload: object) -> None` — Write ``payload`` atomically, creating the parent directory if needed.
   - `load_registry_file(path: Path) -> list[RegistryRecord]` — Parse one registry file and enforce the version-1 container shape.
   - `registry_path(registry_dir: Path, backlog_slug: str | None) -> Path`
   - `matches_query(record: RegistryRecord, keywords: list[str]) -> bool` — True iff every keyword is a case-insensitive substring of text or reasoning.
@@ -750,7 +751,6 @@ Backlog persistence, lock coordination, and journal primitives.
   - `operation_machine_id() -> str | None` — The id resolved for the backlog operation in progress, if any.
   - `machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> str` — Return this machine's stable short id, creating it once if missing.
   - `repair_machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> MachineIdRepair` — Create a missing id or replace a readable-but-invalid one; never touch a valid one.
-  - `atomic_write_json(path: Path, payload: str, prefix: str) -> None` — Write text to ``path`` via a temp file in its directory + ``os.replace``.
   - `backup_before_bulk_delete(path: Path) -> None` — Snapshot a data file before a filter-based bulk deletion.
   - `load_items(path: Path | None = None) -> list[BacklogItem]` — Load all backlog items from ``path`` (defaults to :func:`items_file`).
   - `save_items(items: list[BacklogItem], path: Path | None = None) -> None` — Atomically persist ``items`` to ``path`` (defaults to :func:`items_file`).
@@ -1666,6 +1666,7 @@ Control per-session trust for the supported OpenCode permission plugin.
   - `--session-id` (required)
 - Filesystem constants:
   - `STATE_RELATIVE = Path('.local/state/agent-toolkit/trust-sessions')`
+- Depends on: `cli_common.py`
 - Public functions:
   - `state_path(session_id: str) -> Path`
   - `read_state(session_id: str) -> dict[str, object]`
@@ -1770,7 +1771,7 @@ Temporary machinery for the clean-break renames: env fallbacks and store transfo
   - `report [--session]` — list legacy env vars still set
   - `checklist <old> <new> --release <RELEASE> [--file <FILE>]` — print one rename's checklist
     - `--release` (required)
-- Depends on: `agent_toolkit_paths.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`
 - Exceptions:
   - `class StoreFormatError(ValueError)` — An adapter could not recognise a store file's shape or version.
   - `class TransformError(RuntimeError)` — A store transform could not run; the message names the file.
@@ -1788,7 +1789,6 @@ Temporary machinery for the clean-break renames: env fallbacks and store transfo
   - `store_path(domain: str) -> Path` — Resolve a toolkit data domain for an adapter's ``discover``.
   - `validate_registry(adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, *, moves: Sequence[StoreMove] | None = None) -> None` — Raise ``ValueError`` unless every store has one contiguous chain to current and every move is well-formed (known domain, unique name, single path segments, no shared, self or chained paths).
   - `pending_transforms(home: Path, *, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, moves: Sequence[StoreMove] | None = None) -> list[str]` — Unlocked, read-only preview: one "would move" line per pending move, then one "would apply" line per pending file.
-  - `atomic_write_bytes(path: Path, data: bytes) -> None` — Replace ``path`` durably, keeping its mode.
   - `run_transforms(home: Path, *, dry_run: bool, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, moves: Sequence[StoreMove] | None = None) -> list[str]` — Run every pending store move, then bring every store file under ``home`` to its adapter's current version.
   - `checklist(old: str, new: str, release: str, *, files: Sequence[Path] | None = None) -> str` — Markdown checklist for one rename: the ledger items plus manual-edit hits.
   - `build_parser() -> argparse.ArgumentParser`
@@ -2003,7 +2003,7 @@ to_tickets_runner.py — create a linked batch of dev_status.py backlog items fr
   - `run <batch_file>` — create every ticket in a batch file
     - `batch_file` — path to the batch JSON file
 - Explicit exit codes: `1`, `3`
-- Depends on: `agent_toolkit_paths.py`, `dev_status.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `migration_lock.py`
 - Exceptions:
   - `class BatchError(Exception)` — A problem with the batch itself: bad schema, a cycle, an unknown slug.
   - `class SlugCollisionError(Exception)` — A drafted slug collides with an unrelated, pre-existing item.
@@ -2516,7 +2516,7 @@ Pristine-state uninstall mode: baseline capture and ownership tracking.
   - `baseline_path(state_dir: Path) -> Path`
   - `baseline_to_dict(baseline: Baseline) -> dict[str, object]`
   - `baseline_from_dict(data: dict[str, object]) -> Baseline`
-  - `save_baseline(state_dir: Path, baseline: Baseline) -> None` — Durably write ``baseline.json`` via a temp-file-then-replace swap.
+  - `save_baseline(state_dir: Path, baseline: Baseline) -> None` — Durably write ``baseline.json`` through the shared atomic writer.
   - `load_baseline(state_dir: Path) -> Baseline | None` — Load ``baseline.json``, or None if it's missing, empty, or unparseable.
   - `dpkg_query_command() -> list[str]` — List every installed apt package and its version, tab-separated.
   - `parse_dpkg_query(output: str) -> dict[str, str]` — Parse :func:`dpkg_query_command` output into ``{name: version}``.
