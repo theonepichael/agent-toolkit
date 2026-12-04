@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Tests for settings_seed.py. Run with: python3 test_settings_seed.py
+"""Tests for settings_seed.py. Run with: uv run pytest test/test_settings_seed.py
 
-Deliberately dependency-free stdlib unittest, like its siblings in this
-directory, so the tool stays testable on a machine that has never run
-`uv sync`. Every path lives under a throwaway temp directory — nothing
-here touches real user state or shells out to git for real.
+Stdlib unittest, but not dependency-free: it uses pytest's ``monkeypatch``
+fixture and ``pytest.MonkeyPatch``, so it needs a real pytest and a
+``uv sync`` environment (it is the documented exception in
+``test/test_direct_unittest_sandbox.py``). Its siblings in this directory stay
+dependency-free; every path here lives under a throwaway temp directory —
+nothing touches real user state or shells out to git for real.
 
 Covers four layers:
 
@@ -34,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))  # noqa: E402
 import test_bootstrap  # noqa: E402
-import pytest  # real pytest API used at import time (pytest.MonkeyPatch annotation)
+import pytest  # real pytest API (monkeypatch fixture, pytest.MonkeyPatch); shim covers markers only
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent

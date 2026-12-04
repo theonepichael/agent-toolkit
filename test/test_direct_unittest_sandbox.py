@@ -453,107 +453,50 @@ def test_path_keyword_target_args_denied(tmp_path, api_name):
 # shim) instead of a bare `import pytest`, or does not import pytest at all.
 # This is the dependency-free contract documented in test/AGENTS.md.
 #
-# CONTRACT_TEST_FILES: every former agent-scripts test file that MUST import
-# (and thus run directly) without pytest installed. If any of these later gains
-# a hard top-level `import pytest`, this test fails.
+# The contract's file set is discovered, never listed: every test/test_*.py
+# module whose `__main__` block routes through the shared unittest bootstrap
+# (test_bootstrap.run_unittest_main) is a direct-run entrypoint, and therefore
+# owes the dependency-free import. A hand-kept list was the previous shape, and
+# it drifted the moment a bootstrap-using file was added without it.
 #
 # KNOWN_EXCEPTIONS: contract files that genuinely require pytest at import time
 # (a real pytest API beyond markers). They are expected to FAIL the no-pytest
 # import. If one starts importing cleanly, its exception has disappeared and the
 # test fails -- so the exception list cannot go silently stale.
-CONTRACT_TEST_FILES = [
-    "test_analyze_sessions.py",
-    "test_backlog_claim_lookup.py",
-    "test_bundle_drift_check.py",
-    "test_cli_common.py",
-    "test_dev_status.py",
-    "test_dev_status_mutation.py",
-    "test_dev_status_read.py",
-    "test_gen_interfaces.py",
-    "test_gen_adversarial_review.py",
-    "test_gen_shell_completion.py",
-    "test_gen_skills.py",
-    "test_grill.py",
-    "test_guard_rails.py",
-    "test_guard_rails_report.py",
-    "test_harness_discovery_check.py",
-    "test_harness_feature_coverage.py",
-    "test_harness_spec.py",
-    "test_herdr_queue_runner.py",
-    "test_hooks_config.py",
-    "test_link_drift_check.py",
-    "test_link_inspect.py",
-    "test_llm_backends.py",
-    "test_notify.py",
-    "test_outlook_calendar.py",
-    "test_outlook_email.py",
-    "test_guidance_audit.py",
-    "test_adversarial_review.py",
-    "test_sessionstart_checks.py",
-    "test_settings_seed_drift_check.py",
-    "test_slug_check.py",
-    "test_standup.py",
-    "test_statusline.py",
-    "test_sweep_dead_claims.py",
-    "test_timing.py",
-    "test_to_tickets_runner.py",
-    "test_decision_registry.py",
-]
-
 KNOWN_EXCEPTIONS = {
     "test_settings_seed.py": (
-        "uses pytest.MonkeyPatch as a function-parameter type annotation, "
-        "evaluated at import time"
+        "uses pytest's monkeypatch fixture (monkeypatch.setattr) and names "
+        "pytest.MonkeyPatch as a parameter annotation -- real pytest APIs the "
+        "markers-only shim does not cover; the annotation is evaluated at "
+        "definition time before 3.14 and deferred (PEP 649) from 3.14"
     ),
 }
 
 
-def _import_without_pytest(filename: str) -> "subprocess.CompletedProcess[str]":
-    modname = filename[:-3]
+def _import_without_pytest(path: Path) -> "subprocess.CompletedProcess[str]":
+    """Probe one module's import in an interpreter that cannot see pytest.
+
+    ``-I`` (isolated) also drops ``PYTHONPATH``, the active venv's
+    site-packages and the ``''`` cwd entry, so an installed pytest can never
+    make the probe read as compliant. ``path.parent`` goes first so a planted
+    file in ``tmp_path`` can still reach ``pytest_shim`` from ``test/``.
+    """
+    sys_path = [str(path.parent)]
+    for entry in (REPO_ROOT / "test", REPO_ROOT / "agent-scripts"):
+        if str(entry) not in sys_path:
+            sys_path.append(str(entry))
     code = (
         "import sys; "
-        f"sys.path.insert(0, {str(REPO_ROOT / 'agent-scripts')!r}); "
-        f"sys.path.insert(0, {str(REPO_ROOT / 'test')!r}); "
-        f"import {modname}; "
+        f"sys.path[:0] = {sys_path!r}; "
+        f"import {path.stem}; "
         "print('import-ok')"
     )
     return subprocess.run(
-        [sys.executable, "-S", "-c", code],
+        [sys.executable, "-I", "-S", "-c", code],
         capture_output=True,
         text=True,
         check=False,
     )
-
-
-@pytest.mark.allow_real_subprocess
-@pytest.mark.regression(
-    "unittest-no-hard-pytest-import",
-    "ModuleNotFoundError: No module named 'pytest'",
-)
-def test_contract_files_import_without_pytest():
-    # Every former agent-scripts unittest-style test file in CONTRACT_TEST_FILES
-    # must import on a machine without pytest installed. Pre-fix, the ones that
-    # used `import pytest` crashed `python3 -S <file>` with:
-    #   ModuleNotFoundError: No module named 'pytest'
-    # They now resolve `pytest` through test/pytest_shim, which hands back a
-    # marker-only shim when pytest is absent.
-    for filename in CONTRACT_TEST_FILES:
-        proc = _import_without_pytest(filename)
-        assert proc.returncode == 0, (
-            f"{filename} failed to import without pytest:\n{proc.stderr}"
-        )
-        assert "import-ok" in proc.stdout
-
-    # Known exceptions must still fail to import without pytest, so the
-    # exception set stays honest: if one starts importing cleanly, the reason
-    # has gone away (or was never real) and the list is stale.
-    for filename, reason in KNOWN_EXCEPTIONS.items():
-        proc = _import_without_pytest(filename)
-        assert proc.returncode != 0, (
-            f"{filename} imported cleanly without pytest, but is listed as a "
-            f"KNOWN_EXCEPTION ({reason}). The exception has disappeared -- "
-            f"either remove it from KNOWN_EXCEPTIONS or stop converting it."
-        )
 
 
 def _attr_chain(node: ast.AST) -> str | None:
@@ -589,8 +532,8 @@ def _direct_entrypoints(root: Path = REPO_ROOT / "test") -> list[tuple[Path, ast
 
     Discovered by glob, never a hand-kept list: the launcher shape used to be
     policed only by a remembered one, which is how three unsandboxed
-    entrypoints shipped. ``CONTRACT_TEST_FILES`` still drives its own,
-    unrelated dependency-free import check; it never covered launchers.
+    entrypoints shipped. The dependency-free import check is discovered the
+    same way; neither check ever covered the other's concern.
     ``root`` is a parameter so the planted-offender test drives this same
     discovery path.
     """
@@ -667,13 +610,26 @@ def _pytest_argv_keeps_the_sandbox(call: ast.Call) -> bool:
     return True
 
 
+def _routes_through_unittest_main(block: ast.If) -> bool:
+    """Whether the block's single statement calls the shared unittest bootstrap.
+
+    The one predicate behind both direct-run checks: the dependency-free import
+    contract and the launcher-sandbox contract must agree on what a bootstrap
+    entrypoint is, so neither keeps its own copy of the dotted call chain.
+    """
+    call = _outermost_call(block)
+    return call is not None and _attr_chain(call.func) == (
+        "test_bootstrap.run_unittest_main"
+    )
+
+
 def _routes_through_bootstrap(block: ast.If) -> bool:
     """Whether the block's single statement calls a sandboxed entrypoint."""
+    if _routes_through_unittest_main(block):
+        return True
     call = _outermost_call(block)
     if call is None:
         return False
-    if _attr_chain(call.func) == "test_bootstrap.run_unittest_main":
-        return True
     return _is_pytest_main(call) and _pytest_argv_keeps_the_sandbox(call)
 
 
@@ -687,6 +643,170 @@ def _main_block_problems(path: Path, node: ast.If) -> tuple[str, ...]:
     if not _routes_through_bootstrap(node):
         problems.append("unsandboxed-entrypoint")
     return tuple(problems)
+
+
+def _unittest_main_entrypoints(root: Path = REPO_ROOT / "test") -> list[Path]:
+    """Every test module whose ``__main__`` block runs the shared bootstrap.
+
+    Discovered by the same glob the launcher check uses, never a hand-kept
+    list: the dependency-free import contract used to be policed by one, which
+    is how three files that use the bootstrap drifted out of it. ``root`` is a
+    parameter so the planted-offender test drives this same discovery path.
+    """
+    paths: list[Path] = []
+    for path, node in _direct_entrypoints(root):
+        if _routes_through_unittest_main(node) and path not in paths:
+            paths.append(path)
+    return paths
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.regression(
+    "unittest-no-hard-pytest-import",
+    "test_gen_hooks.py: line 17, in <module>\n"
+    "    import pytest\n"
+    "ModuleNotFoundError: No module named 'pytest'\n"
+    "test_no_dotfiles_references.py: line 37, in <module>\n"
+    "    import pytest\n"
+    "ModuleNotFoundError: No module named 'pytest'\n"
+    "test_no_hardcoded_home_path.py: line 23, in <module>\n"
+    "    import pytest\n"
+    "ModuleNotFoundError: No module named 'pytest'",
+)
+def test_every_direct_run_file_imports_without_pytest() -> None:
+    # Every discovered direct-run entrypoint must import on a machine without
+    # pytest installed. Pre-fix, files using a bare `import pytest` crashed
+    # `python3 -S <file>` with:
+    #   ModuleNotFoundError: No module named 'pytest'
+    # They resolve `pytest` through test/pytest_shim, which hands back a
+    # marker-only shim when pytest is absent.
+    files = _unittest_main_entrypoints()
+    # Discovery control: an empty or collapsed discovery pass is not
+    # compliance. Same floor the neighbouring entrypoint checks use.
+    assert len(files) >= 45, f"discovery found {len(files)}"
+    names = {path.name for path in files}
+    assert {
+        "test_gen_hooks.py",
+        "test_no_dotfiles_references.py",
+        "test_no_hardcoded_home_path.py",
+    } <= names, names
+
+    failures: list[str] = []
+    for path in files:
+        if path.name in KNOWN_EXCEPTIONS:
+            continue
+        proc = _import_without_pytest(path)
+        if proc.returncode != 0 or "import-ok" not in proc.stdout:
+            failures.append(f"{path.name}:\n{proc.stderr}")
+    assert not failures, "\n".join(failures)
+
+    # Known exceptions must still fail to import without pytest, and must still
+    # be discovered: a key naming a file discovery cannot find is as stale as
+    # the hand-kept list this check replaced.
+    for filename, reason in KNOWN_EXCEPTIONS.items():
+        assert filename in names, (
+            f"{filename} is listed as a KNOWN_EXCEPTION ({reason}) but is not a "
+            f"discovered direct-run entrypoint"
+        )
+        proc = _import_without_pytest(REPO_ROOT / "test" / filename)
+        assert proc.returncode != 0, (
+            f"{filename} imported cleanly without pytest, but is listed as a "
+            f"KNOWN_EXCEPTION ({reason}). The exception has disappeared -- "
+            f"either remove it from KNOWN_EXCEPTIONS or stop converting it."
+        )
+        # The exception must fail because pytest itself is missing, not with
+        # some other error that happens to carry that text earlier in its
+        # traceback (a caught ModuleNotFoundError re-raised as something else,
+        # for instance). The terminal exception is the one that counts.
+        stderr_lines = proc.stderr.strip().splitlines()
+        terminal = stderr_lines[-1] if stderr_lines else ""
+        assert terminal.startswith("ModuleNotFoundError: "), (
+            f"{filename} failed to import without pytest, but not on a missing "
+            f"pytest import:\n{proc.stderr}"
+        )
+        assert terminal.endswith("No module named 'pytest'"), (
+            f"{filename} failed on a different missing module:\n{proc.stderr}"
+        )
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.regression(
+    "unittest-no-hard-pytest-import-discovery",
+    "assert discovered == {'test_planted_offender.py', 'test_planted_clean.py'}",
+)
+def test_planted_direct_run_files_are_probed_for_pytest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Discovery finds bootstrap entrypoints only, and the probe flags one."""
+    (tmp_path / "test_planted_offender.py").write_text(
+        "import pytest\n\n"
+        "if __name__ == '__main__':\n"
+        "    test_bootstrap.run_unittest_main()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_planted_clean.py").write_text(
+        "from pytest_shim import pytest\n\n\n"
+        "@pytest.mark.allow_real_subprocess\n"
+        "def test_ok() -> None:\n"
+        "    assert True\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    test_bootstrap.run_unittest_main()\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_planted_pytest_tier.py").write_text(
+        "import sys\nimport pytest\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(pytest.main([__file__]))\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_planted_exit_wrapped.py").write_text(
+        "import sys\nimport test_bootstrap\nfrom pytest_shim import pytest\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    sys.exit(test_bootstrap.run_unittest_main())\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "test_planted_duplicate_guard.py").write_text(
+        "import test_bootstrap\nfrom pytest_shim import pytest\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    test_bootstrap.run_unittest_main()\n\n\n"
+        "if __name__ == '__main__':\n"
+        "    test_bootstrap.run_unittest_main()\n",
+        encoding="utf-8",
+    )
+
+    discovered = [path.name for path in _unittest_main_entrypoints(tmp_path)]
+    assert set(discovered) == {
+        "test_planted_offender.py",
+        "test_planted_clean.py",
+        "test_planted_exit_wrapped.py",
+        "test_planted_duplicate_guard.py",
+    }, f"discovered {sorted(discovered)}"
+    # One file, one probe: a second __main__ guard must not double it up, and a
+    # sys.exit-wrapped bootstrap call must still be discovered.
+    assert discovered.count("test_planted_duplicate_guard.py") == 1
+
+    offender = _import_without_pytest(tmp_path / "test_planted_offender.py")
+    assert offender.returncode != 0
+    assert "No module named 'pytest'" in offender.stderr
+
+    clean = _import_without_pytest(tmp_path / "test_planted_clean.py")
+    assert clean.returncode == 0, clean.stderr
+    assert "import-ok" in clean.stdout
+
+    # Isolation control: a PYTHONPATH that supplies a pytest module must not
+    # reach the probe, so the offender still fails. Reverting the probe to a
+    # non-isolated interpreter makes this assertion fail, while the two above
+    # would still pass on a machine with no pytest reachable at all.
+    fake_site = tmp_path / "fake_site"
+    fake_site.mkdir()
+    (fake_site / "pytest.py").write_text(
+        "def main(*args: object, **kwargs: object) -> int:\n    return 0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(fake_site))
+    isolated = _import_without_pytest(tmp_path / "test_planted_offender.py")
+    assert isolated.returncode != 0
+    assert "No module named 'pytest'" in isolated.stderr
 
 
 @pytest.mark.regression(

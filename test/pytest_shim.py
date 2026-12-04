@@ -13,7 +13,10 @@ Each contract file imports it as::
 
     from pytest_shim import pytest
 
-instead of a bare ``import pytest``.
+instead of a bare ``import pytest``. A file that needs a real pytest API
+(fixtures, ``pytest.raises``, annotations like ``pytest.MonkeyPatch``) cannot
+use this shim and belongs in ``KNOWN_EXCEPTIONS`` in
+``test/test_direct_unittest_sandbox.py`` instead, with the reason.
 """
 
 from __future__ import annotations

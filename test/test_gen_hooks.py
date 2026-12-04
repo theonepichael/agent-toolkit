@@ -14,8 +14,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
-import pytest
 import test_bootstrap  # noqa: E402
+from pytest_shim import pytest  # noqa: E402
 import gen_hooks as gh  # noqa: E402
 import harness_spec  # noqa: E402
 

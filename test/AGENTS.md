@@ -123,9 +123,11 @@ consolidating the location, not the style below).
   pytest API (fixtures, `pytest.raises`, annotations like
   `pytest.MonkeyPatch`) is not dependency-free and must keep a real
   `import pytest` — `test_settings_seed.py` is the current precedent.
-  The contract is enforced by `test_contract_files_import_without_pytest`
-  in `test/test_direct_unittest_sandbox.py` (its `CONTRACT_TEST_FILES` /
-  `KNOWN_EXCEPTIONS` lists, kept honest in both directions).
+  The contract is enforced by `test_every_direct_run_file_imports_without_pytest`
+  in `test/test_direct_unittest_sandbox.py`, whose file set is discovered
+  (every `test/test_*.py` whose `__main__` block calls
+  `test_bootstrap.run_unittest_main`) rather than listed; its
+  `KNOWN_EXCEPTIONS` entries are kept honest in both directions.
 
 Both styles are collected by the same `uv run pytest` from the repo root
 — `pyproject.toml` sets `testpaths = ["test", "scripts"]` (`scripts/` has

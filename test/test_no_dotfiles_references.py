@@ -21,9 +21,12 @@ no entry must be zero-hit. Known limitation, deliberate: a *new* hit that
 happens to reuse an existing allowed substring inside an allowlisted file
 is not caught here — diff review of allowlisted files is the backstop.
 
-Test files appear here only when they directly exercise allowlisted
-functional behavior (the compose-guard tests, the prefix-map tests, the
-state-dir-collision regression); every other test file must be zero.
+Test files appear here for one of two reasons: they directly exercise
+allowlisted functional behavior (the compose-guard tests, the prefix-map
+tests, the state-dir-collision regression), or they name another test file
+whose own filename contains the term (the dependency-free direct-run
+contract must name the entrypoints it probes). Every other test file must be
+zero.
 """
 
 import subprocess
@@ -34,7 +37,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))  # noqa: E402
 import test_bootstrap  # noqa: E402
 
-import pytest
+from pytest_shim import pytest  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SELF = "test/test_no_dotfiles_references.py"
@@ -105,6 +108,11 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         "/dotfiles",  # fixture repo paths the prefix map resolves
         "`dotfiles-`",  # pins the real prefix list
         "dotfiles work",  # comment: what those prefixes mean
+    ),
+    # ── the discovered direct-run contract names the entrypoints it probes ──
+    "test/test_direct_unittest_sandbox.py": (
+        '"test_no_dotfiles_references.py"',  # a discovered entrypoint's filename
+        "test_no_dotfiles_references.py: line 37",  # quotes its pre-fix failure
     ),
 }
 
