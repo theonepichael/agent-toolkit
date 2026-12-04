@@ -71,6 +71,46 @@ def json_key_drift(seed: dict[str, object], live: dict[str, object]) -> list[str
     return sorted(k for k in set(seed) | set(live) if seed.get(k) != live.get(k))
 
 
+# Claude's permission rule lists: order carries no meaning, so a live file that
+# only reordered them is not drift. `fix` appends missing seed rules at the
+# end, which would otherwise make every repair look like fresh drift forever.
+_PERMISSION_RULE_LISTS = ("allow", "deny", "ask")
+
+
+def _canonical_permissions(value: object) -> object:
+    """Return a copy of a ``permissions`` object with its rule lists sorted.
+
+    Only all-string lists are canonicalized; any other shape (a non-list, or
+    one holding non-string entries) is returned unchanged so the caller's
+    plain equality decides it. Duplicates survive sorting, so the comparison
+    stays multiset-exact.
+    """
+    if not isinstance(value, dict):
+        return value
+    canonical = dict(value)
+    for key in _PERMISSION_RULE_LISTS:
+        rules = canonical.get(key)
+        if isinstance(rules, list) and all(isinstance(r, str) for r in rules):
+            canonical[key] = sorted(rules)
+    return canonical
+
+
+def settings_drift_keys(seed: dict[str, object], live: dict[str, object]) -> list[str]:
+    """Return top-level keys whose values differ, with Claude's
+    ``permissions.allow``/``deny``/``ask`` rule lists compared unordered.
+
+    This is Claude's settings.json semantics specifically: ``json_key_drift``
+    stays order-sensitive and generic for every other caller (opencode's
+    ``permission`` map, VS Code files, install.py's alias).
+    """
+    seed_comparable = dict(seed)
+    live_comparable = dict(live)
+    for side in (seed_comparable, live_comparable):
+        if "permissions" in side:
+            side["permissions"] = _canonical_permissions(side["permissions"])
+    return json_key_drift(seed_comparable, live_comparable)
+
+
 _BYPASS_BASH_PATTERNS = (
     # Take an arbitrary command as their own argument (awk via
     # ``system()``), so their presence isn't "individually risky command
@@ -170,7 +210,7 @@ def _describe_settings_text(seed_text: str, live_text: str) -> str:
     pair = _load_json_pair_text(seed_text, live_text)
     if pair is None:
         return "content differs from the repo copy (unreadable or invalid JSON)"
-    return ", ".join(json_key_drift(*pair))
+    return ", ".join(settings_drift_keys(*pair))
 
 
 def _describe_opencode_text(

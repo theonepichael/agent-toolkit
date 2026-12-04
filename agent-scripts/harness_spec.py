@@ -570,7 +570,7 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
                     },
                     {
                         "type": "command",
-                        "command": "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py 2>/dev/null",
+                        "command": "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py check --hook 2>/dev/null",
                     },
                 ]
             }

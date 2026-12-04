@@ -80,12 +80,19 @@ flag-and-skips the rest).
 
 Subcommands
 -----------
-    check   print a one-liner per drifted file (default; the SessionStart
-            hook uses this). Silent when there's nothing to report.
+    check   print a one-liner per drifted file (default). Silent when
+            there's nothing to report. Any report — drift or a parse
+            failure — exits 1, so ``check && echo CLEAN`` can't print CLEAN
+            over a drift report. With ``--hook`` (the SessionStart hook):
+            same messages, but always exits 0 — a hook must never fail the
+            session, and Claude Code only keeps a zero-exit hook's stdout as
+            context.
             Loud-fails (prints to stdout AND exits nonzero) when a file
             should be parseable but isn't — e.g. opencode.jsonc grew a
             ``//`` comment that ``json.loads`` can't read. Never pretends
-            "no drift" on a parse failure. VS Code drift never loud-fails
+            "no drift" on a parse failure. Under ``--hook`` that message is
+            printed but the exit code is still 0, so a broken live file
+            can't fail a session either. VS Code drift never loud-fails
             this way (there's no strict JSON loader for it — see above);
             its message is direction-neutral — ``check`` can't know
             algorithmically which side of a whole-file VS Code diff is
@@ -203,15 +210,19 @@ Subcommands
 Usage
 -----
     settings_seed_drift_check.py           # check (default)
-    settings_seed_drift_check.py check
+    settings_seed_drift_check.py check [--hook]
     settings_seed_drift_check.py fix
     settings_seed_drift_check.py sync-to-seed [--repo-root PATH]
     settings_seed_drift_check.py push-vscode [--repo-root PATH] [--yes]
 
 Exits 0 from ``check`` when there is no drift and no parse failure;
-exits nonzero from ``check`` on a parse failure (so the user notices),
-but never blocks the session otherwise. ``fix`` exits 1 when it refused
-to run (active sessions) or hit a parse failure, 0 otherwise.
+exits nonzero (1) from ``check`` whenever it reported anything — drift or
+a parse failure — so ``check && echo CLEAN`` can't print CLEAN over a
+drift report. ``check --hook`` is the SessionStart form: same messages,
+always exits 0 (parse failures included), because a hook must never fail
+the session and Claude Code only keeps a zero-exit hook's stdout as
+context. ``fix`` exits 1 when it
+refused to run (active sessions) or hit a parse failure, 0 otherwise.
 ``sync-to-seed`` exits 1 on a parse failure or a ``--repo-root`` that
 doesn't exist, 0 otherwise. ``push-vscode`` exits 1 when it refused to run
 (off WSL, VS Code detected as running, or confirmation required on
@@ -239,7 +250,12 @@ from datetime import datetime
 from pathlib import Path
 
 import cli_common
-from settings_seed import describe_vscode_drift, json_key_drift, opencode_bypass_drift
+from settings_seed import (
+    describe_vscode_drift,
+    json_key_drift,
+    opencode_bypass_drift,
+    settings_drift_keys,
+)
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "harness-owned"
@@ -510,11 +526,16 @@ def _non_cosmetic_drift(
 
 def settings_drift(seed: Path, live: Path) -> list[str]:
     """Return the non-cosmetic settings.json keys that diverged, or [] if
-    either file is missing. Raise on a parse failure."""
+    either file is missing. Raise on a parse failure.
+
+    Claude's ``permissions.allow``/``deny``/``ask`` rule lists compare
+    unordered (``settings_seed.settings_drift_keys``), so the order ``fix``
+    itself appends rules in never reads as drift.
+    """
     pair = _load_json_pair(seed, live)
     if pair is None:
         return []
-    return _non_cosmetic_drift(*pair, SETTINGS_COSMETIC_KEYS)
+    return [k for k in settings_drift_keys(*pair) if k not in SETTINGS_COSMETIC_KEYS]
 
 
 def opencode_drift(seed: Path, live: Path) -> str:
@@ -580,11 +601,15 @@ def _print_loud(msg: str) -> None:
     print(msg, file=sys.stderr)
 
 
-def cmd_check(quiet: bool = False) -> int:
+def cmd_check(quiet: bool = False, hook: bool = False) -> int:
     """Print a one-liner per drifted file; silent when nothing drifted.
-    Loud-fail (nonzero exit) on a parse failure."""
+
+    Return 1 when anything was reported (drift or a parse failure), 0
+    otherwise — except with ``hook=True``, which always returns 0: a
+    SessionStart hook must never fail the session, and Claude Code only
+    keeps a zero-exit hook's stdout as context.
+    """
     messages: list[str] = []
-    exit_code = 0
 
     settings_live = HOME / ".claude" / "settings.json"
     settings_seed = settings_seed_path()
@@ -594,7 +619,6 @@ def cmd_check(quiet: bool = False) -> int:
         messages.append(
             f"[settings_seed_drift_check] cannot check settings drift: {exc}"
         )
-        exit_code = 1
     else:
         if drifted:
             messages.append(
@@ -612,7 +636,6 @@ def cmd_check(quiet: bool = False) -> int:
             messages.append(
                 f"[settings_seed_drift_check] cannot check opencode drift: {exc}"
             )
-            exit_code = 1
         else:
             if oc_drifted.startswith("SECURITY:"):
                 messages.append(oc_drifted)
@@ -630,7 +653,6 @@ def cmd_check(quiet: bool = False) -> int:
         messages.append(
             f"[settings_seed_drift_check] cannot check pi settings drift: {exc}"
         )
-        exit_code = 1
     else:
         if pi_drifted:
             messages.append(
@@ -655,7 +677,7 @@ def cmd_check(quiet: bool = False) -> int:
 
     if messages:
         cli_common.qprint("\n".join(messages), quiet=quiet)
-    return exit_code
+    return 0 if hook else int(bool(messages))
 
 
 # ── fix ───────────────────────────────────────────────────────────────────────
@@ -1729,7 +1751,15 @@ def main(argv: list[str] | None = None) -> int:
     verbosity_parent = argparse.ArgumentParser(add_help=False)
     cli_common.add_verbosity_args(verbosity_parent)
     subparsers = parser.add_subparsers(dest="subcommand")
-    subparsers.add_parser("check", parents=[verbosity_parent])
+    check_parser = subparsers.add_parser("check", parents=[verbosity_parent])
+    check_parser.add_argument(
+        "--hook",
+        action="store_true",
+        help=(
+            "SessionStart-hook mode: print the same messages but always exit 0 "
+            "(a hook must never fail the session)"
+        ),
+    )
     subparsers.add_parser("fix", parents=[verbosity_parent])
     sync_parser = subparsers.add_parser("sync-to-seed", parents=[verbosity_parent])
     sync_parser.add_argument(
@@ -1743,9 +1773,12 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     quiet = getattr(args, "quiet", False)
+    # The bare no-subcommand invocation parses no --hook, so it must default
+    # here rather than being read directly off args.
+    hook = getattr(args, "hook", False)
     subcommand = args.subcommand or "check"
     if subcommand == "check":
-        return cmd_check(quiet=quiet)
+        return cmd_check(quiet=quiet, hook=hook)
     if subcommand == "fix":
         return cmd_fix(quiet=quiet)
     if subcommand == "push-vscode":

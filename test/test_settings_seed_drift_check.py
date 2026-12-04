@@ -19,6 +19,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
+import harness_spec
 import settings_seed_drift_check as ssdc
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -194,11 +195,17 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
     def write_live_vscode(self, name: str, text: str) -> None:
         (self.vscode_user_dir() / name).write_text(text)
 
-    def run_check(self, quiet: bool = False) -> tuple[str, int]:
+    def run_check(self, quiet: bool = False, hook: bool = False) -> tuple[str, int]:
         out = io.StringIO()
         err = io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            code = ssdc.cmd_check(quiet=quiet)
+            # Mirror the two real entry paths: main's plain default, and the
+            # explicit --hook flavour the work-profile hook runs.
+            code = (
+                ssdc.cmd_check(quiet=quiet, hook=True)
+                if hook
+                else ssdc.cmd_check(quiet=quiet)
+            )
         return out.getvalue().strip(), code
 
     def run_fix(self) -> tuple[str, int]:
@@ -351,6 +358,212 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         out, _ = self.run_check()
         self.assertIn("autoCompact", out)
 
+    # ── order-insensitive permission lists + honest exit code ──────────
+
+    @pytest.mark.regression(
+        "permission-list-order-reads-as-drift",
+        "AssertionError: 'settings.json drifted from seed (settings.json) on: permissions",
+    )
+    def test_check_ignores_permission_list_order(self) -> None:
+        # Same rules on both sides, different order — the state `fix`
+        # itself produces by appending. Must not read as drift.
+        self.write_settings_seed(
+            {
+                "permissions": {
+                    "allow": ["Bash(A)", "Bash(B)"],
+                    "deny": ["Bash(D1)", "Bash(D2)"],
+                    "ask": ["Bash(K1)", "Bash(K2)"],
+                }
+            }
+        )
+        self.write_live_settings(
+            {
+                "permissions": {
+                    "allow": ["Bash(B)", "Bash(A)"],
+                    "deny": ["Bash(D2)", "Bash(D1)"],
+                    "ask": ["Bash(K2)", "Bash(K1)"],
+                }
+            }
+        )
+        out, code = self.run_check()
+        self.assertEqual(out, "")
+        self.assertEqual(code, 0)
+
+    @pytest.mark.regression(
+        "fix-appended-rules-still-read-as-drift",
+        "AssertionError: 'settings.json drifted from seed (settings.json) on: permissions",
+    )
+    def test_check_clean_after_fix_appends_missing_rules(self) -> None:
+        # The item's own loop: live is missing a seed rule, `fix` appends it
+        # (at the end), and `check` must then report clean.
+        self.write_settings_seed(
+            {"permissions": {"allow": ["Bash(A)", "Bash(B)", "Bash(C)"]}}
+        )
+        self.write_live_settings({"permissions": {"allow": ["Bash(C)", "Bash(A)"]}})
+        self.run_fix()
+        out, code = self.run_check()
+        self.assertEqual(out, "")
+        self.assertEqual(code, 0)
+
+    @pytest.mark.regression(
+        "check-permission-drift-exits-zero", "AssertionError: 0 != 1"
+    )
+    def test_check_still_reports_missing_or_extra_rules(self) -> None:
+        # Both directions, one list at a time: a missing allow rule, an extra
+        # allow rule, a removed deny rule, and changed ask rules must each
+        # report and exit 1.
+        cases = (
+            (
+                {"allow": ["Bash(A)"]},
+                {"allow": []},
+            ),
+            (
+                {"allow": ["Bash(A)"]},
+                {"allow": ["Bash(A)", "Bash(EXTRA)"]},
+            ),
+            (
+                {"deny": ["Bash(rm *)"]},
+                {"deny": []},
+            ),
+            (
+                {"ask": ["Bash(git commit)"]},
+                {"ask": ["Bash(git push)"]},
+            ),
+        )
+        for seed_perm, live_perm in cases:
+            with self.subTest(seed=seed_perm, live=live_perm):
+                self.write_settings_seed({"permissions": seed_perm})
+                self.write_live_settings({"permissions": live_perm})
+                out, code = self.run_check()
+                self.assertIn("permissions", out)
+                self.assertEqual(code, 1)
+
+    @pytest.mark.regression(
+        "check-hook-cli-flag-missing",
+        "SystemExit: 2",
+    )
+    def test_check_hook_cli_prints_drift_and_exits_zero(self) -> None:
+        # The work profile literally runs `check --hook`, so exercise the
+        # argv path end to end: argparse must accept the flag and main must
+        # forward it. Claude only keeps a zero-exit hook's stdout as context.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings({"permissions": {"allow": ["Bash(BAD)"]}})
+        out = io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", io.StringIO()):
+            code = ssdc.main(["check", "--hook"])
+        self.assertIn("settings.json drifted", out.getvalue())
+        self.assertEqual(code, 0)
+
+    @pytest.mark.regression(
+        "hook-mode-fails-on-unparseable-live-file",
+        "TypeError: cmd_check() got an unexpected keyword argument 'hook'",
+    )
+    def test_check_hook_mode_keeps_parse_failure_non_fatal(self) -> None:
+        # A malformed live file must print its diagnostic but still exit 0 in
+        # hook mode, or a work-profile session loses the message from context.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings_raw("{ not valid json ")
+        out, code = self.run_check(hook=True)
+        self.assertIn("cannot parse", out)
+        self.assertEqual(code, 0)
+
+    def test_check_hook_mode_prints_drift_and_exits_zero(self) -> None:
+        # No regression marker: the CLI test above is the red one; this
+        # pins cmd_check's own hook=True contract.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings({"permissions": {"allow": ["Bash(BAD)"]}})
+        out, code = self.run_check(hook=True)
+        self.assertIn("settings.json drifted", out)
+        self.assertEqual(code, 0)
+
+    @pytest.mark.regression(
+        "bare-check-invocation-exits-zero-on-drift", "AssertionError: 0 != 1"
+    )
+    def test_check_bare_invocation_exits_nonzero_on_drift(self) -> None:
+        # sessionstart_checks.py invokes the script with no subcommand, so
+        # the hook flag must not be assumed present on the parsed args.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings({"permissions": {"allow": ["Bash(BAD)"]}})
+        out = io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", io.StringIO()):
+            code = ssdc.main([])
+        self.assertIn("settings.json drifted", out.getvalue())
+        self.assertEqual(code, 1)
+
+    @pytest.mark.regression("quiet-check-exits-zero-on-drift", "AssertionError: 0 != 1")
+    def test_check_quiet_still_exits_nonzero_on_drift(self) -> None:
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings({"permissions": {"allow": ["Bash(BAD)"]}})
+        out, code = self.run_check(quiet=True)
+        self.assertEqual(out, "")
+        self.assertEqual(code, 1)
+
+    @pytest.mark.regression(
+        "opencode-permission-drift-exits-zero", "AssertionError: 0 != 1"
+    )
+    def test_check_opencode_bash_order_is_clean_and_missing_entry_is_not(
+        self,
+    ) -> None:
+        # permission.bash is a map, so entry order already compares equal
+        # (locked in here); a genuinely missing entry must still report, and
+        # now exits nonzero.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed(
+            {"permission": {"bash": {"git status*": "allow", "git log*": "allow"}}}
+        )
+        self.write_live_opencode(
+            {"permission": {"bash": {"git log*": "allow", "git status*": "allow"}}}
+        )
+        out, code = self.run_check()
+        self.assertEqual(out, "")
+        self.assertEqual(code, 0)
+        # A changed verdict on the SAME pattern set is a different permission
+        # set, so it must still report (both keys kept, so only the verdict
+        # differs).
+        self.write_live_opencode(
+            {
+                "permission": {
+                    "bash": {"git log*": "allow", "git status*": "ask"}
+                }
+            }
+        )
+        out, code = self.run_check()
+        self.assertIn("permission", out)
+        self.assertEqual(code, 1)
+        self.write_live_opencode({"permission": {"bash": {"git status*": "allow"}}})
+        out, code = self.run_check()
+        self.assertIn("permission", out)
+        self.assertEqual(code, 1)
+
+    def test_fix_restores_stale_hook_command(self) -> None:
+        # Upgrade path for an already-installed machine: fix rewrites hooks
+        # wholesale from the seed, so the command actually shipped in
+        # harness_spec (not a test-only synthetic) lands in the live file.
+        # No regression marker: `fix` already overwrote hooks before this
+        # change, so this locks in the upgrade path the spec documents rather
+        # than failing red.
+        work_hooks = {"SessionStart": harness_spec.LIFECYCLE_HOOKS["SessionStart"]["claude-work"]}
+        self.assertIn("check --hook", json.dumps(work_hooks))
+        old = {
+            "SessionStart": [
+                {
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": (
+                                "python3 ~/.agent-toolkit/scripts/"
+                                "settings_seed_drift_check.py 2>/dev/null"
+                            ),
+                        }
+                    ]
+                }
+            ]
+        }
+        self.write_settings_seed({"permissions": {"allow": []}, "hooks": work_hooks})
+        self.write_live_settings({"permissions": {"allow": []}, "hooks": old})
+        self.run_fix()
+        self.assertEqual(self.load_live_settings()["hooks"], work_hooks)
+
     def test_check_opencode_silent_when_no_live_opencode(self) -> None:
         self.write_settings_seed({"permissions": {"allow": []}})
         self.write_opencode_seed({"permission": {"bash": {"git status*": "allow"}}})
@@ -362,8 +575,9 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.write_settings_seed({"permissions": {"allow": []}})
         self.write_opencode_seed({"permission": {"bash": {"git status*": "allow"}}})
         self.write_live_opencode({"permission": {"bash": {"rm -f *": "allow"}}})
-        out, _ = self.run_check()
+        out, code = self.run_check()
         self.assertIn("permission", out)
+        self.assertEqual(code, 1)
 
     def test_check_opencode_drift_message_names_file_and_fix(self) -> None:
         # Regression: the opencode line used to be the bare key list
@@ -392,10 +606,11 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.write_live_opencode(
             {"permission": {"bash": {"git status*": "allow", "xargs *": "allow"}}}
         )
-        out, _ = self.run_check()
+        out, code = self.run_check()
         self.assertIn("SECURITY:", out)
         self.assertIn("xargs *", out)
         self.assertIn("fix`", out)
+        self.assertEqual(code, 1)
 
     def test_check_opencode_security_uses_settings_seed_bypass_curation(self) -> None:
         # After the un-vendor rewire, check imports opencode_bypass_drift
@@ -471,7 +686,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.write_live_pi({"lastChangelogVersion": "1.1.0"})
         out, code = self.run_check()
         self.assertIn("retry.maxRetries", out)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     def test_check_pi_silent_when_all_seed_keys_plus_extras(self) -> None:
         # A seed key missing from live is reported; the extra live keys
@@ -495,7 +710,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.assertIn("newKey", out)
         self.assertNotIn("defaultProvider", out)
         self.assertNotIn("theme", out)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     def test_check_pi_leaves_live_file_byte_identical(self) -> None:
         # Report-only: the drift line is printed (the pi path ran) but the
@@ -507,7 +722,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         out, code = self.run_check()
         self.assertIn("retry.maxRetries", out)
         self.assertEqual(live_path.read_bytes(), before)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     def test_check_pi_ignores_last_changelog_version(self) -> None:
         # lastChangelogVersion is pi-maintained and ignored, but a seed key
@@ -517,7 +732,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         out, code = self.run_check()
         self.assertIn("retry.maxRetries", out)
         self.assertNotIn("lastChangelogVersion", out)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     def test_check_pi_differing_value_on_present_key_is_silent(self) -> None:
         # Presence is by path, not value: retry.maxRetries present with a
@@ -535,7 +750,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         out, code = self.run_check()
         self.assertIn("newKey", out)
         self.assertNotIn("retry.maxRetries", out)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     def test_check_pi_loudfails_on_unparseable_live(self) -> None:
         self.write_pi_seed(self._pi_seed())
@@ -1558,7 +1773,7 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.assertIn("push-vscode", out)
         self.assertIn("sync-to-seed", out)
         self.assertNotRegex(out, r"run `[^`]*\bfix`")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
 
     # ── cmd_sync_to_seed: VS Code block ──────────────────────────────────
 

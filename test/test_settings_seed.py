@@ -25,6 +25,7 @@ Covers four layers:
 
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -449,6 +450,82 @@ class DriftHelperTests(unittest.TestCase):
 
     def test_json_key_drift_sorted_union(self) -> None:
         self.assertEqual(ss.json_key_drift({"a": 1, "b": 2}, {"a": 1, "b": 3}), ["b"])
+
+    @pytest.mark.regression(
+        "permission-list-order-drift-key-diff",
+        "AttributeError: module 'settings_seed' has no attribute 'settings_drift_keys'",
+    )
+    def test_settings_drift_keys_ignores_permission_list_order(self) -> None:
+        seed = {
+            "permissions": {
+                "allow": ["Bash(A)", "Bash(B)"],
+                "deny": ["Bash(D1)", "Bash(D2)"],
+                "ask": ["Bash(K1)", "Bash(K2)"],
+            }
+        }
+        live = {
+            "permissions": {
+                "allow": ["Bash(B)", "Bash(A)"],
+                "deny": ["Bash(D2)", "Bash(D1)"],
+                "ask": ["Bash(K2)", "Bash(K1)"],
+            }
+        }
+        self.assertEqual(ss.settings_drift_keys(seed, live), [])
+        # ...and the installer's own public path must agree (it feeds the
+        # install.py reseed decision, i.e. install.py's Claude seeding).
+        seed_path = self.base / "seed-settings-order.json"
+        live_path = self.base / "live-settings-order.json"
+        seed_path.write_text(json.dumps(seed))
+        live_path.write_text(json.dumps(live))
+        self.assertEqual(ss.describe_settings_drift(seed_path, live_path), "")
+        # Positive controls, same run. A genuinely missing rule still
+        # differs...
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"permissions": {"allow": ["Bash(A)"]}},
+                {"permissions": {"allow": []}},
+            ),
+            ["permissions"],
+        )
+        # ...a non-permission list stays order-sensitive...
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"hooks": {"SessionStart": [{"a": 1}, {"b": 2}]}},
+                {"hooks": {"SessionStart": [{"b": 2}, {"a": 1}]}},
+            ),
+            ["hooks"],
+        )
+        # ...non-string entries fall back to plain equality...
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"permissions": {"allow": [{"x": 1}, {"y": 2}]}},
+                {"permissions": {"allow": [{"y": 2}, {"x": 1}]}},
+            ),
+            ["permissions"],
+        )
+        # ...and a malformed non-list member is left to plain equality too.
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"permissions": {"allow": "Bash(A)"}},
+                {"permissions": {"allow": ["Bash(A)"]}},
+            ),
+            ["permissions"],
+        )
+        # ...and duplicates are multiset-exact, not collapsed to a set.
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"permissions": {"allow": ["Bash(A)", "Bash(A)"]}},
+                {"permissions": {"allow": ["Bash(A)"]}},
+            ),
+            ["permissions"],
+        )
+        self.assertEqual(
+            ss.settings_drift_keys(
+                {"permissions": {"allow": ["Bash(A)", "Bash(A)"]}},
+                {"permissions": {"allow": ["Bash(A)", "Bash(A)"]}},
+            ),
+            [],
+        )
 
     def test_normalize_seed_text(self) -> None:
         self.assertEqual(ss._normalize_seed_text("a\r\nb\r\n"), "a\nb\n")

@@ -14,6 +14,20 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`settings_seed_drift_check.py`:** `check` now compares Claude's
+  `permissions.allow`/`deny`/`ask` rule lists unordered (via
+  `settings_seed.settings_drift_keys`), so the order `fix` itself appends
+  rules in no longer reads as drift — while a genuinely missing or extra rule
+  still does. `check` also exits 1 whenever it reports drift (it used to exit
+  0). The work profile's SessionStart hook now runs the new `check --hook`
+  form, which prints the same messages and always exits 0: Claude Code adds a
+  zero-exit hook's stdout to session context but not a non-zero one's.
+  **Existing work installs:** `~/.claude/settings.json` is a copy-once seed, so
+  an already-installed copy keeps the old hook command until repaired (that
+  first session's drift notice can still be missed). Run
+  `python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py fix` to
+  rewrite the hook from the seed, or re-run the installer with reseed.
+
 ## release-8 — 2026-12-04
 
 - **Clean-break rename 5 (`second_opinion` → `adversarial_review`):** renamed
