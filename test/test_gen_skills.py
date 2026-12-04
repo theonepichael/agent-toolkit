@@ -851,6 +851,133 @@ class LandSlugGuardTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class DigestCaptureBeforeMarkerTests(unittest.TestCase):
+    """A handoff worker must write its digest capture file before the marker.
+
+    The capture file is the only path an offer reaches the foreman by, and the
+    `FOREMAN-HANDOFF` marker ends the session — so a write ordered after it is
+    lost. Presence of the variable name is not the contract; the ordering is,
+    which is why these compare indexes. Covered for both harnesses that can
+    run `--handoff` at all (`launch --handoff` refuses the rest) and for every
+    copy that renders the shared templates, since the rule is harmless prose
+    where the marker is never printed.
+    """
+
+    def test_handoff_section_orders_capture_before_marker(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen = 0
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "backlog-item":
+                continue
+            seen += 1
+            text = rendered[path]
+            handoff = text.split("## `--handoff`", 1)[1].split(
+                "## `--auto` mode", 1
+            )[0]
+            capture = [
+                " ".join(para.split())
+                for para in handoff.split("\n\n")
+                if "PI_WORKER_CAPTURE_FILE" in para
+            ]
+            self.assertEqual(len(capture), 1, path)
+            rule = capture[0]
+            self.assertIn("FOREMAN-HANDOFF", rule, path)
+            self.assertIn("is set", rule, path)
+            self.assertIn('{"offers":', rule, path)
+            # Names in order are not enough: the sentence must order the
+            # *actions* (write, then print), so a flipped "print before the
+            # write" instruction fails here.
+            self.assertIn("only then print", rule, path)
+            self.assertLess(
+                rule.index("PI_WORKER_CAPTURE_FILE"),
+                rule.index("FOREMAN-HANDOFF"),
+                path,
+            )
+            # An absent file is the documented "nothing to offer" signal, so
+            # the rule cannot read as "always write a file".
+            self.assertIn("write no file", rule.lower(), path)
+        self.assertGreater(seen, 0)
+
+    def test_land_step2_orders_capture_before_marker(self) -> None:
+        # Step 1 already names the marker for its `untracked=<n>` field, so a
+        # whole-document index comparison would fail on correct output.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen = 0
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "land":
+                continue
+            seen += 1
+            text = " ".join(rendered[path].split())
+            step2 = text.split("## 2. Gate: commit-then-land", 1)[1].split(
+                "## 3. Close", 1
+            )[0]
+            self.assertIn("PI_WORKER_CAPTURE_FILE", step2, path)
+            self.assertIn('{"offers":', step2, path)
+            self.assertIn("is set", step2, path)
+            self.assertIn("write no file", step2.lower(), path)
+            self.assertIn("Only then print the `FOREMAN-HANDOFF`", step2, path)
+            self.assertIn("If that write fails", step2, path)
+            self.assertLess(
+                step2.index("PI_WORKER_CAPTURE_FILE"),
+                step2.index("FOREMAN-HANDOFF"),
+                path,
+            )
+        self.assertGreater(seen, 0)
+
+    def test_handoff_stop_sentence_carries_the_capture_step(self) -> None:
+        # The stop sentence itself must not stay a bare "commit, then stop"
+        # shortcut beside the ordering rule: that shortcut is what lost offers.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen = 0
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "land":
+                continue
+            seen += 1
+            stop_sentence = [
+                " ".join(para.split())
+                for para in rendered[path].split("\n\n")
+                if "step 2's handoff capture" in " ".join(para.split())
+            ]
+            self.assertEqual(len(stop_sentence), 1, path)
+            rule = stop_sentence[0]
+            self.assertLess(
+                rule.index("PI_WORKER_CAPTURE_FILE"),
+                rule.index("FOREMAN-HANDOFF"),
+                path,
+            )
+        self.assertGreater(seen, 0)
+
+    def test_end_of_run_capture_branch_on_handoff_harnesses(self) -> None:
+        # An early exit (skip/failure in --auto steps 3, 4, 8-9) never reaches
+        # `land`, so its capture branch cannot be satisfied by the --handoff
+        # section's paragraph: the slice starts at the end-of-run text.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in ("pi", "pi-prompt", "agy"):
+            path = gs.output_path_for("backlog-item", harness)
+            text = " ".join(rendered[path].split())
+            end_of_run = text.split("**End of run.**", 1)[1]
+            self.assertIn("PI_WORKER_CAPTURE_FILE", end_of_run, path)
+            self.assertIn('{"offers":', end_of_run, path)
+            # The write is timed to the run's end, not to a marker these
+            # early-exit paths never print (the two templates word it
+            # differently; either anchor satisfies the same contract).
+            self.assertTrue(
+                "as the run ends" in end_of_run or "Before ending" in end_of_run,
+                path,
+            )
+            # Empty case: an absent file means "nothing to offer", so the
+            # branch cannot read as "always write a file".
+            self.assertTrue(
+                "write no file" in end_of_run.lower()
+                or "only when there is at least one entry" in end_of_run,
+                path,
+            )
+            # A partial write must not pass as a finished run.
+            self.assertIn("re-check every queued entry", end_of_run, path)
+            if harness == "agy":
+                self.assertIn("If the write fails", end_of_run, path)
+
+
 class ForemanSendBackTests(unittest.TestCase):
     """Every foreman copy documents both send-back paths.
 

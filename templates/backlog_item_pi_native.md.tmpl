@@ -299,6 +299,15 @@ FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untrack
 
 `<n>` is the untracked-file count `land`'s `shunt-artifacts` step reported.
 
+**Digest first, marker last.** Once the commit is in, and when
+`PI_WORKER_CAPTURE_FILE` is set, write this run's queued digest offers to the
+file it names — creating its parent directory if it is missing, in the
+`{"offers": [{"kind", "id", "summary"}]}` shape the `land` skill's step 2
+spells out — and only then print the `FOREMAN-HANDOFF` line as your last
+output. Write no file when nothing was queued: an absent file already means
+"nothing to offer". The marker ends the session, so an offer still in context
+when it goes out never reaches the foreman.
+
 Leave the branch unmerged for the foreman to land (rebase, merge, push,
 close). Without `--handoff`, behaviour is unchanged.
 

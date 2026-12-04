@@ -2807,6 +2807,7 @@ named doc, not regenerating this file.
 
 | Doc | Status |
 | --- | --- |
+| `agy/skills/backlog-item/SKILL.md` | OK |
 | `claude/commands/foreman.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |

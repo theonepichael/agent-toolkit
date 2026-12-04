@@ -68,6 +68,22 @@ follow.
 
 ## 2. Gate: commit-then-land
 
+**`--handoff` runs: digest first, then the marker.** A handoff run's sequence
+after the commit below is fixed. When `PI_WORKER_CAPTURE_FILE` is set, first
+write this run's queued digest offers to that file — creating its parent
+directory if it is missing — as
+`{"offers": [{"kind": "backlog", "id": "<slug>", "summary": "<one line>"}]}`,
+`kind` spelled out per entry (`backlog` for a backlog `add`, `pending` for a
+pending-item `add`, `out-of-scope` for a rejected concept), `id` the item slug
+(or the concept slug for a rejected concept), and `summary` the one-line offer
+text with its verdict; write no file when nothing was queued, since an absent
+file already means "nothing to offer". Only then print the `FOREMAN-HANDOFF`
+line below, as the last output of the run — nothing is written after it. If
+that write fails, report the failure in the same message and then still print
+the marker as the last line, so a committed branch waiting to be landed is not
+stranded and the lost offers are visible instead of silent. Nothing below that
+merges, pushes, cleans up the worktree, or Closes runs in a handoff run.
+
 Before removing the worktree, run `git -C <worktree> status --ignored --short`.
 If any ignored file sits under a provenance root the repo declares in
 `.guard-rails.json`, confirm a byte-identical copy exists in the main checkout
@@ -77,8 +93,13 @@ the recovery `rm -rf` below.
 
 **Independent-verifier handoff, before merge, workers only.** After the
 commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — leave the branch unmerged and report the
-`FOREMAN-HANDOFF` line; never merge, push, clean up, or run Close.
+stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
+step 2's handoff capture (writing the queued offers to it, or reporting why
+that failed), then leave the branch unmerged and report the handoff as the
+single line
+`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
+— the commit you just made, and the count `shunt-artifacts` reported in step
+1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
 `python3 ~/.agent-toolkit/scripts/dev_status.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
