@@ -353,8 +353,8 @@ check "opencode backlog-item command symlinked" bash -c \
   '[[ "$(readlink -f ~/.config/opencode/commands/backlog-item.md)" == "'"$REPO_ROOT"'/opencode/command/backlog-item.md" ]]'
 check "opencode grill-me skill symlinked (backlog-item delegates via skill tool)" bash -c \
   '[[ "$(readlink -f ~/.config/opencode/skills/grill-me/SKILL.md)" == "'"$REPO_ROOT"'/opencode/skills/grill-me/SKILL.md" ]]'
-check "opencode second-opinion skill symlinked (backlog-item delegates via skill tool)" bash -c \
-  '[[ "$(readlink -f ~/.config/opencode/skills/second-opinion/SKILL.md)" == "'"$REPO_ROOT"'/opencode/skills/second-opinion/SKILL.md" ]]'
+check "opencode adversarial-review skill symlinked (backlog-item delegates via skill tool)" bash -c \
+  '[[ "$(readlink -f ~/.config/opencode/skills/adversarial-review/SKILL.md)" == "'"$REPO_ROOT"'/opencode/skills/adversarial-review/SKILL.md" ]]'
 ./install.sh --rollback >/tmp/rb-oc1.out 2>&1
 
 rm -f "$MARKER"

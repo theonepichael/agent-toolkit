@@ -701,7 +701,7 @@ class VersionExtractionTestCase(unittest.TestCase):
 class RunVersionDelegationTestCase(unittest.TestCase):
     """``run_version`` now delegates to :func:`cli_common.binary_version` (one
     source of truth for the six vendor ``--version`` formats, shared with
-    ``second_opinion.py probe``) while keeping its own contract: a named
+    ``adversarial_review.py probe``) while keeping its own contract: a named
     ``HarnessCheckError`` on a failed lookup, and the raw empty version —
     never an error — when a harness's ``--version`` prints nothing."""
 

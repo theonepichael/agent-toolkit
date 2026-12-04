@@ -59,7 +59,7 @@ Then use the `grill` tool's `list` action to find an existing session matching t
 
 **End of session** (fully decided or wrapped up — not on pause):
 
-1. Author the plan as a markdown document — a real plan someone could execute, not a decision log. The recorded decision points (the `grill` tool's `show` action) inform it. Plans always live centrally at `{{TOOLKIT_DATA}}/grill/<slug>-plan.md` — never in project repos; this is personal tooling, not team-facing docs. Never `mkdir -p` that directory first — `grill.py` and `second_opinion.py` each create it on every invocation, so just write the file.
+1. Author the plan as a markdown document — a real plan someone could execute, not a decision log. The recorded decision points (the `grill` tool's `show` action) inform it. Plans always live centrally at `{{TOOLKIT_DATA}}/grill/<slug>-plan.md` — never in project repos; this is personal tooling, not team-facing docs. Never `mkdir -p` that directory first — `grill.py` and `adversarial_review.py` each create it on every invocation, so just write the file.
 2. Call the `decision_registry` tool with action `run` and `apply: true` — never `decision_registry.py` via bash (mechanical, no other fields needed — this re-runs the full classify/promote/supersede pass over every session, not just this one, so it also catches drift from sessions closed since the last run). Show the printed report (promoted/superseded/needs-review counts) to the user in plain text; if `promoted_count` or `superseded_count` is nonzero, this session's activity changed the decision registry the next session's pre-step will read. An `--apply` that fails on a malformed registry file promoted nothing (a write-time failure is the only kind that can leave earlier files written) — surface the error rather than a success report.
 3. Record it: the `grill` tool, action `plan`, with the artifact's `path`.
 4. Show the user the plan and the `grill` tool's `render` output (decision table, any open questions, verification state).
@@ -98,7 +98,7 @@ it trades interactivity for adversarial rigor instead of just guessing.
    every decision point up front.
 
 2. For each open question, instead of asking the user: form your own leading
-   answer, then run the `second-opinion` skill's iteration loop (same
+   answer, then run the `adversarial-review` skill's iteration loop (same
    convergence rule and round cap — reuse that backend and loop rather than
    inventing a separate critique mechanism) against a short write-up of the
    question, your answer, and enough surrounding context for an outside
@@ -106,9 +106,9 @@ it trades interactivity for adversarial rigor instead of just guessing.
    built-in sub-agents (`docs/usage.md`'s "Design Principles": "it
    intentionally does not include built-in MCP, sub-agents, permission
    popups, plan mode, to-dos, or background bash") — routing every
-   `--auto` round through `second_opinion.py` is the only path here, not a
+   `--auto` round through `adversarial_review.py` is the only path here, not a
    fallback from a preferred native one. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` asks for regardless — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` asks for regardless — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates or

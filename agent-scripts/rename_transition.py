@@ -98,7 +98,25 @@ def family(
 
 
 # Each rename ticket adds its rows here.
-LEGACY_ENV: tuple[LegacyEnv, ...] = ()
+_ADVERSARIAL_REVIEW_BACKENDS = ("CODEX", "AGY", "PI", "OPENCODE", "COPILOT")
+LEGACY_ENV: tuple[LegacyEnv, ...] = (
+    # release-8: second_opinion -> adversarial_review
+    LegacyEnv(
+        "SECOND_OPINION_TIMEOUT_SECONDS",
+        "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS",
+        "release-9",
+    ),
+    *(
+        row
+        for suffix in ("MODEL", "MODEL_POOL", "TIMEOUT_SECONDS")
+        for row in family(
+            f"SECOND_OPINION_{PLACEHOLDER}_{suffix}",
+            f"ADVERSARIAL_REVIEW_{PLACEHOLDER}_{suffix}",
+            _ADVERSARIAL_REVIEW_BACKENDS,
+            "release-9",
+        )
+    ),
+)
 
 _warned: set[str] = set()
 
@@ -265,6 +283,12 @@ MOVES: tuple[StoreMove, ...] = (
         domain="decisions",
         old="vitals",
         new="decision_registry",
+    ),
+    StoreMove(
+        name="adversarial-review-runs",
+        domain="decisions",
+        old="second-opinion-runs",
+        new="adversarial-review-runs",
     ),
 )
 

@@ -44,10 +44,10 @@ slash invocation of skills now exists; the §3 invocation claim from the
 
 ## 2. Skills — ported (`agy/skills/`)
 
-5 of 7 (`dashboard`, `grill-me`, `make-skill`, `second-opinion`, `standup`)
+5 of 7 (`dashboard`, `grill-me`, `make-skill`, `adversarial-review`, `standup`)
 ported from the current `claude/commands/`/`copilot/skills/` content as of
 2026-07-28, not from the stale legacy-path copies that predated this doc.
-`standup` and `second-opinion` needed no agy-specific rewording beyond
+`standup` and `adversarial-review` needed no agy-specific rewording beyond
 dropping `allowed-tools` — their bodies were already harness-neutral after
 the same-day consolidation pass that introduced "the shared instructions
 file" phrasing. `dashboard` and `make-skill` got small agy-specific
@@ -55,7 +55,7 @@ adjustments (verified `-p` flag, `references/` vs `ref/`, Trigger section
 reflecting agy's progressive-disclosure model instead of Claude Code's
 model-invoked/user-invoked split or Copilot's pure description-match).
 `spec` was added later, 2026-08-12, following the same no-`allowed-tools`,
-plain-text-question conventions as `standup`/`second-opinion`, and is now
+plain-text-question conventions as `standup`/`adversarial-review`, and is now
 covered by the 2026-08-13 revalidation in §3 (a `/spec` slash probe on
 1.1.12 produced the skill's structured spec output).
 
@@ -86,7 +86,7 @@ to another harness.
 The open question this port had been
 waiting on — whether agy's model-decision-only skill activation (no
 `skill` subcommand, unlike opencode's native `skill` tool) can support
-`backlog-item`'s mid-run delegation to `grill-me`/`second-opinion` — was
+`backlog-item`'s mid-run delegation to `grill-me`/`adversarial-review` — was
 resolved empirically before porting: a throwaway probe skill
 (`_delegation-probe`, deleted after use) instructed the model to "activate
 the dashboard skill... run its command for real," and `agy -p "run the
@@ -97,13 +97,13 @@ own SKILL.md body directly via its normal tool access — there's no discrete
 tool call involved, just prose reference (the same pattern `grill-me` and
 `spec`'s own SKILL.md files already use). The probe only validated a
 trivial single-command delegation, though — `backlog-item`'s delegation
-into `grill-me`/`second-opinion`'s much longer, stateful Q&A loops is
+into `grill-me`/`adversarial-review`'s much longer, stateful Q&A loops is
 mitigated with explicit suspend-and-return framing (a printed checkpoint
 marker, a `next_steps` return pointer persisted via `dev_status.py` so it
 survives context compaction, and an absolute-path re-read of the return
 step) rather than assumed to generalize untested. Full design record:
 `~/.agent-toolkit/data/grill/meta-backlog-item-port-agy-spec.md` and its
-`-critique-notes.md` companion (3 rounds of second-opinion critique).
+`-critique-notes.md` companion (3 rounds of adversarial-review critique).
 
 ## 3. Verification results (probed 2026-07-28, agy 1.1.8; revalidated 2026-08-13, agy 1.1.12)
 

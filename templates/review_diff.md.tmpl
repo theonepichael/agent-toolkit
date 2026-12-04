@@ -20,12 +20,12 @@ Run one cross-model review round. Use one `--run-id` for the whole loop
 (e.g. `review-diff-<branch>-<unix-time>`):
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/second_opinion.py review --diff --dir <worktree> --run-id <run-id>{{EXCLUDE_SELF}}
+python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py review --diff --dir <worktree> --run-id <run-id>{{EXCLUDE_SELF}}
 ```
 
 Given a spec, add `--spec <spec path>`.
 
-The reviewer is the label it prints (`Second opinion via <label>:`). Rounds
+The reviewer is the label it prints (`Adversarial review via <label>:`). Rounds
 sharing a run-id rotate across backends: round 2 prefers a different
 backend (model family) than round 1, and an excluded backend never
 rotates in.
@@ -45,7 +45,7 @@ read. Still too large? Review path groups with one call each (`--diff-path
 starts at the top of the priority order; a group's next round must reuse
 that group's id to rotate.
 
-Refused because "another second_opinion.py run is writing the same output
+Refused because "another adversarial_review.py run is writing the same output
 file", or its output warns "another process wrote to this run's output file"?
 That is not a backend failure: rerun the round with a per-call output file.
 

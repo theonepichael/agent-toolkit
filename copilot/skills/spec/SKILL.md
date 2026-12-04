@@ -32,7 +32,7 @@ Grill-me resolving the branch is a precursor, not a replacement: once its sessio
 
 ## 4. Save and confirm
 
-Write the spec to `~/.agent-toolkit/data/grill/<topic-slug>-spec.md` (the same central location grill-me/second-opinion use for plan artifacts — never a per-session scratchpad). Never `mkdir -p` that directory first — `grill.py` and `second_opinion.py` each create it on every invocation, so just write the file. Show it to the user. Apply the shared instructions file's "plans and deliverables get a path on record" backlog convention if this is tracked work.
+Write the spec to `~/.agent-toolkit/data/grill/<topic-slug>-spec.md` (the same central location grill-me/adversarial-review use for plan artifacts — never a per-session scratchpad). Never `mkdir -p` that directory first — `grill.py` and `adversarial_review.py` each create it on every invocation, so just write the file. Show it to the user. Apply the shared instructions file's "plans and deliverables get a path on record" backlog convention if this is tracked work.
 
 Then ask, in plain text with a recommendation: "Start generation against this spec now?" — recommend yes. If a delegating caller declined this offer up front (e.g. it owns the handoff decision itself), skip the ask and stop after saving — report the spec path back to the caller.
 
@@ -42,6 +42,6 @@ If yes: implement directly in this session, using the spec as the source of trut
 
 ## 6. Validation and audit
 
-After generation, check the result against every **Evaluation criteria** and **Edge cases** line explicitly, and actually run the **Verification steps** — execute them, don't just describe them. If anything fails, revise and re-check. Cap this at 3 rounds (same cap as `/second-opinion`'s convergence loop); if verification steps are still failing after round 3, stop and state plainly, distinct from a passing finish: "Stopped after 3 rounds — still failing: `<specific step>`." Then ask the user how to proceed rather than looping further.
+After generation, check the result against every **Evaluation criteria** and **Edge cases** line explicitly, and actually run the **Verification steps** — execute them, don't just describe them. If anything fails, revise and re-check. Cap this at 3 rounds (same cap as `/adversarial-review`'s convergence loop); if verification steps are still failing after round 3, stop and state plainly, distinct from a passing finish: "Stopped after 3 rounds — still failing: `<specific step>`." Then ask the user how to proceed rather than looping further.
 
-Once verification passes (or is stopped-and-reported), ask, in plain text with a recommendation: "Run an audit pass for specification gaming?" — recommend yes unless this is trivial. A yes reuses `/second-opinion`'s `second_opinion.py review` loop against the spec's Objective and the result — does it satisfy the letter while missing the intent? — rather than self-grading.
+Once verification passes (or is stopped-and-reported), ask, in plain text with a recommendation: "Run an audit pass for specification gaming?" — recommend yes unless this is trivial. A yes reuses `/adversarial-review`'s `adversarial_review.py review` loop against the spec's Objective and the result — does it satisfy the letter while missing the intent? — rather than self-grading.

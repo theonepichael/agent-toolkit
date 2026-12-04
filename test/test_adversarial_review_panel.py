@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Panel-mode tests for second_opinion.py's ``panel`` subcommand.
+"""Panel-mode tests for adversarial_review.py's ``panel`` subcommand.
 
-stdlib unittest, dependency-free, same conventions as test_second_opinion.py.
+stdlib unittest, dependency-free, same conventions as test_adversarial_review.py.
 The panel runs each backend call as a child ``_panel-worker`` process; these
 tests mock that boundary — ``_spawn_worker`` (which wraps ``subprocess.Popen``)
 and ``_collect_children`` (which drains the child pipes) — plus
@@ -21,12 +21,12 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 
 import llm_backends  # noqa: E402
-import second_opinion  # noqa: E402
+import adversarial_review  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 # The real catalogue helper, captured before any class-level patch replaces it —
 # the parser tests exercise the production function, not a stub.
-_real_available_models = second_opinion._available_models
+_real_available_models = adversarial_review._available_models
 
 
 class _FakeProc:
@@ -50,7 +50,7 @@ def _eligible_report(mode=None, target_dir=None):
 # Every model-config env var the preflight reads. A host value leaking in would
 # change which models the panel asks for, so each test starts from a clean set.
 _MODEL_ENV_VARS = tuple(
-    var for pair in second_opinion._POOL_ENV_VARS.values() for var in pair
+    var for pair in adversarial_review._POOL_ENV_VARS.values() for var in pair
 )
 
 
@@ -60,7 +60,7 @@ def _default_available(backend, *, run_command=None):
     Keeps the existing panel tests off the new preflight (and off any real
     listing subprocess); a test that cares passes its own fake.
     """
-    model = second_opinion._resolved_model(backend, None)
+    model = adversarial_review._resolved_model(backend, None)
     return {model} if model else None
 
 
@@ -75,7 +75,7 @@ class _PanelTestCase(unittest.TestCase):
         }
         self.addCleanup(self._restore_env)
         catalogue = patch.object(
-            second_opinion, "_available_models", side_effect=_default_available
+            adversarial_review, "_available_models", side_effect=_default_available
         )
         catalogue.start()
         self.addCleanup(catalogue.stop)
@@ -174,23 +174,23 @@ def _run_panel(
         if available is not None:
             stack.enter_context(
                 patch.object(
-                    second_opinion, "_available_models", side_effect=available
+                    adversarial_review, "_available_models", side_effect=available
                 )
             )
         if stderr is not None:
             stack.enter_context(patch.object(sys, "stderr", stderr))
         stack.enter_context(
-            patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn)
+            patch.object(adversarial_review, "_spawn_worker", side_effect=fake_spawn)
         )
         stack.enter_context(
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "_collect_children",
                 side_effect=fake_collect if collect is None else collect,
             )
         )
         try:
-            summary, failures = second_opinion.run_panel(
+            summary, failures = adversarial_review.run_panel(
                 plan_text,
                 list(backends),
                 focus_hints=None,
@@ -198,7 +198,7 @@ def _run_panel(
                 target_dir=Path.cwd(),
                 text_only=True,
             )
-        except second_opinion.PanelError as exc:
+        except adversarial_review.PanelError as exc:
             # Tolerant read: a transcript that was never written must not
             # replace the panel's own error with an OSError.
             exc.transcript_text = _read_transcript(transcript)
@@ -398,7 +398,7 @@ class PanelOrchestrationTests(_PanelTestCase):
             [t for t in ("1 of 2", "1 of 3") if t in syn_prompt], ["1 of 2"]
         )
         self.assertLessEqual(
-            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+            len(syn_prompt.encode("utf-8")), adversarial_review._prompt_limit("pi")
         )
         self.assertEqual(len(failures), 2)
         self.assertIn("codex boom", failures[0])
@@ -428,12 +428,12 @@ class PanelOrchestrationTests(_PanelTestCase):
                     "eligibility_report",
                     side_effect=_eligible_report,
                 ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(adversarial_review, "_spawn_worker", side_effect=fake_spawn),
                 patch.object(
-                    second_opinion, "_collect_children", side_effect=fake_collect
+                    adversarial_review, "_collect_children", side_effect=fake_collect
                 ),
             ):
-                second_opinion.run_panel(
+                adversarial_review.run_panel(
                     "plan",
                     ["codex", "agy", "pi"],
                     focus_hints=None,
@@ -501,7 +501,7 @@ class PanelOrchestrationTests(_PanelTestCase):
                 else:
                     yield proc, (backend, role), "reply", ""
 
-        with self.assertRaises(second_opinion.PanelError):
+        with self.assertRaises(adversarial_review.PanelError):
             _run_panel(
                 backends=("pi", "codex"),
                 collect=collect,
@@ -522,7 +522,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         so a floor bug would summarise the panel instead of aborting.
         """
         spawned: list[tuple[str, str]] = []
-        with self.assertRaises(second_opinion.PanelError) as caught:
+        with self.assertRaises(adversarial_review.PanelError) as caught:
             _run_panel(
                 backends=("pi", "codex"),
                 round1={"pi": "A-POSITION", "codex": "B-POSITION" + "b" * 15000},
@@ -538,12 +538,12 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     def test_round1_elision_marker_counts_toward_the_limit(self) -> None:
         """A drop level that only fits *without* its marker is not accepted."""
-        limit = second_opinion._prompt_limit("pi")
-        brief, _saved = second_opinion.sanitize_plan_text("my plan")
+        limit = adversarial_review._prompt_limit("pi")
+        brief, _saved = adversarial_review.sanitize_plan_text("my plan")
         c_text = "C-POSITION" + "c" * 7000
-        unmarked = second_opinion._panel_summary_prompt(
+        unmarked = adversarial_review._panel_summary_prompt(
             brief,
-            second_opinion._answers_block({"A": "A-POSITION", "C": c_text}),
+            adversarial_review._answers_block({"A": "A-POSITION", "C": c_text}),
             n=3,
         )
         # Pad the pinned A position so the surviving pair fits by 50 bytes
@@ -552,7 +552,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertGreater(pad, 0)
 
         spawned: list[tuple[str, str]] = []
-        with self.assertRaises(second_opinion.PanelError) as caught:
+        with self.assertRaises(adversarial_review.PanelError) as caught:
             _run_panel(
                 backends=("pi", "codex", "agy"),
                 round1={
@@ -582,7 +582,7 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     @pytest.mark.regression(
         "panel-round1-overflow-aborts-before-round2",
-        "second_opinion.PanelError: synthesizer prompt exceeds payload limit",
+        "adversarial_review.PanelError: synthesizer prompt exceeds payload limit",
     )
     def test_oversized_round1_positions_are_elided_with_marker(self) -> None:
         """An oversized round-1-only prompt is elided, not fatal."""
@@ -629,10 +629,10 @@ class PanelOrchestrationTests(_PanelTestCase):
         )
         # The brief is byte-for-byte the sanitized plan text, still sitting in
         # its own template slot.
-        brief, _saved = second_opinion.sanitize_plan_text(plan_text)
+        brief, _saved = adversarial_review.sanitize_plan_text(plan_text)
         self.assertIn(f"{brief}\n\n## Round 1: independent positions", syn_prompt)
         self.assertLessEqual(
-            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+            len(syn_prompt.encode("utf-8")), adversarial_review._prompt_limit("pi")
         )
         self.assertEqual(len(failures), 1)
         # The failure line names the phase, the count, the reviewer, and what
@@ -692,7 +692,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertIn("2 of 4 positions omitted", round1_lines[0])
         self.assertIn("Reviewer B, Reviewer C", round1_lines[0])
         self.assertLessEqual(
-            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+            len(syn_prompt.encode("utf-8")), adversarial_review._prompt_limit("pi")
         )
 
     def test_round1_elision_pins_synthesizer_not_reviewer_a(self) -> None:
@@ -769,7 +769,7 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     def test_round1_elision_then_round2_marker_does_not_fit(self) -> None:
         """Falling back after round-1 elision reuses the elided prompt."""
-        limit = second_opinion._prompt_limit("pi")
+        limit = adversarial_review._prompt_limit("pi")
 
         def panel_with_padding(pad: int, *, replies: bool):
             round2 = {"pi": {"synthesis": "summary"}}
@@ -930,7 +930,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         )
         self.assertLessEqual(
             len(syn_prompt.encode("utf-8")),
-            second_opinion._prompt_limit("pi"),
+            adversarial_review._prompt_limit("pi"),
         )
         self.assertEqual(len(failures), 1)
         self.assertIn("round 2 (synthesis)", failures[0])
@@ -976,7 +976,7 @@ class PanelOrchestrationTests(_PanelTestCase):
             ["dropped first (B)", "latest stance is unknown"],
         )
         self.assertLessEqual(
-            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+            len(syn_prompt.encode("utf-8")), adversarial_review._prompt_limit("pi")
         )
         self.assertEqual(len(failures), 1)
         self.assertIn("round 2 (synthesis)", failures[0])
@@ -990,7 +990,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self,
     ) -> None:
         """The marker's own bytes are counted against the payload limit."""
-        limit = second_opinion._prompt_limit("pi")
+        limit = adversarial_review._prompt_limit("pi")
 
         def panel_with_padding(chars: int):
             return _run_panel(
@@ -1043,7 +1043,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self,
     ) -> None:
         """No slack for a marker: fall back, and say the marker went too."""
-        limit = second_opinion._prompt_limit("pi")
+        limit = adversarial_review._prompt_limit("pi")
 
         def panel_with_round1_padding(pad: int):
             return _run_panel(
@@ -1124,12 +1124,12 @@ class PanelOrchestrationTests(_PanelTestCase):
                 patch.object(
                     llm_backends, "eligibility_report", side_effect=_eligible_report
                 ),
-                patch.object(second_opinion, "_spawn_worker", side_effect=fake_spawn),
+                patch.object(adversarial_review, "_spawn_worker", side_effect=fake_spawn),
                 patch.object(
-                    second_opinion, "_collect_children", side_effect=reverse_collect
+                    adversarial_review, "_collect_children", side_effect=reverse_collect
                 ),
             ):
-                second_opinion.run_panel(
+                adversarial_review.run_panel(
                     "plan",
                     ["pi", "codex", "agy", "opencode"],
                     focus_hints=None,
@@ -1146,7 +1146,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertLess(syn_prompt.index("C-TOKEN"), syn_prompt.index("D-TOKEN"))
         self.assertEqual([t for t in ("1 of 3",) if t in syn_prompt], ["1 of 3"])
         self.assertLessEqual(
-            len(syn_prompt.encode("utf-8")), second_opinion._prompt_limit("pi")
+            len(syn_prompt.encode("utf-8")), adversarial_review._prompt_limit("pi")
         )
 
     def test_failed_backend_continues_and_is_recorded(self) -> None:
@@ -1166,7 +1166,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertIn("boom", text)
 
     def test_fewer_than_two_successful_round1_is_an_error(self) -> None:
-        with self.assertRaises(second_opinion.PanelError):
+        with self.assertRaises(adversarial_review.PanelError):
             _run_panel(
                 backends=("codex", "agy"),
                 round1={"codex": "c1"},
@@ -1189,7 +1189,7 @@ class PanelOrchestrationTests(_PanelTestCase):
             # A caller-named path proves the transcript_path override: the run
             # appends to the file this test chose, not to a private temp file.
             transcript = Path(d) / "t.md"
-            with self.assertRaises(second_opinion.PanelError) as ctx:
+            with self.assertRaises(adversarial_review.PanelError) as ctx:
                 _run_panel(
                     backends=("codex", "agy"),
                     collect=collect,
@@ -1212,7 +1212,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         the original error must stay the one raised, with an empty transcript
         attached rather than a chained ``OSError``.
         """
-        with self.assertRaises(second_opinion.PanelError) as ctx:
+        with self.assertRaises(adversarial_review.PanelError) as ctx:
             _run_panel(backends=("codex",))
         self.assertEqual(ctx.exception.transcript_text, "")
 
@@ -1257,17 +1257,17 @@ class PanelOrchestrationTests(_PanelTestCase):
                     side_effect=_eligible_report,
                 ),
                 patch.object(
-                    second_opinion, "_spawn_worker", side_effect=fake_spawn
+                    adversarial_review, "_spawn_worker", side_effect=fake_spawn
                 ),
-                patch.object(second_opinion.os, "getpgid", side_effect=lambda p: p),
+                patch.object(adversarial_review.os, "getpgid", side_effect=lambda p: p),
                 patch.object(
-                    second_opinion.os,
+                    adversarial_review.os,
                     "killpg",
                     side_effect=lambda p, s: killed.append(p),
                 ),
             ):
                 with self.assertRaises(OSError):
-                    second_opinion.run_panel(
+                    adversarial_review.run_panel(
                         "plan",
                         ["codex", "agy", "pi"],
                         focus_hints=None,
@@ -1282,13 +1282,13 @@ class CmdPanelValidationTests(_PanelTestCase):
     """Arg parsing / validation: dedup and the fewer-than-2-distinct guard."""
 
     def _cmd(self, argv):
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         return parser.parse_args(["panel", *argv])
 
     def test_duplicate_backends_fail(self) -> None:
         args = self._cmd(["--backends", "codex,codex", "plan.md"])
         with self.assertRaises(SystemExit):
-            second_opinion.cmd_panel(args)
+            adversarial_review.cmd_panel(args)
 
     def test_unknown_backend_fails(self) -> None:
         # --backends is validated at parse time (ArgumentTypeError -> exit 2).
@@ -1298,13 +1298,13 @@ class CmdPanelValidationTests(_PanelTestCase):
     def test_missing_plan_fails(self) -> None:
         args = self._cmd(["--backends", "codex,agy"])
         with self.assertRaises(SystemExit):
-            second_opinion.cmd_panel(args)
+            adversarial_review.cmd_panel(args)
 
 
 @contextlib.contextmanager
 def _grill_artifact(name: str, content: str):
     """Write a file under the sandbox grill root; remove it afterwards."""
-    grill = Path(second_opinion._data_dir())
+    grill = Path(adversarial_review._data_dir())
     grill.mkdir(parents=True, exist_ok=True)
     path = grill / name
     path.write_text(content, encoding="utf-8")
@@ -1344,7 +1344,7 @@ class PreflightModelTests(_PanelTestCase):
                 "pi": {"cross-examination": "cross"},
             },
             available=available,
-            env={"SECOND_OPINION_AGY_MODEL": "gemini-3.1-pro-high"},
+            env={"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3.1-pro-high"},
             stderr=stderr,
             spawn_hook=hook,
         )
@@ -1353,7 +1353,7 @@ class PreflightModelTests(_PanelTestCase):
         line = failures[0]
         self.assertIn("agy", line)
         self.assertIn("gemini-3.1-pro-high", line)
-        self.assertIn("SECOND_OPINION_AGY_MODEL", line)
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_MODEL", line)
         self.assertIn("not in agy", line)
         self.assertNotIn("agy", [b for b, _ in spawned])
         # Printed before the first round-1 spawn, not only at the end, and in
@@ -1442,7 +1442,7 @@ class PreflightModelTests(_PanelTestCase):
 
     def test_model_in_catalogue_normalizes_case_and_thinking_suffix(self) -> None:
         self.assertTrue(
-            second_opinion._model_in_catalogue(
+            adversarial_review._model_in_catalogue(
                 "opencode-go/mimo-v2.6-pro:high",
                 {"opencode-go/mimo-v2.6-pro"},
                 thinking_suffix=True,
@@ -1451,34 +1451,34 @@ class PreflightModelTests(_PanelTestCase):
         # Only pi honours a thinking suffix; another backend's CLI would reject
         # the suffixed id instead of ignoring the suffix.
         self.assertFalse(
-            second_opinion._model_in_catalogue(
+            adversarial_review._model_in_catalogue(
                 "opencode/beam-free:high", {"opencode/beam-free"}
             )
         )
         self.assertTrue(
-            second_opinion._model_in_catalogue(
+            adversarial_review._model_in_catalogue(
                 "Gemini 3.8 Flash (High)",
                 {"gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"},
             )
         )
         # No punctuation normalization: an id form is its own catalogue entry.
         self.assertFalse(
-            second_opinion._model_in_catalogue(
+            adversarial_review._model_in_catalogue(
                 "Gemini 3.8 Flash (High)", {"gemini-3.8-flash-high"}
             )
         )
         self.assertFalse(
-            second_opinion._model_in_catalogue(
+            adversarial_review._model_in_catalogue(
                 "gemini-3.1-pro-high", {"gemini-4-neon-high"}
             )
         )
         self.assertFalse(
-            second_opinion._model_in_catalogue("beam-free", {"opencode/beam-free"})
+            adversarial_review._model_in_catalogue("beam-free", {"opencode/beam-free"})
         )
 
     def test_no_catalogue_reports_unverifiable_and_makes_no_probe_call(self) -> None:
         stderr = io.StringIO()
-        with patch.object(second_opinion, "_probe_one_model") as probe:
+        with patch.object(adversarial_review, "_probe_one_model") as probe:
             _, failures, _, spawned = _run_panel(
                 backends=("codex", "agy"),
                 round1={"codex": "c1", "agy": "a1"},
@@ -1487,7 +1487,7 @@ class PreflightModelTests(_PanelTestCase):
                     "agy": {"cross-examination": "cross"},
                 },
                 available=lambda backend, run_command=None: None,
-                env={"SECOND_OPINION_CODEX_MODEL": "o9-stale"},
+                env={"ADVERSARIAL_REVIEW_CODEX_MODEL": "o9-stale"},
                 stderr=stderr,
             )
         self.assertEqual(failures, [])
@@ -1504,28 +1504,28 @@ class PreflightModelTests(_PanelTestCase):
                     llm_backends, "eligibility_report", side_effect=_eligible_report
                 ),
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "_available_models",
                     side_effect=lambda backend, run_command=None: (
                         {"gemini-4-neon-high"} if backend == "agy" else None
                     ),
                 ),
                 patch.dict(
-                    os.environ, {"SECOND_OPINION_AGY_MODEL": "gemini-3.1-pro-high"}
+                    os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3.1-pro-high"}
                 ),
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "_spawn_worker",
                     side_effect=lambda backend, prompt, **kw: spawned.append(
                         (backend, prompt)
                     ),
                 ),
                 patch.object(
-                    second_opinion, "_collect_children", side_effect=lambda p: iter(())
+                    adversarial_review, "_collect_children", side_effect=lambda p: iter(())
                 ),
             ):
-                with self.assertRaises(second_opinion.PanelError):
-                    second_opinion.run_panel(
+                with self.assertRaises(adversarial_review.PanelError):
+                    adversarial_review.run_panel(
                         "plan",
                         ["codex", "agy"],
                         focus_hints=None,
@@ -1599,7 +1599,7 @@ class InliningTests(_PanelTestCase):
                 self.assertIn(body, prompt)
 
     def test_inlining_ignores_paths_outside_grill_root(self) -> None:
-        data = Path(second_opinion._data_dir()).parent
+        data = Path(adversarial_review._data_dir()).parent
         (data / "backlog" / "verifier").mkdir(parents=True, exist_ok=True)
         token = data / "backlog" / "verifier" / "secret.token"
         token.write_text("TOKEN-SECRET-77", encoding="utf-8")
@@ -1607,8 +1607,8 @@ class InliningTests(_PanelTestCase):
         log.write_text("LOG-LINE-88\n", encoding="utf-8")
         outside = Path.home() / "outside-grill.txt"
         outside.write_text("OUTSIDE-BODY-99", encoding="utf-8")
-        symlinked = Path(second_opinion._data_dir()) / "link-outside.txt"
-        Path(second_opinion._data_dir()).mkdir(parents=True, exist_ok=True)
+        symlinked = Path(adversarial_review._data_dir()) / "link-outside.txt"
+        Path(adversarial_review._data_dir()).mkdir(parents=True, exist_ok=True)
         if symlinked.exists():
             symlinked.unlink()
         os.symlink(outside, symlinked)
@@ -1617,15 +1617,15 @@ class InliningTests(_PanelTestCase):
                 str(token),
                 str(log),
                 str(
-                    Path(second_opinion._data_dir())
+                    Path(adversarial_review._data_dir())
                     / ".."
                     / ".."
                     / ".."
                     / "outside-grill.txt"
                 ),
                 str(symlinked),
-                str(Path(second_opinion._data_dir()) / "missing.md"),
-                str(Path(second_opinion._data_dir())),
+                str(Path(adversarial_review._data_dir()) / "missing.md"),
+                str(Path(adversarial_review._data_dir())),
             ]
             # Positive control: a valid in-root citation in the same brief, so a
             # broken containment check cannot pass this test by inlining nothing.
@@ -1745,7 +1745,7 @@ class InliningTests(_PanelTestCase):
 
 def _grill_relative(name: str) -> str:
     """The ``~/…`` form of a grill file, for a brief's citation."""
-    return str((Path(second_opinion._data_dir()) / name).relative_to(Path.home()))
+    return str((Path(adversarial_review._data_dir()) / name).relative_to(Path.home()))
 
 
 def _prompts(spawned, *markers: str) -> list[str]:

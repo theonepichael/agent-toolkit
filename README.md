@@ -17,7 +17,7 @@ A modular, multi-harness platform for AI agent workflows and paired development 
 
 ## Features & Capabilities
 
-- **Unified Core Workflows**: Standardized slash commands and skills across harnesses (`/grill-me` for design alignment, `/second-opinion` for architectural critique, `/spec` for structured specifications, `/backlog-item` for gated TDD lifecycle, `/review-diff` for a cross-model review of the staged diff, `/land` for the commit and merge gates, `/to-tickets` for splitting a plan into linked backlog items, `/standup` for daily progress synthesis, `/dashboard` and `/recap` for work tracking, `/obe-triage` for closing backlog items overtaken by events, `/retro` for turning a session's friction into environment fixes, `/shunt-artifacts` for moving untracked ticket artifacts out of a worktree, `/analyze-sessions` for cost and transcript search, `/guidance-audit` for doc staleness, `/make-skill` for authoring skills). `INTERFACES.md` lists which harnesses carry each one.
+- **Unified Core Workflows**: Standardized slash commands and skills across harnesses (`/grill-me` for design alignment, `/adversarial-review` for architectural critique, `/spec` for structured specifications, `/backlog-item` for gated TDD lifecycle, `/review-diff` for a cross-model review of the staged diff, `/land` for the commit and merge gates, `/to-tickets` for splitting a plan into linked backlog items, `/standup` for daily progress synthesis, `/dashboard` and `/recap` for work tracking, `/obe-triage` for closing backlog items overtaken by events, `/retro` for turning a session's friction into environment fixes, `/shunt-artifacts` for moving untracked ticket artifacts out of a worktree, `/analyze-sessions` for cost and transcript search, `/guidance-audit` for doc staleness, `/make-skill` for authoring skills). `INTERFACES.md` lists which harnesses carry each one.
 - **Contract-Gated Backlog**: `dev_status.py` items can carry `acceptance` criteria cited from a repo's own contract docs, frozen once work starts; `done`/`approve` refuse until a passed gate covers them, and an `independent_verifier` item can only be gate-passed by a session holding its private verifier token file.
 - **Worker Delegation in herdr**: `herdr_queue_runner.py` launches backlog items into herdr tabs — pi or copilot queue runs (`/swarm`), or one item to a pi, copilot, agy or codex worker — and `/foreman` lets one interactive session schedule pi workers, review their work (`watch`, `answer`), and land it (`--handoff`, pi only).
 - **Automated Guard Rails**: Pre-tool hooks and git pre-commit hooks that prevent committing directly to `main` and protect active task checkouts (see [Git hooks](#git-hooks)). A repo can let gitignored provenance folders through that main-checkout protection by listing them in a .guard-rails.json file at its root (`{"provenance_roots": ["reports/local"]}`).
@@ -193,26 +193,26 @@ uninstalling the ones already in place.
 | Path | Status | What it holds |
 | :--- | :--- | :--- |
 | `~/.agent-toolkit/data/backlog/` | **Created on first use** by `dev_status.py` | The backlog/pending store (items.json, pending_items.json, _meta.json, journal.jsonl). Per-user by construction — it lives in your home, not in the repo. Resolved at each use by `agent_toolkit_paths.path_for("work-items")` (honors `AGENT_TOOLKIT_HOME`); there is no `XDG_DATA_HOME` support. Out-of-scope concepts live in the sibling `~/.agent-toolkit/data/backlog-out-of-scope/`, not nested under this path. |
-| `~/.agent-toolkit/data/grill/` | **Created on first use** by `grill.py` and `second_opinion.py` | Spec, plan, and critique artifacts written by the `/spec`, `/grill-me`, and `/second-opinion` skills. Resolved the same way, as `path_for("decisions")`. |
+| `~/.agent-toolkit/data/grill/` | **Created on first use** by `grill.py` and `adversarial_review.py` | Spec, plan, and critique artifacts written by the `/spec`, `/grill-me`, and `/adversarial-review` skills. Resolved the same way, as `path_for("decisions")`. |
 | `~/.agent-toolkit/data/to-tickets/` | **Created on first use** by `to_tickets_runner.py` | Batch files drafted by the `/to-tickets` skill. |
-| `~/.secrets` (or wherever you keep shell env) | **Expected, user-supplied — never created by the installer** | This machine's `SECOND_OPINION_*` model pools live here. The toolkit itself never opens this file — it reads environment variables, however you set them. |
+| `~/.secrets` (or wherever you keep shell env) | **Expected, user-supplied — never created by the installer** | This machine's `ADVERSARIAL_REVIEW_*` model pools live here. The toolkit itself never opens this file — it reads environment variables, however you set them. |
 
 ### Environment variables (all optional)
 
-`second_opinion.py`'s model pools are configured entirely through the
+`adversarial_review.py`'s model pools are configured entirely through the
 environment. Every variable below is optional — unset means the backend
 picks its own default model — but if you want pool rotation or pinned
 models, these are the contract:
 
 | Variable | Purpose | Unset behavior |
 | :--- | :--- | :--- |
-| `SECOND_OPINION_AGY_MODEL` | Force the agy backend's model | Built-in default (`Gemini 3.8 Flash (High)`) |
-| `SECOND_OPINION_AGY_MODEL_POOL` | Comma-separated agy model pool. A review without `--model-index` uses the single override when set, else starts at the pool's first entry and pool-skips forward; `--model-index` selects one entry (a pool-skip can still advance past it) | agy falls back to the single override or its built-in default |
-| `SECOND_OPINION_PI_MODEL` / `_PI_MODEL_POOL` | Same contract for the pi backend | pi's configured default model |
-| `SECOND_OPINION_OPENCODE_MODEL` / `_OPENCODE_MODEL_POOL` | Same contract for the opencode backend | opencode's live config |
-| `SECOND_OPINION_COPILOT_MODEL` / `_COPILOT_MODEL_POOL` | Same contract for the copilot backend | copilot's implicit default routing |
-| `SECOND_OPINION_CODEX_MODEL` / `_CODEX_MODEL_POOL` | Same contract for the codex backend | Codex CLI's own default model |
-| `SECOND_OPINION_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower |
+| `ADVERSARIAL_REVIEW_AGY_MODEL` | Force the agy backend's model | Built-in default (`Gemini 3.8 Flash (High)`) |
+| `ADVERSARIAL_REVIEW_AGY_MODEL_POOL` | Comma-separated agy model pool. A review without `--model-index` uses the single override when set, else starts at the pool's first entry and pool-skips forward; `--model-index` selects one entry (a pool-skip can still advance past it) | agy falls back to the single override or its built-in default |
+| `ADVERSARIAL_REVIEW_PI_MODEL` / `_PI_MODEL_POOL` | Same contract for the pi backend | pi's configured default model |
+| `ADVERSARIAL_REVIEW_OPENCODE_MODEL` / `_OPENCODE_MODEL_POOL` | Same contract for the opencode backend | opencode's live config |
+| `ADVERSARIAL_REVIEW_COPILOT_MODEL` / `_COPILOT_MODEL_POOL` | Same contract for the copilot backend | copilot's implicit default routing |
+| `ADVERSARIAL_REVIEW_CODEX_MODEL` / `_CODEX_MODEL_POOL` | Same contract for the codex backend | Codex CLI's own default model |
+| `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower |
 
 Three things worth knowing before you copy someone else's pool values:
 
@@ -221,7 +221,7 @@ Three things worth knowing before you copy someone else's pool values:
   recently and ordering last any backend that failed earlier in the run, and
   treats each backend as one model family. Two backends whose
   pools share a family (e.g. a `kimi-…` model in both the Pi and opencode
-  pools) can therefore hand two rounds to the same family. `second_opinion.py
+  pools) can therefore hand two rounds to the same family. `adversarial_review.py
   probe` warns on stderr when two backends' models share a family token
   (the leading letters of the model id, after any provider prefix). It cannot see a
   backend left at an unknown vendor default, so set a pool or a single
@@ -232,7 +232,7 @@ Three things worth knowing before you copy someone else's pool values:
   from --model flag is not available` — that wording describes an
   entitlement failure, not a wrong id. The script re-raises it as an
   entitlement error telling you to unset the copilot pool; on a free-tier
-  account, leave `SECOND_OPINION_COPILOT_MODEL_POOL` unset.
+  account, leave `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL` unset.
 - **A missing pool is announced, not silent.** A review whose dispatched
   backend has no pool and no single-model override prints a one-line stderr
   notice naming the variable, where to set it, and a realistic example
@@ -244,8 +244,8 @@ Example pool configuration (in `~/.zshrc`, or a sourced secrets file such
 as `~/.secrets`):
 
 ```zsh
-export SECOND_OPINION_AGY_MODEL_POOL="gemini-4-hydrogen-high,gemini-4-argon-high"
-export SECOND_OPINION_PI_MODEL_POOL="opencode-go/glm-5.2,opencode-go/glm-5.3-flash"
+export ADVERSARIAL_REVIEW_AGY_MODEL_POOL="gemini-4-hydrogen-high,gemini-4-argon-high"
+export ADVERSARIAL_REVIEW_PI_MODEL_POOL="opencode-go/glm-5.2,opencode-go/glm-5.3-flash"
 ```
 
 ---
@@ -296,7 +296,7 @@ non-zero and prints a diff if its generated copies are stale — omitting
 ```bash
 python3 agent-scripts/gen_interfaces.py --check
 python3 agent-scripts/gen_skills.py --check
-python3 agent-scripts/gen_second_opinion.py --check
+python3 agent-scripts/gen_adversarial_review.py --check
 python3 agent-scripts/gen_permissions.py --check
 python3 agent-scripts/gen_hooks.py --check
 ```
@@ -317,7 +317,7 @@ missing, and fails when a `node_modules` tree is (run
 ## Measuring skill latency
 
 Set `AGENT_TOOLKIT_TIMING=1` in the environment of the harness running your
-skills. Instrumented `dev_status.py` and `second_opinion.py` calls append
+skills. Instrumented `dev_status.py` and `adversarial_review.py` calls append
 JSONL to `$XDG_STATE_HOME/agent-toolkit/timing.jsonl`, defaulting to
 `~/.local/state/agent-toolkit/timing.jsonl`. Unset the variable to stop recording.
 For example, to measure a dashboard call:
@@ -328,13 +328,13 @@ AGENT_TOOLKIT_TIMING=1 python3 ~/.agent-toolkit/scripts/dev_status.py render
 
 Each record has `name`, `started_at`, `duration_seconds`, `outcome`, `pid`,
 `trace_id`, `span_id`, and `parent_id`. Command records name the script and
-subcommand; second-opinion backend records identify the backend and candidate
+subcommand; adversarial-review backend records identify the backend and candidate
 order; subprocess attempt records include attempt number and exit code when
 available. Timeout attempts remain visible even when a retry succeeds. Records
 exclude arguments, prompts, outputs, item contents, and exception messages.
 Timing is opt-in and best-effort: it never changes an exit code. One output
 path does read it -- `dev_status.py render` takes a bounded, read-only tail of
-this log and prints extra second-opinion backend-health warnings from it: a
+this log and prints extra adversarial-review backend-health warnings from it: a
 review failure rate (so fast recap calls cannot mask review failures) and a
 p90 wall-time regression against that backend's own earlier attempts. Both
 review signals count only attempts from the last 24 hours, so a backend whose
@@ -347,7 +347,7 @@ Python startup and imports. Command, preparation, backend, and attempt spans
 are nested: **do not add their durations together**. Each backend candidate
 contains its attempts; increasing candidate numbers expose fallback and
 increasing attempt numbers expose retries. The shared subprocess instrumentation
-also covers second-opinion's custom opencode path. Detached recap children have
+also covers adversarial-review's custom opencode path. Detached recap children have
 separate traces; their time is not dashboard latency. Other scripts using the
 shared backend runner can emit standalone attempt spans.
 

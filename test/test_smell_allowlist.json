@@ -181,25 +181,25 @@
       "reason": "Validation error message wording."
     }
   ],
-  "pi/test/second-opinion-tool.test.ts": [
+  "pi/test/adversarial-review-tool.test.ts": [
     {
-      "fingerprint": "SECOND_OPINION_AGY_MODEL=Gemini 3.7 Pro (High)",
+      "fingerprint": "ADVERSARIAL_REVIEW_AGY_MODEL=Gemini 3.7 Pro (High)",
       "reason": "Env-var assignment in constructed argv."
     },
     {
-      "fingerprint": "SECOND_OPINION_AGY_MODEL=Gemini 3.7 Pro (High)",
+      "fingerprint": "ADVERSARIAL_REVIEW_AGY_MODEL=Gemini 3.7 Pro (High)",
       "reason": "Env-var assignment in constructed argv."
     },
     {
-      "fingerprint": "SECOND_OPINION_AGY_MODEL=m1\", \"SECOND_OPINION_AGY_TIMEOUT_SECONDS=45",
+      "fingerprint": "ADVERSARIAL_REVIEW_AGY_MODEL=m1\", \"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS=45",
       "reason": "Env-var assignments in constructed argv."
     },
     {
-      "fingerprint": "SECOND_OPINION_CODEX_TIMEOUT_SECONDS=120",
+      "fingerprint": "ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS=120",
       "reason": "Env-var assignment in constructed argv."
     },
     {
-      "fingerprint": "SECOND_OPINION_OPENCODE_MODEL=opencode-go/glm-5.2",
+      "fingerprint": "ADVERSARIAL_REVIEW_OPENCODE_MODEL=opencode-go/glm-5.2",
       "reason": "Env-var assignment in constructed argv."
     },
     {
@@ -229,6 +229,14 @@
     {
       "fingerprint": "review\", \"/tmp/p.md\", \"--run-id\", \"loop-1",
       "reason": "Constructed subprocess argv for the review action (run-id)."
+    },
+    {
+      "fingerprint": "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS=300",
+      "reason": "Env-var assignment in constructed argv."
+    },
+    {
+      "fingerprint": "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS=120",
+      "reason": "Env-var assignment in constructed argv."
     }
   ],
   "pi/test/swarm-tool.test.ts": [
@@ -373,7 +381,7 @@
       "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
     },
     {
-      "fingerprint": "second-opinion: opencode p90 340s vs 72s baseline",
+      "fingerprint": "adversarial-review: opencode p90 340s vs 72s baseline",
       "reason": "The warning line is the helper's entire return value, and the two numbers are the data under test: 340s is a nearest-rank p90 over ten known samples and 72s the baseline one, so max/mean or an append-order window would produce different digits."
     }
   ],
@@ -489,7 +497,7 @@
       "reason": "Command invocation (script path and flags; data, not prose)."
     }
   ],
-  "test/test_gen_second_opinion.py": [
+  "test/test_gen_adversarial_review.py": [
     {
       "fingerprint": "Action `probe` reports per-model availability",
       "reason": "Wording contract: Pi copy must name the `probe` tool action, not the script flag (see PiProbeWordingTests docstring)."
@@ -1001,9 +1009,9 @@
       "reason": "report_main's exact output line naming the legacy→new env-var mapping; the env-var names are the contract."
     }
   ],
-  "test/test_second_opinion.py": [
+  "test/test_adversarial_review.py": [
     {
-      "fingerprint": "[second_opinion] stripped inline review debris from plan",
+      "fingerprint": "[adversarial_review] stripped inline review debris from plan",
       "reason": "User-facing stderr notice; the message wording is the output."
     },
     {
@@ -1013,15 +1021,27 @@
     {
       "fingerprint": "no backend is eligible for grounded review",
       "reason": "User-facing error message; the wording is the output."
+    },
+    {
+      "fingerprint": "[adversarial_review] something went wrong",
+      "reason": "User-facing stderr prefix; the message wording is the output."
+    },
+    {
+      "fingerprint": "export ADVERSARIAL_REVIEW_AGY_MODEL_POOL=",
+      "reason": "The absent-pool notice's example line; the env-var name is the contract."
+    },
+    {
+      "fingerprint": "raise ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS",
+      "reason": "Timeout error guidance naming the env var to raise; the env-var name is the contract."
     }
   ],
-  "test/test_second_opinion_concurrency.py": [
+  "test/test_adversarial_review_concurrency.py": [
     {
       "fingerprint": "another process wrote to this run's output file",
       "reason": "User-facing cross-process collision message; the wording is the output."
     },
     {
-      "fingerprint": "another second_opinion.py run is writing",
+      "fingerprint": "another adversarial_review.py run is writing",
       "reason": "User-facing cross-process collision message; the wording is the output."
     },
     {
@@ -1081,7 +1101,7 @@
       "reason": "User-facing CLI usage error; the exact message is the contract."
     }
   ],
-  "test/test_second_opinion_panel.py": [
+  "test/test_adversarial_review_panel.py": [
     {
       "fingerprint": "pi — round 2 (synthesis): prompt exceeds payload limit with round-2 replies; 1 of 2 replies omitted (Reviewer B); summary built from 1 of 2 replies plus round-1 positions",
       "reason": "Wording contract: pins the shared elision notice byte-for-byte to the pre-refactor round-2 failure line, which the older fragment assertions could not catch."

@@ -499,6 +499,22 @@ def scrub_git_config_env() -> None:
             os.environ.pop(key, None)
 
 
+# rename-transition: remove after the clean-break renames
+def scrub_retired_env() -> None:
+    """Clear every env var a clean-break rename retired (``LEGACY_ENV``'s old names).
+
+    The renamed code still reads the old name as a fallback, so a machine
+    that exports one before its rollout would leak the developer's real
+    setting into tests that mean "nothing configured". Tests that exercise
+    the fallback set the old name themselves. Imported here, not at module
+    top, so it loads only after HOME is redirected.
+    """
+    import rename_transition
+
+    for row in rename_transition.LEGACY_ENV:
+        os.environ.pop(row.old, None)
+
+
 def install_sandbox_home() -> Path:
     """Redirect ``HOME`` to a throwaway directory for this process.
 
@@ -517,6 +533,7 @@ def install_sandbox_home() -> Path:
     os.environ.pop("XDG_STATE_HOME", None)
     os.environ.pop("AGENT_TOOLKIT_TIMING", None)
     scrub_git_config_env()
+    scrub_retired_env()  # rename-transition: remove after the clean-break renames
     atexit.register(shutil.rmtree, str(sandbox), ignore_errors=True)
     _SANDBOX_HOME = sandbox
     return sandbox

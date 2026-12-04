@@ -90,6 +90,47 @@ def test_shipped_table_validates():
     rt.validate_legacy_env()
 
 
+def test_shipped_table_is_the_adversarial_review_family():
+    # Literal names, not rebuilt from the family() templates, so a typo in a
+    # template or a dropped backend fails here.
+    expected = {
+        ("SECOND_OPINION_TIMEOUT_SECONDS", "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS"),
+        ("SECOND_OPINION_CODEX_MODEL", "ADVERSARIAL_REVIEW_CODEX_MODEL"),
+        ("SECOND_OPINION_CODEX_MODEL_POOL", "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL"),
+        (
+            "SECOND_OPINION_CODEX_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS",
+        ),
+        ("SECOND_OPINION_AGY_MODEL", "ADVERSARIAL_REVIEW_AGY_MODEL"),
+        ("SECOND_OPINION_AGY_MODEL_POOL", "ADVERSARIAL_REVIEW_AGY_MODEL_POOL"),
+        ("SECOND_OPINION_AGY_TIMEOUT_SECONDS", "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"),
+        ("SECOND_OPINION_PI_MODEL", "ADVERSARIAL_REVIEW_PI_MODEL"),
+        ("SECOND_OPINION_PI_MODEL_POOL", "ADVERSARIAL_REVIEW_PI_MODEL_POOL"),
+        ("SECOND_OPINION_PI_TIMEOUT_SECONDS", "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"),
+        ("SECOND_OPINION_OPENCODE_MODEL", "ADVERSARIAL_REVIEW_OPENCODE_MODEL"),
+        (
+            "SECOND_OPINION_OPENCODE_MODEL_POOL",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+        ),
+        (
+            "SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
+        ),
+        ("SECOND_OPINION_COPILOT_MODEL", "ADVERSARIAL_REVIEW_COPILOT_MODEL"),
+        (
+            "SECOND_OPINION_COPILOT_MODEL_POOL",
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL",
+        ),
+        (
+            "SECOND_OPINION_COPILOT_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS",
+        ),
+    }
+    assert {(row.old, row.new) for row in rt.LEGACY_ENV} == expected
+    assert len(rt.LEGACY_ENV) == 16
+    assert {row.removed_after for row in rt.LEGACY_ENV} == {"release-9"}
+
+
 @pytest.mark.parametrize(
     "rows",
     [
@@ -210,9 +251,10 @@ def test_shipped_content_registry_is_empty_and_valid():
     rt.validate_registry()
 
 
-def test_shipped_moves_are_the_decision_registry_move():
+def test_shipped_moves_are_the_decision_registry_and_runs_moves():
     assert [(m.domain, m.old, m.new) for m in rt.MOVES] == [
-        ("decisions", "vitals", "decision_registry")
+        ("decisions", "vitals", "decision_registry"),
+        ("decisions", "second-opinion-runs", "adversarial-review-runs"),
     ]
 
 

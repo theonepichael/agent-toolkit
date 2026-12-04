@@ -16,7 +16,7 @@ Environment: AGENT_TOOLKIT_TIMING=1 enables operational timing JSONL under
 $XDG_STATE_HOME/agent-toolkit/timing.jsonl (default ~/.local/state).
 Enabling it changes no exit code and records no prompts or argv. It does
 change normal output in one way: ``render`` reads a bounded tail of that
-log, read-only, and prints extra second-opinion backend-health warnings from
+log, read-only, and prints extra adversarial-review backend-health warnings from
 it (latency regressions, review-only failures and fallback-chain cost) -- see
 ``_backend_health_warnings``. Turning timing off stops new evidence
 accumulating; records already on disk keep being read until they age out.
@@ -251,7 +251,7 @@ RECAP_MIN_KEEP = RECAP_MAX_CHARS // 2
 # (2026-11-06): backend_calls.jsonl showed opencode recap calls timing out at
 # 60.0s (86 timeouts), with successful opencode recap calls running p50 ~41s /
 # p90 ~57s — 60s was cutting off the normal latency tail. 120 matches
-# second_opinion.py's BACKEND_TIMEOUT_SECONDS global. NOTE the opencode runner
+# adversarial_review.py's BACKEND_TIMEOUT_SECONDS global. NOTE the opencode runner
 # retries once after a ~90s output stall, so a single opencode recap call's
 # worst-case wall time is ~2 × this value (stall near the end of the first
 # budget + a full fresh budget on the retry) — see
@@ -1180,7 +1180,7 @@ def _in_progress_suffix(item: dict[str, object], color: bool) -> str:
     return res
 
 
-# ── second-opinion backend health ────────────────────────────────
+# ── adversarial-review backend health ────────────────────────────────
 #
 # Two read-only evidence sources feed one alert path:
 #
@@ -1190,7 +1190,7 @@ def _in_progress_suffix(item: dict[str, object], color: bool) -> str:
 # * timing.jsonl ($XDG_STATE_HOME/agent-toolkit/timing.jsonl, written by
 #   cli_common.timing_span) -- per-candidate "backend" spans joined by
 #   trace_id to their "command" span, which names the caller. The review
-#   facet scopes every sample to second_opinion's own "review" command, so
+#   facet scopes every sample to adversarial_review's own "review" command, so
 #   fast recap calls can no longer dilute a review failure, and adds a p90
 #   wall-time comparison against that backend's own earlier attempts. Both
 #   review signals read only attempts from the last
@@ -1321,10 +1321,10 @@ def _fresh_review_start(started: object, since: datetime) -> datetime | None:
 
 
 def _review_attempts(since: datetime) -> dict[str, list[tuple[float, bool]]]:
-    """Per-backend second_opinion review attempts, oldest first.
+    """Per-backend adversarial_review review attempts, oldest first.
 
     One entry per ``backend`` span inside a trace whose ``command`` span is
-    second_opinion's ``review`` command, as ``(wall_seconds, succeeded)``, and
+    adversarial_review's ``review`` command, as ``(wall_seconds, succeeded)``, and
     only for spans that started at or after ``since`` -- older attempts are not
     evidence of present health. Spans are appended when they finish, so file
     order is completion order; ordering by the parsed start instant (never the
@@ -1375,7 +1375,7 @@ def _review_attempts(since: datetime) -> dict[str, list[tuple[float, bool]]]:
 
     samples: dict[str, list[tuple[datetime, float, bool]]] = {}
     for trace, spans in rows.items():
-        if commands.get(trace) != ("second_opinion", "review"):
+        if commands.get(trace) != ("adversarial_review", "review"):
             continue
         for label, duration, succeeded, started in spans:
             fresh = _fresh_review_start(started, since)
@@ -1393,7 +1393,7 @@ def _review_attempts(since: datetime) -> dict[str, list[tuple[float, bool]]]:
 def _review_health_lines(color: bool) -> list[str]:
     """Review-scoped warning lines: failure rate, then p90 latency drift.
 
-    Scoped to second_opinion's own ``review`` command, which is what stops
+    Scoped to adversarial_review's own ``review`` command, which is what stops
     fast recap successes from diluting a review failure. Only attempts inside
     ``_HEALTH_REVIEW_MAX_AGE_SECONDS`` count, so a backend whose failures are
     all stale reports nothing. Two independent signals per backend, either of
@@ -1415,7 +1415,7 @@ def _review_health_lines(color: bool) -> list[str]:
             percent = round(successes / len(window) * 100)
             lines.append(
                 f"{_colorize('⚠️ ', _COLORS['warn'], color)}"
-                f"second-opinion: {backend} {percent}% success "
+                f"adversarial-review: {backend} {percent}% success "
                 f"({successes}/{len(window)} review attempts)"
             )
         if len(samples) < 2 * _HEALTH_REVIEW_WINDOW:
@@ -1434,7 +1434,7 @@ def _review_health_lines(color: bool) -> list[str]:
         ):
             lines.append(
                 f"{_colorize('⚠️ ', _COLORS['warn'], color)}"
-                f"second-opinion: {backend} p90 {recent:.0f}s vs "
+                f"adversarial-review: {backend} p90 {recent:.0f}s vs "
                 f"{baseline:.0f}s baseline (last {_HEALTH_REVIEW_WINDOW} attempts)"
             )
     return lines
@@ -1445,7 +1445,7 @@ def _backend_health_warnings(color: bool) -> list[str]:
 
     Read-only; never raises, never writes. Two sources behind one alert path:
     ``backend_calls.jsonl`` (the global per-backend success rate, unchanged)
-    and ``timing.jsonl`` (second_opinion's own review attempts -- failure rate
+    and ``timing.jsonl`` (adversarial_review's own review attempts -- failure rate
     and p90 latency against that backend's earlier attempts). Each source
     degrades on its own, so the global lines still print when the timing log is
     missing, unreadable or unusable. ``"skipped"`` records in the call log are
@@ -1495,7 +1495,7 @@ def _backend_health_warnings(color: bool) -> list[str]:
         percent = round(successes / total * 100)
         line = (
             f"{_colorize('⚠️ ', _COLORS['warn'], color)}"
-            f"second-opinion: {backend} {percent}% success ({successes}/{total} calls)"
+            f"adversarial-review: {backend} {percent}% success ({successes}/{total} calls)"
         )
         top_snippet = _top_error_snippet(window)
         if top_snippet is not None:

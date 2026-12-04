@@ -3,7 +3,7 @@
 
 Three kinds of coverage:
 - `RenderBodyTests` — small unit tests for the substitution mechanism
-  against a tiny fixture template (mirrors test_gen_second_opinion.py's
+  against a tiny fixture template (mirrors test_gen_adversarial_review.py's
   RenderBodyTests).
 - `CapabilityFixtureTests` — one fixture per (skill, harness) pair covered
   by `SKILL_HARNESSES`, hand-written from each skill's real, already-verified
@@ -48,7 +48,7 @@ class RenderBodyTests(unittest.TestCase):
 
     def test_does_not_reflow_numbered_lists_with_no_blank_lines(self) -> None:
         """The one reason this script's render_body deliberately skips
-        gen_second_opinion.py's textwrap reflow: joining list items with no
+        gen_adversarial_review.py's textwrap reflow: joining list items with no
         blank line between them into one paragraph would corrupt the list."""
         template = "1. First {{TOKEN}} item.\n2. Second item.\n3. Third item.\n"
         rendered = gs.render_body(template, {"TOKEN": "fixture"})
@@ -272,7 +272,7 @@ class CapabilityFixtureTests(unittest.TestCase):
             if harness in ("pi", "pi-prompt"):
                 self.assertIn("`check-notes` action", step1, path)
             else:
-                self.assertIn("second_opinion.py check-notes", step1, path)
+                self.assertIn("adversarial_review.py check-notes", step1, path)
             self.assertIn("prints `current`", step1, path)
             self.assertIn("`no-artifact`", step1, path)
             self.assertIn("before the implemented-changes shortcut", step1, path)
@@ -339,7 +339,7 @@ class CapabilityFixtureTests(unittest.TestCase):
                     self.assertIn('excludeBackend: "pi"', text, path)
                     self.assertIn("promptOnly: true", text, path)
                     self.assertIn("diffPaths", text, path)
-                    self.assertNotIn("second_opinion.py review", text, path)
+                    self.assertNotIn("adversarial_review.py review", text, path)
                 else:
                     self.assertIn("review --diff --dir <worktree>", text, path)
                     self.assertIn("--prompt-only", text, path)

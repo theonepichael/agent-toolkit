@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """llm_backends.py — shared subprocess plumbing for CLI-agent backends
-(agy, opencode, pi, copilot). Extracted from second_opinion.py so
+(agy, opencode, pi, copilot). Extracted from adversarial_review.py so
 dev_status.py's recap generation can reuse the same process-lifecycle
 handling (timeouts, process-group kills, opencode JSON-event parsing) with
 its own timeout and model choices, without duplicating it.
@@ -1437,7 +1437,7 @@ class BackendToolPermissionDeniedError(BackendError):
     type with the dangerous hint replaced by a neutral statement of cause.
 
     A strict BackendError subclass: every existing ``except BackendError``
-    call site keeps catching this unchanged; second_opinion adds specific
+    call site keeps catching this unchanged; adversarial_review adds specific
     handling to suggest ``--text-only`` instead of loosening permissions.
     """
 
@@ -2176,7 +2176,7 @@ def _log_backend_call(
     count), then bounded to a head+tail excerpt, because this file is what a
     post-mortem reads and a head-only slice drops the failing line.
     ``None`` on success. ``outcome`` is ``"success"``,
-    ``"timeout"``, ``"error"`` — or ``"skipped"``: second_opinion.py's
+    ``"timeout"``, ``"error"`` — or ``"skipped"``: adversarial_review.py's
     skip-to-next-model record, which marks the *decision* to move to the
     next pool model (the failed attempt's own ``error`` record precedes it;
     ``wall_seconds`` is 0.0 there, the wall time lives on the error record).
@@ -2433,8 +2433,8 @@ def run_copilot(
                     "works on this account's tier -- the rejection is an "
                     "entitlement failure, not a bad model id. Vendor wording: "
                     f"{exc}. On a free-tier machine, unset "
-                    "SECOND_OPINION_COPILOT_MODEL_POOL (and "
-                    "SECOND_OPINION_COPILOT_MODEL) to let copilot use its "
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL (and "
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL) to let copilot use its "
                     "implicit default routing."
                 ) from exc
             raise
@@ -2652,7 +2652,7 @@ def _finalize_text_response(chunks: list[str], *, context: str) -> str:
     """Join text chunks, apply the leaked-tool-call backstop, and return the result.
 
     Shared by both ``run_opencode`` variants (the generic one in this module
-    and second_opinion.py's adversary-agent one) so the two call sites can't
+    and adversarial_review.py's adversary-agent one) so the two call sites can't
     drift out of sync with each other.
 
     Raises:
@@ -2674,7 +2674,7 @@ def run_opencode(
     """Run opencode's default agent (no ``--agent`` override) and return its text output.
 
     Generic invocation for callers that just want a plain completion (e.g.
-    dev_status.py's recap prose). second_opinion.py's adversarial critique
+    dev_status.py's recap prose). adversarial_review.py's adversarial critique
     uses its own ``run_opencode`` with ``--agent adversary``, built on the
     same ``_run_command``/event-parsing helpers this module exports.
 

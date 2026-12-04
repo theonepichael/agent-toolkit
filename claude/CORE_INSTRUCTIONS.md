@@ -6,7 +6,7 @@
 ## Planning Gate
 
 For any non-trivial change, don't start editing files first. Produce a plan
-— via `grill-me` and/or `second-opinion` as the change warrants — and wait
+— via `grill-me` and/or `adversarial-review` as the change warrants — and wait
 for an explicit "go" before implementing. Trivial changes (a one-liner, a
 doc typo, a config tweak with no real design question) can skip straight to
 execution.
@@ -269,7 +269,7 @@ offer per distinct item; if declined, don't re-offer it.
 #### Proactive capture: rejected ideas
 
 Offer to record a rejection (never record silently) whenever a `grill-me`,
-`second-opinion`, or planning discussion reaches an explicit "skip this
+`adversarial-review`, or planning discussion reaches an explicit "skip this
 concept"/"not doing this" verdict — the agent's own verdict or the user's,
 and even when the user only declines to object rather than stating it
 outright. This mirrors the Proactive capture rule above: the trigger is the
@@ -408,7 +408,7 @@ Verify against misresolution by checking that `slug`, `ref` (if numeric), and
 similar) and ask.
 
 Exit code 75 from any toolkit script (`dev_status.py`, `grill.py`,
-`second_opinion.py`, `to_tickets_runner.py`, `decision_registry.py`, ...)
+`adversarial_review.py`, `to_tickets_runner.py`, `decision_registry.py`, ...)
 means the machine-wide migration lock refused the write — nothing was
 written. Run `python3 ~/.agent-toolkit/scripts/migration_lock.py status`: if a
 toolkit-home migration holds it exclusively, tell the user and retry once it
@@ -426,7 +426,7 @@ alongside this item's work.
 #### Plans and deliverables get a path on record
 
 Whenever work produces a durable plan or deliverable artifact — a `grill.py`
-plan, a plan reviewed via `/second-opinion`, a written design doc, or
+plan, a plan reviewed via `/adversarial-review`, a written design doc, or
 similar — a backlog item must end up with `related_files` pointing at that
 artifact's path:
 

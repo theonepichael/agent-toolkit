@@ -123,3 +123,38 @@ def test_tmp_path_writes_allowed_without_marker(tmp_path):
     target = tmp_path / "normal_test_file.txt"
     target.write_text("allowed")
     assert target.read_text() == "allowed"
+
+
+# rename-transition: remove after the clean-break renames
+@pytest.mark.allow_real_subprocess
+def test_sandbox_scrubs_retired_env_names(tmp_path):
+    """The sandbox must drop env vars a clean-break rename retired.
+
+    A machine still exporting a retired name before its rollout would
+    otherwise reach the code under test through the rename fallback, so a
+    test meaning "nothing configured" would run with the developer's real
+    model pool. Spawned with the names set, for the same reason as the
+    state-path test above: the ambient environment may carry none of them.
+    """
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import os\n"
+        "import test_bootstrap\n"
+        "print(sorted(k for k in os.environ if k.startswith('SECOND_OPINION_')))\n"
+        "print(os.environ.get('ADVERSARIAL_REVIEW_PI_MODEL_POOL'))\n"
+    )
+    env = dict(
+        os.environ,
+        SECOND_OPINION_PI_MODEL_POOL="real-pool",
+        SECOND_OPINION_TIMEOUT_SECONDS="300",
+        ADVERSARIAL_REVIEW_PI_MODEL_POOL="kept",
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent / "agent-scripts"),
+    )
+    result = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    assert result.stdout.splitlines() == ["[]", "kept"]

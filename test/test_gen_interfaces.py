@@ -454,7 +454,7 @@ class HandlerMatchingTests(unittest.TestCase):
     def test_real_repo_scripts_have_zero_unmatched_leaf_handlers(self) -> None:
         """Empirical check behind the spec's design: every leaf subcommand
         across the 4 in-scope scripts resolves to a real cmd_<path> handler."""
-        for name in ("dev_status.py", "grill.py", "second_opinion.py", "standup.py"):
+        for name in ("dev_status.py", "grill.py", "adversarial_review.py", "standup.py"):
             _, source = gi.resolve_script_source(REPO_ROOT / gi.SCRIPTS_DIR / name)
             tree = ast.parse(source)
             cli = gi.extract_cli(tree, gi.first_paragraph(ast.get_docstring(tree)))
@@ -575,7 +575,7 @@ class ModuleFactExtractionTests(unittest.TestCase):
         self.assertEqual(gi.extract_env_vars(tree), ["ALPHA", "BRAVO", "CHARLIE"])
 
     def test_env_vars_via_one_hop_helper_indirection(self) -> None:
-        # Mirrors second_opinion.py's _resolve_timeout: a helper that calls
+        # Mirrors adversarial_review.py's _resolve_timeout: a helper that calls
         # os.environ.get directly on its own parameter.
         tree = parse(
             """
@@ -585,15 +585,15 @@ class ModuleFactExtractionTests(unittest.TestCase):
                 return os.environ.get(env_var, "")
 
             def run_agy():
-                return _resolve_timeout("SECOND_OPINION_AGY_TIMEOUT_SECONDS")
+                return _resolve_timeout("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS")
             """
         )
         self.assertEqual(
-            gi.extract_env_vars(tree), ["SECOND_OPINION_AGY_TIMEOUT_SECONDS"]
+            gi.extract_env_vars(tree), ["ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"]
         )
 
     def test_env_vars_via_two_hop_helper_indirection(self) -> None:
-        # Mirrors second_opinion.py's _resolve_pooled_model: it doesn't call
+        # Mirrors adversarial_review.py's _resolve_pooled_model: it doesn't call
         # os.environ.get itself, it forwards to _env_stripped/_parse_pool,
         # which do. Detection must chain through both hops.
         tree = parse(
@@ -613,15 +613,40 @@ class ModuleFactExtractionTests(unittest.TestCase):
 
             def run_opencode():
                 return _resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     0,
                 )
             """
         )
         self.assertEqual(
             gi.extract_env_vars(tree),
-            ["SECOND_OPINION_OPENCODE_MODEL", "SECOND_OPINION_OPENCODE_MODEL_POOL"],
+            ["ADVERSARIAL_REVIEW_OPENCODE_MODEL", "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL"],
+        )
+
+    # rename-transition: remove after the clean-break renames
+    def test_env_vars_via_the_rename_transition_reader(self) -> None:
+        # Mirrors adversarial_review.py after release-8: every read goes
+        # through rename_transition.env so a retired name still falls back.
+        tree = parse(
+            """
+            import rename_transition
+
+            TIMEOUT = rename_transition.env("ADVERSARIAL_REVIEW_TIMEOUT_SECONDS")
+
+            def _env(var, env=None):
+                return rename_transition.env(var, environ=env)
+
+            def _resolve_timeout(env_var):
+                return _env(env_var) or ""
+
+            def run_agy():
+                return _resolve_timeout("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS")
+            """
+        )
+        self.assertEqual(
+            gi.extract_env_vars(tree),
+            ["ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS"],
         )
 
     def test_env_vars_indirection_skips_non_literal_arguments(self) -> None:
@@ -651,11 +676,11 @@ class ModuleFactExtractionTests(unittest.TestCase):
                 return os.environ.get(env_var, "") or label
 
             def run_agy():
-                return _resolve_timeout("SECOND_OPINION_AGY_TIMEOUT_SECONDS", "not-an-env-var")
+                return _resolve_timeout("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", "not-an-env-var")
             """
         )
         self.assertEqual(
-            gi.extract_env_vars(tree), ["SECOND_OPINION_AGY_TIMEOUT_SECONDS"]
+            gi.extract_env_vars(tree), ["ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"]
         )
 
     def test_exit_codes_include_bare_exit_as_zero(self) -> None:

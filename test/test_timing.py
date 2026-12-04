@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 import cli_common
 import llm_backends
-import second_opinion
+import adversarial_review
 
 
 class TimingTests(unittest.TestCase):
@@ -141,11 +141,11 @@ class TimingTests(unittest.TestCase):
             return b""  # EOF after the first read
 
         # Use main's actual parser to avoid coupling this test to argument destination names.
-        args = second_opinion.build_parser().parse_args(["review", str(plan), "--quiet"])
-        runners = {"agy": Mock(side_effect=llm_backends.BackendError("private")), "opencode": second_opinion.run_opencode}
+        args = adversarial_review.build_parser().parse_args(["review", str(plan), "--quiet"])
+        runners = {"agy": Mock(side_effect=llm_backends.BackendError("private")), "opencode": adversarial_review.run_opencode}
         with (
-            patch.object(second_opinion, "available_backends", return_value=["agy", "opencode"]),
-            patch.dict(second_opinion.BACKEND_RUNNERS, runners),
+            patch.object(adversarial_review, "available_backends", return_value=["agy", "opencode"]),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, runners),
             patch.object(llm_backends, "build_isolated_command", return_value=["fake"]),
             # review_plan's grounded candidate filter consults containment
             # availability; stub it so the real unshare probe (which would hit
@@ -162,7 +162,7 @@ class TimingTests(unittest.TestCase):
             redirect_stdout(io.StringIO()),
         ):
             with cli_common.timing_span("command"):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         rows = self.records()
         backends = [r for r in rows if r["name"] == "backend"]
         self.assertEqual([r["candidate"] for r in backends], [1, 2])

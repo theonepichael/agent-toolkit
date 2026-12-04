@@ -42,7 +42,7 @@ The repository is structured into distinct functional layers:
                                    │
 ┌──────────────────────────────────▼─────────────────────────────────────┐
 │                         Core Backend Scripts                           │
-│  dev_status.py  │  grill.py  │  second_opinion.py  │  guidance_audit   │
+│  dev_status.py  │  grill.py  │  adversarial_review.py  │  guidance_audit   │
 └───────┬──────────────────────────┬───────────────────────────┬─────────┘
         │                          │                           │
 ┌───────▼──────────┐      ┌────────▼─────────┐        ┌────────▼─────────┐
@@ -54,7 +54,7 @@ The repository is structured into distinct functional layers:
 
 ### Directory Roles
 
-- **`agent-scripts/`**: Standard-library-only Python tools implementing core workflow logic (`dev_status.py`, `grill.py`, `second_opinion.py`, `guidance_audit.py`) and artifact generators (`gen_skills.py`, `gen_interfaces.py`, `gen_second_opinion.py`). `dev_status.py`'s own backend is itself split across several modules (`dev_status_impl.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_formatting.py`, `dev_status_read.py`, `dev_status_types.py`) — see `agent-scripts/AGENTS.md`'s "dev_status stack: module map" for what each owns.
+- **`agent-scripts/`**: Standard-library-only Python tools implementing core workflow logic (`dev_status.py`, `grill.py`, `adversarial_review.py`, `guidance_audit.py`) and artifact generators (`gen_skills.py`, `gen_interfaces.py`, `gen_adversarial_review.py`). `dev_status.py`'s own backend is itself split across several modules (`dev_status_impl.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_formatting.py`, `dev_status_read.py`, `dev_status_types.py`) — see `agent-scripts/AGENTS.md`'s "dev_status stack: module map" for what each owns.
 - **`claude/`**, **`copilot/`**, **`opencode/`**, **`agy/`**, **`pi/`**, **`codex/`**: Harness-specific configuration adapters, prompts, slash commands, and plugins mapped into user environments via [links.toml](../../links.toml).
 - **`pi/`**: TypeScript ecosystem for the Pi assistant, housing custom extensions (such as `question-tool.ts` and `swarm-tool.ts`) with a dedicated Node test suite run through `node:test` + the `expect` package.
 - **`opencode/`**: Opencode's plugin/config port, with a separate npm toolchain and Node smoke suite that typechecks and loads each plugin factory against the exactly pinned `@opencode-ai/plugin` SDK.
@@ -73,7 +73,7 @@ flowchart TD
     Guard -->|Allow Execution| ToolCall[Tool Invocation]
     Guard -->|Refuse Unsafe Action| Block[Abort / Explain Guard Rule]
 
-    ToolCall --> CoreScripts[agent-scripts: dev_status / grill / second_opinion]
+    ToolCall --> CoreScripts[agent-scripts: dev_status / grill / adversarial_review]
     CoreScripts --> Backlog[(Backlog State Store)]
     CoreScripts --> GitOps[Git Worktrees & Repositories]
     CoreScripts --> Adversarial[LLM Backend Critique Pool]
@@ -97,7 +97,7 @@ flowchart TD
     Baseline --> Spec[5. Draft Structured Spec]
     Spec --> GateCheck{Judgment Steps?}
     GateCheck -->|Yes| GateSet[Set Item Gate]
-    GateSet --> Critique[6. Adversarial Critique: second-opinion]
+    GateSet --> Critique[6. Adversarial Critique: adversarial-review]
     GateCheck -->|No| Handoff[7. Executor Handoff]
     Critique --> Handoff
     Handoff --> TDD[8. Red / Green TDD]
@@ -109,7 +109,7 @@ flowchart TD
 
 - **Resolution & Claim**: Loads the record via `dev_status.py show <slug>`. An item closed as OBE (overtaken by events) stops here until the user confirms it is still needed. Prevents conflicting concurrent execution by inspecting and claiming ownership.
 - **Worktree Isolation**: Allocates a fresh worktree (`../<repo>-<slug>`) and bootstraps local dependencies (`bootstrap-worktree.sh`).
-- **Spec & Gate Classification**: Tasks involving design choices or requirement interpretation trigger gate criteria (`gate-set`) and require an adversarial critique pass (`second_opinion.py`).
+- **Spec & Gate Classification**: Tasks involving design choices or requirement interpretation trigger gate criteria (`gate-set`) and require an adversarial critique pass (`adversarial_review.py`).
 - **Explicit Approval Gates**: Commits and repository merges require mandatory, separate user approval pauses.
 
 The Pi and Copilot queue runners wrap this same lifecycle rather than replacing

@@ -41,7 +41,7 @@ function listing is an AST naming convention, not a stability guarantee.
 | `grill.py` | Single 1,235-line state CLI with typed records, locking, validation, rendering, and command handlers | Low-risk extraction | Its lifecycle is already a useful capability model: create/load session, record decision, revise, verdict, frontier, and attach plan. Separate state service from CLI rendering and `die()`. |
 | `standup.py` + `standup_adapters.py` | Small fetch orchestrator with explicit adapter protocols | Already suitable / low-risk | Source functions are already separate and adapters have clear contracts. Introduce a `StandupSources`/configuration object and `fetch_standup()` result rather than exposing `cmd_fetch()`. |
 | `analyze_sessions.py` | One large read-only analyzer with per-harness loaders and CLI render handlers | Low-risk extraction | `SessionRecord`, timestamp normalization, individual loaders, and `load_all_records()` are strong seams. Add a query/filter object and pure result builders; retain CLI output formatting separately. |
-| `second_opinion.py` + `llm_backends.py` | One-shot review orchestration over a substantial shared backend/isolation library | Already suitable with a small facade | `llm_backends` is a real reusable boundary: isolation eligibility, command construction, fallback and response parsing. Keep the security contract centralized; expose `review_plan()` rather than backend-specific private helpers. |
+| `adversarial_review.py` + `llm_backends.py` | One-shot review orchestration over a substantial shared backend/isolation library | Already suitable with a small facade | `llm_backends` is a real reusable boundary: isolation eligibility, command construction, fallback and response parsing. Keep the security contract centralized; expose `review_plan()` rather than backend-specific private helpers. |
 | `to_tickets_runner.py` + `dev_status` | Batch schema/order/resume logic invoking the backlog module | Needs design first | Batch validation and dependency ordering are good pure seams, but creation currently depends on `dev_status`'s module alias and command-shaped API. Stabilize backlog creation first. |
 | `decision_registry.py` + `grill` data | Read/classify/promote/search workflow | Low-risk extraction | `matches_query`, `classify_decision`, `search_registry`, and report generation already separate useful concerns. Add result objects and depend on grill's formalized session-read API instead of reading its on-disk JSON directly. |
 | `guard_rails.py` (+ a few `dev_status_impl` pid/machine-identity helpers) | Guard evaluator with git, process, filesystem, and backlog-claim checks | Needs design first | `evaluate()` is a promising decision boundary, but it currently duplicates its own backlog-item read logic (`load_in_progress()`) instead of reusing `dev_status_storage`'s. Replace that duplicated read with a narrow read-only claim lookup protocol; its separate, narrower `dev_status_impl` import for pid/machine-identity helpers is a legitimate coupling to keep. |
@@ -54,7 +54,7 @@ function listing is an AST naming convention, not a stability guarantee.
 | `statusline.py` | stdin payload to one status-line string | Not a target | Purposefully narrow; a pure rendering function is sufficient. |
 | `bundle_drift_check.py`, `harness_discovery_check.py`, `sessionstart_checks.py`, `link_drift_check.py`, `settings_seed_drift_check.py`, `seed_hook_subset_guard.py` | Hook/check entrypoints | Mostly not targets | Whole-workflow/hook contracts are safer than granular model-directed operations. Reuse their pure inspection functions only. |
 | `guidance_audit.py` | Document discovery, claim analysis, git history, persisted review state, CLI reporting | Low-risk extraction | Discovery and finding construction can become a read-only audit service; state marking remains an explicit effect. |
-| `gen_interfaces.py`, `gen_second_opinion.py`, `gen_shell_completion.py`, `gen_skills.py`, `gen_skills_params.py` | Repository generation tooling | Out of runtime target | These are maintenance tools, not model-runtime APIs. Their internal modularity should be audited separately if needed. |
+| `gen_interfaces.py`, `gen_adversarial_review.py`, `gen_shell_completion.py`, `gen_skills.py`, `gen_skills_params.py` | Repository generation tooling | Out of runtime target | These are maintenance tools, not model-runtime APIs. Their internal modularity should be audited separately if needed. |
 
 ## Observed architecture
 
@@ -225,11 +225,11 @@ domain errors) that later waves reuse.
   needs into one shared formatter; only the query/filter/load layer is
   shared.
 
-#### 3. `second_opinion.review_plan` facade over `llm_backends`
+#### 3. `adversarial_review.review_plan` facade over `llm_backends`
 
 - **Why wave 1:** `llm_backends` is already the correct security boundary
   (isolation eligibility, command construction, fallback, response
-  parsing); `second_opinion.py` mostly orchestrates prompt construction
+  parsing); `adversarial_review.py` mostly orchestrates prompt construction
   around it.
 - **Proposed interface:**
   ```python
@@ -1017,7 +1017,7 @@ before candidate 7's read API exists.
 ## Recommended execution order
 
 1. **Wave 1:** candidates 1–6, 9, and 10 (`standup.fetch_standup`,
-   `analyze_sessions.query_sessions`, `second_opinion.review_plan`,
+   `analyze_sessions.query_sessions`, `adversarial_review.review_plan`,
    `settings_seed`/drift-check consolidation, `link_inspect`/
    `link_drift_check` result API, `dev_status` read-only query facade,
    `guard_rails` evaluator facade, `herdr_queue_runner`/swarm queue facade).
@@ -1165,7 +1165,7 @@ candidate:
   mutation service (candidate 12); a piecemeal per-command extraction is
   exactly the pattern this audit recommends against for the highest-risk
   module.
-- Do not treat `gen_interfaces.py`, `gen_second_opinion.py`,
+- Do not treat `gen_interfaces.py`, `gen_adversarial_review.py`,
   `gen_shell_completion.py`, `gen_skills.py`, or `gen_skills_params.py` as
   runtime capability candidates; they are repository maintenance tooling
   audited separately from this portfolio if ever needed.
@@ -1198,7 +1198,7 @@ is 5,526 lines with 155 module-level function/async-function definitions
 nodes); `analyze_sessions.py` is 1,248 lines; `grill.py` is 1,235 lines;
 `llm_backends.py` is 1,198 lines; and `settings_seed_drift_check.py` is
 1,575 lines. Additional line counts gathered for this portfolio's wave
-assignments: `second_opinion.py` 1,034; `guidance_audit.py` 1,393;
+assignments: `adversarial_review.py` 1,034; `guidance_audit.py` 1,393;
 `harness_discovery_check.py` 751; `guard_rails.py` 876; `herdr_queue_runner.py`
 856; `link_inspect.py` 925; `settings_seed.py` 628; `decision_registry.py`
 490; `outlook_email.py` 469; `notify.py` 442; `standup.py` 309;

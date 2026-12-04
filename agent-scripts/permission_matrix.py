@@ -138,7 +138,7 @@ RULES: tuple[Rule, ...] = (
         f"python3 {_SCRIPTS}/herdr_queue_runner.py *",
         f"python3 {_SCRIPTS}/dev_status.py *",
         f"python3 {_SCRIPTS}/grill.py *",
-        f"python3 {_SCRIPTS}/second_opinion.py *",
+        f"python3 {_SCRIPTS}/adversarial_review.py *",
         f"python3 {_SCRIPTS}/settings_seed_drift_check.py *",
         f"python3 {_SCRIPTS}/bundle_drift_check.py *",
         f"python3 {_SCRIPTS}/decision_registry.py *",
@@ -271,7 +271,7 @@ EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
         for p in (
             f"python3 {_SCRIPTS}/dev_status.py *",
             f"python3 {_SCRIPTS}/grill.py *",
-            f"python3 {_SCRIPTS}/second_opinion.py *",
+            f"python3 {_SCRIPTS}/adversarial_review.py *",
             f"python3 {_SCRIPTS}/decision_registry.py *",
             "python3 agent-scripts/decision_registry.py *",
             f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",

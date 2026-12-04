@@ -54,9 +54,9 @@ to fill them in; don't fabricate a plan from the title. related_files
 already names a grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md`) or a
 spec (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it. Gated
 (`show` has `gate.required: true`)? Skip to step 8 only if its critique
-already ran against the artifact as it is now: the `second_opinion` tool's
+already ran against the artifact as it is now: the `adversarial_review` tool's
 `check-notes` action with `planFile` set to that plan or spec path prints
-`current`. Second-opinion binds the `<artifact without
+`current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -201,8 +201,8 @@ with no judgment calls in it.
 
 ## 6. Critique
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the `second-opinion` skill
-(`/skill:second-opinion`) against the resulting plan or spec file
+`acceptance` record), run the `adversarial-review` skill
+(`/skill:adversarial-review`) against the resulting plan or spec file
 unconditionally, no ask — critique it before committing to an executor.
 When the item has `acceptance`, pass a focus file naming the cited
 contract files and ask whether the spec meets or weakens each cited

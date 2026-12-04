@@ -877,7 +877,7 @@ class RunCopilotTests(unittest.TestCase):
         # The true cause, in the code's own words -- never only vendor text.
         self.assertIn("Pro or Enterprise", msg)
         # What to unset on a free-tier machine.
-        self.assertIn("SECOND_OPINION_COPILOT_MODEL_POOL", msg)
+        self.assertIn("ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL", msg)
         # Vendor wording kept verbatim for the record; assert only the
         # stable fragment, not the whole sentence (they may reword).
         self.assertIn("from --model flag is not available", msg)

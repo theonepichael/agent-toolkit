@@ -64,7 +64,7 @@ Then check `grill.py list` for an existing session matching the topic. If one ma
 
 **End of session** (fully decided or wrapped up — not on pause):
 
-1. Author the plan as a markdown document — a real plan someone could execute, not a decision log. The recorded decision points (`grill.py show`) inform it. Plans always live centrally at `~/.agent-toolkit/data/grill/<slug>-plan.md` — never in project repos; this is personal tooling, not team-facing docs. Never `mkdir -p` that directory first — `grill.py` and `second_opinion.py` each create it on every invocation, so just write the file.
+1. Author the plan as a markdown document — a real plan someone could execute, not a decision log. The recorded decision points (`grill.py show`) inform it. Plans always live centrally at `~/.agent-toolkit/data/grill/<slug>-plan.md` — never in project repos; this is personal tooling, not team-facing docs. Never `mkdir -p` that directory first — `grill.py` and `adversarial_review.py` each create it on every invocation, so just write the file.
 2. Run `python3 ~/.agent-toolkit/scripts/decision_registry.py --apply` (mechanical, no new flags needed — this re-runs the full classify/promote/supersede pass over every session, not just this one, so it also catches drift from sessions closed since the last run). Show the printed report (promoted/superseded/needs-review counts) to the user in plain text; if `promoted_count` or `superseded_count` is nonzero, this session's activity changed the decision registry the next session's pre-step will read. An `--apply` that fails on a malformed registry file promoted nothing — surface the error rather than a success report.
 3. Record it: `grill.py plan <path>`.
 4. Show the user the plan and the `grill.py render` output (decision table, any open questions, verification state).
@@ -120,7 +120,7 @@ it trades interactivity for adversarial rigor instead of just guessing.
      `adversary` by name rather than the generic `general` subagent.
 
      This path has no code-level backstop against a leaked tool call the way
-     the `second_opinion.py` path does (`llm_backends._raise_on_emitted_tool_call`
+     the `adversarial_review.py` path does (`llm_backends._raise_on_emitted_tool_call`
      never runs on a native Task-tool spawn) — you are the backstop. Before
      treating the returned text as a critique, check it isn't actually a
      denied tool call that leaked through as prose: literal `<tool_calls>`/
@@ -135,17 +135,17 @@ it trades interactivity for adversarial rigor instead of just guessing.
      `prompt`, `subagent_type`, `task_id`, `command`, and `background` — no
      `model` field), so a spawned `adversary` always uses whatever's fixed
      in `opencode.jsonc`'s `agent.adversary.model`, every round.
-   - **Alternative — `second_opinion.py review`**: use this instead (or in
+   - **Alternative — `adversarial_review.py review`**: use this instead (or in
      addition, for a third opinion) when you specifically want `agy`'s Gemini
      backend rather than `adversary`'s configured model, or if `adversary` is
-     erroring. Don't route through `second_opinion.py`'s own `opencode`
+     erroring. Don't route through `adversarial_review.py`'s own `opencode`
      backend from inside opencode itself — that backend exists for Claude
      Code and Copilot, which have no other way to reach `adversary`; from
      opencode it would just shell out to `opencode run --agent adversary` as
      a subprocess of itself, redoing what the Task tool already does natively
      and more cheaply. Force `--backend agy` if you go this route.
 
-   "Adversarial" here means exactly what `second_opinion.py`'s own
+   "Adversarial" here means exactly what `adversarial_review.py`'s own
    `CRITIQUE_PROMPT` asks for regardless of which path you use — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and

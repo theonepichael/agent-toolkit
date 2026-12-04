@@ -39,7 +39,7 @@ install, not from search-engine summaries.
   explicitly supports pointing at *another* harness's skill directory via
   the `skills` setting — its own docs give `~/.claude/skills` as the
   worked example. **Every skill is generated into `pi/skills/`** (by
-  `gen_skills.py`, and `second-opinion` by `gen_second_opinion.py`) and found
+  `gen_skills.py`, and `adversarial-review` by `gen_adversarial_review.py`) and found
   purely through Pi's default scan of `~/.pi/agent/skills/` — symlinked
   from `pi/skills/` — since `pi/settings.json` carries no `skills` key (see
   §3 for why an explicit `pi/skills` entry there is wrong, not just
@@ -78,11 +78,11 @@ install, not from search-engine summaries.
 ## 2. Prompts — ported (`pi/prompts/`)
 
 All 8 files from `opencode/command/*.md` (`dashboard`, `grill-me`,
-`make-skill`, `second-opinion`, `spec`, `standup`, `backlog-item`,
-`to-tickets`) ported 2026-08-30. `second-opinion.md` is machine-generated
-by `agent-scripts/gen_second_opinion.py` from `templates/second_opinion.md.tmpl`
-— never hand-edit it; edit the template or `gen_second_opinion.py`'s
-`HARNESS_TABLE` entry for `pi/prompts/second-opinion.md` and regenerate.
+`make-skill`, `adversarial-review`, `spec`, `standup`, `backlog-item`,
+`to-tickets`) ported 2026-08-30. `adversarial-review.md` is machine-generated
+by `agent-scripts/gen_adversarial_review.py` from `templates/adversarial_review.md.tmpl`
+— never hand-edit it; edit the template or `gen_adversarial_review.py`'s
+`HARNESS_TABLE` entry for `pi/prompts/adversarial-review.md` and regenerate.
 `dashboard.md`, `standup.md`, and `to-tickets.md` ported with no
 opencode-specific rewording — their bodies were already harness-neutral.
 `grill-me.md`, `spec.md`, `backlog-item.md`, and `make-skill.md` needed real
@@ -91,9 +91,9 @@ have:
 
 - Any reference to opencode's native Task-tool subagent spawn (grill-me's
   `--auto` critique path, spec's audit-pass step) became a plain
-  `second_opinion.py` critique-loop call — Pi has no sub-agent mechanism at
+  `adversarial_review.py` critique-loop call — Pi has no sub-agent mechanism at
   all (§1), so there's no "prefer the native path, fall back to
-  second_opinion.py" framing the way opencode's version has; it's the only
+  adversarial_review.py" framing the way opencode's version has; it's the only
   path.
 - Any reference to opencode's native skill tool (`skill({ name: "..." })`)
   became `/skill:name` — Pi's real, documented skill-invocation command
@@ -114,8 +114,8 @@ have:
 ## 3. Skills — generated into `pi/skills/`, found via Pi's default scan
 
 `pi/skills/` holds the generated skills: every skill `gen_skills.py`'s
-`SKILL_HARNESSES` table lists `pi` for, plus `second-opinion` via
-`gen_second_opinion.py`. `pi/settings.json`
+`SKILL_HARNESSES` table lists `pi` for, plus `adversarial-review` via
+`gen_adversarial_review.py`. `pi/settings.json`
 (copy-once like `claude/settings.json` — Pi rewrites parts of this file
 live via `/settings`, `/model` Ctrl+S, etc., same detach risk that file's
 comment warns about) carries **no** `skills` key:
@@ -158,7 +158,7 @@ symlinks all subdirectories under `pi/skills/` into `~/.pi/agent/skills/`.
 
 Documented in `docs/skills.md`'s "Skill Commands" section: every discovered
 skill registers as a `/skill:<name>` command (`/skill:grill-me`,
-`/skill:second-opinion`, `/skill:spec`), and arguments after the command are
+`/skill:adversarial-review`, `/skill:spec`), and arguments after the command are
 appended to the skill content as `User: <args>`. The model can also load a
 skill on its own once the topic matches the skill's `description` in the
 `<available_skills>` system-prompt block ("How Skills Work"), without a
@@ -175,7 +175,7 @@ them:
   of the session JSONL rather than inferred from the reply text —
   `guard-rails`, `permission-gate`, `ruff-format-on-edit`,
   `dev-status-tool`, `notify`, and the five script wrappers below
-  (`grill`, `second-opinion`, `standup`, `to-tickets`,
+  (`grill`, `adversarial-review`, `standup`, `to-tickets`,
   `decision-registry`). Provider `opencode-go`, model `kimi-k2.6`.
 - **`question-tool`**: both paths exercised — the headless refusal, and the
   TUI picker driven through a pty, which returned a real arrow-key
@@ -288,7 +288,7 @@ Registers `dev_status` — a single `pi.registerTool()` custom tool wrapping
 every `agent-scripts/dev_status.py` subcommand with a typed schema
 (`StringEnum` action + optional identity/patch/flag fields), so Pi's
 prompt templates can call it directly instead of composing a raw bash
-string. Full design history (3 rounds of `/second-opinion` critique, two
+string. Full design history (3 rounds of `/adversarial-review` critique, two
 real bugs caught and fixed) is in
 `~/.agent-toolkit/data/grill/pi-tool-dev-status-spec.md` and its companion
 critique-notes file — not restated here, only the load-bearing corrections
@@ -367,7 +367,7 @@ shape should keep the fallback out of a code fence, not just this repo's
 
 ### The script-wrapper tools
 
-`grill-tool.ts`, `second-opinion-tool.ts`, `standup-tool.ts`,
+`grill-tool.ts`, `adversarial-review-tool.ts`, `standup-tool.ts`,
 `to-tickets-tool.ts` and `decision-registry-tool.ts` all follow
 `dev-status-tool.ts`'s pattern: one `pi.registerTool()` per script, a
 typed `StringEnum` action plus optional fields, validation in exported
@@ -386,7 +386,7 @@ recorded here.
   than an argparse error: `new` needs `payload.topic`, `ask`/`decide` need
   `payload.id`, and a `VERIFIED` or `DISPUTED` verdict needs `evidence`,
   matching `grill.py`'s own `EVIDENCE_REQUIRED`.
-- **`second-opinion-tool.ts`** — `detect`, `review`, `probe`, `bind-notes`
+- **`adversarial-review-tool.ts`** — `detect`, `review`, `probe`, `bind-notes`
   and `check-notes`. `probe` exits 1 when a model is unavailable; the tool
   returns that report (plus an ok/unavailable/not-installed count line,
   and probe's stderr family-overlap warning as a third block of its own)
@@ -415,7 +415,7 @@ recorded here.
   where the script would silently ignore them.
 
 **Verified live** (2026-08-30, tool calls read from session JSONL):
-`grill` `{action:"list"}` returned the real session list; `second_opinion`
+`grill` `{action:"list"}` returned the real session list; `adversarial_review`
 `{action:"detect"}` returned the four available backends; `standup`
 `{action:"fetch"}` returned real data and `--date` correctly shifted the
 window; `to_tickets` `{action:"run", batchFile:…}` created two throwaway
@@ -424,7 +424,7 @@ is the sharpest evidence that the schema reads correctly to a model rather
 than only to its author: asked for a dry run, the model sent
 `{action:"run"}` with `apply` omitted — exactly the intended encoding.
 
-Also verified: with `grill.py` and `second_opinion.py` off
+Also verified: with `grill.py` and `adversarial_review.py` off
 `permission-gate.ts`'s bash allowlist, a direct instruction to run
 `python3 ~/.agent-toolkit/scripts/grill.py list` as bash was refused by the model,
 which rerouted through the `grill` tool on its own.
@@ -503,7 +503,7 @@ now asserts repo-to-`links.toml` parity in both directions, which catches
 the second failure. It cannot catch the first — a file that exists only in
 the installed directory is still undetected, tracked as its own item.
 
-## 6. second-opinion / dev_status recap backend
+## 6. adversarial-review / dev_status recap backend
 
 `llm_backends.py`'s `BACKEND_PRIORITY` is `["agy", "pi", "opencode",
 "copilot"]` — `pi` sits right after `agy`, ahead of `opencode`/`copilot`,
@@ -515,8 +515,8 @@ passed alongside a model since it's the only one confirmed authenticated on
 this machine (`pi auth check --provider opencode-go --json` -> `ready`) and
 the one every configured model-pool entry resolves through; a no-model call
 omits both flags so pi uses its configured default provider and model.
-`SECOND_OPINION_PI_MODEL` / `SECOND_OPINION_PI_MODEL_POOL` /
-`SECOND_OPINION_PI_TIMEOUT_SECONDS` follow the same contract as the other
+`ADVERSARIAL_REVIEW_PI_MODEL` / `ADVERSARIAL_REVIEW_PI_MODEL_POOL` /
+`ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS` follow the same contract as the other
 three backends.
 
 `run_pi()` uses `--no-tools` in its default text-only mode. Grounded reviews

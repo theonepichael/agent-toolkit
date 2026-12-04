@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Concurrent second_opinion.py review runs must not splice each other's output.
+"""Concurrent adversarial_review.py review runs must not splice each other's output.
 
 Observed failure: parallel agents (sub-agents sharing one scratch directory)
-each ran ``second_opinion.py review ... > r1.txt 2>&1; cat r1.txt``. A ``>``
+each ran ``adversarial_review.py review ... > r1.txt 2>&1; cat r1.txt``. A ``>``
 redirect truncates at open and every process then writes at its own offset;
 the script prints its whole critique at the end, at offset 0, so the last run
 to finish overwrote the head of the file and an earlier, longer critique left
@@ -26,9 +26,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402,F401
 import pytest  # noqa: E402
-import second_opinion  # noqa: E402
+import adversarial_review  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parent.parent / "agent-scripts" / "second_opinion.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "agent-scripts" / "adversarial_review.py"
 
 # The fake backend: the long critique returns fast, the short one slowly, so
 # without a guard the short run finishes last and overwrites only the head of
@@ -59,7 +59,7 @@ def _env(tmp: Path) -> dict[str, str]:
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith("SECOND_OPINION_") and k != "AGENT_TOOLKIT_HOME"
+        if not k.startswith("ADVERSARIAL_REVIEW_") and k != "AGENT_TOOLKIT_HOME"
     }
     env.update(
         HOME=str(home),
@@ -132,7 +132,7 @@ def _run_pair(tmp: Path, *, separate_stderr: bool) -> tuple[int, int, str, str]:
 @pytest.mark.allow_real_subprocess  # runs the script with a fake codex on PATH
 @pytest.mark.regression(
     "concurrent-review-redirects-splice-critiques",
-    "AssertionError: Second opinion via Codex CLI:",
+    "AssertionError: Adversarial review via Codex CLI:",
 )
 def test_concurrent_runs_sharing_one_output_file_never_splice(tmp_path: Path) -> None:
     rc_a, rc_b, calls, combined = _run_pair(tmp_path, separate_stderr=False)
@@ -157,10 +157,10 @@ def test_stdout_only_collision_refuses_and_leaves_holder_clean(tmp_path: Path) -
     rc_a, rc_b, calls, combined = _run_pair(tmp_path, separate_stderr=True)
     shared, b_err = combined.split("\0", 1)
     assert rc_b == 1
-    assert "another second_opinion.py run is writing" in b_err, b_err
+    assert "another adversarial_review.py run is writing" in b_err, b_err
     assert calls.splitlines() == ["PLAN_LONG"], calls
     assert rc_a == 0
-    assert shared.startswith("Second opinion via"), shared[:200]
+    assert shared.startswith("Adversarial review via"), shared[:200]
     assert "short-critique" not in shared
 
 
@@ -180,17 +180,17 @@ def test_concurrent_runs_to_separate_files_both_succeed(tmp_path: Path) -> None:
 def test_lock_skips_streams_that_are_not_regular_files(tmp_path: Path) -> None:
     import io
 
-    assert second_opinion._lock_output_file(io.StringIO()) is None
+    assert adversarial_review._lock_output_file(io.StringIO()) is None
     with open(os.devnull, "w") as devnull:
-        assert second_opinion._lock_output_file(devnull) is None
+        assert adversarial_review._lock_output_file(devnull) is None
     r, w = os.pipe()
     try:
         with os.fdopen(w, "w") as pipe_w:
-            assert second_opinion._lock_output_file(pipe_w) is None
+            assert adversarial_review._lock_output_file(pipe_w) is None
     finally:
         os.close(r)
     with open(tmp_path / "out.txt", "w") as regular:
-        assert second_opinion._lock_output_file(regular) is not None
+        assert adversarial_review._lock_output_file(regular) is not None
 
 
 @pytest.mark.regression(
@@ -211,11 +211,11 @@ def test_concurrent_same_key_state_saves_never_collide(tmp_path: Path) -> None:
 
     def save(n: int) -> None:
         try:
-            second_opinion._save_run_state(target, {"count": n})
+            adversarial_review._save_run_state(target, {"count": n})
         except BaseException as exc:  # noqa: BLE001 — collected for the assert
             errors.append(exc)
 
-    with patch.object(second_opinion.os, "replace", gated_replace):
+    with patch.object(adversarial_review.os, "replace", gated_replace):
         threads = [threading.Thread(target=save, args=(n,)) for n in (1, 2)]
         for t in threads:
             t.start()
@@ -229,7 +229,7 @@ def test_concurrent_same_key_state_saves_never_collide(tmp_path: Path) -> None:
 @pytest.mark.allow_real_subprocess  # runs the script with a fake codex on PATH
 @pytest.mark.regression(
     "refusal-tail-survives-short-holder-critique",
-    "AssertionError: [second_opinion] warning: another process wrote to this run's output file while it ran",
+    "AssertionError: [adversarial_review] warning: another process wrote to this run's output file while it ran",
 )
 def test_short_holder_critique_leaves_no_refusal_tail(tmp_path: Path) -> None:
     """The refused run's `2>&1` refusal lands in the shared file first; a holder
@@ -264,7 +264,7 @@ def test_append_mode_output_is_not_reported_as_tampered(
     fd = os.open(out, os.O_WRONLY | os.O_APPEND)
     try:
         assert os.lseek(fd, 0, os.SEEK_CUR) == 0
-        second_opinion._warn_if_output_tampered(fd)
+        adversarial_review._warn_if_output_tampered(fd)
     finally:
         os.close(fd)
     assert "another process wrote" not in capsys.readouterr().err
@@ -279,18 +279,18 @@ def test_disturbed_review_does_not_consume_a_round(tmp_path: Path) -> None:
     run must not spend one of the run's capped rounds."""
     plan = tmp_path / "plan.md"
     plan.write_text("a plan\n")
-    args = second_opinion.build_parser().parse_args(
+    args = adversarial_review.build_parser().parse_args(
         ["review", str(plan), "--run-id", "disturbed", "--backend", "codex"]
     )
-    result = second_opinion.ReviewResult(
+    result = adversarial_review.ReviewResult(
         backend_label="Codex CLI", response_text="critique", bytes_saved=0, notices=()
     )
     with (
-        patch.object(second_opinion, "review_plan", return_value=result),
-        patch.object(second_opinion, "_refuse_if_cap_reached"),
-        patch.object(second_opinion, "_lock_output_file", return_value=None),
-        patch.object(second_opinion, "_warn_if_output_tampered", return_value=True),
-        patch.object(second_opinion, "_record_successful_review") as record,
+        patch.object(adversarial_review, "review_plan", return_value=result),
+        patch.object(adversarial_review, "_refuse_if_cap_reached"),
+        patch.object(adversarial_review, "_lock_output_file", return_value=None),
+        patch.object(adversarial_review, "_warn_if_output_tampered", return_value=True),
+        patch.object(adversarial_review, "_record_successful_review") as record,
     ):
-        second_opinion.cmd_review(args)
+        adversarial_review.cmd_review(args)
     record.assert_not_called()

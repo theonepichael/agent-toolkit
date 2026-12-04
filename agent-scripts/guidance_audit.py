@@ -151,7 +151,7 @@ class DocSetConfig:
     `AGENT_TOOLKIT_PATH` convention the bundle-transfer installer on the
     origin machine already uses.
     Real, evidence-based need: post-cutover, the origin repo's own docs legitimately
-    cite `dev_status.py`/`second_opinion.py`/etc. bare, meaning "the shared
+    cite `dev_status.py`/`adversarial_review.py`/etc. bare, meaning "the shared
     tool, now hosted in agent-toolkit", as well as shared docs/templates
     like `MIGRATION.md`, `claude/commands/swarm.md`, or `agent-toolkit/README.md`
     -- without this, every one of those reads as a broken reference even though

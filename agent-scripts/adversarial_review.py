@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""second_opinion.py — one-shot adversarial critique of a plan from a non-Claude
+"""adversarial_review.py — one-shot adversarial critique of a plan from a non-Claude
 backend. Single-round by design: the multi-round loop, plan revision, and
 convergence judgment all require LLM reasoning and live in prose instructions,
 not here.
 
-Described by: templates/second_opinion.md.tmpl, the canonical body template
-gen_second_opinion.py generates the five second-opinion skill/command copies
-from (claude/commands/second-opinion.md and its four siblings). Changing this
+Described by: templates/adversarial_review.md.tmpl, the canonical body template
+gen_adversarial_review.py generates the five adversarial-review skill/command copies
+from (claude/commands/adversarial-review.md and its four siblings). Changing this
 script's flags, env vars, or their behavior? Re-read
-templates/second_opinion.md.tmpl and this file's docstring together before
+templates/adversarial_review.md.tmpl and this file's docstring together before
 committing — INTERFACES.md's entry for this module is generated from the
-docstring below, and gen_second_opinion.py --check partially guards the
+docstring below, and gen_adversarial_review.py --check partially guards the
 template against it (see that script's own docstring), but a behavior change
 with no corresponding flag/name change isn't caught structurally. See
 CLAUDE.md's "Keeping skill docs in sync with their scripts".
@@ -18,7 +18,8 @@ CLAUDE.md's "Keeping skill docs in sync with their scripts".
 Programmatic API: review_plan(ReviewRequest) -> ReviewResult is the facade's
 only public entry point over the llm_backends boundary — it runs the same
 candidate loop the review subcommand runs, collects stderr-bound diagnostics
-on the result/exception instead of printing, and raises typed errors
+on the result/exception instead of printing (except the once-per-process
+deprecation line for a retired SECOND_OPINION_* variable), and raises typed errors
 (ReviewError subclasses for configuration problems; AllBackendsFailedError —
 a BackendError subclass — when every candidate fails). cmd_review is a thin
 adapter over it.
@@ -62,7 +63,7 @@ Subcommands
            at start). Fewer than 2
            successful backends is an error, never a silent single-model review.
            Before round 1, a configured-model preflight checks each panelist's
-           model (SECOND_OPINION_<BACKEND>_MODEL, or the pool's first entry for
+           model (ADVERSARIAL_REVIEW_<BACKEND>_MODEL, or the pool's first entry for
            the backends whose runner consults one, or agy's built-in default)
            against that backend's own model catalogue — `agy models`,
            `pi --list-models`, `opencode models` —
@@ -78,7 +79,7 @@ Subcommands
            artifact's SHA-256 as its first line
            (``<!-- critiqued-sha256: <hex> -->``), replacing any earlier
            marker; prints the notes path. Exit 1 when the artifact or the
-           notes file is missing. Run by the second-opinion skill after the
+           notes file is missing. Run by the adversarial-review skill after the
            final plan and notes are saved.
   check-notes <artifact>
            print one status for that binding and exit 0 whatever it is:
@@ -137,7 +138,7 @@ Flags
                    no backend is available.
   --text-only      (review only) disable codebase exploration and run ungrounded text-only critique
   --model-index N  (review only) 0-based index into the selected backend's
-                   model pool (SECOND_OPINION_<BACKEND>_MODEL_POOL) for this
+                   model pool (ADVERSARIAL_REVIEW_<BACKEND>_MODEL_POOL) for this
                    call — a manual pin of one pool entry, usually with
                    --backend. Turns backend rotation off; a pool-skip can
                    still advance to a later entry of the same backend.
@@ -150,62 +151,62 @@ Flags
 Env vars
   AGENT_TOOLKIT_TIMING=1           opt-in timing JSONL under $XDG_STATE_HOME/agent-toolkit
                                     (default ~/.local/state); no prompts or argv
-  SECOND_OPINION_CODEX_MODEL        force the Codex CLI model (default: unset)
-  SECOND_OPINION_CODEX_MODEL_POOL   comma-separated Codex model pool
+  ADVERSARIAL_REVIEW_CODEX_MODEL        force the Codex CLI model (default: unset)
+  ADVERSARIAL_REVIEW_CODEX_MODEL_POOL   comma-separated Codex model pool
                                     (default: unset). An unindexed review
                                     starts at its first entry and pool-skips
-                                    forward; --model-index picks one. SECOND_OPINION_CODEX_MODEL, if
+                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_CODEX_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
-  SECOND_OPINION_AGY_MODEL          force the agy model (default "Gemini 3.8 Flash (High)")
-  SECOND_OPINION_AGY_MODEL_POOL     comma-separated agy model pool
+  ADVERSARIAL_REVIEW_AGY_MODEL          force the agy model (default "Gemini 3.8 Flash (High)")
+  ADVERSARIAL_REVIEW_AGY_MODEL_POOL     comma-separated agy model pool
                                     (default: unset). An unindexed review
                                     starts at its first entry and pool-skips
-                                    forward; --model-index picks one. SECOND_OPINION_AGY_MODEL, if
+                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_AGY_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
-  SECOND_OPINION_PI_MODEL           force the Pi model (default: unset, Pi's
+  ADVERSARIAL_REVIEW_PI_MODEL           force the Pi model (default: unset, Pi's
                                     configured default model)
-  SECOND_OPINION_PI_MODEL_POOL      comma-separated Pi model pool
+  ADVERSARIAL_REVIEW_PI_MODEL_POOL      comma-separated Pi model pool
                                     (default: unset). An unindexed review
                                     starts at its first entry and pool-skips
-                                    forward; --model-index picks one. SECOND_OPINION_PI_MODEL, if
+                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_PI_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
-  SECOND_OPINION_COPILOT_MODEL      force the Copilot model (default: unset)
-  SECOND_OPINION_OPENCODE_MODEL     force the opencode adversary-agent model (default: live config)
-  SECOND_OPINION_OPENCODE_MODEL_POOL  comma-separated opencode model pool
+  ADVERSARIAL_REVIEW_COPILOT_MODEL      force the Copilot model (default: unset)
+  ADVERSARIAL_REVIEW_OPENCODE_MODEL     force the opencode adversary-agent model (default: live config)
+  ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL  comma-separated opencode model pool
                                       (default: unset). An unindexed review
                                       starts at its first entry and pool-skips
-                                      forward; --model-index picks one. SECOND_OPINION_OPENCODE_MODEL,
+                                      forward; --model-index picks one. ADVERSARIAL_REVIEW_OPENCODE_MODEL,
                                       if set without --model-index, wins
                                       outright over the pool; an explicit
                                       --model-index selects the pool
                                       regardless.
-  SECOND_OPINION_COPILOT_MODEL_POOL   same, for the copilot backend and
-                                      SECOND_OPINION_COPILOT_MODEL. copilot's
+  ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL   same, for the copilot backend and
+                                      ADVERSARIAL_REVIEW_COPILOT_MODEL. copilot's
                                       --model flag requires a GitHub Copilot Pro
                                       or Enterprise plan: on a free tier no id
                                       works and the call fails with an
                                       entitlement error naming this variable --
                                       leave the pool unset there so copilot
                                       uses its default.
-  SECOND_OPINION_TIMEOUT_SECONDS    default per-backend timeout in seconds (default 120)
-  SECOND_OPINION_CODEX_TIMEOUT_SECONDS override the timeout for codex calls only
-  SECOND_OPINION_AGY_TIMEOUT_SECONDS      override the timeout for agy calls only
-  SECOND_OPINION_PI_TIMEOUT_SECONDS       override the timeout for pi calls only
-  SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS override the timeout for opencode calls only
-  SECOND_OPINION_COPILOT_TIMEOUT_SECONDS  override the timeout for copilot calls only
+  ADVERSARIAL_REVIEW_TIMEOUT_SECONDS    default per-backend timeout in seconds (default 120)
+  ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS override the timeout for codex calls only
+  ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS      override the timeout for agy calls only
+  ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS       override the timeout for pi calls only
+  ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS override the timeout for opencode calls only
+  ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS  override the timeout for copilot calls only
                                      Unset/blank/non-integer/zero/negative
-                                     falls back to SECOND_OPINION_TIMEOUT_SECONDS
+                                     falls back to ADVERSARIAL_REVIEW_TIMEOUT_SECONDS
                                      (opencode to max(that, 450) — its measured
                                      real-plan latency is 200-270s; the flat
                                      default timed out on every real critique;
                                      codex to max(that, 180) — its measured
-                                     second-opinion success p99 is 119.6s
+                                     adversarial-review success p99 is 119.6s
                                      against the flat 120s default, truncating
                                      real successes; agy/copilot grounded
                                      reviews to max(that, 600) — a grounded
@@ -239,14 +240,14 @@ Backend rotation: a keyed review (--run-id, or the plan-file path) with
   (suppressed by --quiet), and the policy is the pure function
   rotation_order().
 
-Files written: <data-dir>/second-opinion-runs/<sha256>.json — a per-run
+Files written: <data-dir>/adversarial-review-runs/<sha256>.json — a per-run
   critique counter used to enforce the round cap (see Round-cap enforcement
   below), plus the ``served`` and ``failed`` backend histories that drive
   backend rotation.
 
 Round-cap enforcement (added 2026-09-24, after a worker ignored the documented cap and ran 31 critique rounds on one spec): ``review`` refuses
   once a run has already had ``MAX_ROUNDS`` critiques. The counter is keyed by
-  the caller-supplied ``--run-id`` (the second-opinion skill passes one per
+  the caller-supplied ``--run-id`` (the adversarial-review skill passes one per
   loop) or, when that is omitted, by the resolved absolute plan-file path — so
   a loop on the same plan file is caught even without ``--run-id``. Inline-text
   reviews with no ``--run-id`` have nothing stable to key on and stay
@@ -294,6 +295,7 @@ import agent_toolkit_paths
 import cli_common
 import llm_backends
 import migration_lock
+import rename_transition  # rename-transition: remove after the clean-break renames
 from llm_backends import (
     BackendError,
     _backend_failure,
@@ -315,7 +317,7 @@ def _data_dir() -> Path:
     """Shared artifact storage, the same directory grill.py owns.
 
     Resolved at each call so a long-lived process follows a layout flip.
-    Kept in sync with grill.py's store by test_second_opinion.py's
+    Kept in sync with grill.py's store by test_adversarial_review.py's
     DataDirSelfEnsureTests.
     """
     return agent_toolkit_paths.path_for("decisions")
@@ -434,8 +436,7 @@ versus an explicit captured model (``None`` means "resolved to nothing").
 _OPENCODE_MODEL_ACCESS_DISABLED_MARKER = "Model access is disabled"
 """Error-text fragment the opencode-go gateway emits for a pooled model id
 its access policy refuses outright (observed 2026-09-23 on
-``opencode-go/deepseek-v4-flash`` during the atk-r1-generated-paths spec
-critique). A pool entry that fails this way can never succeed within the
+``opencode-go/deepseek-v4-flash`` during a spec critique). A pool entry that fails this way can never succeed within the
 process, so it is a skip-to-next-model condition, not a round-failing one —
 see :func:`_pool_skip_condition`. opencode only: other backends' error
 texts are not matched against this fragment (pi shares the gateway but its
@@ -446,8 +447,8 @@ error surface is unverified — extend deliberately, with evidence).
 def _pool_skip_condition(backend: str, exc: BaseException) -> bool:
     """True when ``exc`` should skip to the next pool model, not fail the round.
 
-    The two conditions, from the 2026-09-23 atk-r1-generated-paths spec
-    critique (2 of 3 pool entries dead): a tool-call-instead-of-text reply —
+    The two conditions, observed in a 2026-09-23 spec critique (2 of 3 pool
+    entries dead): a tool-call-instead-of-text reply —
     :class:`llm_backends.BackendToolUseError` covers both a real ``tool_use``
     event (:func:`llm_backends._raise_on_tool_use`) and tool-call markup
     leaking through as text (:func:`llm_backends._raise_on_emitted_tool_call`)
@@ -487,7 +488,7 @@ def _log_pool_skip(
         )
         llm_backends._pending_fallback_reason = "pool_skip"
     except Exception as exc_log:  # noqa: BLE001 — telemetry must never raise
-        print(f"[second_opinion] skip logging failed: {exc_log}", file=sys.stderr)
+        print(f"[adversarial_review] skip logging failed: {exc_log}", file=sys.stderr)
 
 
 class AllBackendsFailedError(BackendError):
@@ -528,8 +529,7 @@ _MAX_BACKEND_TIMEOUT_SECONDS = 600  # hard ceiling on every timeout, default or
 
 # opencode's per-backend timeout FLOOR (2026-09-07): its real-plan critique
 # latency measured 200-270s per call regardless of payload size (6KB -> 269s,
-# 12KB -> 206s, both exit 0; see grill/meta-agent-toolkit-reconcile-drift-
-# spec-critique-notes.md), so the flat 120s default timed out on essentially
+# 12KB -> 206s, both exit 0, in that day's critique runs), so the flat 120s default timed out on essentially
 # every real plan and the failure read as a backend outage. A floor, not a
 # default: a lower global timeout must not drop opencode below what it
 # physically needs. pi keeps the flat 120s fallback (size-ruled-out before its
@@ -539,7 +539,7 @@ _OPENCODE_TIMEOUT_SECONDS = 450  # ~1.7x the measured 200-270s mean; absorbs
 # pool variance. A floor, not a hard default: an explicit per-backend
 # override still wins, and a higher explicit global default applies.
 
-# codex's second-opinion success-latency FLOOR (2026-09-23): backend_calls.jsonl
+# codex's adversarial-review success-latency FLOOR (2026-09-23): backend_calls.jsonl
 # (2026-08-31..09-24, n=42) measured p95 114s / p99 119.6s against the flat
 # 120s default -- a distribution truncated by the cap -- and 18 calls timed out
 # at ~120s (2,161s). ~1.5x the measured p99; converts near-misses into real
@@ -587,9 +587,25 @@ def _parse_positive_int(value: str, default: int) -> int:
     return min(parsed, _MAX_BACKEND_TIMEOUT_SECONDS)
 
 
-BACKEND_TIMEOUT_SECONDS = _parse_positive_int(
-    os.environ.get("SECOND_OPINION_TIMEOUT_SECONDS", ""), 120
-)
+def _env(var: str, env: Mapping[str, str] | None = None) -> str | None:
+    """Read ``var`` from ``env`` (tests) or ``os.environ``, or ``None``.
+
+    rename-transition: remove after the clean-break renames. Goes through
+    :func:`rename_transition.env`, so a retired ``SECOND_OPINION_*`` name is
+    still read, with a one-line deprecation warning, when the new name is
+    absent. A present new name wins even when blank.
+    """
+    return rename_transition.env(var, environ=env)
+
+
+def _global_timeout(env: Mapping[str, str] | None = None) -> int:
+    """The global per-backend timeout: ADVERSARIAL_REVIEW_TIMEOUT_SECONDS, else 120."""
+    return _parse_positive_int(
+        _env("ADVERSARIAL_REVIEW_TIMEOUT_SECONDS", env) or "", 120
+    )
+
+
+BACKEND_TIMEOUT_SECONDS = _global_timeout()
 
 
 def _resolve_timeout(env_var: str, default: int | None = None) -> int:
@@ -606,7 +622,7 @@ def _resolve_timeout(env_var: str, default: int | None = None) -> int:
     fresh per call, not latched.
     """
     return _parse_positive_int(
-        os.environ.get(env_var, ""),
+        _env(env_var) or "",
         BACKEND_TIMEOUT_SECONDS if default is None else default,
     )
 
@@ -631,14 +647,20 @@ def _default_timeout_for(backend: str, mode: str | None) -> int:
 # backend -> (pool env var, single-override env var). The single source of
 # truth for pool resolution, the validator's error variable names, and test
 # cleanup. agy joins opencode/pi/copilot under the same indexed-pool contract;
-# its single override is SECOND_OPINION_AGY_MODEL and its pool is
-# SECOND_OPINION_AGY_MODEL_POOL.
+# its single override is ADVERSARIAL_REVIEW_AGY_MODEL and its pool is
+# ADVERSARIAL_REVIEW_AGY_MODEL_POOL.
 _POOL_ENV_VARS = {
-    "codex": ("SECOND_OPINION_CODEX_MODEL_POOL", "SECOND_OPINION_CODEX_MODEL"),
-    "agy": ("SECOND_OPINION_AGY_MODEL_POOL", "SECOND_OPINION_AGY_MODEL"),
-    "pi": ("SECOND_OPINION_PI_MODEL_POOL", "SECOND_OPINION_PI_MODEL"),
-    "opencode": ("SECOND_OPINION_OPENCODE_MODEL_POOL", "SECOND_OPINION_OPENCODE_MODEL"),
-    "copilot": ("SECOND_OPINION_COPILOT_MODEL_POOL", "SECOND_OPINION_COPILOT_MODEL"),
+    "codex": ("ADVERSARIAL_REVIEW_CODEX_MODEL_POOL", "ADVERSARIAL_REVIEW_CODEX_MODEL"),
+    "agy": ("ADVERSARIAL_REVIEW_AGY_MODEL_POOL", "ADVERSARIAL_REVIEW_AGY_MODEL"),
+    "pi": ("ADVERSARIAL_REVIEW_PI_MODEL_POOL", "ADVERSARIAL_REVIEW_PI_MODEL"),
+    "opencode": (
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
+    ),
+    "copilot": (
+        "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL",
+        "ADVERSARIAL_REVIEW_COPILOT_MODEL",
+    ),
 }
 
 
@@ -649,8 +671,7 @@ def _env_stripped(var: str, env: Mapping[str, str] | None = None) -> str:
     otherwise, so the pool parser and this helper stay pure and testable
     without host variables leaking in.
     """
-    value = os.environ.get(var) if env is None else env.get(var)
-    return (value or "").strip()
+    return (_env(var, env) or "").strip()
 
 
 def _parse_pool(var: str, env: Mapping[str, str] | None = None) -> list[str]:
@@ -659,7 +680,7 @@ def _parse_pool(var: str, env: Mapping[str, str] | None = None) -> list[str]:
     Reads from ``env`` when given (a plain dict in tests) and ``os.environ``
     otherwise; unset/blank/comma-only values yield ``[]``.
     """
-    raw = os.environ.get(var, "") if env is None else env.get(var, "")
+    raw = _env(var, env) or ""
     return [m.strip() for m in raw.split(",") if m.strip()]
 
 
@@ -738,7 +759,7 @@ def _default_fallback_notice(backend: str) -> str:
     pool_var, single_var = _POOL_ENV_VARS[backend]
     example = _EXAMPLE_POOL_VALUES.get(backend, "model-a,model-b")
     msg = (
-        f"[second_opinion] {backend}: no model pool configured ({pool_var} and "
+        f"[adversarial_review] {backend}: no model pool configured ({pool_var} and "
         f"{single_var} both unset) — falling back to the backend's default "
         f"model. Set {pool_var} in your shell environment (e.g. ~/.zshrc or a "
         f"sourced secrets file such as ~/.secrets); example: "
@@ -790,19 +811,19 @@ def _validate_model_index(
 def _resolve_agy_model(model_index: int | None) -> str:
     """Pick the agy model for one call.
 
-    No ``model_index``: ``SECOND_OPINION_AGY_MODEL`` if set, else
+    No ``model_index``: ``ADVERSARIAL_REVIEW_AGY_MODEL`` if set, else
     :data:`DEFAULT_AGY_MODEL` — preserves the pre-pool default even when an agy
     pool is configured (an indexed pool rotation is opt-in per call). With
     ``model_index``: the entry at that index from
-    ``SECOND_OPINION_AGY_MODEL_POOL``; :func:`_validate_model_index` has already
+    ``ADVERSARIAL_REVIEW_AGY_MODEL_POOL``; :func:`_validate_model_index` has already
     died on a missing-pool or out-of-range index, so the guard here is only
     reached if validation is bypassed. Falls back to the single override or
     default when no pool is configured.
     """
-    single = _env_stripped("SECOND_OPINION_AGY_MODEL")
+    single = _env_stripped("ADVERSARIAL_REVIEW_AGY_MODEL")
     if model_index is None:
         return single or DEFAULT_AGY_MODEL
-    pool = _parse_pool("SECOND_OPINION_AGY_MODEL_POOL")
+    pool = _parse_pool("ADVERSARIAL_REVIEW_AGY_MODEL_POOL")
     if pool:
         idx = model_index if 0 <= model_index < len(pool) else 0
         return pool[idx]
@@ -849,7 +870,7 @@ transcript instead of a critique, or whose model access is disabled — the
 two skip-to-next-model conditions (:func:`_pool_skip_condition`).
 
 Process-lifetime: a fresh process starts clean, and nothing here is persisted
-to disk — a later CLI invocation (the second-opinion skill's separate calls)
+to disk — a later CLI invocation (the adversarial-review skill's separate calls)
 can select a model quarantined by an earlier one, deliberately. A quarantined
 pair is skipped by pool rotation within the process (see
 :func:`_attempts_for`), so a model that answers the critique prompt by driving
@@ -960,7 +981,7 @@ def _pool_choice_notice(backend: str, model_index: int | None) -> str | None:
     if not (0 <= index < len(pool)):
         return None
     chosen = pool[index]
-    return f"[second_opinion] {pool_var} -> {chosen} (index {index})"
+    return f"[adversarial_review] {pool_var} -> {chosen} (index {index})"
 
 
 CRITIQUE_PROMPT = """\
@@ -1159,7 +1180,7 @@ def build_prompt(
 
 def die(msg: str) -> NoReturn:
     """Print an error to stderr, prefixed for this script, and exit with status 1."""
-    print(f"[second_opinion] {msg}", file=sys.stderr)
+    print(f"[adversarial_review] {msg}", file=sys.stderr)
     sys.exit(1)
 
 
@@ -1291,7 +1312,7 @@ def resolve_plan_text(arg: str) -> str:
 
 # --- round-cap enforcement ------------------------------------------------
 #
-# The second-opinion skill documents a 3-round cap, but it lived only in the
+# The adversarial-review skill documents a 3-round cap, but it lived only in the
 # skill's prose — a worker that ignored the text looped 31 times on one spec
 # (2026-09-24). The cap is now enforced here: every
 # `review` increments a per-run counter and the (MAX_ROUNDS+1)-th call is
@@ -1302,19 +1323,31 @@ def resolve_plan_text(arg: str) -> str:
 # unenforced.
 
 MAX_ROUNDS = 3
-_RUNS_DIR_NAME = "second-opinion-runs"
+_RUNS_DIR_NAME = "adversarial-review-runs"
+# rename-transition: remove after the clean-break renames
+_LEGACY_RUNS_DIR_NAME = "second-opinion-runs"
 _RUN_TTL_SECONDS = 7 * 24 * 3600  # drop run counters older than a week
 _PATH_KEY_TTL_SECONDS = (
     6 * 3600
 )  # a plan-path key (--run-id omitted) is a fresh run after this long idle
 
 _ROUND_CAP_MESSAGE = (
-    f"second-opinion round cap ({MAX_ROUNDS}) reached for this review run. "
-    "The cap is enforced by second_opinion.py, not just the skill text — stop "
+    f"adversarial-review round cap ({MAX_ROUNDS}) reached for this review run. "
+    "The cap is enforced by adversarial_review.py, not just the skill text — stop "
     "and finalize: move the round-by-round notes out of the plan into a "
     "'<plan>-critique-notes.md' companion, record any unresolved points, and "
     "end the loop here. Do not call review again for this plan."
 )
+
+
+def _entry_kind(path: Path) -> str:
+    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
+    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return "absent"
+    return "dir" if stat.S_ISDIR(mode) else "other"
 
 
 def _runs_dir() -> Path:
@@ -1323,8 +1356,40 @@ def _runs_dir() -> Path:
     Created lock-free (like :func:`ensure_data_dir`): a critique run must not be
     refused while a migration holds the lock, so this never takes
     ``migration_lock`` — it only ever creates an already-owned directory.
+
+    rename-transition: remove after the clean-break renames. The directory
+    moved from ``second-opinion-runs/`` at install time, and code is live from
+    ``git pull``, before the move. Exits 1 while the old directory exists, so
+    a run never starts a second directory beside it (the install's move would
+    then refuse). :func:`cmd_review` and :func:`cmd_panel` call this before
+    any backend is dispatched; this check is the backstop. It exits rather
+    than raising ``OSError``, which callers downgrade to a warning. The target
+    is inspected first, so an install's rename landing between the two checks
+    reads as already moved.
     """
-    return _data_dir() / _RUNS_DIR_NAME
+    data_dir = _data_dir()
+    new = data_dir / _RUNS_DIR_NAME
+    old = data_dir / _LEGACY_RUNS_DIR_NAME
+    try:
+        new_kind = _entry_kind(new)
+        old_kind = _entry_kind(old)
+    except OSError as exc:
+        die(f"could not inspect {data_dir}: {exc}")
+    if old_kind == "absent":
+        if new_kind == "other":
+            die(f"{new} exists but is not a directory; fix it by hand.")
+        return new
+    if new_kind != "absent":
+        die(
+            f"both {old} and {new} exist; merge or remove one by hand "
+            "(install.sh will not move it)."
+        )
+    if old_kind == "other":
+        die(
+            f"{old} is not a directory, so install.sh cannot move it to {new}; "
+            "fix it by hand."
+        )
+    die(f"run counters are still at {old}; run install.sh to move them to {new}.")
 
 
 def _ensure_runs_dir() -> Path:
@@ -1624,7 +1689,7 @@ def _record_failures_best_effort(key: str | None, failed: Sequence[str]) -> None
         _record_failed_round(key, failed)
     except OSError as exc:
         print(
-            f"[second_opinion] warning: could not record this round's failed "
+            f"[adversarial_review] warning: could not record this round's failed "
             f"backends ({exc}); a later round may front them again",
             file=sys.stderr,
         )
@@ -1706,8 +1771,8 @@ def run_codex(
 ) -> str:
     """Run the ``codex`` backend and return its critique text."""
     model = _resolve_pooled_model(
-        "SECOND_OPINION_CODEX_MODEL_POOL",
-        "SECOND_OPINION_CODEX_MODEL",
+        "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL",
+        "ADVERSARIAL_REVIEW_CODEX_MODEL",
         model_index,
     )
     extra = _filter_runner_kwargs(
@@ -1717,7 +1782,7 @@ def run_codex(
         prompt,
         model=model,
         timeout=_resolve_timeout(
-            "SECOND_OPINION_CODEX_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS",
             default=max(BACKEND_TIMEOUT_SECONDS, _CODEX_TIMEOUT_SECONDS),
         ),
         **extra,
@@ -1734,10 +1799,10 @@ def run_agy(
     """Run the ``agy`` backend and return its critique text.
 
     The model is resolved via :func:`_resolve_agy_model`: without
-    ``--model-index``, ``SECOND_OPINION_AGY_MODEL`` if set, else
+    ``--model-index``, ``ADVERSARIAL_REVIEW_AGY_MODEL`` if set, else
     :data:`DEFAULT_AGY_MODEL` (a configured agy pool does not change the
     default); with ``--model-index``, the indexed entry from
-    ``SECOND_OPINION_AGY_MODEL_POOL`` (validated by
+    ``ADVERSARIAL_REVIEW_AGY_MODEL_POOL`` (validated by
     :func:`_validate_model_index`, which dies on a missing pool or out-of-range
     index). ``model_index`` is no longer ignored — agy now shares the
     indexed-pool contract.
@@ -1750,7 +1815,7 @@ def run_agy(
         prompt,
         model=model,
         timeout=_resolve_timeout(
-            "SECOND_OPINION_AGY_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS",
             default=_default_timeout_for("agy", mode),
         ),
         **extra,
@@ -1768,13 +1833,13 @@ def run_opencode(
     """Run the ``opencode`` backend's adversary agent and return its critique text.
 
     Not routed through :func:`llm_backends.run_opencode` (the generic
-    variant): the adversary agent is second_opinion-specific (``--agent
+    variant): the adversary agent is adversarial_review-specific (``--agent
     adversary``), so this builds its own command but reuses the shared
     event-parsing helpers.
 
     The model is resolved via :func:`_resolve_pooled_model`:
-    ``SECOND_OPINION_OPENCODE_MODEL``, if set, wins outright; otherwise
-    ``model_index`` picks an entry from ``SECOND_OPINION_OPENCODE_MODEL_POOL``
+    ``ADVERSARIAL_REVIEW_OPENCODE_MODEL``, if set, wins outright; otherwise
+    ``model_index`` picks an entry from ``ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL``
     if that's set; otherwise unset/empty means the live opencode config's
     model.
 
@@ -1793,8 +1858,8 @@ def run_opencode(
     :func:`llm_backends.stage_images`).
     """
     model = _resolve_pooled_model(
-        "SECOND_OPINION_OPENCODE_MODEL_POOL",
-        "SECOND_OPINION_OPENCODE_MODEL",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
         model_index,
     )
     llm_backends.check_prompt_size(prompt)
@@ -1820,7 +1885,7 @@ def run_opencode(
             _, stdout, stderr = _run_command(
                 cmd,
                 timeout=_resolve_timeout(
-                    "SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS",
+                    "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
                     default=max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS),
                 ),
                 retries=1,
@@ -1861,8 +1926,8 @@ def run_copilot(
     """Run the ``copilot`` backend and return its critique text.
 
     The model is resolved via :func:`_resolve_pooled_model`:
-    ``SECOND_OPINION_COPILOT_MODEL``, if set, wins outright; otherwise
-    ``model_index`` picks an entry from ``SECOND_OPINION_COPILOT_MODEL_POOL``
+    ``ADVERSARIAL_REVIEW_COPILOT_MODEL``, if set, wins outright; otherwise
+    ``model_index`` picks an entry from ``ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL``
     if that's set; otherwise ``None`` (no ``--model`` flag — see
     :func:`llm_backends.run_copilot` for why that's the safe default).
     """
@@ -1872,12 +1937,12 @@ def run_copilot(
     return llm_backends.run_copilot(
         prompt,
         model=_resolve_pooled_model(
-            "SECOND_OPINION_COPILOT_MODEL_POOL",
-            "SECOND_OPINION_COPILOT_MODEL",
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL",
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL",
             model_index,
         ),
         timeout=_resolve_timeout(
-            "SECOND_OPINION_COPILOT_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS",
             default=_default_timeout_for("copilot", mode),
         ),
         **extra,
@@ -1895,8 +1960,8 @@ def run_pi(
     """Run the ``pi`` backend and return its critique text.
 
     The model is resolved via :func:`_resolve_pooled_model`:
-    ``SECOND_OPINION_PI_MODEL``, if set, wins outright; otherwise
-    ``model_index`` picks an entry from ``SECOND_OPINION_PI_MODEL_POOL`` if
+    ``ADVERSARIAL_REVIEW_PI_MODEL``, if set, wins outright; otherwise
+    ``model_index`` picks an entry from ``ADVERSARIAL_REVIEW_PI_MODEL_POOL`` if
     that's set; otherwise ``None`` (Pi's configured default model — see
     :func:`llm_backends.run_pi`).
     """
@@ -1906,9 +1971,11 @@ def run_pi(
     return llm_backends.run_pi(
         prompt,
         model=_resolve_pooled_model(
-            "SECOND_OPINION_PI_MODEL_POOL", "SECOND_OPINION_PI_MODEL", model_index
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL",
+            "ADVERSARIAL_REVIEW_PI_MODEL",
+            model_index,
         ),
-        timeout=_resolve_timeout("SECOND_OPINION_PI_TIMEOUT_SECONDS"),
+        timeout=_resolve_timeout("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"),
         **extra,
     )
 
@@ -2145,7 +2212,7 @@ def cmd_probe(args: argparse.Namespace) -> None:
                 # stderr.
                 flat = " ".join(reason.split())
                 print(
-                    f"[second_opinion] warning: cannot read {backend}'s CLI "
+                    f"[adversarial_review] warning: cannot read {backend}'s CLI "
                     f"version ({flat}) — an outdated CLI can look like a "
                     f"model outage",
                     file=sys.stderr,
@@ -2174,7 +2241,7 @@ def cmd_probe(args: argparse.Namespace) -> None:
     print(json.dumps({"probes": probes}, indent=2))
     if not getattr(args, "quiet", False):
         for warning in _shared_family_warnings():
-            print(f"[second_opinion] warning: {warning}", file=sys.stderr)
+            print(f"[adversarial_review] warning: {warning}", file=sys.stderr)
     if not healthy:
         sys.exit(1)
 
@@ -2247,7 +2314,9 @@ def review_plan(
     ``llm_backends``-backed runner wrappers in :data:`BACKEND_RUNNERS`; the
     facade prints nothing — stderr-bound diagnostics are collected in
     ``notices`` (emission order preserved) for the caller to print, and only
-    when ``verbose``/not ``quiet`` says so.
+    when ``verbose``/not ``quiet`` says so. One exception, for the rename
+    transition window only: reading a retired ``SECOND_OPINION_*`` variable
+    prints :mod:`rename_transition`'s once-per-process deprecation line.
 
     Raises:
         NoBackendAvailableError: no backend installed and none forced.
@@ -2334,7 +2403,7 @@ def review_plan(
             )
         for b in image_dropped:
             notices.append(
-                f"[second_opinion] {b} cannot accept image input "
+                f"[adversarial_review] {b} cannot accept image input "
                 "(no headless image flag) — skipped"
             )
     # Filter candidates against the per-mode eligibility view before dispatch.
@@ -2374,7 +2443,7 @@ def review_plan(
         )
     for b in dropped:
         notices.append(
-            f"[second_opinion] {b} not eligible for {mode} review "
+            f"[adversarial_review] {b} not eligible for {mode} review "
             f"({report.get(b, {}).get('reason', 'unknown')}) — skipped"
         )
     rotating = request.rotation_history is not None and not request.backend
@@ -2402,7 +2471,7 @@ def review_plan(
         plan_text, bytes_saved = sanitize_plan_text(request.plan_text)
     if bytes_saved > 0:
         notices.append(
-            f"[second_opinion] stripped inline review debris from plan ({bytes_saved} bytes saved)"
+            f"[adversarial_review] stripped inline review debris from plan ({bytes_saved} bytes saved)"
         )
     prompt = build_prompt(
         plan_text,
@@ -2447,7 +2516,7 @@ def review_plan(
             caught.append(exc)
             if verbose:
                 notices.append(
-                    f"[second_opinion] {backend_label(backend, model_index=request.model_index)} "
+                    f"[adversarial_review] {backend_label(backend, model_index=request.model_index)} "
                     f"skipped: {exc}"
                 )
             failures.append(f"{backend}: {exc}")
@@ -2464,7 +2533,7 @@ def review_plan(
             skipped = UnknownBackendError(f"{backend} not found on PATH")
             caught.append(skipped)
             if verbose:
-                notices.append(f"[second_opinion] {skipped} — skipped")
+                notices.append(f"[adversarial_review] {skipped} — skipped")
             failures.append(f"{backend}: {skipped}")
             continue
 
@@ -2521,7 +2590,7 @@ def review_plan(
                         hint = " — a silent output stall, not a slow run"
                     else:
                         effective = _resolve_timeout(
-                            f"SECOND_OPINION_{backend.upper()}_TIMEOUT_SECONDS",
+                            f"ADVERSARIAL_REVIEW_{backend.upper()}_TIMEOUT_SECONDS",
                             default=_default_timeout_for(backend, mode),
                         )
                         if effective >= _MAX_BACKEND_TIMEOUT_SECONDS:
@@ -2548,7 +2617,7 @@ def review_plan(
                                 )
                         else:
                             hint = (
-                                f" — raise SECOND_OPINION_{backend.upper()}_TIMEOUT_SECONDS "
+                                f" — raise ADVERSARIAL_REVIEW_{backend.upper()}_TIMEOUT_SECONDS "
                                 f"(currently {effective}s, hard ceiling "
                                 f"{_MAX_BACKEND_TIMEOUT_SECONDS}s) to allow longer runs"
                             )
@@ -2594,7 +2663,7 @@ def review_plan(
                     caught.append(exc)
                     if verbose:
                         notices.append(
-                            f"[second_opinion] "
+                            f"[adversarial_review] "
                             f"{backend_label(backend, model=model)} "
                             f"failed: {exc} — skipping to next pool model"
                         )
@@ -2612,7 +2681,7 @@ def review_plan(
                 caught.append(exc)
                 if verbose:
                     notices.append(
-                        f"[second_opinion] "
+                        f"[adversarial_review] "
                         f"{backend_label(backend, model=model)} "
                         f"failed: {exc}{hint}"
                     )
@@ -2627,7 +2696,7 @@ def review_plan(
             llm_backends._pending_fallback_reason = None
             if rotating and backend != candidates[0] and not quiet:
                 notices.append(
-                    f"[second_opinion] rotation preferred {candidates[0]}; "
+                    f"[adversarial_review] rotation preferred {candidates[0]}; "
                     f"served by {backend} after: " + "; ".join(passed_over)
                 )
             return ReviewResult(
@@ -2672,13 +2741,13 @@ def review_plan(
 
 
 _OUTPUT_LOCK_REFUSAL = (
-    "another second_opinion.py run is writing the same output file; the two "
+    "another adversarial_review.py run is writing the same output file; the two "
     "outputs would overwrite each other — capture each call in its own file "
     "(mktemp), never a fixed name shared with other runs"
 )
 
 _OUTPUT_TAMPERED_WARNING = (
-    "[second_opinion] warning: another process wrote to this run's output file "
+    "[adversarial_review] warning: another process wrote to this run's output file "
     "while it ran — the file is shared; capture each call in its own file (mktemp)"
 )
 
@@ -2754,7 +2823,7 @@ def _trim_foreign_tail(fd: int) -> None:
     refused run's refusal can be longer than this run's whole output, and
     without the trim its tail would survive past the critique — the splice
     this guard exists to stop. This run still holds the lock, so no other
-    ``second_opinion.py`` run is writing here.
+    ``adversarial_review.py`` run is writing here.
     """
     try:
         sys.stdout.flush()
@@ -2775,6 +2844,9 @@ def cmd_review(args: argparse.Namespace) -> None:
     when stdout is a file another live run is already writing (see
     :func:`_lock_output_file`).
     """
+    if not getattr(args, "prompt_only", False):
+        # rename-transition: remove after the clean-break renames
+        _runs_dir()  # exits while the pre-release-8 run counters are unmoved
     output_lock = _lock_output_file(sys.stdout)
     diff = getattr(args, "diff", False)
     images = tuple(getattr(args, "image", None) or ())
@@ -2831,7 +2903,7 @@ def cmd_review(args: argparse.Namespace) -> None:
                 )
                 actual_truncated_bytes = len(truncated.encode("utf-8"))
                 print(
-                    f"[second_opinion] warning: --focus-file '{args.focus_file}' "
+                    f"[adversarial_review] warning: --focus-file '{args.focus_file}' "
                     f"exceeds {MAX_FOCUS_FILE_BYTES} bytes; truncated to {actual_truncated_bytes} bytes",
                     file=sys.stderr,
                 )
@@ -2927,13 +2999,13 @@ def cmd_review(args: argparse.Namespace) -> None:
             # failure would cost a real backend call. Say what was not
             # recorded and still print it.
             print(
-                f"[second_opinion] warning: could not record this round "
+                f"[adversarial_review] warning: could not record this round "
                 f"({exc}); the round cap and backend rotation did not see it",
                 file=sys.stderr,
             )
     for notice in result.notices:
         print(notice, file=sys.stderr)
-    print(f"Second opinion via {result.backend_label}:")
+    print(f"Adversarial review via {result.backend_label}:")
     print(result.response_text)
     if tampered and output_lock is not None:
         _trim_foreign_tail(output_lock)
@@ -3471,7 +3543,7 @@ def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
         catalogue = _available_models(backend)
         if catalogue is None:
             print(
-                f"[second_opinion] {backend}: configured model {model!r} cannot "
+                f"[adversarial_review] {backend}: configured model {model!r} cannot "
                 f"be verified (no model catalogue is published, or it could not "
                 f"be read) — run the probe action with backend={backend} to "
                 f"check it",
@@ -3486,7 +3558,7 @@ def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
             f"available models — pin a current id with {single_var}"
         )
         print(
-            f"[second_opinion] {backend} — round 1 (position): {reason}",
+            f"[adversarial_review] {backend} — round 1 (position): {reason}",
             file=sys.stderr,
         )
         rejected.append((backend, reason))
@@ -3672,7 +3744,7 @@ def _inline_brief(
             # silently (a marker with no content would only push the prompt
             # over the same limit).
             notices.append(
-                f"[second_opinion] {path}: not inlined — {omitted} bytes omitted "
+                f"[adversarial_review] {path}: not inlined — {omitted} bytes omitted "
                 f"(no room left under the smallest panel backend's prompt limit)"
             )
             continue
@@ -3680,7 +3752,7 @@ def _inline_brief(
         omitted = omitted - len(kept.encode("utf-8"))
         section += head + kept + _INLINE_TRIM_MARKER.format(omitted=omitted)
         notices.append(
-            f"[second_opinion] {path}: {omitted} bytes omitted from the inlined "
+            f"[adversarial_review] {path}: {omitted} bytes omitted from the inlined "
             f"copy to fit the smallest panel backend's prompt limit"
         )
     if section == _INLINE_HEADER:
@@ -4047,9 +4119,9 @@ def run_panel(
         if failures:
             _append_transcript(
                 stream,
-                "<!-- second_opinion.panel (tool-written) -->\n## Failures\n"
+                "<!-- adversarial_review.panel (tool-written) -->\n## Failures\n"
                 + "".join(f"- {line}\n" for line in failures)
-                + "<!-- /second_opinion.panel (tool-written) -->\n",
+                + "<!-- /adversarial_review.panel (tool-written) -->\n",
             )
         return summary, failures
     finally:
@@ -4071,6 +4143,8 @@ def run_panel(
 
 def cmd_panel(args: argparse.Namespace) -> None:
     """Handle ``panel``: thin argv adapter over :func:`run_panel`."""
+    # rename-transition: remove after the clean-break renames
+    _runs_dir()  # exits while the pre-release-8 run counters are unmoved
     plan_arg = getattr(args, "plan", None)
     if plan_arg is None:
         die("panel needs a <plan-file-or-text> argument")
@@ -4128,7 +4202,7 @@ def cmd_panel(args: argparse.Namespace) -> None:
         for line in failures:
             print(f"- {line}")
     for line in failures:
-        print(f"[second_opinion] {line}", file=sys.stderr)
+        print(f"[adversarial_review] {line}", file=sys.stderr)
 
 
 def cmd_panel_worker(args: argparse.Namespace) -> None:
@@ -4291,7 +4365,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help="0-based index into the selected backend's model pool "
-        "(SECOND_OPINION_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this "
+        "(ADVERSARIAL_REVIEW_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this "
         "call, for manually pinning one pool entry. Turns backend rotation "
         "off (a pool-skip can still advance within the backend). An explicit "
         "index selects the pool even when a single-model override is set, "
@@ -4332,7 +4406,7 @@ def build_parser() -> argparse.ArgumentParser:
         "and the same key's history rotates priority-order selection so each "
         "round prefers the backend that served least recently and demotes one "
         "that failed earlier in the run. The "
-        "second-opinion skill passes one for the whole loop.",
+        "adversarial-review skill passes one for the whole loop.",
     )
     p.add_argument(
         "--allow-extra-round",
@@ -4488,7 +4562,7 @@ def cmd_bind_notes(args: argparse.Namespace) -> None:
     try:
         notes = bind_notes(Path(args.artifact).expanduser())
     except FileNotFoundError as exc:
-        print(f"[second_opinion] bind-notes: {exc}", file=sys.stderr)
+        print(f"[adversarial_review] bind-notes: {exc}", file=sys.stderr)
         sys.exit(1)
     print(notes)
 
@@ -4515,7 +4589,7 @@ def ensure_data_dir() -> None:
         _data_dir().mkdir(parents=True, exist_ok=True)
 
 
-@cli_common.timing_span("script", script="second_opinion")
+@cli_common.timing_span("script", script="adversarial_review")
 def main() -> None:
     """Register termination handlers, parse argv, and dispatch to a subcommand."""
     parser = build_parser()
@@ -4526,7 +4600,7 @@ def main() -> None:
     notes_dispatch = {"bind-notes": cmd_bind_notes, "check-notes": cmd_check_notes}
     if args.cmd in notes_dispatch:
         with cli_common.timing_span(
-            "command", script="second_opinion", command=args.cmd
+            "command", script="adversarial_review", command=args.cmd
         ):
             notes_dispatch[args.cmd](args)
         return
@@ -4544,7 +4618,7 @@ def main() -> None:
     }
     if args.cmd in dispatch:
         with cli_common.timing_span(
-            "command", script="second_opinion", command=args.cmd
+            "command", script="adversarial_review", command=args.cmd
         ):
             dispatch[args.cmd](args)
     else:

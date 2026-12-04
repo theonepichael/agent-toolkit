@@ -291,14 +291,14 @@
     "exit codes: 1, 2, 3",
     "module docstring: gen_interfaces.py \u2014 regenerate INTERFACES.md mechanically from the sources."
   ],
-  "gen_second_opinion.py": [
+  "gen_adversarial_review.py": [
     "arg (top-level) --check: \u2014 exit 1 (with diffs on stderr) if any copy, the contract shape, or a guard phrase is stale",
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --repo-root: \u2014 repository root (default: inferred from this script's path)",
     "arg (top-level) --stdout: \u2014 print the rendered copies, write nothing",
     "arg (top-level) --verbose/-v: ",
     "exit codes: 1, 2",
-    "module docstring: gen_second_opinion.py \u2014 regenerate the second-opinion skill copies (one per harness, named in HARNESS_TABLE) from one canonical template."
+    "module docstring: gen_adversarial_review.py \u2014 regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template."
   ],
   "gen_skills.py": [
     "arg (top-level) --check: \u2014 exit 1 (with diffs on stderr) if any copy is stale",
@@ -474,7 +474,7 @@
     "subcommand restart: close a live swarm orchestrator's tab, relaunch it, resume the same run",
     "subcommand watch: report the first of N agents that needs attention"
   ],
-  "second_opinion.py": [
+  "adversarial_review.py": [
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --verbose/-v: ",
     "arg bind-notes artifact: ",
@@ -501,9 +501,9 @@
     "arg review --exclude-backend: \u2014 skip this backend in priority-order selection (repeatable) \u2014 e.g. the harness that wrote the change, so the review really comes from another model; cannot be combined with --backend",
     "arg review --focus-file: \u2014 path to a file of plan-specific risk hints, appended to the critique prompt as areas to scrutinize (supplements, not replaces, the generic adversarial mandate)",
     "arg review --image: \u2014 attach an image file to the review (repeatable), sending the images plus the rubric to a vision-capable backend; the review then runs text-only, and is mutually exclusive with --diff. Images are size/count/format limited, and a backend without a headless image flag (agy) is skipped or fails explicitly, never a silent text-only fallback",
-    "arg review --model-index: \u2014 0-based index into the selected backend's model pool (SECOND_OPINION_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this call, for manually pinning one pool entry. Turns backend rotation off (a pool-skip can still advance within the backend). An explicit index selects the pool even when a single-model override is set, and is a hard error if the pool is unset/empty or the index is out of range. Usually paired with --backend.",
+    "arg review --model-index: \u2014 0-based index into the selected backend's model pool (ADVERSARIAL_REVIEW_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this call, for manually pinning one pool entry. Turns backend rotation off (a pool-skip can still advance within the backend). An explicit index selects the pool even when a single-model override is set, and is a hard error if the pool is unset/empty or the index is out of range. Usually paired with --backend.",
     "arg review --prompt-only: \u2014 print the prompt this review would send and exit, calling no backend and spending no round (for a caller's own reviewer) (default: False)",
-    "arg review --run-id: \u2014 stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the backend that served least recently and demotes one that failed earlier in the run. The second-opinion skill passes one for the whole loop.",
+    "arg review --run-id: \u2014 stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the backend that served least recently and demotes one that failed earlier in the run. The adversarial-review skill passes one for the whole loop.",
     "arg review --spec: \u2014 with --diff, the spec the change implements: the reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line",
     "arg review --text-only: \u2014 disable codebase exploration and run ungrounded text-only critique (default: False)",
     "arg review plan: (nargs: ?)",

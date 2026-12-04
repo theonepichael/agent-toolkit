@@ -7989,7 +7989,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
         attempts: list[tuple[str, float, bool]],
         *,
         started: datetime,
-        label: tuple[str, str] = ("second_opinion", "review"),
+        label: tuple[str, str] = ("adversarial_review", "review"),
     ) -> None:
         trace = uuid.uuid4().hex
         command_span = uuid.uuid4().hex
@@ -8048,13 +8048,13 @@ class BackendHealthWarningTestCase(BacklogFixture):
         warnings = self._warnings()
         self.assertTrue(
             any(
-                "second-opinion: pi 0% success (0/5 review attempts)" in w
+                "adversarial-review: pi 0% success (0/5 review attempts)" in w
                 for w in warnings
             )
         )
         self.assertTrue(
             any(
-                "second-opinion: opencode 40% success (2/5 review attempts)" in w
+                "adversarial-review: opencode 40% success (2/5 review attempts)" in w
                 for w in warnings
             )
         )
@@ -8064,7 +8064,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
 
     @pytest.mark.regression(
         "health-warning-stale-evidence",
-        "AssertionError: Lists differ: [] != ['⚠️ second-opinion: pi 0% success "
+        "AssertionError: Lists differ: [] != ['⚠️ adversarial-review: pi 0% success "
         "(0/5 review attempts)']",
     )
     def test_stale_review_failures_stop_warning(self):
@@ -8115,7 +8115,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
         self._append_span(
             {
                 "name": "command",
-                "script": "second_opinion",
+                "script": "adversarial_review",
                 "command": "review",
                 "trace_id": trace,
                 "parent_id": None,
@@ -8131,7 +8131,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
 
     @pytest.mark.regression(
         "health-latency-baseline-expires",
-        "AssertionError: Lists differ: ['⚠️ second-opinion: opencode p90 300s vs "
+        "AssertionError: Lists differ: ['⚠️ adversarial-review: opencode p90 300s vs "
         "60s baseline (last 10 attempts)'] != []",
     )
     def test_stale_latency_baseline_stops_warning(self):
@@ -8192,7 +8192,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
 
         warnings = self._warnings()
         self.assertEqual(len(warnings), 1)
-        self.assertIn("second-opinion: opencode p90 340s vs 72s baseline", warnings[0])
+        self.assertIn("adversarial-review: opencode p90 340s vs 72s baseline", warnings[0])
 
     def test_recap_and_non_review_spans_ignored(self):
         now = datetime.now(UTC)
@@ -8211,8 +8211,29 @@ class BackendHealthWarningTestCase(BacklogFixture):
                 started=now - timedelta(minutes=4) + timedelta(seconds=index),
             )
         warnings = self._warnings()
-        self.assertTrue(any("second-opinion: pi " in w for w in warnings))
+        self.assertTrue(any("adversarial-review: pi " in w for w in warnings))
         self.assertFalse(any("dev_status" in w for w in warnings))
+
+    def test_pre_rename_review_spans_ignored(self):
+        # Release-8 renamed the script; its spans before the rename carry
+        # script="second_opinion". They are not read (no dual-label alias):
+        # the warning resumes once enough renamed spans accumulate.
+        now = datetime.now(UTC)
+        for index in range(5):
+            self._review(
+                [("pi", 120.0, False)],
+                started=now - timedelta(minutes=10 - index),
+                label=("second_opinion", "review"),
+            )
+        self.assertEqual(self._warnings(), [])
+
+        # Positive control: identical spans under the current label.
+        for index in range(5):
+            self._review(
+                [("pi", 120.0, False)],
+                started=now - timedelta(minutes=4) + timedelta(seconds=index),
+            )
+        self.assertTrue(any("adversarial-review: pi " in w for w in self._warnings()))
 
     def test_healthy_logs_print_nothing(self):
         # Positive control for the two tests above: healthy evidence on both
@@ -8321,8 +8342,8 @@ class BackendHealthWarningTestCase(BacklogFixture):
             self._append("pi", "error", "boom")
         out, err = io.StringIO(), io.StringIO()
         dev_status.render([], [], out=out, err=err)
-        self.assertIn("second-opinion", out.getvalue())
-        self.assertNotIn("second-opinion", err.getvalue())
+        self.assertIn("adversarial-review", out.getvalue())
+        self.assertNotIn("adversarial-review", err.getvalue())
 
 
 class _FixedDate(date):

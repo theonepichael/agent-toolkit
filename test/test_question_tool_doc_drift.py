@@ -60,8 +60,8 @@ def test_readme_does_not_claim_pi_lacks_a_structured_prompt() -> None:
     assert "`question` tool" in text
 
 
-def test_gen_second_opinion_comments_do_not_claim_pi_lacks_a_widget() -> None:
-    text = _read("agent-scripts/gen_second_opinion.py")
+def test_gen_adversarial_review_comments_do_not_claim_pi_lacks_a_widget() -> None:
+    text = _read("agent-scripts/gen_adversarial_review.py")
     assert "no structured multi-choice widget for Pi" not in text
 
 

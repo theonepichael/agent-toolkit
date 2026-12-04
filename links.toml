@@ -46,8 +46,8 @@ dest = "~/.claude/commands/standup.md"
 harness = "claude"
 
 [[link]]
-src = "claude/commands/second-opinion.md"
-dest = "~/.claude/commands/second-opinion.md"
+src = "claude/commands/adversarial-review.md"
+dest = "~/.claude/commands/adversarial-review.md"
 harness = "claude"
 
 [[link]]
@@ -253,8 +253,8 @@ src = "agent-scripts/gen_keybinds.py"
 dest = "~/.agent-toolkit/scripts/gen_keybinds.py"
 
 [[link]]
-src = "agent-scripts/gen_second_opinion.py"
-dest = "~/.agent-toolkit/scripts/gen_second_opinion.py"
+src = "agent-scripts/gen_adversarial_review.py"
+dest = "~/.agent-toolkit/scripts/gen_adversarial_review.py"
 
 [[link]]
 src = "agent-scripts/gen_skills.py"
@@ -281,8 +281,8 @@ src = "agent-scripts/grill.py"
 dest = "~/.agent-toolkit/scripts/grill.py"
 
 [[link]]
-src = "agent-scripts/second_opinion.py"
-dest = "~/.agent-toolkit/scripts/second_opinion.py"
+src = "agent-scripts/adversarial_review.py"
+dest = "~/.agent-toolkit/scripts/adversarial_review.py"
 
 [[link]]
 src = "agent-scripts/standup.py"
@@ -454,8 +454,8 @@ dest = "~/.copilot/skills/standup/SKILL.md"
 harness = "copilot"
 
 [[link]]
-src = "copilot/skills/second-opinion/SKILL.md"
-dest = "~/.copilot/skills/second-opinion/SKILL.md"
+src = "copilot/skills/adversarial-review/SKILL.md"
+dest = "~/.copilot/skills/adversarial-review/SKILL.md"
 harness = "copilot"
 
 [[link]]
@@ -556,8 +556,8 @@ dest = "~/.config/opencode/commands/make-skill.md"
 harness = "opencode"
 
 [[link]]
-src = "opencode/command/second-opinion.md"
-dest = "~/.config/opencode/commands/second-opinion.md"
+src = "opencode/command/adversarial-review.md"
+dest = "~/.config/opencode/commands/adversarial-review.md"
 harness = "opencode"
 
 [[link]]
@@ -586,8 +586,8 @@ dest = "~/.config/opencode/skills/grill-me/SKILL.md"
 harness = "opencode"
 
 [[link]]
-src = "opencode/skills/second-opinion/SKILL.md"
-dest = "~/.config/opencode/skills/second-opinion/SKILL.md"
+src = "opencode/skills/adversarial-review/SKILL.md"
+dest = "~/.config/opencode/skills/adversarial-review/SKILL.md"
 harness = "opencode"
 
 [[link]]
@@ -713,8 +713,8 @@ dest = "~/.gemini/antigravity-cli/skills/standup/SKILL.md"
 harness = "agy"
 
 [[link]]
-src = "agy/skills/second-opinion/SKILL.md"
-dest = "~/.gemini/antigravity-cli/skills/second-opinion/SKILL.md"
+src = "agy/skills/adversarial-review/SKILL.md"
+dest = "~/.gemini/antigravity-cli/skills/adversarial-review/SKILL.md"
 harness = "agy"
 
 [[link]]
@@ -840,8 +840,8 @@ dest = "~/.pi/agent/prompts/make-skill.md"
 harness = "pi"
 
 [[link]]
-src = "pi/prompts/second-opinion.md"
-dest = "~/.pi/agent/prompts/second-opinion.md"
+src = "pi/prompts/adversarial-review.md"
+dest = "~/.pi/agent/prompts/adversarial-review.md"
 harness = "pi"
 
 [[link]]
@@ -960,8 +960,8 @@ dest = "~/.pi/agent/extensions/standup-tool.ts"
 harness = "pi"
 
 [[link]]
-src = "pi/extensions/second-opinion-tool.ts"
-dest = "~/.pi/agent/extensions/second-opinion-tool.ts"
+src = "pi/extensions/adversarial-review-tool.ts"
+dest = "~/.pi/agent/extensions/adversarial-review-tool.ts"
 harness = "pi"
 
 [[link]]

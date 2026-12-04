@@ -16,19 +16,19 @@ spec/standup/to-tickets had the same drift for Pi specifically
 generated output: one body template per skill
 (`TEMPLATE_PATHS`, with per-harness `TEMPLATE_PATH_OVERRIDES`)
 plus the shared `CAPABILITY_TABLE` below, mirroring
-`gen_second_opinion.py`'s generator/--check/--stdout shape for the
-second-opinion skill (which this script does not touch — a separate,
+`gen_adversarial_review.py`'s generator/--check/--stdout shape for the
+adversarial-review skill (which this script does not touch — a separate,
 already-working generator, decision recorded in the plan this script
 implements).
 
-Unlike `gen_second_opinion.py`'s single-template, prose-heavy body (where a
+Unlike `gen_adversarial_review.py`'s single-template, prose-heavy body (where a
 textwrap reflow pass is safe), these skills' bodies lean heavily on
 numbered/bulleted lists with no blank line between items — reflowing those
 by joining lines with `textwrap.fill` would merge list items into one
 paragraph and corrupt the list. `render_body` here is therefore a plainer,
 non-reflowing substitution: every line is substituted in place and emitted
 verbatim, with the one exception (a whole-line `{{TOKEN}}`) allowed to carry
-a multi-line value of its own, same as `gen_second_opinion.py`'s
+a multi-line value of its own, same as `gen_adversarial_review.py`'s
 `WHOLE_LINE_PLACEHOLDER` mechanism.
 
 Usage:
@@ -109,7 +109,7 @@ _ACTIVE_TIER = HARNESSES
 # opencode (spec, grill-me, review-diff, land). spec and grill-me used to be
 # hand-kept there and drifted from their generated command copies, so a
 # delegated `skill({ name: "spec" })` load got stale instructions.
-# second-opinion's opencode skill copy is gen_second_opinion.py's, not this
+# adversarial-review's opencode skill copy is gen_adversarial_review.py's, not this
 # script's.
 SYNTHETIC_HARNESSES = ("pi-prompt", "opencode-skill")
 SKILL_HARNESSES: dict[str, tuple[str, ...]] = {
@@ -162,7 +162,7 @@ TEMPLATE_PATHS: dict[str, str] = {
 # native template for those skills, unifying Pi's behavior across `/name`
 # and `/skill:name`. A skill absent below (e.g. `make-skill`) has no
 # native-tool content, so both its pi outputs reuse its TEMPLATE_PATHS entry
-# unchanged (same pattern gen_second_opinion.py uses for second-opinion).
+# unchanged (same pattern gen_adversarial_review.py uses for adversarial-review).
 TEMPLATE_PATH_OVERRIDES: dict[tuple[str, str], str] = {
     ("dashboard", "pi"): "templates/dashboard_pi_native.md.tmpl",
     ("recap", "pi"): "templates/recap_pi_native.md.tmpl",
@@ -212,8 +212,8 @@ WHOLE_LINE_PLACEHOLDER = re.compile(r"\{\{[A-Z_]+\}\}")
 def do_not_edit_marker(skill: str, harness: str) -> str:
     """Return this (skill, harness) pair's marker, naming its real template.
 
-    Deliberately not a literal import of `gen_second_opinion.DO_NOT_EDIT_MARKER`
-    (that constant names `gen_second_opinion.py` and a single template, both
+    Deliberately not a literal import of `gen_adversarial_review.DO_NOT_EDIT_MARKER`
+    (that constant names `gen_adversarial_review.py` and a single template, both
     wrong here): this script drives many templates, and a developer editing
     the wrong one is a real failure mode a generic marker wouldn't prevent,
     so each marker names its own `.tmpl` path specifically -- via
@@ -269,7 +269,7 @@ def render_body(template_text: str, values: dict[str, str]) -> str:
     multiple lines, or carry its own markdown (a list, a code fence) without
     the substitution result being re-wrapped. Every other line is substituted
     in place and emitted exactly as the template wrote it -- deliberately no
-    `textwrap.fill` pass (unlike `gen_second_opinion.py`'s `render_body`):
+    `textwrap.fill` pass (unlike `gen_adversarial_review.py`'s `render_body`):
     these skills' bodies are numbered/bulleted lists with no blank line
     between items, and joining list-item lines into one paragraph before
     refilling would merge them into broken prose.

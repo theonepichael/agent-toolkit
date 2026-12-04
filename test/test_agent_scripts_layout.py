@@ -54,7 +54,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "gen_interfaces.py",
         "gen_keybinds.py",
         "gen_permissions.py",
-        "gen_second_opinion.py",
+        "gen_adversarial_review.py",
         "gen_shell_completion.py",
         "gen_skills.py",
         "gen_skills_params.py",
@@ -76,7 +76,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "permission_matrix.py",
         "guidance_audit.py",
         "rename_transition.py",  # rename-transition: remove after the clean-break renames
-        "second_opinion.py",
+        "adversarial_review.py",
         "sessionstart_checks.py",
         "settings_seed.py",
         "settings_seed_drift_check.py",

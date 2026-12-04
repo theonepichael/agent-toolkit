@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for gen_second_opinion.py. Run with: python3 test_gen_second_opinion.py
+"""Tests for gen_adversarial_review.py. Run with: python3 test_gen_adversarial_review.py
 
 Two kinds of coverage: small unit tests for the render function against a
 tiny fixture template, and end-to-end tests that assert the committed
 copies, the contract-shape check, the guard-phrase check, and the
 row-comment check all currently pass against this repo's real
-templates/second_opinion.md.tmpl and INTERFACES.md — so a forgotten
+templates/adversarial_review.md.tmpl and INTERFACES.md — so a forgotten
 regeneration, a dropped flag, or an unnoted table edit fails the suite
 instead of drifting quietly.
 """
@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
-import gen_second_opinion as gso
+import gen_adversarial_review as gso
 from pytest_shim import pytest  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -141,7 +141,7 @@ class EndToEndTests(unittest.TestCase):
                 committed,
                 expected,
                 f"{relpath} is stale — run "
-                "`python3 agent-scripts/gen_second_opinion.py`",
+                "`python3 agent-scripts/gen_adversarial_review.py`",
             )
 
     def test_contract_shape_holds_against_the_real_template(self) -> None:
@@ -153,7 +153,7 @@ class EndToEndTests(unittest.TestCase):
 
     def test_each_copy_still_carries_the_required_contract_markers(self) -> None:
         sys.path.insert(0, str(REPO_ROOT / "test"))
-        import test_second_opinion_docs as docs_test
+        import test_adversarial_review_docs as docs_test
 
         for relpath in docs_test.COPIES:
             text = (REPO_ROOT / relpath).read_text(encoding="utf-8")
@@ -166,7 +166,7 @@ class PiProbeWordingTests(unittest.TestCase):
     """Pi reaches probe through its native tool, so its copies must name the
     tool's `probe` action and `backend` parameter, not the script's flag."""
 
-    PI_COPIES = ("pi/prompts/second-opinion.md", "pi/skills/second-opinion/SKILL.md")
+    PI_COPIES = ("pi/prompts/adversarial-review.md", "pi/skills/adversarial-review/SKILL.md")
 
     def test_pi_copies_name_the_probe_action_and_backend_parameter(self) -> None:
         for relpath in self.PI_COPIES:
@@ -185,7 +185,7 @@ class PiProbeWordingTests(unittest.TestCase):
 
 
 class PiToolParameterWordingTests(unittest.TestCase):
-    """Pi reaches second_opinion.py only through its native tool, so its
+    """Pi reaches adversarial_review.py only through its native tool, so its
     copies must name the tool's parameters wherever the shared template names
     a script flag the tool exposes -- a Pi agent told to pass `--dir` has no
     such knob to turn."""
@@ -232,9 +232,9 @@ class PiToolParameterWordingTests(unittest.TestCase):
             "a review without `modelIndex` uses the single-model override",
             "pair it with `backend = <configured-backend>`",
             "target the backend with `backend = <name>`",
-            "run `second_opinion.py review` with `--allow-extra-round` "
+            "run `adversarial_review.py review` with `--allow-extra-round` "
             "themselves, from a shell outside Pi",
-            "the `second_opinion` tool has no quiet parameter",
+            "the `adversarial_review` tool has no quiet parameter",
         )
         for relpath in self.PI_COPIES:
             text = self.flat(relpath)
@@ -258,7 +258,7 @@ class PiToolParameterWordingTests(unittest.TestCase):
     def test_flag_table_matches_the_tool(self) -> None:
         import re
 
-        source = (REPO_ROOT / "pi/extensions/second-opinion-tool.ts").read_text()
+        source = (REPO_ROOT / "pi/extensions/adversarial-review-tool.ts").read_text()
         emitted = dict(
             re.findall(r'params\.(\w+)(?: !== undefined)? \? \["(--[a-z-]+)"', source)
         )
@@ -267,8 +267,8 @@ class PiToolParameterWordingTests(unittest.TestCase):
         )
 
     def test_render_flag_forms(self) -> None:
-        pi = gso.HARNESS_TABLE["pi/prompts/second-opinion.md"]
-        shell = gso.HARNESS_TABLE["claude/commands/second-opinion.md"]
+        pi = gso.HARNESS_TABLE["pi/prompts/adversarial-review.md"]
+        shell = gso.HARNESS_TABLE["claude/commands/adversarial-review.md"]
         self.assertEqual(gso.render_flag("--dir", shell), "`--dir`")
         self.assertEqual(
             gso.render_flag("--backend <name>", shell), "`--backend <name>`"
@@ -295,7 +295,7 @@ class MarkerValidationTests(unittest.TestCase):
         )
 
     def test_template_scan_rejects_malformed_marker_with_line(self) -> None:
-        with self.assertRaisesRegex(ValueError, r"second_opinion\.md\.tmpl:2:"):
+        with self.assertRaisesRegex(ValueError, r"adversarial_review\.md\.tmpl:2:"):
             gso.validate_template_markers("{{BACKENDS_NEVER}}\n{{FLAG --dir}}\n")
 
     def test_template_scan_rejects_unknown_flag(self) -> None:
@@ -328,7 +328,7 @@ class ToolSchemaCrossCheckTests(unittest.TestCase):
     that name it (schema property, Field union, review allowed-list, review
     arm of buildArgv), so renaming or un-listing a field anywhere fails."""
 
-    TOOL_SOURCE = REPO_ROOT / "pi" / "extensions" / "second-opinion-tool.ts"
+    TOOL_SOURCE = REPO_ROOT / "pi" / "extensions" / "adversarial-review-tool.ts"
 
     def test_four_way_cross_check(self) -> None:
         source = self.TOOL_SOURCE.read_text(encoding="utf-8")
@@ -379,13 +379,13 @@ class ToolSchemaCrossCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmpl_dir = Path(tmp) / "templates"
             tmpl_dir.mkdir()
-            (tmpl_dir / "second_opinion.md.tmpl").write_text(
+            (tmpl_dir / "adversarial_review.md.tmpl").write_text(
                 "{{FLAG --dir}}\n", encoding="utf-8"
             )
             proc = subprocess.run(
                 [
                     sys.executable,
-                    str(REPO_ROOT / "agent-scripts" / "gen_second_opinion.py"),
+                    str(REPO_ROOT / "agent-scripts" / "gen_adversarial_review.py"),
                     "--stdout",
                     "--repo-root",
                     tmp,

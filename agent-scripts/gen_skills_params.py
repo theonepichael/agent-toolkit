@@ -185,7 +185,7 @@ GRILL_ME_PARAMS: dict[str, dict[str, str]] = {
 name: grill-me
 description: Interview the user relentlessly about a plan or design until reaching shared understanding, resolving each branch of the decision tree. Use when user wants to stress-test a plan, get grilled on their design, or mentions "grill me".
 argument-hint: "[--verify | --auto] [topic or plan to grill on]"
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/grill.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/second_opinion.py:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/grill.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)"]
 ---""",
         "DEFAULT_MODE_OPENING": (
             "If $ARGUMENTS is empty (and contains neither `--verify` nor `--auto`), "
@@ -213,12 +213,12 @@ Once verification (if any) is settled, always offer clear-and-go, via `AskUserQu
    - **No** — nothing else happens, no state change.""",
         "AUTO_CRITIQUE_MECHANISM": """\
 For each open question, instead of asking the user: form your own leading
-   answer, then run `/second-opinion`'s iteration loop (same convergence rule
+   answer, then run `/adversarial-review`'s iteration loop (same convergence rule
    and round cap — reuse that backend and loop rather than inventing a
    separate critique mechanism) against a short write-up of the question,
    your answer, and enough surrounding context for an outside model to
    attack it credibly. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` already asks for — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` already asks for — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates
@@ -265,12 +265,12 @@ section below instead of this Q&A loop.""",
 Once verification (if any) is settled, always offer clear-and-go, in plain text — ask whether to clear context and start executing the plan now. On yes, run `grill.py mark-pending-execution` (defaults to this session), then tell the user: "Marked — start a fresh session whenever you're ready, and I'll pick the plan back up automatically." The SessionStart hook's `grill.py pending-plan --consume` call surfaces the marked plan at the start of whatever session comes next — read its output when a session opens with a "Grill plan ready to execute" notice, and act on the printed instructions (resume if the user says go/continue, otherwise leave the cleared flag alone). On no, nothing else happens, no state change.""",
         "AUTO_CRITIQUE_MECHANISM": """\
 For each open question, instead of asking the user: form your own leading
-   answer, then run the second-opinion skill's iteration loop (same
+   answer, then run the adversarial-review skill's iteration loop (same
    convergence rule and round cap — reuse that backend and loop rather than
    inventing a separate critique mechanism) against a short write-up of the
    question, your answer, and enough surrounding context for an outside
    model to attack it credibly. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` already asks for — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` already asks for — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates
@@ -331,7 +331,7 @@ For each open question, instead of asking the user: form your own leading
      `adversary` by name rather than the generic `general` subagent.
 
      This path has no code-level backstop against a leaked tool call the way
-     the `second_opinion.py` path does (`llm_backends._raise_on_emitted_tool_call`
+     the `adversarial_review.py` path does (`llm_backends._raise_on_emitted_tool_call`
      never runs on a native Task-tool spawn) — you are the backstop. Before
      treating the returned text as a critique, check it isn't actually a
      denied tool call that leaked through as prose: literal `<tool_calls>`/
@@ -346,17 +346,17 @@ For each open question, instead of asking the user: form your own leading
      `prompt`, `subagent_type`, `task_id`, `command`, and `background` — no
      `model` field), so a spawned `adversary` always uses whatever's fixed
      in `opencode.jsonc`'s `agent.adversary.model`, every round.
-   - **Alternative — `second_opinion.py review`**: use this instead (or in
+   - **Alternative — `adversarial_review.py review`**: use this instead (or in
      addition, for a third opinion) when you specifically want `agy`'s Gemini
      backend rather than `adversary`'s configured model, or if `adversary` is
-     erroring. Don't route through `second_opinion.py`'s own `opencode`
+     erroring. Don't route through `adversarial_review.py`'s own `opencode`
      backend from inside opencode itself — that backend exists for Claude
      Code and Copilot, which have no other way to reach `adversary`; from
      opencode it would just shell out to `opencode run --agent adversary` as
      a subprocess of itself, redoing what the Task tool already does natively
      and more cheaply. Force `--backend agy` if you go this route.
 
-   "Adversarial" here means exactly what `second_opinion.py`'s own
+   "Adversarial" here means exactly what `adversarial_review.py`'s own
    `CRITIQUE_PROMPT` asks for regardless of which path you use — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
@@ -406,12 +406,12 @@ section below instead of this Q&A loop.""",
 Once verification (if any) is settled, always offer clear-and-go, in plain text — ask whether to clear context and start executing the plan now. On yes, run `grill.py mark-pending-execution` (defaults to this session), then tell the user: "Marked — start a fresh session whenever you're ready and ask me to pick the plan back up." agy has no `SessionStart`-equivalent hook event (confirmed: `hooks.md` lists only `PreToolUse`/`PostToolUse`/`PreInvocation`/`PostInvocation`/`Stop`) to auto-surface the marked plan, so resume is manual: when a session opens with the user asking to resume/execute the marked plan, run `grill.py pending-plan --consume` and act on the printed instructions (resume if the user says go/continue, otherwise leave the cleared flag alone). On no, nothing else happens, no state change.""",
         "AUTO_CRITIQUE_MECHANISM": """\
 For each open question, instead of asking the user: form your own leading
-   answer, then run the second-opinion skill's iteration loop (same
+   answer, then run the adversarial-review skill's iteration loop (same
    convergence rule and round cap — reuse that backend and loop rather than
    inventing a separate critique mechanism) against a short write-up of the
    question, your answer, and enough surrounding context for an outside
    model to attack it credibly. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` already asks for — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` already asks for — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates
@@ -478,12 +478,12 @@ section below instead of this Q&A loop.""",
 Once verification (if any) is settled, always offer clear-and-go, in plain text — ask whether to clear context and start executing the plan now. On yes, run `grill.py mark-pending-execution` (defaults to this session), then tell the user: "Marked — start a fresh session whenever you're ready and ask me to pick the plan back up." Codex has a `SessionStart` hook event, but this toolkit provisions no codex hooks — every non-managed codex hook requires per-definition trust review (`/hooks`, hash-tracked) before it runs, a poor fit for provisioned files — so nothing auto-surfaces the marked plan and resume is manual: when a session opens with the user asking to resume/execute the marked plan, run `grill.py pending-plan --consume` and act on the printed instructions (resume if the user says go/continue, otherwise leave the cleared flag alone). On no, nothing else happens, no state change.""",
         "AUTO_CRITIQUE_MECHANISM": """\
 For each open question, instead of asking the user: form your own leading
-   answer, then run the second-opinion skill's iteration loop (same
+   answer, then run the adversarial-review skill's iteration loop (same
    convergence rule and round cap — reuse that backend and loop rather than
    inventing a separate critique mechanism) against a short write-up of the
    question, your answer, and enough surrounding context for an outside
    model to attack it credibly. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` already asks for — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` already asks for — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates
@@ -545,7 +545,7 @@ Once verification (if any) is settled, always offer clear-and-go, via the `quest
    - **No** — nothing else happens, no state change.""",
         "AUTO_CRITIQUE_MECHANISM": """\
 For each open question, instead of asking the user: form your own leading
-   answer, then run the `second-opinion` skill's iteration loop (same
+   answer, then run the `adversarial-review` skill's iteration loop (same
    convergence rule and round cap — reuse that backend and loop rather than
    inventing a separate critique mechanism) against a short write-up of the
    question, your answer, and enough surrounding context for an outside
@@ -553,9 +553,9 @@ For each open question, instead of asking the user: form your own leading
    built-in sub-agents (`docs/usage.md`'s "Design Principles": "it
    intentionally does not include built-in MCP, sub-agents, permission
    popups, plan mode, to-dos, or background bash") — routing every
-   `--auto` round through `second_opinion.py` is the only path here, not a
+   `--auto` round through `adversarial_review.py` is the only path here, not a
    fallback from a preferred native one. "Adversarial" here means exactly what
-   `second_opinion.py`'s own `CRITIQUE_PROMPT` asks for regardless — find
+   `adversarial_review.py`'s own `CRITIQUE_PROMPT` asks for regardless — find
    problems rather than summarize or agree, name what's underspecified or
    assumed without justification, disagree explicitly where warranted, and
    propose a simpler approach if one exists; a critique that just restates or
@@ -588,7 +588,7 @@ argument-hint: "[--verify | --auto] [topic or plan to grill on]"
 
 _REVIEW_DIFF_DESCRIPTION = (
     "Review the staged git diff for bugs before committing: a non-Claude, "
-    "grounded reviewer (second_opinion.py review --diff), then triage each "
+    "grounded reviewer (adversarial_review.py review --diff), then triage each "
     "finding fix or reject-with-reason, record simplifications report-only, "
     "fix, re-verify, max 2 rounds, and print "
     "a triage table for the commit gate; falls back to a fresh same-model "
@@ -598,7 +598,7 @@ _REVIEW_DIFF_DESCRIPTION = (
 )
 _REVIEW_DIFF_PI_DESCRIPTION = (
     "Review the staged git diff for bugs before committing: a non-Claude, "
-    "grounded reviewer (the second_opinion tool), then triage each "
+    "grounded reviewer (the adversarial_review tool), then triage each "
     "finding fix or reject-with-reason, record simplifications report-only, "
     "fix, re-verify, max 2 rounds, and print "
     "a triage table for the commit gate; falls back to a fresh same-model "
@@ -707,7 +707,7 @@ BACKLOG_ITEM_PARAMS: dict[str, dict[str, str]] = {
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 argument-hint: "[--auto] [slug|N]"
 ---""",
         "OPENING_PARAGRAPH": """\
@@ -731,8 +731,8 @@ grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md`) or a spec
 (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it. Gated (`show`
 has `gate.required: true`)? Skip to step 8 only if its critique already
 ran against the artifact as it is now: `python3
-{{TOOLKIT_SCRIPTS}}/second_opinion.py check-notes <plan-or-spec path>`
-prints `current`. Second-opinion binds the `<artifact without
+{{TOOLKIT_SCRIPTS}}/adversarial_review.py check-notes <plan-or-spec path>`
+prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -780,7 +780,7 @@ is already cited from the spec's Context field — don't also record it as a
 second, competing artifact.""",
         "STEP6_BODY": """\
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the `second-opinion` skill against the resulting
+`acceptance` record), run the `adversarial-review` skill against the resulting
 plan or spec file unconditionally, no ask — critique the plan before
 committing to an executor. When the item has `acceptance`, pass a focus
 file naming the cited contract files and ask whether the spec meets or
@@ -843,7 +843,7 @@ an `out-of-scope add`), confirming or declining each in turn.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr."
 allowed-tools: shell
 ---""",
         "OPENING_PARAGRAPH": """\
@@ -872,8 +872,8 @@ related_files already names a grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md
 or a spec (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)?
 Don't redraft it. Gated (`show` has `gate.required: true`)? Skip to step 8
 only if its critique already ran against the artifact as it is now:
-`python3 {{TOOLKIT_SCRIPTS}}/second_opinion.py check-notes <plan-or-spec
-path>` prints `current`. Second-opinion binds the `<artifact without
+`python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py check-notes <plan-or-spec
+path>` prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -928,7 +928,7 @@ from the spec's Context field — don't also record it as a second, competing
 artifact.""",
         "STEP6_BODY": """\
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the `second-opinion` skill against the resulting
+`acceptance` record), run the `adversarial-review` skill against the resulting
 plan or spec file unconditionally, no ask — critique it before committing
 to an executor. When the item has `acceptance`, pass a focus file naming
 the cited contract files and ask whether the spec meets or weakens each
@@ -1170,7 +1170,7 @@ Step 11's (`land`'s) live-approval requirement is never bypassed in this mode.""
     "opencode": {
         "FRONTMATTER": """\
 ---
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. `$ARGUMENTS` holds the
@@ -1194,8 +1194,8 @@ related_files already names a grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md
 or a spec (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it.
 Gated (`show` has `gate.required: true`)? Skip to step 8 only if its
 critique already ran against the artifact as it is now: `python3
-{{TOOLKIT_SCRIPTS}}/second_opinion.py check-notes <plan-or-spec path>`
-prints `current`. Second-opinion binds the `<artifact without
+{{TOOLKIT_SCRIPTS}}/adversarial_review.py check-notes <plan-or-spec path>`
+prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -1245,8 +1245,8 @@ is already cited from the spec's Context field — don't also record it as a
 second, competing artifact.""",
         "STEP6_BODY": """\
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the `second-opinion` skill (same skill tool,
-`skill({ name: "second-opinion" })`) against the resulting plan or spec
+`acceptance` record), run the `adversarial-review` skill (same skill tool,
+`skill({ name: "adversarial-review" })`) against the resulting plan or spec
 file unconditionally, no ask — critique it before committing to an
 executor. When the item has `acceptance`, pass a focus file naming the
 cited contract files and ask whether the spec meets or weakens each cited
@@ -1304,7 +1304,7 @@ its originating CLAUDE.md protocol specifies (a backlog `add`, a
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the user's prompt names
@@ -1327,8 +1327,8 @@ related_files already names a grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md
 or a spec (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it.
 Gated (`show` has `gate.required: true`)? Skip to step 8 only if its
 critique already ran against the artifact as it is now: `python3
-{{TOOLKIT_SCRIPTS}}/second_opinion.py check-notes <plan-or-spec path>`
-prints `current`. Second-opinion binds the `<artifact without
+{{TOOLKIT_SCRIPTS}}/adversarial_review.py check-notes <plan-or-spec path>`
+prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -1397,7 +1397,7 @@ session's `plan_path` is already cited from the spec's Context field —
 don't also record it as a second, competing artifact.""",
         "STEP6_BODY": """\
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the second-opinion skill against the resulting
+`acceptance` record), run the adversarial-review skill against the resulting
 plan or spec file unconditionally, no ask, using the same suspend-and-return
 framing as step 5 (checkpoint marker, persisted return pointer,
 absolute-path re-read on return, restore of the item's original next_steps
@@ -1457,7 +1457,7 @@ items are skipped by construction (never READY). The queue is fixed at the
 start of the run — items added to READY mid-run aren't picked up until a
 later invocation. Loop the modified per-item procedure below across the
 queue. This mode does not remove the need for step 5/6's suspend-and-return
-checkpoint discipline around delegating into `spec` and `second-opinion` —
+checkpoint discipline around delegating into `spec` and `adversarial-review` —
 it still applies unchanged; step 5's checkpoint marker and persisted
 `next_steps` pointer just also carry the auto-context note from point 3
 below.""",
@@ -1483,7 +1483,7 @@ each next entry.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the user's prompt names
@@ -1506,8 +1506,8 @@ related_files already names a grill plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md
 or a spec (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it.
 Gated (`show` has `gate.required: true`)? Skip to step 8 only if its
 critique already ran against the artifact as it is now: `python3
-{{TOOLKIT_SCRIPTS}}/second_opinion.py check-notes <plan-or-spec path>`
-prints `current`. Second-opinion binds the `<artifact without
+{{TOOLKIT_SCRIPTS}}/adversarial_review.py check-notes <plan-or-spec path>`
+prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -1575,7 +1575,7 @@ session's `plan_path` is already cited from the spec's Context field —
 don't also record it as a second, competing artifact.""",
         "STEP6_BODY": """\
 If step 5 set a gate (judgment steps present, or the item has an
-`acceptance` record), run the second-opinion skill against the resulting
+`acceptance` record), run the adversarial-review skill against the resulting
 plan or spec file unconditionally, no ask, using the same suspend-and-return
 framing as step 5 (checkpoint marker, persisted return pointer,
 absolute-path re-read on return, restore of the item's original next_steps
@@ -1632,7 +1632,7 @@ items are skipped by construction (never READY). The queue is fixed at the
 start of the run — items added to READY mid-run aren't picked up until a
 later invocation. Loop the modified per-item procedure below across the
 queue. This mode does not remove the need for step 5/6's suspend-and-return
-checkpoint discipline around delegating into `spec` and `second-opinion` —
+checkpoint discipline around delegating into `spec` and `adversarial-review` —
 it still applies unchanged; step 5's checkpoint marker and persisted
 `next_steps` pointer just also carry the auto-context note from point 3
 below.""",
@@ -1655,7 +1655,7 @@ each next entry.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr; see pi/prompts/backlog-item.md for the full procedure."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item. Supports --swarm[=N] concurrent and --serial prefix-queue modes via herdr; see pi/prompts/backlog-item.md for the full procedure."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the invocation names
@@ -1688,9 +1688,9 @@ don't fabricate a plan from the title. related_files already names a grill
 plan (`{{TOOLKIT_DATA}}/grill/<slug>-plan.md`) or a spec
 (`{{TOOLKIT_DATA}}/grill/<slug>-spec.md`)? Don't redraft it. Gated (`show`
 has `gate.required: true`)? Skip to step 8 only if its critique already
-ran against the artifact as it is now: the `second_opinion` tool's
+ran against the artifact as it is now: the `adversarial_review` tool's
 `check-notes` action with `planFile` set to that plan or spec path prints
-`current`. Second-opinion binds the `<artifact without
+`current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `{{TOOLKIT_DATA}}/grill/<slug>-spec-critique-notes.md`) to the artifact's
 content hash when it finalizes, so any later edit reads `stale`. `stale`,
@@ -1745,8 +1745,8 @@ missing (CLAUDE.md's "Plans and deliverables get a path on record"). If
 is already cited from the spec's Context field — don't also record it as a
 second, competing artifact.""",
         "STEP6_BODY": """\
-If step 5 set a gate (judgment steps present), run the `second-opinion`
-skill (`/skill:second-opinion`) against the resulting plan or spec file
+If step 5 set a gate (judgment steps present), run the `adversarial-review`
+skill (`/skill:adversarial-review`) against the resulting plan or spec file
 unconditionally, no ask — critique it before committing to an executor. If
 step 5 left the gate unset (all steps mechanical), skip this step; a
 critique adds nothing to a rote transformation.""",
@@ -1852,7 +1852,7 @@ read that file for the full queue-runner procedure.""",
     "pi-prompt": {
         "FRONTMATTER": """\
 ---
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work, --swarm[=N] for a concurrent prefix queue, or --serial for a one-worker prefix queue. Queue modes require HERDR_ENV=1."
+description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work, --swarm[=N] for a concurrent prefix queue, or --serial for a one-worker prefix queue. Queue modes require HERDR_ENV=1."
 argument-hint: "[--auto] [--swarm[=N] | --serial] [--prefix <prefix>] [slug|N]"
 ---""",
     },
@@ -2320,7 +2320,7 @@ Ask (or infer and confirm): model-invoked, user-invoked, or both?
         ),
         "STEERING_WIDGET_NOTE": "",
         "VERIFY_PROBE": f"""\
-Probe with headless runs: `claude -p '<a real trigger phrase>'` for model-invoke, `claude -p '/<name> <args>'` for behavior. Pass `--add-dir {probe_add_dir()}` when the probe must read a skill file — the headless sandbox won't follow the `~/.claude/commands` symlinks otherwise. A trigger probe on a skill whose frontmatter declares `allowed-tools` (guidance-audit, grill-me, second-opinion, spec, standup and to-tickets today) also needs the Skill tool granted: pass `--allowedTools Skill` — the grant only permits the call, so read the load off the Skill result, never off a plausible answer. A refused load comes back as `Execute skill: <name>` with no body; a real one comes back as `Launching skill: <name>` followed by the skill body. Plain `-p` output hides that result: `--output-format stream-json --verbose` shows it. A typed `/<name>` probe needs no grant. Check the output (and reasoning, if visible) repeats your leading words back and that the skill's own steps ran. If the agent skips a step, that step needs splitting or stronger steering — not more prose.""",
+Probe with headless runs: `claude -p '<a real trigger phrase>'` for model-invoke, `claude -p '/<name> <args>'` for behavior. Pass `--add-dir {probe_add_dir()}` when the probe must read a skill file — the headless sandbox won't follow the `~/.claude/commands` symlinks otherwise. A trigger probe on a skill whose frontmatter declares `allowed-tools` (guidance-audit, grill-me, adversarial-review, spec, standup and to-tickets today) also needs the Skill tool granted: pass `--allowedTools Skill` — the grant only permits the call, so read the load off the Skill result, never off a plausible answer. A refused load comes back as `Execute skill: <name>` with no body; a real one comes back as `Launching skill: <name>` followed by the skill body. Plain `-p` output hides that result: `--output-format stream-json --verbose` shows it. A typed `/<name>` probe needs no grant. Check the output (and reasoning, if visible) repeats your leading words back and that the skill's own steps ran. If the agent skips a step, that step needs splitting or stronger steering — not more prose.""",
         "PLUMBING_STEPS": f"""\
 1. File lives at {edit_root("claude/commands/<name>.md")}.
 2. Add a `[[link]]` entry (`src = "claude/commands/<name>.md"`, `dest = "~/.claude/commands/<name>.md"`, `harness = "claude"`) in `links.toml` next to the existing ones (same for any ref files).
@@ -2571,7 +2571,7 @@ SPEC_PARAMS: dict[str, dict[str, str]] = {
 name: spec
 description: "Turn a vague coding task into a structured specification (objective, context, inputs, output format, constraints, evaluation criteria, edge cases, verification steps) before generation begins. Use when the user wants to formalize a task, write a spec, or invokes /spec."
 argument-hint: [task description]
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/second_opinion.py:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)"]
 ---""",
         "OPENING_LINE": (
             "If $ARGUMENTS is empty, use the task under discussion in the "
@@ -2604,7 +2604,7 @@ allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKI
             "Once verification passes (or is stopped-and-reported), ask via "
             'AskUserQuestion: "Run an audit pass for specification gaming?" — '
             "`Yes (recommended unless this is trivial)` / `No, done`. A yes "
-            "reuses `/second-opinion`'s adversarial critique loop against the "
+            "reuses `/adversarial-review`'s adversarial critique loop against the "
             "result and the spec's Objective — does it satisfy the letter "
             "while missing the intent? — rather than self-grading."
         ),
@@ -2655,7 +2655,7 @@ description: "Turn a vague coding task into a structured specification (objectiv
             "spawn the `adversary` agent (Task tool, no subprocess) with the "
             "spec's Objective, the result, and a prompt that argues the "
             "result games the spec rather than satisfies it. Fall back to "
-            "`/second-opinion`'s `second_opinion.py review` loop only if "
+            "`/adversarial-review`'s `adversarial_review.py review` loop only if "
             "`adversary` is erroring or unavailable."
         ),
     },
@@ -2709,7 +2709,7 @@ description: "Turn a vague coding task into a structured specification (objectiv
             "Once verification passes (or is stopped-and-reported), ask in "
             'plain text with a recommendation: "Run an audit pass for '
             'specification gaming?" — recommend yes unless this is trivial. '
-            "A yes reuses `/second-opinion`'s `second_opinion.py review` loop "
+            "A yes reuses `/adversarial-review`'s `adversarial_review.py review` loop "
             "against the spec's Objective and the result — does it satisfy "
             "the letter while missing the intent? Pi's own design principles "
             "rule out built-in sub-agents (`docs/usage.md`'s \"Design "
@@ -2717,7 +2717,7 @@ description: "Turn a vague coding task into a structured specification (objectiv
             "sub-agents, permission popups, plan mode, to-dos, or background "
             'bash"), so there is no native path to spawn an adversarial '
             "critique agent of its own the way opencode's `adversary` agent "
-            "does — this always goes through the shared `second_opinion.py` "
+            "does — this always goes through the shared `adversarial_review.py` "
             "critique loop instead."
         ),
     },
@@ -2766,7 +2766,7 @@ allowed-tools: shell
             "Once verification passes (or is stopped-and-reported), ask, in "
             'plain text with a recommendation: "Run an audit pass for '
             'specification gaming?" — recommend yes unless this is trivial. '
-            "A yes reuses `/second-opinion`'s `second_opinion.py review` loop "
+            "A yes reuses `/adversarial-review`'s `adversarial_review.py review` loop "
             "against the spec's Objective and the result — does it satisfy "
             "the letter while missing the intent? — rather than self-grading."
         ),
@@ -2808,7 +2808,7 @@ description: "Turn a vague coding task into a structured specification (objectiv
             "Once verification passes (or is stopped-and-reported), ask, in "
             'plain text with a recommendation: "Run an audit pass for '
             'specification gaming?" — recommend yes unless this is trivial. '
-            "A yes reuses `/second-opinion`'s `second_opinion.py review` loop "
+            "A yes reuses `/adversarial-review`'s `adversarial_review.py review` loop "
             "against the spec's Objective and the result — does it satisfy "
             "the letter while missing the intent? — rather than self-grading."
         ),
@@ -2850,7 +2850,7 @@ description: "Turn a vague coding task into a structured specification (objectiv
             "Once verification passes (or is stopped-and-reported), ask, in "
             'plain text with a recommendation: "Run an audit pass for '
             'specification gaming?" — recommend yes unless this is trivial. '
-            "A yes reuses `/second-opinion`'s `second_opinion.py review` loop "
+            "A yes reuses `/adversarial-review`'s `adversarial_review.py review` loop "
             "against the spec's Objective and the result — does it satisfy "
             "the letter while missing the intent? — rather than self-grading."
         ),
@@ -3603,7 +3603,7 @@ SPEC_PARAMS["opencode-skill"] = {
     ),
     "ARGS_TOKEN": "the named task",
     "STEP6_AUDIT_OFFER": SPEC_PARAMS["opencode"]["STEP6_AUDIT_OFFER"].replace(
-        "`/second-opinion`'s", "the `second-opinion` skill's"
+        "`/adversarial-review`'s", "the `adversarial-review` skill's"
     ),
 }
 

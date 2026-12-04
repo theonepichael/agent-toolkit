@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for second_opinion.py. Run with: python3 test_second_opinion.py
+"""Tests for adversarial_review.py. Run with: python3 test_adversarial_review.py
 
 The generic backend-invocation engine (`_run_command`, `_kill_active_process`,
 `run_backend_command`, `run_agy`/`run_copilot`/`run_opencode` argv-building,
 the opencode JSON-event parsing helpers) lives in llm_backends.py now and is
 covered by test_llm_backends.py. This file covers what's still
-second_opinion-specific: prompt building, the adversary-agent `run_opencode`,
+adversarial_review-specific: prompt building, the adversary-agent `run_opencode`,
 the CLI-level `cmd_review` fallback loop, and the thin wrappers that supply
-second_opinion's own model/timeout/env-var choices to the shared engine.
+adversarial_review's own model/timeout/env-var choices to the shared engine.
 """
 
 import argparse
@@ -38,23 +38,23 @@ import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
 import cli_common
 import llm_backends  # noqa: E402
-import second_opinion
+import adversarial_review
 
 # The eight model/pool variables that must be isolated from the host so tests
-# never depend on a real SECOND_OPINION_* setting. Derived-independent of the
+# never depend on a real ADVERSARIAL_REVIEW_* setting. Derived-independent of the
 # implementation: enumerated here explicitly and asserted against the
 # implementation's mapping so cleanup cannot silently hide a mapping omission.
 EXPECTED_MODEL_ENV_VARS = [
-    "SECOND_OPINION_CODEX_MODEL_POOL",
-    "SECOND_OPINION_CODEX_MODEL",
-    "SECOND_OPINION_AGY_MODEL_POOL",
-    "SECOND_OPINION_AGY_MODEL",
-    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-    "SECOND_OPINION_OPENCODE_MODEL",
-    "SECOND_OPINION_PI_MODEL_POOL",
-    "SECOND_OPINION_PI_MODEL",
-    "SECOND_OPINION_COPILOT_MODEL_POOL",
-    "SECOND_OPINION_COPILOT_MODEL",
+    "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL",
+    "ADVERSARIAL_REVIEW_CODEX_MODEL",
+    "ADVERSARIAL_REVIEW_AGY_MODEL_POOL",
+    "ADVERSARIAL_REVIEW_AGY_MODEL",
+    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
+    "ADVERSARIAL_REVIEW_PI_MODEL_POOL",
+    "ADVERSARIAL_REVIEW_PI_MODEL",
+    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL",
+    "ADVERSARIAL_REVIEW_COPILOT_MODEL",
 ]
 
 
@@ -125,41 +125,41 @@ class ModelEnvMappingTests(unittest.TestCase):
 
     def test_69_mapping_has_exactly_the_expected_pairs(self) -> None:
         self.assertEqual(
-            second_opinion._POOL_ENV_VARS,
+            adversarial_review._POOL_ENV_VARS,
             {
                 "codex": (
-                    "SECOND_OPINION_CODEX_MODEL_POOL",
-                    "SECOND_OPINION_CODEX_MODEL",
+                    "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_CODEX_MODEL",
                 ),
                 "agy": (
-                    "SECOND_OPINION_AGY_MODEL_POOL",
-                    "SECOND_OPINION_AGY_MODEL",
+                    "ADVERSARIAL_REVIEW_AGY_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_AGY_MODEL",
                 ),
                 "opencode": (
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                 ),
                 "pi": (
-                    "SECOND_OPINION_PI_MODEL_POOL",
-                    "SECOND_OPINION_PI_MODEL",
+                    "ADVERSARIAL_REVIEW_PI_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_PI_MODEL",
                 ),
                 "copilot": (
-                    "SECOND_OPINION_COPILOT_MODEL_POOL",
-                    "SECOND_OPINION_COPILOT_MODEL",
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL",
                 ),
             },
         )
 
     def test_69b_mapping_yields_exactly_ten_expected_vars(self) -> None:
-        flat = [v for pair in second_opinion._POOL_ENV_VARS.values() for v in pair]
+        flat = [v for pair in adversarial_review._POOL_ENV_VARS.values() for v in pair]
         self.assertEqual(sorted(flat), sorted(EXPECTED_MODEL_ENV_VARS))
         self.assertEqual(len(flat), 10)
 
     def test_69c_backend_tables_share_keys_and_order(self) -> None:
         keys = ["codex", "agy", "pi", "opencode", "copilot"]
-        self.assertEqual(list(second_opinion.BACKEND_PRIORITY), keys)
-        self.assertEqual(list(second_opinion.BACKEND_RUNNERS.keys()), keys)
-        self.assertEqual(list(second_opinion.BACKEND_LABELS.keys()), keys)
+        self.assertEqual(list(adversarial_review.BACKEND_PRIORITY), keys)
+        self.assertEqual(list(adversarial_review.BACKEND_RUNNERS.keys()), keys)
+        self.assertEqual(list(adversarial_review.BACKEND_LABELS.keys()), keys)
 
 
 class ValidateModelIndexTests(unittest.TestCase):
@@ -170,45 +170,45 @@ class ValidateModelIndexTests(unittest.TestCase):
 
     def test_70_none_index_always_valid(self) -> None:
         for backend in ("agy", "opencode", "pi", "copilot"):
-            self.assertIsNone(second_opinion._validate_model_index(backend, None, {}))
+            self.assertIsNone(adversarial_review._validate_model_index(backend, None, {}))
 
     def test_71_missing_pool_is_error_for_each_backend(self) -> None:
         for backend, pool_var in (
-            ("agy", "SECOND_OPINION_AGY_MODEL_POOL"),
-            ("opencode", "SECOND_OPINION_OPENCODE_MODEL_POOL"),
-            ("pi", "SECOND_OPINION_PI_MODEL_POOL"),
-            ("copilot", "SECOND_OPINION_COPILOT_MODEL_POOL"),
+            ("agy", "ADVERSARIAL_REVIEW_AGY_MODEL_POOL"),
+            ("opencode", "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL"),
+            ("pi", "ADVERSARIAL_REVIEW_PI_MODEL_POOL"),
+            ("copilot", "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL"),
         ):
-            msg = second_opinion._validate_model_index(backend, 0, {})
+            msg = adversarial_review._validate_model_index(backend, 0, {})
             self.assertIsNotNone(msg)
             self.assertIn(pool_var, msg)
             self.assertIn(backend, msg)
 
     def test_72_empty_pool_forms_all_error(self) -> None:
         for value in ("", "   ", ", , ,"):
-            msg = second_opinion._validate_model_index(
-                "opencode", 0, {"SECOND_OPINION_OPENCODE_MODEL_POOL": value}
+            msg = adversarial_review._validate_model_index(
+                "opencode", 0, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": value}
             )
             self.assertIsNotNone(msg), f"value={value!r}"
-            self.assertIn("SECOND_OPINION_OPENCODE_MODEL_POOL", msg)
+            self.assertIn("ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL", msg)
 
     def test_73_single_override_does_not_satisfy_pool_requirement(self) -> None:
-        msg = second_opinion._validate_model_index(
+        msg = adversarial_review._validate_model_index(
             "opencode",
             0,
             {
-                "SECOND_OPINION_OPENCODE_MODEL_POOL": "",
-                "SECOND_OPINION_OPENCODE_MODEL": "pinned",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "pinned",
             },
         )
         self.assertIsNotNone(msg)
-        self.assertIn("SECOND_OPINION_OPENCODE_MODEL_POOL", msg)
+        self.assertIn("ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL", msg)
 
     def test_74_out_of_range_is_error(self) -> None:
-        msg = second_opinion._validate_model_index(
+        msg = adversarial_review._validate_model_index(
             "opencode",
             5,
-            {"SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c"},
+            {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c"},
         )
         self.assertIsNotNone(msg)
         self.assertIn("out of range", msg)
@@ -217,20 +217,20 @@ class ValidateModelIndexTests(unittest.TestCase):
 
     def test_75_in_range_with_pool_is_valid(self) -> None:
         self.assertIsNone(
-            second_opinion._validate_model_index(
-                "opencode", 2, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c"}
+            adversarial_review._validate_model_index(
+                "opencode", 2, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c"}
             )
         )
 
     def test_76_one_entry_pool_accepts_index_zero(self) -> None:
         self.assertIsNone(
-            second_opinion._validate_model_index(
-                "copilot", 0, {"SECOND_OPINION_COPILOT_MODEL_POOL": "only"}
+            adversarial_review._validate_model_index(
+                "copilot", 0, {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "only"}
             )
         )
 
     def test_77_unknown_backend_never_errors(self) -> None:
-        self.assertIsNone(second_opinion._validate_model_index("nope", 3, {}))
+        self.assertIsNone(adversarial_review._validate_model_index("nope", 3, {}))
 
 
 class ResolvePlanTextTests(unittest.TestCase):
@@ -241,72 +241,72 @@ class ResolvePlanTextTests(unittest.TestCase):
             plan_path = Path(tmp) / "plan.md"
             plan_path.write_text("# Plan\n\nSome content.")
             self.assertEqual(
-                second_opinion.resolve_plan_text(str(plan_path)),
+                adversarial_review.resolve_plan_text(str(plan_path)),
                 "# Plan\n\nSome content.",
             )
 
     def test_02_inline_text_passed_through(self) -> None:
         self.assertEqual(
-            second_opinion.resolve_plan_text("not a real path, just plan text"),
+            adversarial_review.resolve_plan_text("not a real path, just plan text"),
             "not a real path, just plan text",
         )
 
 
 class RunAgyWrapperTests(unittest.TestCase):
-    """second_opinion.run_agy supplies a model (default or env-overridden) +
+    """adversarial_review.run_agy supplies a model (default or env-overridden) +
     BACKEND_TIMEOUT_SECONDS; llm_backends.run_agy's own argv-building is
     covered in test_llm_backends.py."""
 
     def test_03_supplies_default_model_and_timeout(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_MODEL", None)
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
             with (
                 patch.object(
-                    second_opinion.llm_backends, "run_agy", return_value="critique"
+                    adversarial_review.llm_backends, "run_agy", return_value="critique"
                 ) as mock_run,
-                patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300),
+                patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300),
             ):
-                result = second_opinion.run_agy("my prompt")
+                result = adversarial_review.run_agy("my prompt")
         self.assertEqual(result, "critique")
         mock_run.assert_called_once_with(
-            "my prompt", model=second_opinion.DEFAULT_AGY_MODEL, timeout=300
+            "my prompt", model=adversarial_review.DEFAULT_AGY_MODEL, timeout=300
         )
 
     def test_03b_forwards_env_var_model(self) -> None:
         with (
             patch.dict(
-                os.environ, {"SECOND_OPINION_AGY_MODEL": "Gemini 3.5 Flash (Medium)"}
+                os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.5 Flash (Medium)"}
             ),
             patch.object(
-                second_opinion.llm_backends, "run_agy", return_value="critique"
+                adversarial_review.llm_backends, "run_agy", return_value="critique"
             ) as mock_run,
-            patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300),
         ):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
-            result = second_opinion.run_agy("my prompt")
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
+            result = adversarial_review.run_agy("my prompt")
         self.assertEqual(result, "critique")
         mock_run.assert_called_once_with(
             "my prompt", model="Gemini 3.5 Flash (Medium)", timeout=300
         )
 
     def test_03c_default_agy_model_value(self) -> None:
-        self.assertEqual(second_opinion.DEFAULT_AGY_MODEL, "Gemini 3.8 Flash (High)")
+        self.assertEqual(adversarial_review.DEFAULT_AGY_MODEL, "Gemini 3.8 Flash (High)")
 
 
 class RunCopilotWrapperTests(unittest.TestCase):
     def test_04_forwards_env_var_model(self) -> None:
         with (
             patch.dict(
-                os.environ, {"SECOND_OPINION_COPILOT_MODEL": "claude-sonnet-4.6"}
+                os.environ, {"ADVERSARIAL_REVIEW_COPILOT_MODEL": "claude-sonnet-4.6"}
             ),
             patch.object(
-                second_opinion.llm_backends, "run_copilot", return_value="critique"
+                adversarial_review.llm_backends, "run_copilot", return_value="critique"
             ) as mock_run,
-            patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300),
         ):
-            os.environ.pop("SECOND_OPINION_COPILOT_TIMEOUT_SECONDS", None)
-            result = second_opinion.run_copilot("my prompt")
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS", None)
+            result = adversarial_review.run_copilot("my prompt")
         self.assertEqual(result, "critique")
         mock_run.assert_called_once_with(
             "my prompt", model="claude-sonnet-4.6", timeout=300
@@ -314,16 +314,16 @@ class RunCopilotWrapperTests(unittest.TestCase):
 
     def test_05_no_env_var_passes_none(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_COPILOT_MODEL", None)
-            os.environ.pop("SECOND_OPINION_COPILOT_MODEL_POOL", None)
-            os.environ.pop("SECOND_OPINION_COPILOT_TIMEOUT_SECONDS", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS", None)
             with (
                 patch.object(
-                    second_opinion.llm_backends, "run_copilot", return_value="critique"
+                    adversarial_review.llm_backends, "run_copilot", return_value="critique"
                 ) as mock_run,
-                patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300),
+                patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300),
             ):
-                second_opinion.run_copilot("my prompt")
+                adversarial_review.run_copilot("my prompt")
         mock_run.assert_called_once_with("my prompt", model=None, timeout=300)
 
     def test_05b_model_from_pool_at_index(self) -> None:
@@ -331,17 +331,17 @@ class RunCopilotWrapperTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_COPILOT_MODEL_POOL": "gpt-4.1,gpt-5-mini",
-                    "SECOND_OPINION_COPILOT_MODEL": "",
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-4.1,gpt-5-mini",
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL": "",
                 },
             ),
             patch.object(
-                second_opinion.llm_backends, "run_copilot", return_value="critique"
+                adversarial_review.llm_backends, "run_copilot", return_value="critique"
             ) as mock_run,
-            patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300),
         ):
-            os.environ.pop("SECOND_OPINION_COPILOT_TIMEOUT_SECONDS", None)
-            second_opinion.run_copilot("my prompt", model_index=1)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS", None)
+            adversarial_review.run_copilot("my prompt", model_index=1)
         mock_run.assert_called_once_with("my prompt", model="gpt-5-mini", timeout=300)
 
 
@@ -351,8 +351,8 @@ class ResolvePooledModelTests(unittest.TestCase):
 
     def _clear(self) -> None:
         for var in (
-            "SECOND_OPINION_OPENCODE_MODEL",
-            "SECOND_OPINION_OPENCODE_MODEL_POOL",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
         ):
             os.environ.pop(var, None)
 
@@ -360,14 +360,14 @@ class ResolvePooledModelTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "SECOND_OPINION_OPENCODE_MODEL": "pinned",
-                "SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "pinned",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c",
             },
         ):
             self.assertEqual(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     None,
                 ),
                 "pinned",
@@ -377,14 +377,14 @@ class ResolvePooledModelTests(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "SECOND_OPINION_OPENCODE_MODEL": "   ",
-                "SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "   ",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c",
             },
         ):
             self.assertEqual(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     1,
                 ),
                 "b",
@@ -394,46 +394,46 @@ class ResolvePooledModelTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             self._clear()
             self.assertIsNone(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     None,
                 )
             )
 
     def test_06d_pool_of_commas_and_whitespace_treated_as_empty(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": " , , "}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": " , , "}):
             self._clear_single_only()
             self.assertIsNone(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     None,
                 )
             )
 
     def _clear_single_only(self) -> None:
-        os.environ.pop("SECOND_OPINION_OPENCODE_MODEL", None)
+        os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_MODEL", None)
 
     def test_06e_no_index_defaults_to_zero(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c"}):
             self._clear_single_only()
             self.assertEqual(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     None,
                 ),
                 "a",
             )
 
     def test_06f_explicit_index_selects_entry(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c"}):
             self._clear_single_only()
             self.assertEqual(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     2,
                 ),
                 "c",
@@ -443,25 +443,25 @@ class ResolvePooledModelTests(unittest.TestCase):
         # Out-of-range indexes are rejected by _validate_model_index before
         # the runner; if _resolve_pooled_model is ever reached with one
         # (validation bypassed), it must not silently wrap -- it returns None.
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "a,b,c"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "a,b,c"}):
             self._clear_single_only()
             self.assertIsNone(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     5,
                 )
             )
 
     def test_06h_pool_entries_stripped_of_whitespace(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": " a , b ,c "}
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": " a , b ,c "}
         ):
             self._clear_single_only()
             self.assertEqual(
-                second_opinion._resolve_pooled_model(
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL",
-                    "SECOND_OPINION_OPENCODE_MODEL",
+                adversarial_review._resolve_pooled_model(
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL",
                     1,
                 ),
                 "b",
@@ -471,122 +471,122 @@ class ResolvePooledModelTests(unittest.TestCase):
 class BackendLabelTests(unittest.TestCase):
     def test_51_non_copilot_labels_unaffected_by_env_var(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_COPILOT_MODEL": "claude-sonnet-4.6"}
+            os.environ, {"ADVERSARIAL_REVIEW_COPILOT_MODEL": "claude-sonnet-4.6"}
         ):
-            os.environ.pop("SECOND_OPINION_OPENCODE_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("agy"),
-                second_opinion.BACKEND_LABELS["agy"],
+                adversarial_review.backend_label("agy"),
+                adversarial_review.BACKEND_LABELS["agy"],
             )
             self.assertEqual(
-                second_opinion.backend_label("opencode"),
-                second_opinion.BACKEND_LABELS["opencode"],
+                adversarial_review.backend_label("opencode"),
+                adversarial_review.BACKEND_LABELS["opencode"],
             )
 
     def test_52_copilot_label_unchanged_when_env_var_unset(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_COPILOT_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("copilot"),
-                second_opinion.BACKEND_LABELS["copilot"],
+                adversarial_review.backend_label("copilot"),
+                adversarial_review.BACKEND_LABELS["copilot"],
             )
 
     def test_53_copilot_label_includes_model_when_env_var_set(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_COPILOT_MODEL": "claude-sonnet-4.6"}
+            os.environ, {"ADVERSARIAL_REVIEW_COPILOT_MODEL": "claude-sonnet-4.6"}
         ):
             self.assertEqual(
-                second_opinion.backend_label("copilot"),
-                f"{second_opinion.BACKEND_LABELS['copilot']} (claude-sonnet-4.6)",
+                adversarial_review.backend_label("copilot"),
+                f"{adversarial_review.BACKEND_LABELS['copilot']} (claude-sonnet-4.6)",
             )
 
     def test_54_agy_label_unchanged_when_env_var_unset(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("agy"),
-                second_opinion.BACKEND_LABELS["agy"],
+                adversarial_review.backend_label("agy"),
+                adversarial_review.BACKEND_LABELS["agy"],
             )
 
     def test_55_agy_label_reflects_overridden_model_when_env_var_set(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_AGY_MODEL": "Gemini 3.5 Flash (Medium)"}
+            os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.5 Flash (Medium)"}
         ):
             self.assertEqual(
-                second_opinion.backend_label("agy"),
+                adversarial_review.backend_label("agy"),
                 "agy (Gemini 3.5 Flash (Medium))",
             )
 
     def test_56_agy_label_unchanged_when_env_var_set_to_default(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_AGY_MODEL": second_opinion.DEFAULT_AGY_MODEL}
+            os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": adversarial_review.DEFAULT_AGY_MODEL}
         ):
             self.assertEqual(
-                second_opinion.backend_label("agy"),
-                second_opinion.BACKEND_LABELS["agy"],
+                adversarial_review.backend_label("agy"),
+                adversarial_review.BACKEND_LABELS["agy"],
             )
 
     def test_57_opencode_label_includes_model_when_env_var_set(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_OPENCODE_MODEL": "claude-sonnet-4.6"}
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": "claude-sonnet-4.6"}
         ):
             self.assertEqual(
-                second_opinion.backend_label("opencode"),
-                f"{second_opinion.BACKEND_LABELS['opencode']} (claude-sonnet-4.6)",
+                adversarial_review.backend_label("opencode"),
+                f"{adversarial_review.BACKEND_LABELS['opencode']} (claude-sonnet-4.6)",
             )
 
     def test_58_opencode_label_unchanged_when_env_var_unset(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_OPENCODE_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("opencode"),
-                second_opinion.BACKEND_LABELS["opencode"],
+                adversarial_review.backend_label("opencode"),
+                adversarial_review.BACKEND_LABELS["opencode"],
             )
 
     def test_59_opencode_label_unchanged_when_env_var_empty(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL": ""}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": ""}):
             self.assertEqual(
-                second_opinion.backend_label("opencode"),
-                second_opinion.BACKEND_LABELS["opencode"],
+                adversarial_review.backend_label("opencode"),
+                adversarial_review.BACKEND_LABELS["opencode"],
             )
 
     def test_60_opencode_var_does_not_affect_agy_or_copilot_labels(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_OPENCODE_MODEL": "claude-sonnet-4.6"}
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": "claude-sonnet-4.6"}
         ):
-            os.environ.pop("SECOND_OPINION_AGY_MODEL", None)
-            os.environ.pop("SECOND_OPINION_COPILOT_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("agy"),
-                second_opinion.BACKEND_LABELS["agy"],
+                adversarial_review.backend_label("agy"),
+                adversarial_review.BACKEND_LABELS["agy"],
             )
             self.assertEqual(
-                second_opinion.backend_label("copilot"),
-                second_opinion.BACKEND_LABELS["copilot"],
+                adversarial_review.backend_label("copilot"),
+                adversarial_review.BACKEND_LABELS["copilot"],
             )
 
     def test_61_opencode_label_reflects_pool_resolved_model(self) -> None:
-        # Regression: backend_label used to read SECOND_OPINION_OPENCODE_MODEL
+        # Regression: backend_label used to read ADVERSARIAL_REVIEW_OPENCODE_MODEL
         # directly, independent of the runner's resolution -- once the runner
         # started resolving via the pool, the label would silently stop
         # showing a model at all unless it shares the same resolution.
         with patch.dict(
-            os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b"}
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b"}
         ):
-            os.environ.pop("SECOND_OPINION_OPENCODE_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("opencode", model_index=1),
-                f"{second_opinion.BACKEND_LABELS['opencode']} (model-b)",
+                adversarial_review.backend_label("opencode", model_index=1),
+                f"{adversarial_review.BACKEND_LABELS['opencode']} (model-b)",
             )
 
     def test_62_copilot_label_reflects_pool_resolved_model(self) -> None:
         with patch.dict(
-            os.environ, {"SECOND_OPINION_COPILOT_MODEL_POOL": "gpt-4.1,gpt-5-mini"}
+            os.environ, {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-4.1,gpt-5-mini"}
         ):
-            os.environ.pop("SECOND_OPINION_COPILOT_MODEL", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_MODEL", None)
             self.assertEqual(
-                second_opinion.backend_label("copilot", model_index=0),
-                f"{second_opinion.BACKEND_LABELS['copilot']} (gpt-4.1)",
+                adversarial_review.backend_label("copilot", model_index=0),
+                f"{adversarial_review.BACKEND_LABELS['copilot']} (gpt-4.1)",
             )
 
     def test_63_agy_label_takes_an_explicitly_passed_model(self) -> None:
@@ -594,17 +594,17 @@ class BackendLabelTests(unittest.TestCase):
         # through. None and the default both mean "agy's own default model",
         # so neither replaces the bare label; only a non-default model does.
         self.assertEqual(
-            second_opinion.backend_label("agy", model=None),
-            second_opinion.BACKEND_LABELS["agy"],
+            adversarial_review.backend_label("agy", model=None),
+            adversarial_review.BACKEND_LABELS["agy"],
         )
         self.assertEqual(
-            second_opinion.backend_label(
-                "agy", model=second_opinion.DEFAULT_AGY_MODEL
+            adversarial_review.backend_label(
+                "agy", model=adversarial_review.DEFAULT_AGY_MODEL
             ),
-            second_opinion.BACKEND_LABELS["agy"],
+            adversarial_review.BACKEND_LABELS["agy"],
         )
         self.assertEqual(
-            second_opinion.backend_label("agy", model="Gemini 3.5 Flash (Medium)"),
+            adversarial_review.backend_label("agy", model="Gemini 3.5 Flash (Medium)"),
             "agy (Gemini 3.5 Flash (Medium))",
         )
 
@@ -615,7 +615,7 @@ class RunOpencodeTests(unittest.TestCase):
         self, stdout: str, stderr: str = "", returncode: int = 0
     ) -> Iterator[None]:
         with patch.object(
-            second_opinion, "_run_command", return_value=(returncode, stdout, stderr)
+            adversarial_review, "_run_command", return_value=(returncode, stdout, stderr)
         ):
             yield
 
@@ -627,7 +627,7 @@ class RunOpencodeTests(unittest.TestCase):
             + "\n"
         )
         with self._run_command_returning(stdout):
-            self.assertEqual(second_opinion.run_opencode("prompt"), "Hello world")
+            self.assertEqual(adversarial_review.run_opencode("prompt"), "Hello world")
 
     def test_37_structured_error_event_raises_with_message(self) -> None:
         stdout = (
@@ -638,9 +638,9 @@ class RunOpencodeTests(unittest.TestCase):
         )
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("agent crashed", str(cm.exception))
 
     def test_38_error_field_as_plain_string_does_not_crash(self) -> None:
@@ -650,18 +650,18 @@ class RunOpencodeTests(unittest.TestCase):
         stdout = json.dumps({"type": "error", "error": "flat string error"}) + "\n"
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("flat string error", str(cm.exception))
 
     def test_39_no_text_no_error_falls_back_to_raw_output(self) -> None:
         stdout = json.dumps({"type": "other"}) + "\n"
         with (
             self._run_command_returning(stdout, stderr="some stderr detail"),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("some stderr detail", str(cm.exception))
 
     def test_40_completely_unparseable_output_falls_back_to_stdout_snippet(
@@ -669,9 +669,9 @@ class RunOpencodeTests(unittest.TestCase):
     ) -> None:
         with (
             self._run_command_returning("not json at all", stderr=""),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("not json at all", str(cm.exception))
 
     def _capture_cmd(
@@ -704,11 +704,11 @@ class RunOpencodeTests(unittest.TestCase):
         capture, box = self._capture_cmd()
         with (
             patch.dict(
-                os.environ, {"SECOND_OPINION_OPENCODE_MODEL": "claude-sonnet-4.6"}
+                os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": "claude-sonnet-4.6"}
             ),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
         ):
-            result = second_opinion.run_opencode("my prompt")
+            result = adversarial_review.run_opencode("my prompt")
         self.assertEqual(result, "critique")
         self.assertEqual(box["cmd"][-3:-1], ["-m", "claude-sonnet-4.6"])
         self.assertEqual(box["cmd"].count("-m"), 1)
@@ -716,18 +716,18 @@ class RunOpencodeTests(unittest.TestCase):
     def test_40c_no_model_flag_when_env_var_unset(self) -> None:
         capture, box = self._capture_cmd()
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_OPENCODE_MODEL", None)
-            with patch.object(second_opinion, "_run_command", side_effect=capture):
-                second_opinion.run_opencode("my prompt")
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_MODEL", None)
+            with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                adversarial_review.run_opencode("my prompt")
         self.assertNotIn("-m", box["cmd"])
 
     def test_40d_no_model_flag_when_env_var_empty(self) -> None:
         capture, box = self._capture_cmd()
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_MODEL": ""}),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": ""}),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
         ):
-            second_opinion.run_opencode("my prompt")
+            adversarial_review.run_opencode("my prompt")
         self.assertNotIn("-m", box["cmd"])
 
     def test_40e_model_flag_from_pool_at_index(self) -> None:
@@ -736,13 +736,13 @@ class RunOpencodeTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b,model-c",
-                    "SECOND_OPINION_OPENCODE_MODEL": "",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b,model-c",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "",
                 },
             ),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
         ):
-            second_opinion.run_opencode("my prompt", model_index=1)
+            adversarial_review.run_opencode("my prompt", model_index=1)
         self.assertEqual(box["cmd"][-3:-1], ["-m", "model-b"])
 
     def test_40f_pool_index_upper_boundary(self) -> None:
@@ -751,13 +751,13 @@ class RunOpencodeTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b,model-c",
-                    "SECOND_OPINION_OPENCODE_MODEL": "",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b,model-c",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "",
                 },
             ),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
         ):
-            second_opinion.run_opencode("my prompt", model_index=2)
+            adversarial_review.run_opencode("my prompt", model_index=2)
         self.assertEqual(box["cmd"][-3:-1], ["-m", "model-c"])
 
     def test_40g_explicit_index_selects_pool_over_single_override(self) -> None:
@@ -766,13 +766,13 @@ class RunOpencodeTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b",
-                    "SECOND_OPINION_OPENCODE_MODEL": "pinned-model",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "pinned-model",
                 },
             ),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
         ):
-            second_opinion.run_opencode("my prompt", model_index=1)
+            adversarial_review.run_opencode("my prompt", model_index=1)
         self.assertEqual(box["cmd"][-3:-1], ["-m", "model-b"])
 
     def test_40h_requests_one_retry(self) -> None:
@@ -781,8 +781,8 @@ class RunOpencodeTests(unittest.TestCase):
         # must ask for one retry, not the zero-retry default every other
         # backend uses.
         capture, box = self._capture_cmd()
-        with patch.object(second_opinion, "_run_command", side_effect=capture):
-            second_opinion.run_opencode("my prompt")
+        with patch.object(adversarial_review, "_run_command", side_effect=capture):
+            adversarial_review.run_opencode("my prompt")
         # A stall (no output) is the recoverable failure mode, not a full
         # timeout: ask for one retry after a ~90s output stall, not a blind
         # retry-after-timeout (production retries succeeded 0 of 6).
@@ -804,9 +804,9 @@ class RunOpencodeTests(unittest.TestCase):
         )
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("bash", str(cm.exception))
         self.assertIn("instead of returning", str(cm.exception))
 
@@ -824,9 +824,9 @@ class RunOpencodeTests(unittest.TestCase):
         )
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("read", str(cm.exception))
 
     def test_62_emitted_tool_call_markup_text_raises(self) -> None:
@@ -844,9 +844,9 @@ class RunOpencodeTests(unittest.TestCase):
         stdout = json.dumps({"type": "text", "part": {"text": text}}) + "\n"
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("tool-call markup", str(cm.exception))
 
     def test_63_prose_merely_mentioning_tool_calls_passes(self) -> None:
@@ -857,7 +857,7 @@ class RunOpencodeTests(unittest.TestCase):
         )
         stdout = json.dumps({"type": "text", "part": {"text": text}}) + "\n"
         with self._run_command_returning(stdout):
-            self.assertEqual(second_opinion.run_opencode("prompt"), text)
+            self.assertEqual(adversarial_review.run_opencode("prompt"), text)
 
     def test_64_reordered_invoke_attributes_raises(self) -> None:
         # Regression: attribute order isn't guaranteed on a leaked <invoke>.
@@ -865,9 +865,9 @@ class RunOpencodeTests(unittest.TestCase):
         stdout = json.dumps({"type": "text", "part": {"text": text}}) + "\n"
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError) as cm,
+            self.assertRaises(adversarial_review.BackendError) as cm,
         ):
-            second_opinion.run_opencode("prompt")
+            adversarial_review.run_opencode("prompt")
         self.assertIn("tool-call markup", str(cm.exception))
 
     def test_65_quoted_example_in_larger_critique_passes(self) -> None:
@@ -888,7 +888,7 @@ class RunOpencodeTests(unittest.TestCase):
         )
         stdout = json.dumps({"type": "text", "part": {"text": critique}}) + "\n"
         with self._run_command_returning(stdout):
-            self.assertEqual(second_opinion.run_opencode("prompt"), critique)
+            self.assertEqual(adversarial_review.run_opencode("prompt"), critique)
 
     def test_opencode_permission_denied_stderr_is_sanitized(self) -> None:
         # opencode reaches its "no text output" path with the vendor's
@@ -903,20 +903,20 @@ class RunOpencodeTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(llm_backends.BackendToolPermissionDeniedError) as cm:
-                second_opinion.run_opencode("prompt")
+                adversarial_review.run_opencode("prompt")
         msg = str(cm.exception)
         self.assertNotIn("--dangerously-skip-permissions", msg)
         self.assertIn("auto-denied", msg)
 
 
 class RunOpencodeCallLoggingTests(unittest.TestCase):
-    """`second_opinion.run_opencode`'s `backend_calls.jsonl` telemetry.
+    """`adversarial_review.run_opencode`'s `backend_calls.jsonl` telemetry.
 
     Regression: `run_opencode` builds its own command (the `adversary` agent
     plus image staging), so it never goes through `llm_backends.run_opencode`
     and therefore never entered `llm_backends._track_backend_call` — the only
     writer of `backend_calls.jsonl`. opencode latency and timeouts in
-    second-opinion runs were invisible in the call log while every other
+    adversarial-review runs were invisible in the call log while every other
     backend's attempts were recorded.
     """
 
@@ -955,14 +955,14 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
     ) -> AbstractContextManager[object]:
         if park is None:
             return patch.object(
-                second_opinion, "_run_command", return_value=(0, stdout, "")
+                adversarial_review, "_run_command", return_value=(0, stdout, "")
             )
 
         def fake(*_args: object, **_kwargs: object) -> tuple[int, str, str]:
             llm_backends._pending_fallback_reason = park
             return (0, stdout, "")
 
-        return patch.object(second_opinion, "_run_command", side_effect=fake)
+        return patch.object(adversarial_review, "_run_command", side_effect=fake)
 
     def _run_command_raising(
         self, exc: BaseException
@@ -970,20 +970,20 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
         def fake(*_args: object, **_kwargs: object) -> tuple[int, str, str]:
             raise exc
 
-        return patch.object(second_opinion, "_run_command", side_effect=fake)
+        return patch.object(adversarial_review, "_run_command", side_effect=fake)
 
     @pytest.mark.regression(
-        "second-opinion-opencode-call-not-logged",
+        "adversarial-review-opencode-call-not-logged",
         "AssertionError: no backend_calls.jsonl row was written",
     )
     def test_success_logs_one_row_carrying_the_resolved_model(self) -> None:
         with (
             patch.dict(
-                os.environ, {"SECOND_OPINION_OPENCODE_MODEL": "opencode-go/probe"}
+                os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": "opencode-go/probe"}
             ),
             self._run_command_returning(self._TEXT_EVENT),
         ):
-            self.assertEqual(second_opinion.run_opencode("prompt é"), "critique")
+            self.assertEqual(adversarial_review.run_opencode("prompt é"), "critique")
         rows = self._rows()
         self.assertEqual(len(rows), 1)
         row = rows[0]
@@ -996,7 +996,7 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
         self.assertGreaterEqual(row["wall_seconds"], 0)
 
     @pytest.mark.regression(
-        "second-opinion-opencode-call-not-logged",
+        "adversarial-review-opencode-call-not-logged",
         "AssertionError: no backend_calls.jsonl row was written",
     )
     def test_timeout_logs_timeout_row_and_still_raises(self) -> None:
@@ -1006,14 +1006,14 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
             ),
             self.assertRaises(llm_backends.BackendTimeoutError),
         ):
-            second_opinion.run_opencode("a prompt")
+            adversarial_review.run_opencode("a prompt")
         rows = self._rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["outcome"], "timeout")
         self.assertIn("timed out after 450s", rows[0]["error_snippet"])
 
     @pytest.mark.regression(
-        "second-opinion-opencode-call-not-logged",
+        "adversarial-review-opencode-call-not-logged",
         "AssertionError: no backend_calls.jsonl row was written",
     )
     def test_error_event_logs_error_row_and_still_raises(self) -> None:
@@ -1022,9 +1022,9 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
         )
         with (
             self._run_command_returning(stdout),
-            self.assertRaises(second_opinion.BackendError),
+            self.assertRaises(adversarial_review.BackendError),
         ):
-            second_opinion.run_opencode("a prompt")
+            adversarial_review.run_opencode("a prompt")
         rows = self._rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["outcome"], "error")
@@ -1035,7 +1035,7 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
         # parked by llm_backends._run_command's streamer, which this fake
         # replaces (see StallRetryTelemetryTests in test_llm_backends.py).
         with self._run_command_returning(self._TEXT_EVENT, park="stall"):
-            second_opinion.run_opencode("a prompt")
+            adversarial_review.run_opencode("a prompt")
         rows = self._rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["fallback_reason"], "stall")
@@ -1055,11 +1055,11 @@ class CmdDetectTests(unittest.TestCase):
                 side_effect=lambda b: "/usr/bin/agy" if b == "agy" else None,
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_detect(ns())
+            adversarial_review.cmd_detect(ns())
         report = json.loads(out.getvalue())
         self.assertEqual(sorted(report), ["agy", "codex", "copilot", "opencode", "pi"])
         self.assertTrue(report["agy"]["present"])
@@ -1077,11 +1077,11 @@ class CmdDetectTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: False
+                adversarial_review.llm_backends, "containment_available", lambda: False
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_detect(ns())
+            adversarial_review.cmd_detect(ns())
         report = json.loads(out.getvalue())
         self.assertTrue(report["agy"]["present"])
         self.assertFalse(report["agy"]["eligible"])
@@ -1097,10 +1097,10 @@ class CmdDetectTests(unittest.TestCase):
                 side_effect=lambda b: "/usr/bin/agy" if b == "agy" else None,
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: (
                     "bind preflight failed: source=/home/user/.local"
@@ -1110,7 +1110,7 @@ class CmdDetectTests(unittest.TestCase):
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_detect(ns(mode="grounded"))
+            adversarial_review.cmd_detect(ns(mode="grounded"))
         report = json.loads(out.getvalue())
         self.assertFalse(report["agy"]["eligible"])
         self.assertIn("source=/home/user/.local", report["agy"]["reason"])
@@ -1125,17 +1125,17 @@ class CmdDetectTests(unittest.TestCase):
         with (
             patch.dict(
                 os.environ,
-                {"SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)"},
+                {"ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)"},
             ),
             patch(
                 "shutil.which",
                 side_effect=lambda b: f"/usr/bin/{b}" if b in {"codex", "agy"} else None,
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: (
                     "bind preflight failed: source=/home/user/.local"
@@ -1143,10 +1143,10 @@ class CmdDetectTests(unittest.TestCase):
                     else None
                 ),
             ),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"agy": run_agy}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"agy": run_agy}),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan")
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan")
             )
 
         self.assertEqual(result.response_text, "safe fallback critique")
@@ -1167,10 +1167,10 @@ class CmdDetectTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda backend: f"/usr/bin/{backend}"),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: (
                     f"bind preflight failed: source={target_dir}"
@@ -1178,11 +1178,11 @@ class CmdDetectTests(unittest.TestCase):
                     else None
                 ),
             ),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"agy": run_agy}),
-            self.assertRaises(second_opinion.ReviewError) as raised,
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"agy": run_agy}),
+            self.assertRaises(adversarial_review.ReviewError) as raised,
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="my plan", backend="agy", target_dir=target
                 )
             )
@@ -1207,7 +1207,7 @@ class CmdDetectTests(unittest.TestCase):
 
         with (
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "available_backends",
                 return_value=["agy", "opencode"],
             ),
@@ -1218,10 +1218,10 @@ class CmdDetectTests(unittest.TestCase):
                 else None,
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: (
                     "bind preflight failed: source=/home/user/.local"
@@ -1230,13 +1230,13 @@ class CmdDetectTests(unittest.TestCase):
                 ),
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": run_agy, "opencode": run_opencode},
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", text_only=True)
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", text_only=True)
             )
 
         self.assertEqual(result.response_text, "safe fallback critique")
@@ -1257,18 +1257,18 @@ class CmdDetectTests(unittest.TestCase):
             return None
 
         with (
-            patch.object(second_opinion, "available_backends", return_value=["agy"]),
+            patch.object(adversarial_review, "available_backends", return_value=["agy"]),
             patch("shutil.which", return_value="/usr/bin/agy"),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: True
+                adversarial_review.llm_backends, "containment_available", lambda: True
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_preflight", preflight
+                adversarial_review.llm_backends, "containment_preflight", preflight
             ),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"agy": run_agy}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"agy": run_agy}),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", text_only=True)
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", text_only=True)
             )
 
         self.assertEqual(result.response_text, "agy critique")
@@ -1285,7 +1285,7 @@ class CmdReviewTests(unittest.TestCase):
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy"))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("agy not found on PATH", err.getvalue())
 
@@ -1296,7 +1296,7 @@ class CmdReviewTests(unittest.TestCase):
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="text"))
+            adversarial_review.cmd_review(ns(plan="text"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("no backend available", err.getvalue())
 
@@ -1305,14 +1305,14 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "pi": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("pi broke")
+                        adversarial_review.BackendError("pi broke")
                     ),
                     "opencode": lambda p, model_index=None: "opencode's critique",
                 },
@@ -1320,7 +1320,7 @@ class CmdReviewTests(unittest.TestCase):
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan", verbose=True))
+            adversarial_review.cmd_review(ns(plan="my plan", verbose=True))
         self.assertIn("opencode's critique", out.getvalue())
         self.assertIn("agy broke", err.getvalue())
 
@@ -1329,27 +1329,27 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "opencode": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("opencode broke")
+                        adversarial_review.BackendError("opencode broke")
                     ),
                     "pi": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("pi broke")
+                        adversarial_review.BackendError("pi broke")
                     ),
                     "copilot": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("copilot broke")
+                        adversarial_review.BackendError("copilot broke")
                     ),
                 },
             ),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan"))
+            adversarial_review.cmd_review(ns(plan="my plan"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("agy broke", err.getvalue())
         self.assertIn("opencode broke", err.getvalue())
@@ -1365,11 +1365,11 @@ class CmdReviewTests(unittest.TestCase):
                 side_effect=lambda b: f"/usr/bin/{b}" if b == "pi" else None,
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.llm_backends.BackendPayloadSizeError(
+                        adversarial_review.llm_backends.BackendPayloadSizeError(
                             "pi payload too large"
                         )
                     ),
@@ -1378,7 +1378,7 @@ class CmdReviewTests(unittest.TestCase):
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan", backend="pi"))
+            adversarial_review.cmd_review(ns(plan="my plan", backend="pi"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("all backends ruled out by payload size", err.getvalue())
         self.assertIn("pi: pi payload too large", err.getvalue())
@@ -1388,29 +1388,29 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "pi": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.llm_backends.BackendPayloadSizeError(
+                        adversarial_review.llm_backends.BackendPayloadSizeError(
                             "pi payload too large"
                         )
                     ),
                     "opencode": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("opencode broke")
+                        adversarial_review.BackendError("opencode broke")
                     ),
                     "copilot": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("copilot broke")
+                        adversarial_review.BackendError("copilot broke")
                     ),
                 },
             ),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan"))
+            adversarial_review.cmd_review(ns(plan="my plan"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("all backends failed — ", err.getvalue())
         self.assertNotIn("all backends ruled out by payload size", err.getvalue())
@@ -1432,13 +1432,13 @@ class CmdReviewTests(unittest.TestCase):
             with (
                 patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "BACKEND_RUNNERS",
                     {"agy": fake_runner, "opencode": fake_runner},
                 ),
                 patch("sys.stdout", out),
             ):
-                second_opinion.cmd_review(ns(plan=str(plan_path)))
+                adversarial_review.cmd_review(ns(plan=str(plan_path)))
         self.assertIn("# The actual plan", captured_prompt["value"])
         self.assertIn("details here", captured_prompt["value"])
 
@@ -1455,11 +1455,11 @@ class CmdReviewTests(unittest.TestCase):
         out = io.StringIO()
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"agy": spy_runner}),
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL_POOL": "m0,m1,m2,m3"}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"agy": spy_runner}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "m0,m1,m2,m3"}),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", model_index=2))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", model_index=2))
         self.assertEqual(captured["model_index"], 2)
 
     def test_64_agy_backend_with_explicit_model_index_succeeds(self) -> None:
@@ -1469,14 +1469,14 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "agy critique"},
             ),
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL_POOL": "m0,m1,m2,m3"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "m0,m1,m2,m3"}),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", model_index=3))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", model_index=3))
         self.assertIn("agy critique", out.getvalue())
 
     def test_50a_forced_backend_index_missing_pool_dies(self) -> None:
@@ -1487,20 +1487,20 @@ class CmdReviewTests(unittest.TestCase):
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", model_index=0))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", model_index=0))
         self.assertEqual(cm.exception.code, 1)
-        self.assertIn("SECOND_OPINION_AGY_MODEL_POOL", err.getvalue())
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_MODEL_POOL", err.getvalue())
         self.assertIn("for backend agy", err.getvalue())
 
     def test_50b_forced_backend_index_out_of_range_dies(self) -> None:
         err = io.StringIO()
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL_POOL": "only"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "only"}),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", model_index=3))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", model_index=3))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("out of range", err.getvalue())
         self.assertIn("pool has 1 entries", err.getvalue())
@@ -1514,14 +1514,14 @@ class CmdReviewTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_OPENCODE_MODEL_POOL": "x,y",
-                    "SECOND_OPINION_OPENCODE_MODEL": "pinned",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "x,y",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "pinned",
                 },
             ),
-            patch.object(second_opinion, "_run_command", side_effect=capture),
+            patch.object(adversarial_review, "_run_command", side_effect=capture),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="text", backend="opencode", model_index=1)
             )
         self.assertEqual(box["cmd"][-3:-1], ["-m", "y"])
@@ -1536,14 +1536,14 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.dict(
-                os.environ, {"SECOND_OPINION_OPENCODE_MODEL_POOL": "only-opencode"}
+                os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "only-opencode"}
             ),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="text", model_index=0))
+            adversarial_review.cmd_review(ns(plan="text", model_index=0))
         self.assertEqual(cm.exception.code, 1)
-        self.assertIn("SECOND_OPINION_CODEX_MODEL_POOL", err.getvalue())
+        self.assertIn("ADVERSARIAL_REVIEW_CODEX_MODEL_POOL", err.getvalue())
         self.assertIn("for backend codex", err.getvalue())
 
     def test_50e_agy_index_resolves_pool_model(self) -> None:
@@ -1556,11 +1556,11 @@ class CmdReviewTests(unittest.TestCase):
 
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL_POOL": "a,b"}),
-            patch.object(second_opinion.llm_backends, "run_agy", side_effect=fake_agy),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "a,b"}),
+            patch.object(adversarial_review.llm_backends, "run_agy", side_effect=fake_agy),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", model_index=1))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", model_index=1))
         self.assertEqual(captured["model"], "b")
 
     def test_50f_copilot_index_resolves_pool_model(self) -> None:
@@ -1574,14 +1574,14 @@ class CmdReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.dict(
-                os.environ, {"SECOND_OPINION_COPILOT_MODEL_POOL": "gpt-4,gpt-5"}
+                os.environ, {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-4,gpt-5"}
             ),
             patch.object(
-                second_opinion.llm_backends, "run_copilot", side_effect=fake_copilot
+                adversarial_review.llm_backends, "run_copilot", side_effect=fake_copilot
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="copilot", model_index=0))
+            adversarial_review.cmd_review(ns(plan="text", backend="copilot", model_index=0))
         self.assertEqual(captured["model"], "gpt-4")
 
 
@@ -1602,11 +1602,11 @@ class CmdReviewTests(unittest.TestCase):
                 "shutil.which",
                 side_effect=lambda b: "/usr/bin/pi" if b == "pi" else None,
             ),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"pi": runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"pi": runner}),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan", backend="agy,pi", quiet=True))
+            adversarial_review.cmd_review(ns(plan="my plan", backend="agy,pi", quiet=True))
         self.assertEqual(modes, ["grounded"])
         self.assertIn("critique", out.getvalue())
         self.assertEqual(err.getvalue(), "")
@@ -1625,16 +1625,16 @@ class CmdReviewTests(unittest.TestCase):
             with (
                 patch("shutil.which", return_value="/usr/bin/codex"),
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "BACKEND_RUNNERS",
                     {"codex": lambda p, model_index=None: "critique"},
                 ),
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(err),
             ):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
 
-        for _ in range(second_opinion.MAX_ROUNDS):
+        for _ in range(adversarial_review.MAX_ROUNDS):
             run_once(io.StringIO())
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm:
@@ -1649,7 +1649,7 @@ class CmdReviewTests(unittest.TestCase):
         plan = "# Plan\n## Rejected Feedback\nOld note.\n## Step\nGo."
         out = io.StringIO()
         with patch("shutil.which", return_value=None), patch("sys.stdout", out):
-            second_opinion.cmd_review(ns(plan=plan, prompt_only=True))
+            adversarial_review.cmd_review(ns(plan=plan, prompt_only=True))
         printed = out.getvalue()
         self.assertNotIn("Old note.", printed)
         self.assertIn("Go.", printed)
@@ -1667,10 +1667,10 @@ class ReviewPlanTests(unittest.TestCase):
     def test_review_plan_success_returns_result_fields(self) -> None:
         captured: list[str] = []
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)"}),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (
@@ -1679,52 +1679,52 @@ class ReviewPlanTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", backend="agy")
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", backend="agy")
             )
-        self.assertIsInstance(result, second_opinion.ReviewResult)
+        self.assertIsInstance(result, adversarial_review.ReviewResult)
         self.assertEqual(result.response_text, "the critique")
         self.assertEqual(result.backend_label, "agy (Gemini 3.8 Flash (High))")
         self.assertEqual(result.bytes_saved, 0)
         self.assertEqual(result.notices, ())
-        self.assertEqual(captured, [second_opinion.build_prompt("my plan", None)])
+        self.assertEqual(captured, [adversarial_review.build_prompt("my plan", None)])
 
     def test_review_plan_falls_back_to_second_backend(self) -> None:
         with (
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)",
-                    "SECOND_OPINION_PI_MODEL": "pi-model",
+                    "ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)",
+                    "ADVERSARIAL_REVIEW_PI_MODEL": "pi-model",
                 },
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "available_backends", return_value=["agy", "pi"]),
+            patch.object(adversarial_review, "available_backends", return_value=["agy", "pi"]),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "pi": lambda p, model_index=None: "pi's critique",
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan"), verbose=True
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan"), verbose=True
             )
         self.assertEqual(result.response_text, "pi's critique")
         self.assertIn("agy broke", "".join(result.notices))
 
     def test_review_plan_all_fail_raises_all_backends_failed(self) -> None:
-        agy_exc = second_opinion.BackendError("agy broke")
-        pi_exc = second_opinion.BackendError("pi broke")
+        agy_exc = adversarial_review.BackendError("agy broke")
+        pi_exc = adversarial_review.BackendError("pi broke")
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "available_backends", return_value=["agy", "pi"]),
+            patch.object(adversarial_review, "available_backends", return_value=["agy", "pi"]),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(agy_exc),
@@ -1732,9 +1732,9 @@ class ReviewPlanTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="my plan")
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan")
                 )
         exc = cm.exception
         # The exhaustion error IS a BackendError subclass, surfacing backend
@@ -1755,7 +1755,7 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch("shutil.which", return_value="/usr/bin/pi"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: (_ for _ in ()).throw(
@@ -1765,14 +1765,14 @@ class ReviewPlanTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(llm_backends.BackendError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="my plan", backend="pi")
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan", backend="pi")
                 )
         exc = cm.exception
-        self.assertIsInstance(exc, second_opinion.AllBackendsFailedError)
+        self.assertIsInstance(exc, adversarial_review.AllBackendsFailedError)
         self.assertIn("pi timed out", str(exc))
         self.assertIn(
-            "raise SECOND_OPINION_PI_TIMEOUT_SECONDS", "".join(exc.failures)
+            "raise ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", "".join(exc.failures)
         )
         self.assertEqual(exc.errors, (timeout_exc,))
 
@@ -1781,14 +1781,14 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "ok"},
             ),
             patch("sys.stderr", err),
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="# Plan\n## Rejected Feedback\nold\n## Step\ngo"
                 )
             )
@@ -1796,16 +1796,16 @@ class ReviewPlanTests(unittest.TestCase):
 
     def test_review_plan_collects_debris_notice(self) -> None:
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)"}),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "ok"},
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="# Plan\n## Rejected Feedback\nold\n## Step\ngo"
                 )
             )
@@ -1819,16 +1819,16 @@ class ReviewPlanTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "ok"},
             ),
         ):
-            quiet_result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan"), quiet=True
+            quiet_result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan"), quiet=True
             )
-            loud_result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan")
+            loud_result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan")
             )
         self.assertEqual(quiet_result.notices, ())
         self.assertEqual(len(loud_result.notices), 1)
@@ -1839,11 +1839,11 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch.dict(
                 os.environ,
-                {"SECOND_OPINION_AGY_MODEL_POOL": "model-a,model-b"},
+                {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "model-a,model-b"},
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (
@@ -1852,8 +1852,8 @@ class ReviewPlanTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="my plan", backend="agy", model_index=1
                 )
             )
@@ -1863,20 +1863,20 @@ class ReviewPlanTests(unittest.TestCase):
     def test_review_plan_no_backend_available_raises(self) -> None:
         with (
             patch("shutil.which", return_value=None),
-            self.assertRaises(second_opinion.NoBackendAvailableError) as cm,
+            self.assertRaises(adversarial_review.NoBackendAvailableError) as cm,
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan")
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan")
             )
         self.assertIn("no backend available", str(cm.exception))
 
     def test_review_plan_unknown_forced_backend_raises(self) -> None:
         with (
             patch("shutil.which", return_value=None),
-            self.assertRaises(second_opinion.UnknownBackendError) as cm,
+            self.assertRaises(adversarial_review.UnknownBackendError) as cm,
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", backend="agy")
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", backend="agy")
             )
         self.assertIn("agy not found on PATH", str(cm.exception))
 
@@ -1886,7 +1886,7 @@ class ReviewPlanTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: called.append("agy") or "ok",
@@ -1894,9 +1894,9 @@ class ReviewPlanTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.ModelIndexConfigError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="my plan", model_index=0)
+            with self.assertRaises(adversarial_review.ModelIndexConfigError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan", model_index=0)
                 )
         self.assertIn("--model-index 0 requires", str(cm.exception))
         # Automatic selection must stop on the first config error, never
@@ -1907,14 +1907,14 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "never"},
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="p" * 105000)
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="p" * 105000)
                 )
         exc = cm.exception
         self.assertTrue(exc.size_rule_out)
@@ -1926,12 +1926,12 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "available_backends",
                 return_value=["pi", "agy"],
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: pi_called.append("pi") or "x",
@@ -1939,8 +1939,8 @@ class ReviewPlanTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="p" * 15000), verbose=True
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="p" * 15000), verbose=True
             )
         self.assertEqual(pi_called, [])
         self.assertEqual(result.response_text, "agy critique")
@@ -1953,7 +1953,7 @@ class ReviewPlanTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (
@@ -1964,14 +1964,14 @@ class ReviewPlanTests(unittest.TestCase):
         ):
             prompts = []
             for hints in (None, "", "   ", "\n"):
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(
                         plan_text="my plan", focus_hints=hints, backend="agy"
                     )
                 )
                 prompts.append(captured[-1])
         self.assertEqual(len(set(prompts)), 1)
-        self.assertEqual(prompts[0], second_opinion.build_prompt("my plan", None))
+        self.assertEqual(prompts[0], adversarial_review.build_prompt("my plan", None))
 
     def test_default_call_keeps_notices_empty_on_a_skipped_candidate(self) -> None:
         # A list-mode entry missing on PATH is skipped (the installed one
@@ -1984,17 +1984,17 @@ class ReviewPlanTests(unittest.TestCase):
                 side_effect=lambda b: "/usr/bin/pi" if b == "pi" else None,
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"pi": lambda p, model_index=None: "critique"},
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", backend="agy,pi"),
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", backend="agy,pi"),
                 quiet=True,
             )
         self.assertEqual(result.response_text, "critique")
-        self.assertEqual(result.backend_label, second_opinion.BACKEND_LABELS["pi"])
+        self.assertEqual(result.backend_label, adversarial_review.BACKEND_LABELS["pi"])
         self.assertEqual(result.notices, ())
 
     def test_every_candidate_ruled_out_by_size_is_flagged_as_such(self) -> None:
@@ -2005,11 +2005,11 @@ class ReviewPlanTests(unittest.TestCase):
 
         with (
             patch("shutil.which", return_value="/usr/bin/pi"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"pi": runner}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"pi": runner}),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="my plan", backend="pi")
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan", backend="pi")
                 )
         self.assertIs(cm.exception.size_rule_out, True)
 
@@ -2025,37 +2025,39 @@ class DefaultFallbackNoticeTests(unittest.TestCase):
     ) -> tuple[str, str]:
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch.dict(os.environ, argv_env, clear=True),
+            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # under the real home instead.
+            patch.dict(os.environ, {"HOME": os.environ["HOME"], **argv_env}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {backend: lambda p, model_index=None: "critique text"},
             ),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="my plan", backend=backend, **(ns_kwargs or {}))
             )
         return out.getvalue(), err.getvalue()
 
     def test_49a_default_fallback_announces_pool_var_where_and_example(self) -> None:
         _, err = self._run_review("agy", {})
-        self.assertIn("SECOND_OPINION_AGY_MODEL_POOL", err)
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_MODEL_POOL", err)
         self.assertIn("default model", err)
-        self.assertIn("export SECOND_OPINION_AGY_MODEL_POOL=", err)
+        self.assertIn("export ADVERSARIAL_REVIEW_AGY_MODEL_POOL=", err)
         self.assertIn("~/.zshrc", err)
 
     def test_49b_configured_pool_is_silent(self) -> None:
         _, err = self._run_review(
-            "agy", {"SECOND_OPINION_AGY_MODEL_POOL": "Gemini 3.8 Flash (High)"}
+            "agy", {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "Gemini 3.8 Flash (High)"}
         )
         self.assertNotIn("no model pool configured", err)
 
     def test_49c_single_override_is_silent(self) -> None:
         _, err = self._run_review(
-            "pi", {"SECOND_OPINION_PI_MODEL": "opencode-go/glm-5.2"}
+            "pi", {"ADVERSARIAL_REVIEW_PI_MODEL": "opencode-go/glm-5.2"}
         )
         self.assertNotIn("no model pool configured", err)
 
@@ -2070,14 +2072,14 @@ class DefaultFallbackNoticeTests(unittest.TestCase):
     def test_49f_each_dispatched_backend_gets_its_own_notice(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch.dict(os.environ, {}, clear=True),
+            patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "pi": lambda p, model_index=None: "critique text",
                 },
@@ -2085,39 +2087,39 @@ class DefaultFallbackNoticeTests(unittest.TestCase):
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan="my plan"))
+            adversarial_review.cmd_review(ns(plan="my plan"))
         err = err.getvalue()
-        self.assertIn("SECOND_OPINION_AGY_MODEL_POOL", err)
-        self.assertIn("SECOND_OPINION_PI_MODEL_POOL", err)
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_MODEL_POOL", err)
+        self.assertIn("ADVERSARIAL_REVIEW_PI_MODEL_POOL", err)
 
     def test_49g_absent_pool_config_helper_is_pure(self) -> None:
-        env = {"SECOND_OPINION_PI_MODEL_POOL": "m1"}
+        env = {"ADVERSARIAL_REVIEW_PI_MODEL_POOL": "m1"}
         # The contract is a real bool, not merely something falsy: callers may
         # store or compare the value directly.
-        self.assertIs(second_opinion._absent_pool_config("pi", env), False)
-        self.assertIs(second_opinion._absent_pool_config("pi", {}), True)
-        self.assertIs(second_opinion._absent_pool_config("copilot", {}), True)
-        self.assertIs(second_opinion._absent_pool_config("not-a-backend", {}), False)
+        self.assertIs(adversarial_review._absent_pool_config("pi", env), False)
+        self.assertIs(adversarial_review._absent_pool_config("pi", {}), True)
+        self.assertIs(adversarial_review._absent_pool_config("copilot", {}), True)
+        self.assertIs(adversarial_review._absent_pool_config("not-a-backend", {}), False)
 
 
 class DieTests(unittest.TestCase):
     def test_47_die_prints_prefixed_message_and_exits_1(self) -> None:
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            second_opinion.die("something went wrong")
+            adversarial_review.die("something went wrong")
         self.assertEqual(cm.exception.code, 1)
         self.assertEqual(
-            err.getvalue().strip(), "[second_opinion] something went wrong"
+            err.getvalue().strip(), "[adversarial_review] something went wrong"
         )
 
 
 class HandleTerminationTests(unittest.TestCase):
     def test_48_kills_active_process_and_exits_with_128_plus_signum(self) -> None:
         with (
-            patch.object(second_opinion, "_kill_active_process") as mock_kill,
+            patch.object(adversarial_review, "_kill_active_process") as mock_kill,
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion._handle_termination(15, None)
+            adversarial_review._handle_termination(15, None)
         mock_kill.assert_called_once()
         self.assertEqual(cm.exception.code, 128 + 15)
 
@@ -2130,12 +2132,12 @@ class ParserVerbosityTests(unittest.TestCase):
             "review": ("cmd_review", ["dummy-plan"]),
         }
         for cmd, (target, extra) in cases.items():
-            argv = ["second_opinion.py", cmd, *extra, "-q"]
+            argv = ["adversarial_review.py", cmd, *extra, "-q"]
             with (
-                patch.object(second_opinion, target) as mock_cmd,
+                patch.object(adversarial_review, target) as mock_cmd,
                 patch.object(sys, "argv", argv),
             ):
-                second_opinion.main()
+                adversarial_review.main()
             self.assertTrue(mock_cmd.call_args.args[0].quiet)
 
 
@@ -2144,7 +2146,7 @@ class ModelIndexParsingTests(unittest.TestCase):
     (build_parser) rather than only live -- see Verification steps."""
 
     def test_65_negative_index_rejected(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         err = io.StringIO()
         with patch("sys.stderr", err), self.assertRaises(SystemExit) as cm:
             parser.parse_args(["review", "plan.md", "--model-index", "-1"])
@@ -2152,7 +2154,7 @@ class ModelIndexParsingTests(unittest.TestCase):
         self.assertIn("--model-index", err.getvalue())
 
     def test_66_non_integer_index_rejected(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         err = io.StringIO()
         with patch("sys.stderr", err), self.assertRaises(SystemExit) as cm:
             parser.parse_args(["review", "plan.md", "--model-index", "abc"])
@@ -2160,12 +2162,12 @@ class ModelIndexParsingTests(unittest.TestCase):
         self.assertIn("--model-index", err.getvalue())
 
     def test_67_non_negative_index_accepted(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(["review", "plan.md", "--model-index", "0"])
         self.assertEqual(args.model_index, 0)
 
     def test_68_index_omitted_defaults_to_none(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(["review", "plan.md"])
         self.assertIsNone(args.model_index)
 
@@ -2176,7 +2178,7 @@ class ParserDefaultsTests(unittest.TestCase):
     to parse without it."""
 
     def test_boolean_flags_default_off(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         review = parser.parse_args(["review", "plan.md"])
         self.assertIs(review.text_only, False)
         self.assertIs(review.allow_extra_round, False)
@@ -2189,7 +2191,7 @@ class ParserDefaultsTests(unittest.TestCase):
         self.assertIs(worker.text_only, False)
 
     def test_required_flags_still_refuse_an_incomplete_invocation(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         for argv in (
             ["panel", "plan.md"],
             ["panel-worker", "--backend", "pi"],
@@ -2205,39 +2207,39 @@ class ParsePositiveIntTests(unittest.TestCase):
     logic shared by the global default and every per-backend override."""
 
     def test_70_blank_falls_back_to_default(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("", 120), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("", 120), 120)
 
     def test_71_whitespace_only_falls_back_to_default(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("   ", 120), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("   ", 120), 120)
 
     def test_72_non_integer_falls_back_to_default(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("abc", 120), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("abc", 120), 120)
 
     def test_73_zero_falls_back_to_default(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("0", 120), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("0", 120), 120)
 
     def test_74_negative_falls_back_to_default(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("-5", 120), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("-5", 120), 120)
 
     def test_75_valid_value_below_cap_returned_as_is(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("90", 120), 90)
+        self.assertEqual(adversarial_review._parse_positive_int("90", 120), 90)
 
     def test_76_value_above_cap_clamped(self) -> None:
         self.assertEqual(
-            second_opinion._parse_positive_int("999999", 120),
-            second_opinion._MAX_BACKEND_TIMEOUT_SECONDS,
+            adversarial_review._parse_positive_int("999999", 120),
+            adversarial_review._MAX_BACKEND_TIMEOUT_SECONDS,
         )
 
     def test_77_surrounding_whitespace_stripped_then_parsed(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int(" 200 ", 120), 200)
+        self.assertEqual(adversarial_review._parse_positive_int(" 200 ", 120), 200)
 
     def test_78_leading_plus_accepted(self) -> None:
-        self.assertEqual(second_opinion._parse_positive_int("+120", 90), 120)
+        self.assertEqual(adversarial_review._parse_positive_int("+120", 90), 120)
 
     def test_79_default_itself_clamped_to_max(self) -> None:
         self.assertEqual(
-            second_opinion._parse_positive_int("", 999999),
-            second_opinion._MAX_BACKEND_TIMEOUT_SECONDS,
+            adversarial_review._parse_positive_int("", 999999),
+            adversarial_review._MAX_BACKEND_TIMEOUT_SECONDS,
         )
 
 
@@ -2247,40 +2249,196 @@ class ResolveTimeoutTests(unittest.TestCase):
 
     def test_80_unset_falls_back_to_global(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 self.assertEqual(
-                    second_opinion._resolve_timeout(
-                        "SECOND_OPINION_AGY_TIMEOUT_SECONDS"
+                    adversarial_review._resolve_timeout(
+                        "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"
                     ),
                     120,
                 )
 
     def test_81_valid_value_overrides_global(self) -> None:
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "45"}),
-            patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "45"}),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120),
         ):
             self.assertEqual(
-                second_opinion._resolve_timeout("SECOND_OPINION_AGY_TIMEOUT_SECONDS"),
+                adversarial_review._resolve_timeout("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"),
                 45,
             )
 
     def test_82_invalid_value_falls_back_to_global(self) -> None:
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "-5"}),
-            patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "-5"}),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120),
         ):
             self.assertEqual(
-                second_opinion._resolve_timeout("SECOND_OPINION_AGY_TIMEOUT_SECONDS"),
+                adversarial_review._resolve_timeout("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"),
                 120,
             )
+
+
+# rename-transition: remove after the clean-break renames
+class LegacyEnvFallbackTests(unittest.TestCase):
+    """The SECOND_OPINION_* names still work, with one deprecation line.
+
+    Release-8 renamed the family to ADVERSARIAL_REVIEW_*. Within each key the
+    new name wins whenever it is present (even blank); otherwise the old name
+    is read. The existing parsing rules then apply to whichever value won.
+    """
+
+    def setUp(self) -> None:
+        import rename_transition
+
+        rename_transition._reset_warnings_for_tests()
+        self.addCleanup(rename_transition._reset_warnings_for_tests)
+
+    def _stderr_of(self, fn: Callable[[], object]) -> tuple[object, str]:
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            result = fn()
+        return result, buf.getvalue()
+
+    def test_old_pool_name_is_read_with_one_warning(self) -> None:
+        env = {"SECOND_OPINION_OPENCODE_MODEL_POOL": "m1, m2"}
+        pool, err = self._stderr_of(
+            lambda: adversarial_review._parse_pool(
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL", env
+            )
+        )
+        self.assertEqual(pool, ["m1", "m2"])
+        # One line naming both names; its wording is rename_transition's.
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertIn("SECOND_OPINION_OPENCODE_MODEL_POOL", err)
+        self.assertIn("ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL", err)
+        _, again = self._stderr_of(
+            lambda: adversarial_review._parse_pool(
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL", env
+            )
+        )
+        self.assertEqual(again, "")
+
+    def test_old_single_override_is_read(self) -> None:
+        value, err = self._stderr_of(
+            lambda: adversarial_review._env_stripped(
+                "ADVERSARIAL_REVIEW_AGY_MODEL", {"SECOND_OPINION_AGY_MODEL": " g "}
+            )
+        )
+        self.assertEqual(value, "g")
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_MODEL", err)
+
+    def test_new_name_wins_silently(self) -> None:
+        env = {
+            "SECOND_OPINION_PI_MODEL_POOL": "old",
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "new",
+        }
+        pool, err = self._stderr_of(
+            lambda: adversarial_review._parse_pool(
+                "ADVERSARIAL_REVIEW_PI_MODEL_POOL", env
+            )
+        )
+        self.assertEqual(pool, ["new"])
+        self.assertEqual(err, "")
+
+    def test_blank_new_name_masks_the_old_one(self) -> None:
+        env = {"ADVERSARIAL_REVIEW_PI_MODEL": "", "SECOND_OPINION_PI_MODEL": "old"}
+        value, err = self._stderr_of(
+            lambda: adversarial_review._env_stripped("ADVERSARIAL_REVIEW_PI_MODEL", env)
+        )
+        self.assertEqual(value, "")
+        self.assertEqual(err, "")
+
+    def test_old_per_backend_timeout_beats_the_global(self) -> None:
+        with (
+            patch.dict(os.environ, {"SECOND_OPINION_PI_TIMEOUT_SECONDS": "300"}),
+            # New global, old per-backend: the per-backend value still wins.
+            patch.object(
+                adversarial_review,
+                "BACKEND_TIMEOUT_SECONDS",
+                adversarial_review._global_timeout(
+                    {"ADVERSARIAL_REVIEW_TIMEOUT_SECONDS": "200"}
+                ),
+            ),
+            redirect_stderr(io.StringIO()),
+        ):
+            os.environ.pop("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", None)
+            self.assertEqual(
+                adversarial_review._resolve_timeout(
+                    "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"
+                ),
+                300,
+            )
+
+    def test_new_per_backend_timeout_beats_an_old_global(self) -> None:
+        with (
+            redirect_stderr(io.StringIO()),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS": "300"}),
+            patch.object(
+                adversarial_review,
+                "BACKEND_TIMEOUT_SECONDS",
+                adversarial_review._global_timeout(
+                    {"SECOND_OPINION_TIMEOUT_SECONDS": "200"}
+                ),
+            ),
+        ):
+            self.assertEqual(adversarial_review.BACKEND_TIMEOUT_SECONDS, 200)
+            self.assertEqual(
+                adversarial_review._resolve_timeout(
+                    "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"
+                ),
+                300,
+            )
+
+    def test_blank_new_per_backend_timeout_masks_the_old_one(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS": "",
+                    "SECOND_OPINION_PI_TIMEOUT_SECONDS": "300",
+                },
+            ),
+            patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 200),
+        ):
+            value, err = self._stderr_of(
+                lambda: adversarial_review._resolve_timeout(
+                    "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"
+                )
+            )
+        self.assertEqual(value, 200)
+        self.assertEqual(err, "")
+
+    def test_global_timeout_layers(self) -> None:
+        gt = adversarial_review._global_timeout
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(gt({"SECOND_OPINION_TIMEOUT_SECONDS": "200"}), 200)
+            self.assertEqual(
+                gt(
+                    {
+                        "SECOND_OPINION_TIMEOUT_SECONDS": "200",
+                        "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS": "250",
+                    }
+                ),
+                250,
+            )
+            # A blank new name masks the old one: the built-in default wins.
+            self.assertEqual(
+                gt(
+                    {
+                        "SECOND_OPINION_TIMEOUT_SECONDS": "200",
+                        "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS": "",
+                    }
+                ),
+                120,
+            )
+            self.assertEqual(gt({}), 120)
 
 
 class OpencodeTimeoutFloorTests(unittest.TestCase):
     """opencode's per-backend timeout floor (2026-09-07): measured opencode
     critique latency is 200-270s per real plan regardless of payload size
-    (see meta-agent-toolkit-reconcile-drift-spec-critique-notes.md), so the
+    (measured on that day's critique runs), so the
     flat 120s default timed out on essentially every real critique and the
     failure read as a backend outage. The floor is a floor: a lower global
     default (explicit or not) must not drop opencode below it, an explicit
@@ -2289,24 +2447,24 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
 
     def _clear_timeout_vars(self) -> None:
         for var in (
-            "SECOND_OPINION_TIMEOUT_SECONDS",
-            "SECOND_OPINION_AGY_TIMEOUT_SECONDS",
-            "SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS",
-            "SECOND_OPINION_PI_TIMEOUT_SECONDS",
-            "SECOND_OPINION_COPILOT_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS",
         ):
             os.environ.pop(var, None)
 
     def test_86_ceiling_is_600(self) -> None:
-        self.assertEqual(second_opinion._MAX_BACKEND_TIMEOUT_SECONDS, 600)
+        self.assertEqual(adversarial_review._MAX_BACKEND_TIMEOUT_SECONDS, 600)
 
     def test_87_opencode_unset_gets_450_floor_not_global_120(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             self._clear_timeout_vars()
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 capture, box = RunOpencodeTests()._capture_cmd()
-                with patch.object(second_opinion, "_run_command", side_effect=capture):
-                    second_opinion.run_opencode("prompt")
+                with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                    adversarial_review.run_opencode("prompt")
                 self.assertEqual(box["timeout"], 450)
 
     def test_88_floor_beats_lower_explicit_global(self) -> None:
@@ -2315,25 +2473,25 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
         bug for this backend."""
         with patch.dict(os.environ, {}, clear=False):
             self._clear_timeout_vars()
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 200):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 200):
                 capture, box = RunOpencodeTests()._capture_cmd()
-                with patch.object(second_opinion, "_run_command", side_effect=capture):
-                    second_opinion.run_opencode("prompt")
+                with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                    adversarial_review.run_opencode("prompt")
                 self.assertEqual(box["timeout"], 450)
 
     def test_89_explicit_override_wins_over_floor(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS": "60"}):
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS": "60"}):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 capture, box = RunOpencodeTests()._capture_cmd()
-                with patch.object(second_opinion, "_run_command", side_effect=capture):
-                    second_opinion.run_opencode("prompt")
+                with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                    adversarial_review.run_opencode("prompt")
                 self.assertEqual(box["timeout"], 60)
 
     def test_89b_override_above_ceiling_clamped(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS": "700"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS": "700"}):
             capture, box = RunOpencodeTests()._capture_cmd()
-            with patch.object(second_opinion, "_run_command", side_effect=capture):
-                second_opinion.run_opencode("prompt")
+            with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                adversarial_review.run_opencode("prompt")
             self.assertEqual(box["timeout"], 600)
 
     def test_89c_other_backends_keep_120_default(self) -> None:
@@ -2342,22 +2500,22 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
         own fallback), and every-mode for pi."""
         with patch.dict(os.environ, {}, clear=False):
             self._clear_timeout_vars()
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 self.assertEqual(
-                    second_opinion._resolve_timeout(
-                        "SECOND_OPINION_AGY_TIMEOUT_SECONDS"
+                    adversarial_review._resolve_timeout(
+                        "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"
                     ),
                     120,
                 )
                 self.assertEqual(
-                    second_opinion._resolve_timeout(
-                        "SECOND_OPINION_PI_TIMEOUT_SECONDS"
+                    adversarial_review._resolve_timeout(
+                        "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"
                     ),
                     120,
                 )
                 self.assertEqual(
-                    second_opinion._resolve_timeout(
-                        "SECOND_OPINION_COPILOT_TIMEOUT_SECONDS"
+                    adversarial_review._resolve_timeout(
+                        "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS"
                     ),
                     120,
                 )
@@ -2366,24 +2524,24 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
         """The new ``default`` parameter: used as the fallback when the env
         var is unset/invalid, clamped to the ceiling like every other path."""
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
             self.assertEqual(
-                second_opinion._resolve_timeout(
-                    "SECOND_OPINION_AGY_TIMEOUT_SECONDS", default=450
+                adversarial_review._resolve_timeout(
+                    "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", default=450
                 ),
                 450,
             )
-        with patch.dict(os.environ, {"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "700"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "700"}):
             self.assertEqual(
-                second_opinion._resolve_timeout(
-                    "SECOND_OPINION_AGY_TIMEOUT_SECONDS", default=450
+                adversarial_review._resolve_timeout(
+                    "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", default=450
                 ),
                 600,
             )
 
 
 class CodexTimeoutFloorTests(unittest.TestCase):
-    """codex's second-opinion success-latency FLOOR (E-05, 2026-09-23):
+    """codex's adversarial-review success-latency FLOOR (E-05, 2026-09-23):
 
     backend_calls.jsonl (2026-08-31..09-24, n=42) measured p95 114s / p99
     119.6s against the flat 120s default -- a distribution truncated by the
@@ -2418,11 +2576,11 @@ class CodexTimeoutFloorTests(unittest.TestCase):
 
     def test_codex_unset_gets_180_floor_not_global_120(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_CODEX_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_llm_backends_codex()
-                with patch.object(second_opinion.llm_backends, "run_codex", side_effect=fake):
-                    second_opinion.run_codex("prompt")
+                with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
+                    adversarial_review.run_codex("prompt")
                 self.assertEqual(box["timeout"], 180)
 
     def test_codex_floor_beats_lower_explicit_global(self) -> None:
@@ -2430,26 +2588,26 @@ class CodexTimeoutFloorTests(unittest.TestCase):
         below its measured-latency floor -- a 150s budget would still sit
         under the 119.6s p99 tail without headroom."""
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_CODEX_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 150):
+            os.environ.pop("ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 150):
                 fake, box = self._capture_llm_backends_codex()
-                with patch.object(second_opinion.llm_backends, "run_codex", side_effect=fake):
-                    second_opinion.run_codex("prompt")
+                with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
+                    adversarial_review.run_codex("prompt")
                 self.assertEqual(box["timeout"], 180)
 
     def test_codex_explicit_override_wins_over_floor(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_CODEX_TIMEOUT_SECONDS": "90"}):
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS": "90"}):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_llm_backends_codex()
-                with patch.object(second_opinion.llm_backends, "run_codex", side_effect=fake):
-                    second_opinion.run_codex("prompt")
+                with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
+                    adversarial_review.run_codex("prompt")
                 self.assertEqual(box["timeout"], 90)
 
     def test_codex_override_above_ceiling_clamped(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_CODEX_TIMEOUT_SECONDS": "700"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS": "700"}):
             fake, box = self._capture_llm_backends_codex()
-            with patch.object(second_opinion.llm_backends, "run_codex", side_effect=fake):
-                second_opinion.run_codex("prompt")
+            with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
+                adversarial_review.run_codex("prompt")
             self.assertEqual(box["timeout"], 600)
 
 
@@ -2514,46 +2672,46 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
 
     def test_grounded_agy_unset_gets_600(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_agy()
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", side_effect=fake
+                    adversarial_review.llm_backends, "run_agy", side_effect=fake
                 ):
-                    second_opinion.run_agy("prompt", mode="grounded")
+                    adversarial_review.run_agy("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 600)
 
     def test_grounded_copilot_unset_gets_600(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_COPILOT_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_copilot()
                 with patch.object(
-                    second_opinion.llm_backends, "run_copilot", side_effect=fake
+                    adversarial_review.llm_backends, "run_copilot", side_effect=fake
                 ):
-                    second_opinion.run_copilot("prompt", mode="grounded")
+                    adversarial_review.run_copilot("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 600)
 
     def test_text_only_agy_keeps_global(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_agy()
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", side_effect=fake
+                    adversarial_review.llm_backends, "run_agy", side_effect=fake
                 ):
-                    second_opinion.run_agy("prompt", mode="text-only")
+                    adversarial_review.run_agy("prompt", mode="text-only")
                 self.assertEqual(box["timeout"], 120)
 
     def test_text_only_copilot_keeps_global(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_COPILOT_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_copilot()
                 with patch.object(
-                    second_opinion.llm_backends, "run_copilot", side_effect=fake
+                    adversarial_review.llm_backends, "run_copilot", side_effect=fake
                 ):
-                    second_opinion.run_copilot("prompt", mode="text-only")
+                    adversarial_review.run_copilot("prompt", mode="text-only")
                 self.assertEqual(box["timeout"], 120)
 
     def test_pi_grounded_keeps_global(self) -> None:
@@ -2561,43 +2719,43 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
         that motivated this, so its grounded reviews have no measured reason
         to change."""
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_PI_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ.pop("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_pi()
                 with patch.object(
-                    second_opinion.llm_backends, "run_pi", side_effect=fake
+                    adversarial_review.llm_backends, "run_pi", side_effect=fake
                 ):
-                    second_opinion.run_pi("prompt", mode="grounded")
+                    adversarial_review.run_pi("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 120)
 
     def test_grounded_agy_explicit_override_wins(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "60"}):
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "60"}):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_agy()
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", side_effect=fake
+                    adversarial_review.llm_backends, "run_agy", side_effect=fake
                 ):
-                    second_opinion.run_agy("prompt", mode="grounded")
+                    adversarial_review.run_agy("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 60)
 
     def test_grounded_agy_override_above_ceiling_clamped(self) -> None:
-        with patch.dict(os.environ, {"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "700"}):
+        with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "700"}):
             fake, box = self._capture_agy()
-            with patch.object(second_opinion.llm_backends, "run_agy", side_effect=fake):
-                second_opinion.run_agy("prompt", mode="grounded")
+            with patch.object(adversarial_review.llm_backends, "run_agy", side_effect=fake):
+                adversarial_review.run_agy("prompt", mode="grounded")
             self.assertEqual(box["timeout"], 600)
 
     def test_grounded_floor_beats_lower_global(self) -> None:
         """A raised global (e.g. 300s) still must not drop grounded agy below
         its 600s floor."""
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SECOND_OPINION_AGY_TIMEOUT_SECONDS", None)
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 300):
+            os.environ.pop("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 300):
                 fake, box = self._capture_agy()
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", side_effect=fake
+                    adversarial_review.llm_backends, "run_agy", side_effect=fake
                 ):
-                    second_opinion.run_agy("prompt", mode="grounded")
+                    adversarial_review.run_agy("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 600)
 
 
@@ -2615,17 +2773,17 @@ class TimeoutErrorHintTests(unittest.TestCase):
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "run_agy",
                 side_effect=llm_backends.BackendTimeoutError(
                     "timed out after 120s — killed"
                 ),
             ),
         ):
-            second_opinion.cmd_review(ns(plan="text", backend="agy", text_only=True))
+            adversarial_review.cmd_review(ns(plan="text", backend="agy", text_only=True))
         self.assertEqual(cm.exception.code, 1)
         combined = err.getvalue()
-        self.assertIn("SECOND_OPINION_AGY_TIMEOUT_SECONDS", combined)
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", combined)
         self.assertIn("600", combined)
 
 
@@ -2649,7 +2807,7 @@ class GroundedTimeoutHintTests(unittest.TestCase):
             patch("shutil.which", return_value=f"/usr/bin/{backend}"),
             patch.dict(os.environ, env, clear=False),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     backend: lambda p, model_index=None, mode=None, target_dir=None: (
@@ -2658,12 +2816,12 @@ class GroundedTimeoutHintTests(unittest.TestCase):
                 },
             ),
         ):
-            var = f"SECOND_OPINION_{backend.upper()}_TIMEOUT_SECONDS"
+            var = f"ADVERSARIAL_REVIEW_{backend.upper()}_TIMEOUT_SECONDS"
             if var not in env:
                 os.environ.pop(var, None)
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(
                         plan_text="my plan",
                         backend=backend,
                         text_only=text_only,
@@ -2680,18 +2838,18 @@ class GroundedTimeoutHintTests(unittest.TestCase):
         )
         self.assertIn("grounded reviews read the codebase", text)
         self.assertIn("--text-only", text)
-        self.assertNotIn("SECOND_OPINION_AGY_TIMEOUT_SECONDS", text)
+        self.assertNotIn("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", text)
 
     def test_grounded_low_override_surfaces_effective_and_lever(self) -> None:
         text = self._failures(
             "agy",
             False,
             llm_backends.BackendTimeoutError("timed out after 60s — killed"),
-            env={"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "60"},
+            env={"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "60"},
         )
         self.assertIn("currently 60s", text)
         self.assertIn("grounded, codebase-reading review", text)
-        self.assertIn("SECOND_OPINION_AGY_TIMEOUT_SECONDS", text)
+        self.assertIn("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS", text)
         self.assertNotIn("timed out at the 600s", text)
 
     def test_text_only_at_ceiling_advises_split(self) -> None:
@@ -2699,7 +2857,7 @@ class GroundedTimeoutHintTests(unittest.TestCase):
             "agy",
             True,
             llm_backends.BackendTimeoutError("timed out after 600s — killed"),
-            env={"SECOND_OPINION_AGY_TIMEOUT_SECONDS": "600"},
+            env={"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "600"},
         )
         self.assertIn("split or trimmed plan", text)
         self.assertNotIn("--text-only", text)
@@ -2727,7 +2885,7 @@ class GroundedTimeoutHintTests(unittest.TestCase):
             ),
         )
         self.assertIn("silent output stall", text)
-        self.assertNotIn("raise SECOND_OPINION", text)
+        self.assertNotIn("raise ADVERSARIAL_REVIEW", text)
 
 
 class PerBackendTimeoutIsolationTests(unittest.TestCase):
@@ -2737,36 +2895,36 @@ class PerBackendTimeoutIsolationTests(unittest.TestCase):
 
     def _clear_all_timeout_vars(self) -> None:
         for var in (
-            "SECOND_OPINION_TIMEOUT_SECONDS",
-            "SECOND_OPINION_AGY_TIMEOUT_SECONDS",
-            "SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS",
-            "SECOND_OPINION_PI_TIMEOUT_SECONDS",
-            "SECOND_OPINION_COPILOT_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS",
+            "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS",
         ):
             os.environ.pop(var, None)
 
     def test_83_agy_override_does_not_leak_into_copilot_or_opencode(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             self._clear_all_timeout_vars()
-            os.environ["SECOND_OPINION_AGY_TIMEOUT_SECONDS"] = "45"
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ["ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS"] = "45"
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", return_value="c"
+                    adversarial_review.llm_backends, "run_agy", return_value="c"
                 ) as mock_agy:
-                    second_opinion.run_agy("prompt")
+                    adversarial_review.run_agy("prompt")
                 mock_agy.assert_called_once_with(
-                    "prompt", model=second_opinion.DEFAULT_AGY_MODEL, timeout=45
+                    "prompt", model=adversarial_review.DEFAULT_AGY_MODEL, timeout=45
                 )
 
                 with patch.object(
-                    second_opinion.llm_backends, "run_copilot", return_value="c"
+                    adversarial_review.llm_backends, "run_copilot", return_value="c"
                 ) as mock_copilot:
-                    second_opinion.run_copilot("prompt")
+                    adversarial_review.run_copilot("prompt")
                 mock_copilot.assert_called_once_with("prompt", model=None, timeout=120)
 
                 capture, box = RunOpencodeTests()._capture_cmd()
-                with patch.object(second_opinion, "_run_command", side_effect=capture):
-                    second_opinion.run_opencode("prompt")
+                with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                    adversarial_review.run_opencode("prompt")
                 # 2026-09-07: opencode's unset fallback is its 450s
                 # measured-latency floor, not the 120s global (see
                 # OpencodeTimeoutFloorTests).
@@ -2775,50 +2933,50 @@ class PerBackendTimeoutIsolationTests(unittest.TestCase):
     def test_84_opencode_override_does_not_leak_into_agy_or_copilot(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             self._clear_all_timeout_vars()
-            os.environ["SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS"] = "60"
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ["ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS"] = "60"
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 capture, box = RunOpencodeTests()._capture_cmd()
-                with patch.object(second_opinion, "_run_command", side_effect=capture):
-                    second_opinion.run_opencode("prompt")
+                with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                    adversarial_review.run_opencode("prompt")
                 self.assertEqual(box["timeout"], 60)
 
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", return_value="c"
+                    adversarial_review.llm_backends, "run_agy", return_value="c"
                 ) as mock_agy:
-                    second_opinion.run_agy("prompt")
+                    adversarial_review.run_agy("prompt")
                 mock_agy.assert_called_once_with(
-                    "prompt", model=second_opinion.DEFAULT_AGY_MODEL, timeout=120
+                    "prompt", model=adversarial_review.DEFAULT_AGY_MODEL, timeout=120
                 )
 
                 with patch.object(
-                    second_opinion.llm_backends, "run_copilot", return_value="c"
+                    adversarial_review.llm_backends, "run_copilot", return_value="c"
                 ) as mock_copilot:
-                    second_opinion.run_copilot("prompt")
+                    adversarial_review.run_copilot("prompt")
                 mock_copilot.assert_called_once_with("prompt", model=None, timeout=120)
 
     def test_84b_pi_override_does_not_leak_into_agy_or_copilot(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             self._clear_all_timeout_vars()
-            os.environ["SECOND_OPINION_PI_TIMEOUT_SECONDS"] = "90"
-            with patch.object(second_opinion, "BACKEND_TIMEOUT_SECONDS", 120):
+            os.environ["ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"] = "90"
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 with patch.object(
-                    second_opinion.llm_backends, "run_pi", return_value="c"
+                    adversarial_review.llm_backends, "run_pi", return_value="c"
                 ) as mock_pi:
-                    second_opinion.run_pi("prompt")
+                    adversarial_review.run_pi("prompt")
                 mock_pi.assert_called_once_with("prompt", model=None, timeout=90)
 
                 with patch.object(
-                    second_opinion.llm_backends, "run_agy", return_value="c"
+                    adversarial_review.llm_backends, "run_agy", return_value="c"
                 ) as mock_agy:
-                    second_opinion.run_agy("prompt")
+                    adversarial_review.run_agy("prompt")
                 mock_agy.assert_called_once_with(
-                    "prompt", model=second_opinion.DEFAULT_AGY_MODEL, timeout=120
+                    "prompt", model=adversarial_review.DEFAULT_AGY_MODEL, timeout=120
                 )
 
                 with patch.object(
-                    second_opinion.llm_backends, "run_copilot", return_value="c"
+                    adversarial_review.llm_backends, "run_copilot", return_value="c"
                 ) as mock_copilot:
-                    second_opinion.run_copilot("prompt")
+                    adversarial_review.run_copilot("prompt")
                 mock_copilot.assert_called_once_with("prompt", model=None, timeout=120)
 
 
@@ -2832,13 +2990,13 @@ class BackendTimeoutDefaultSubprocessTest(unittest.TestCase):
     @pytest.mark.allow_real_subprocess
     def test_85_default_is_120_with_no_env_override(self) -> None:
         env = dict(os.environ)
-        env.pop("SECOND_OPINION_TIMEOUT_SECONDS", None)
+        env.pop("ADVERSARIAL_REVIEW_TIMEOUT_SECONDS", None)
         script_dir = str(Path(__file__).resolve().parent.parent / "agent-scripts")
         result = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import second_opinion; print(second_opinion.BACKEND_TIMEOUT_SECONDS)",
+                "import adversarial_review; print(adversarial_review.BACKEND_TIMEOUT_SECONDS)",
             ],
             env={**env, "PYTHONPATH": script_dir},
             capture_output=True,
@@ -2861,7 +3019,7 @@ class SanitizePlanTextTests(unittest.TestCase):
             "## Implementation Steps\n"
             "1. Do the work.\n"
         )
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(plan)
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
         self.assertNotIn("Rejected Feedback", sanitized)
         self.assertNotIn("SQLite", sanitized)
         self.assertIn("# Main Plan", sanitized)
@@ -2886,7 +3044,7 @@ class SanitizePlanTextTests(unittest.TestCase):
             "## Next Steps\n"
             "Ship it.\n"
         )
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(plan)
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
         self.assertIn("## Rejected Feedback", sanitized)
         self.assertIn("# Critique History", sanitized)
         self.assertIn("def foo(): pass", sanitized)
@@ -2902,7 +3060,7 @@ class SanitizePlanTextTests(unittest.TestCase):
             "## Changelog\n"
             "User-facing API changes in v2.\n"
         )
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(plan)
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
         self.assertIn("## Alternatives Considered", sanitized)
         self.assertIn("## Rejected Alternatives", sanitized)
         self.assertIn("## Changelog", sanitized)
@@ -2911,7 +3069,7 @@ class SanitizePlanTextTests(unittest.TestCase):
 
     def test_93_whitelisted_heading_at_eof(self) -> None:
         plan = "# Plan\nSpecs.\n## Critique History\nRound 1: fixed bug.\n"
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(plan)
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
         self.assertNotIn("Critique History", sanitized)
         self.assertNotIn("Round 1", sanitized)
         self.assertIn("# Plan\nSpecs.", sanitized)
@@ -2924,16 +3082,16 @@ class SanitizePlanTextTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "ok"},
             ),
             patch("sys.stderr", err),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_review(ns(plan=plan, focus_file=None, backend=None))
+            adversarial_review.cmd_review(ns(plan=plan, focus_file=None, backend=None))
         self.assertIn(
-            "[second_opinion] stripped inline review debris from plan", err.getvalue()
+            "[adversarial_review] stripped inline review debris from plan", err.getvalue()
         )
         self.assertIn("bytes saved", err.getvalue())
 
@@ -2949,7 +3107,7 @@ class SanitizePlanTextTests(unittest.TestCase):
             "## Critique History\n"
             "Round 1 notes.\n"
         )
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(plan)
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
         self.assertIn("print('x')", sanitized)
         self.assertNotIn("Round 1 notes.", sanitized)
         self.assertGreater(bytes_saved, 0)
@@ -2959,12 +3117,12 @@ class SanitizePlanTextTests(unittest.TestCase):
         # {"#"}), so its title must never be read as a process heading. The
         # real heading in the same run is the positive control.
         numbered = "#1 rejected feedback\n"
-        sanitized, bytes_saved = second_opinion.sanitize_plan_text(
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(
             "# Plan\n" + numbered
         )
         self.assertIn(numbered, sanitized)
         self.assertEqual(bytes_saved, 0)
-        stripped, stripped_bytes = second_opinion.sanitize_plan_text(
+        stripped, stripped_bytes = adversarial_review.sanitize_plan_text(
             "## Rejected Feedback\nOld.\n"
         )
         self.assertNotIn("Old.", stripped)
@@ -2972,7 +3130,7 @@ class SanitizePlanTextTests(unittest.TestCase):
 
 
 class DataDirSelfEnsureTests(unittest.TestCase):
-    """second_opinion.py shares grill.py's artifact directory.
+    """adversarial_review.py shares grill.py's artifact directory.
 
     It writes nothing there itself — it reads a --focus-file an agent wrote —
     but it is one of the two entry points that own the directory, so it
@@ -2990,14 +3148,14 @@ class DataDirSelfEnsureTests(unittest.TestCase):
 
     def test_ensure_data_dir_creates_missing_directory(self) -> None:
         self.assertFalse(self.data_dir.exists())
-        second_opinion.ensure_data_dir()
+        adversarial_review.ensure_data_dir()
         self.assertTrue(self.data_dir.is_dir())
 
     def test_ensure_data_dir_is_idempotent(self) -> None:
-        second_opinion.ensure_data_dir()
+        adversarial_review.ensure_data_dir()
         marker = self.data_dir / "focus.md"
         marker.write_text("focus")
-        second_opinion.ensure_data_dir()
+        adversarial_review.ensure_data_dir()
         self.assertEqual(marker.read_text(), "focus")
 
     def test_directory_created_while_waiting_for_the_lock_is_tolerated(self) -> None:
@@ -3015,33 +3173,33 @@ class DataDirSelfEnsureTests(unittest.TestCase):
             events.append("exit")
 
         self.assertFalse(data_dir.exists())
-        with patch.object(second_opinion.migration_lock, "shared", racing_shared):
-            second_opinion.ensure_data_dir()
+        with patch.object(adversarial_review.migration_lock, "shared", racing_shared):
+            adversarial_review.ensure_data_dir()
         self.assertEqual(events, ["enter:decisions", "exit"])
         self.assertTrue(data_dir.is_dir())
         # Positive control: with no competing writer, the same call must do the
         # creating itself — the fake lock above is what made it a no-op here.
         shutil.rmtree(data_dir)
         self.assertFalse(data_dir.exists())
-        second_opinion.ensure_data_dir()
+        adversarial_review.ensure_data_dir()
         self.assertTrue(data_dir.is_dir())
 
     def test_data_dir_matches_grills(self) -> None:
         """A second location would defeat the point — assert they are one dir."""
-        sys.path.insert(0, str(Path(second_opinion.__file__).parent))
+        sys.path.insert(0, str(Path(adversarial_review.__file__).parent))
         import grill
 
-        self.assertEqual(second_opinion._data_dir(), grill._data_dir())
+        self.assertEqual(adversarial_review._data_dir(), grill._data_dir())
 
     def test_detect_subcommand_creates_the_directory(self) -> None:
         self.assertFalse(self.data_dir.exists())
         with (
-            patch.object(sys, "argv", ["second_opinion.py", "detect"]),
+            patch.object(sys, "argv", ["adversarial_review.py", "detect"]),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
-            patch.object(second_opinion, "cmd_detect"),
+            patch.object(adversarial_review, "cmd_detect"),
         ):
-            second_opinion.main()
+            adversarial_review.main()
         self.assertTrue(self.data_dir.is_dir())
 
 
@@ -3054,11 +3212,11 @@ class OutputFileTamperTests(unittest.TestCase):
         out_err = io.StringIO()
         with (
             patch("shutil.which", return_value="/usr/bin/codex"),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": runner}),
             patch("sys.stdout", stream),
             patch("sys.stderr", out_err),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="my plan", backend="codex", quiet=True)
             )
         return out_err.getvalue()
@@ -3124,12 +3282,12 @@ class EnsureRunsDirTests(unittest.TestCase):
         self.tmpdir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
         self.runs_dir = self.tmpdir / "nested" / "runs"
-        patcher = patch.object(second_opinion, "_runs_dir", lambda: self.runs_dir)
+        patcher = patch.object(adversarial_review, "_runs_dir", lambda: self.runs_dir)
         patcher.start()
         self.addCleanup(patcher.stop)
 
     def test_creates_missing_parents_and_returns_the_directory(self) -> None:
-        returned = second_opinion._ensure_runs_dir()
+        returned = adversarial_review._ensure_runs_dir()
         self.assertEqual(returned, self.runs_dir)
         self.assertTrue(self.runs_dir.is_dir())
 
@@ -3150,10 +3308,107 @@ class EnsureRunsDirTests(unittest.TestCase):
             return real_mkdir(path_self, *args, **kwargs)
 
         with patch.object(Path, "mkdir", racing_mkdir):
-            returned = second_opinion._ensure_runs_dir()
+            returned = adversarial_review._ensure_runs_dir()
         self.assertEqual(raced, [True])
         self.assertEqual(returned, runs_dir)
         self.assertTrue(runs_dir.is_dir())
+
+
+# rename-transition: remove after the clean-break renames
+class RunsDirMoveGuardTests(unittest.TestCase):
+    """The run counters moved from second-opinion-runs/ at install time.
+
+    Code is live from ``git pull``, before the installer moves the
+    directory, so every mode that keeps run state refuses while the old
+    directory exists rather than start a second one beside it, which would
+    make the install's move refuse.
+    """
+
+    def setUp(self) -> None:
+        self.data = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.data, ignore_errors=True)
+        patcher = patch.object(adversarial_review, "_data_dir", lambda: self.data)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.old = self.data / "second-opinion-runs"
+        self.new = self.data / "adversarial-review-runs"
+
+    def _exit_message(self, fn: Callable[[], object]) -> str:
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            fn()
+        self.assertEqual(cm.exception.code, 1)
+        return err.getvalue()
+
+    def test_new_or_absent_directory_is_returned(self) -> None:
+        self.assertEqual(adversarial_review._runs_dir(), self.new)
+        self.new.mkdir()
+        self.assertEqual(adversarial_review._runs_dir(), self.new)
+
+    def test_old_directory_alone_refuses_and_names_the_installer(self) -> None:
+        self.old.mkdir()
+        msg = self._exit_message(adversarial_review._runs_dir)
+        self.assertIn(str(self.old), msg)
+        self.assertIn(str(self.new), msg)
+        self.assertIn("install", msg)
+        self.assertFalse(self.new.exists())
+
+    def test_non_directory_at_the_new_path_refuses(self) -> None:
+        # Old directory already gone: a symlink (or a file) where the run
+        # counters belong would redirect counter writes, or crash a keyed
+        # review on mkdir, so it refuses like the installer does.
+        (self.data / "elsewhere").mkdir()
+        self.new.symlink_to(self.data / "elsewhere")
+        msg = self._exit_message(adversarial_review._runs_dir)
+        self.assertIn("not a directory", msg)
+
+    def test_both_directories_refuse(self) -> None:
+        self.old.mkdir()
+        self.new.mkdir()
+        msg = self._exit_message(adversarial_review._runs_dir)
+        self.assertIn("both", msg)
+
+    def test_review_refuses_before_any_backend_is_dispatched(self) -> None:
+        self.old.mkdir()
+        args = adversarial_review.build_parser().parse_args(
+            ["review", "plan text", "--backend", "codex", "--allow-extra-round"]
+        )
+        with (
+            patch.object(
+                adversarial_review,
+                "review_plan",
+                side_effect=AssertionError("backend dispatched"),
+            ) as review_plan,
+            patch.object(
+                adversarial_review, "_lock_output_file", return_value=None
+            ) as lock,
+        ):
+            self._exit_message(lambda: adversarial_review.cmd_review(args))
+        review_plan.assert_not_called()
+        lock.assert_not_called()
+
+    def test_panel_refuses_before_any_backend_is_dispatched(self) -> None:
+        self.old.mkdir()
+        args = adversarial_review.build_parser().parse_args(
+            ["panel", "plan text", "--backends", "codex,agy", "--allow-extra-round"]
+        )
+        with patch.object(
+            adversarial_review,
+            "run_panel",
+            side_effect=AssertionError("backend dispatched"),
+        ) as run_panel:
+            self._exit_message(lambda: adversarial_review.cmd_panel(args))
+        run_panel.assert_not_called()
+
+    def test_prompt_only_review_still_works(self) -> None:
+        self.old.mkdir()
+        args = adversarial_review.build_parser().parse_args(
+            ["review", "plan text", "--prompt-only"]
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            adversarial_review.cmd_review(args)
+        self.assertIn("plan text", out.getvalue())
 
 
 class CritiqueNotesBindingTests(unittest.TestCase):
@@ -3179,81 +3434,81 @@ class CritiqueNotesBindingTests(unittest.TestCase):
     def _main(self, *argv: str) -> tuple[str, str]:
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch.object(sys, "argv", ["second_opinion.py", *argv]),
+            patch.object(sys, "argv", ["adversarial_review.py", *argv]),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
             try:
-                second_opinion.main()
+                adversarial_review.main()
             except SystemExit as exc:
                 if exc.code not in (0, None):
                     raise
         return out.getvalue(), err.getvalue()
 
     def test_notes_path_strips_the_suffix(self) -> None:
-        self.assertEqual(second_opinion.critique_notes_path(self.artifact), self.notes)
+        self.assertEqual(adversarial_review.critique_notes_path(self.artifact), self.notes)
         bare = self.work / "plan"
         self.assertEqual(
-            second_opinion.critique_notes_path(bare), self.work / "plan-critique-notes.md"
+            adversarial_review.critique_notes_path(bare), self.work / "plan-critique-notes.md"
         )
 
     def test_status_missing_and_no_artifact(self) -> None:
-        self.assertEqual(second_opinion.notes_status(self.artifact), "no-artifact")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "no-artifact")
         self.artifact.write_text("plan\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "missing")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "missing")
 
     def test_unmarked_notes_are_unbound(self) -> None:
         self.artifact.write_text("plan\n")
         self.notes.write_text("# notes\nround 1\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "unbound")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "unbound")
 
     def test_bind_then_current_then_stale_after_edit(self) -> None:
         self.artifact.write_text("plan v1\n")
         self.notes.write_text("# notes\nround 1\n")
-        self.assertEqual(second_opinion.bind_notes(self.artifact), self.notes)
-        self.assertEqual(second_opinion.notes_status(self.artifact), "current")
+        self.assertEqual(adversarial_review.bind_notes(self.artifact), self.notes)
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "current")
         body = self.notes.read_text()
         self.assertEqual(
             body.splitlines()[0],
-            f"<!-- critiqued-sha256: {second_opinion.artifact_digest(self.artifact)} -->",
+            f"<!-- critiqued-sha256: {adversarial_review.artifact_digest(self.artifact)} -->",
         )
         self.assertTrue(body.endswith("# notes\nround 1\n"))
         self.artifact.write_text("plan v2\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "stale")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "stale")
 
     def test_rebind_replaces_the_marker(self) -> None:
         self.artifact.write_text("v1\n")
         self.notes.write_text("# notes\n")
-        second_opinion.bind_notes(self.artifact)
+        adversarial_review.bind_notes(self.artifact)
         self.artifact.write_text("v2\n")
-        second_opinion.bind_notes(self.artifact)
+        adversarial_review.bind_notes(self.artifact)
         body = self.notes.read_text()
         self.assertEqual(body.count("critiqued-sha256"), 1)
-        self.assertEqual(second_opinion.notes_status(self.artifact), "current")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "current")
         self.assertTrue(body.endswith("# notes\n"))
 
     def test_marker_not_on_first_line_or_malformed_is_unbound(self) -> None:
         self.artifact.write_text("v1\n")
-        digest = second_opinion.artifact_digest(self.artifact)
+        digest = adversarial_review.artifact_digest(self.artifact)
         self.notes.write_text(f"# notes\n<!-- critiqued-sha256: {digest} -->\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "unbound")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "unbound")
         self.notes.write_text(f"<!-- critiqued-sha256: {digest[:10]} -->\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "unbound")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "unbound")
 
     def test_non_utf8_notes_still_get_a_status_and_survive_a_bind(self) -> None:
         self.artifact.write_text("v1\n")
         self.notes.write_bytes(b"# notes \xff\xfe\n")
-        self.assertEqual(second_opinion.notes_status(self.artifact), "unbound")
-        second_opinion.bind_notes(self.artifact)
-        self.assertEqual(second_opinion.notes_status(self.artifact), "current")
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "unbound")
+        adversarial_review.bind_notes(self.artifact)
+        self.assertEqual(adversarial_review.notes_status(self.artifact), "current")
         self.assertTrue(self.notes.read_bytes().endswith(b"# notes \xff\xfe\n"))
 
     def test_bind_refuses_without_notes_or_artifact(self) -> None:
         with self.assertRaises(FileNotFoundError):
-            second_opinion.bind_notes(self.artifact)
+            adversarial_review.bind_notes(self.artifact)
         self.artifact.write_text("v1\n")
         with self.assertRaises(FileNotFoundError):
-            second_opinion.bind_notes(self.artifact)
+            adversarial_review.bind_notes(self.artifact)
 
     def test_cli_check_prints_status_and_exits_zero_without_data_dir(self) -> None:
         out, _ = self._main("check-notes", str(self.artifact))
@@ -3291,7 +3546,7 @@ class FocusFileTruncationTests(unittest.TestCase):
         with (
             patch("shutil.which", return_value="/usr/bin/agy"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (
@@ -3301,7 +3556,7 @@ class FocusFileTruncationTests(unittest.TestCase):
             ),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="plan text", focus_file=str(focus_path), backend="agy")
             )
         self.assertEqual(len(captured_prompt), 1)
@@ -3319,7 +3574,7 @@ class FocusFileTruncationTests(unittest.TestCase):
         with (
             patch("shutil.which", return_value="/usr/bin/agy"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (
@@ -3329,7 +3584,7 @@ class FocusFileTruncationTests(unittest.TestCase):
             ),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="plan text", focus_file=str(focus_path), backend="agy")
             )
         self.assertEqual(len(captured_prompt), 1)
@@ -3345,12 +3600,12 @@ class PayloadSizePreflightTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "available_backends",
                 return_value=["pi", "agy"],
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: (
@@ -3363,7 +3618,7 @@ class PayloadSizePreflightTests(unittest.TestCase):
             ),
             patch("sys.stdout", io.StringIO()),
         ):
-            second_opinion.cmd_review(ns(plan=plan, backend=None))
+            adversarial_review.cmd_review(ns(plan=plan, backend=None))
         self.assertEqual(pi_called, [])
         self.assertEqual(len(agy_called), 1)
 
@@ -3373,14 +3628,14 @@ class PayloadSizePreflightTests(unittest.TestCase):
         with (
             patch("shutil.which", return_value="/usr/bin/pi"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"pi": lambda p, model_index=None: "ok"},
             ),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan=plan, backend="pi"))
+            adversarial_review.cmd_review(ns(plan=plan, backend="pi"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("exceeds pi limit (14000 bytes)", err.getvalue())
 
@@ -3390,14 +3645,14 @@ class PayloadSizePreflightTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "available_backends",
                 return_value=["agy", "copilot"],
             ),
             self.assertRaises(SystemExit) as cm,
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_review(ns(plan=plan, backend=None))
+            adversarial_review.cmd_review(ns(plan=plan, backend=None))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("all backends ruled out by payload size", err.getvalue())
 
@@ -3416,10 +3671,10 @@ class GroundedReviewTests(unittest.TestCase):
 
         with (
             patch("shutil.which", return_value="/usr/bin/codex"),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": fake_runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
         ):
-            res = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="inspect code", backend="codex")
+            res = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="inspect code", backend="codex")
             )
         self.assertEqual(captured["mode"], "grounded")
         self.assertEqual(captured["target_dir"], Path.cwd().resolve())
@@ -3436,10 +3691,10 @@ class GroundedReviewTests(unittest.TestCase):
 
         with (
             patch("shutil.which", return_value="/usr/bin/codex"),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": fake_runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
         ):
-            res = second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            res = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="inspect code", backend="codex", text_only=True
                 )
             )
@@ -3457,10 +3712,10 @@ class GroundedReviewTests(unittest.TestCase):
         custom_dir = Path("/tmp/my-repo")
         with (
             patch("shutil.which", return_value="/usr/bin/codex"),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": fake_runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
             patch("sys.stdout", io.StringIO()),
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan="text", backend="codex", dir=custom_dir, text_only=False)
             )
         self.assertEqual(captured["target_dir"], custom_dir.resolve())
@@ -3476,10 +3731,10 @@ class GroundedReviewTests(unittest.TestCase):
             return "codex critique"
 
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_CODEX_MODEL_POOL": "gpt-5,o3"}),
-            patch.object(second_opinion.llm_backends, "run_codex", side_effect=fake_run_codex),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_CODEX_MODEL_POOL": "gpt-5,o3"}),
+            patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake_run_codex),
         ):
-            out = second_opinion.run_codex(
+            out = adversarial_review.run_codex(
                 "my prompt",
                 model_index=1,
                 mode="grounded",
@@ -3504,7 +3759,7 @@ class RoundCapEnforcementTests(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         test_layouts.activate_sandbox_home(Path(self.tmpdir), self.addCleanup)
         self.data_dir = agent_toolkit_paths.path_for("decisions")
-        self.runs_dir = self.data_dir / "second-opinion-runs"
+        self.runs_dir = self.data_dir / "adversarial-review-runs"
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmpdir)
@@ -3536,7 +3791,7 @@ class RoundCapEnforcementTests(unittest.TestCase):
             )
             stack.enter_context(
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "BACKEND_RUNNERS",
                     {"agy": lambda p, model_index=None: "critique"},
                 )
@@ -3545,9 +3800,9 @@ class RoundCapEnforcementTests(unittest.TestCase):
             stack.enter_context(patch("sys.stderr", err))
             if expect_die:
                 with self.assertRaises(SystemExit) as cm:
-                    second_opinion.cmd_review(args)
+                    adversarial_review.cmd_review(args)
                 return cm.exception.code, err.getvalue()
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         return 0, out.getvalue()
 
     def test_run_id_caps_at_three_then_refuses(self) -> None:
@@ -3619,18 +3874,18 @@ class RoundCapEnforcementTests(unittest.TestCase):
                 patch.dict(os.environ, {}, clear=False),
                 patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "BACKEND_RUNNERS",
                     {
                         "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                            second_opinion.BackendError("agy broke")
+                            adversarial_review.BackendError("agy broke")
                         )
                     },
                 ),
                 patch("sys.stderr", err),
                 self.assertRaises(SystemExit),
             ):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         # Three failed calls left the counter at zero, so a successful call still
         # works (and is recorded as the first round).
         code, out = self._run(plan, run_id="run-fail")
@@ -3667,7 +3922,7 @@ class RoundCapEnforcementTests(unittest.TestCase):
         self.assertIn("run:new", remaining)
 
     @pytest.mark.regression(
-        "second-opinion-prune-skips-past-malformed-entry",
+        "adversarial-review-prune-skips-past-malformed-entry",
         "AttributeError: 'list' object has no attribute 'get'",
     )
     def test_malformed_entry_does_not_stop_pruning_of_later_entries(self) -> None:
@@ -3680,7 +3935,7 @@ class RoundCapEnforcementTests(unittest.TestCase):
         # non-numeric ``updated``), which stand as separate decisions.
         for content in ("[]", json.dumps({"updated": None})):
             with self.subTest(content=content):
-                second_opinion._ensure_runs_dir()
+                adversarial_review._ensure_runs_dir()
                 malformed = self.runs_dir / "malformed.json"
                 malformed.write_text(content, encoding="utf-8")
                 stale = self.runs_dir / "stale.json"
@@ -3691,7 +3946,7 @@ class RoundCapEnforcementTests(unittest.TestCase):
                 with patch.object(
                     Path, "iterdir", lambda _path: iter([malformed, stale])
                 ):
-                    second_opinion._prune_stale_runs(self.runs_dir)
+                    adversarial_review._prune_stale_runs(self.runs_dir)
                 self.assertFalse(stale.exists())
                 self.assertTrue(malformed.exists())
 
@@ -3701,13 +3956,13 @@ class RoundCapEnforcementTests(unittest.TestCase):
         # the cap whose last update was 7h ago; it must be allowed (reset to 0).
         plan = self._plan_file()
         key = "plan:" + str(plan.resolve())
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path(key)
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path(key)
         now = 1_700_000_000.0
         path.write_text(
             json.dumps({"key": key, "count": 3, "updated": now - 7 * 3600})
         )
-        with patch.object(second_opinion.time, "time", return_value=now):
+        with patch.object(adversarial_review.time, "time", return_value=now):
             code, out = self._run(plan)
         self.assertEqual(code, 0)
         self.assertIn("critique", out)
@@ -3720,13 +3975,13 @@ class RoundCapEnforcementTests(unittest.TestCase):
         # single sitting is still refused.
         plan = self._plan_file()
         key = "plan:" + str(plan.resolve())
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path(key)
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path(key)
         now = 1_700_000_000.0
         path.write_text(
             json.dumps({"key": key, "count": 3, "updated": now - 60})
         )
-        with patch.object(second_opinion.time, "time", return_value=now):
+        with patch.object(adversarial_review.time, "time", return_value=now):
             code, msg = self._run(plan, expect_die=True)
         self.assertEqual(code, 1)
         self.assertIn("round cap (3)", msg)
@@ -3736,20 +3991,20 @@ class RoundCapHelperTests(unittest.TestCase):
     """Pure helpers behind the round-cap enforcement."""
 
     def test_round_count_for_defaults_to_zero(self) -> None:
-        self.assertEqual(second_opinion.round_count_for({}), 0)
-        self.assertEqual(second_opinion.round_count_for({"count": 2}), 2)
+        self.assertEqual(adversarial_review.round_count_for({}), 0)
+        self.assertEqual(adversarial_review.round_count_for({"count": 2}), 2)
 
     def test_would_exceed_cap_boundaries(self) -> None:
-        self.assertFalse(second_opinion.would_exceed_cap(0))
-        self.assertFalse(second_opinion.would_exceed_cap(second_opinion.MAX_ROUNDS - 1))
-        self.assertTrue(second_opinion.would_exceed_cap(second_opinion.MAX_ROUNDS))
+        self.assertFalse(adversarial_review.would_exceed_cap(0))
+        self.assertFalse(adversarial_review.would_exceed_cap(adversarial_review.MAX_ROUNDS - 1))
+        self.assertTrue(adversarial_review.would_exceed_cap(adversarial_review.MAX_ROUNDS))
         self.assertTrue(
-            second_opinion.would_exceed_cap(second_opinion.MAX_ROUNDS + 1)
+            adversarial_review.would_exceed_cap(adversarial_review.MAX_ROUNDS + 1)
         )
 
     def test_record_review_increments_and_timestamps(self) -> None:
         state = {"key": "run:x", "count": 2, "updated": 0.0}
-        new = second_opinion.record_review(state)
+        new = adversarial_review.record_review(state)
         self.assertEqual(new["count"], 3)
         self.assertGreater(new["updated"], 0.0)
         # Original is untouched (pure).
@@ -3757,7 +4012,7 @@ class RoundCapHelperTests(unittest.TestCase):
 
     def test_compute_round_key_run_id(self) -> None:
         self.assertEqual(
-            second_opinion._compute_round_key(
+            adversarial_review._compute_round_key(
                 argparse.Namespace(run_id="abc", plan="p")
             ),
             "run:abc",
@@ -3767,14 +4022,14 @@ class RoundCapHelperTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "plan.md"
             p.write_text("x")
-            key = second_opinion._compute_round_key(
+            key = adversarial_review._compute_round_key(
                 argparse.Namespace(run_id=None, plan=str(p))
             )
             self.assertEqual(key, f"plan:{p.resolve()}")
 
     def test_compute_round_key_inline_text_is_none(self) -> None:
         self.assertIsNone(
-            second_opinion._compute_round_key(
+            adversarial_review._compute_round_key(
                 argparse.Namespace(run_id=None, plan="not a file path")
             )
         )
@@ -3794,39 +4049,39 @@ class BackendListFallbackTests(unittest.TestCase):
     """
 
     ENV = {
-        "SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)",
-        "SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b",
+        "ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b",
     }
 
     def setUp(self) -> None:
         # The quarantine set is process-lifetime by design; tests must not
         # leak entries into other tests in the same pytest worker process.
-        self.addCleanup(second_opinion._UNFIT_MODELS.clear)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
 
-    def _plan(self, **kw: object) -> second_opinion.ReviewRequest:
+    def _plan(self, **kw: object) -> adversarial_review.ReviewRequest:
         defaults: dict[str, object] = {"plan_text": "my plan"}
         defaults.update(kw)
-        return second_opinion.ReviewRequest(**defaults)  # type: ignore[arg-type]
+        return adversarial_review.ReviewRequest(**defaults)  # type: ignore[arg-type]
 
     @pytest.mark.regression(
         "explicit-backend-cli-list-normalization",
         "AttributeError: 'list' object has no attribute 'split'",
     )
     def test_cmd_review_normalizes_the_parsed_backend_list(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "my plan", "--backend", "agy"]
         )
         captured: dict[str, object] = {}
 
         def fake_review(request, **_kwargs):
             captured["backend"] = request.backend
-            return second_opinion.ReviewResult("agy", "critique", 0)
+            return adversarial_review.ReviewResult("agy", "critique", 0)
 
         with (
-            patch.object(second_opinion, "review_plan", side_effect=fake_review),
+            patch.object(adversarial_review, "review_plan", side_effect=fake_review),
             patch("sys.stdout", io.StringIO()),
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertEqual(captured["backend"], "agy")
 
     def test_list_falls_back_to_second_entry_on_runtime_failure(self) -> None:
@@ -3834,17 +4089,17 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "opencode": lambda p, model_index=None: "opencode's critique",
                 },
             ),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="agy,opencode"), verbose=True
             )
         self.assertEqual(result.response_text, "opencode's critique")
@@ -3859,13 +4114,13 @@ class BackendListFallbackTests(unittest.TestCase):
                 side_effect=lambda b: f"/usr/bin/{b}" if b == "opencode" else None,
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None: "opencode's critique"},
             ),
             redirect_stderr(err),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="agy,opencode"), verbose=True
             )
         self.assertEqual(result.response_text, "opencode's critique")
@@ -3876,13 +4131,13 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: None),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "never runs"},
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="agy,opencode"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="agy,opencode"))
         self.assertIn("all backends failed", str(cm.exception))
 
     def test_single_name_failure_still_dies_without_fallback(self) -> None:
@@ -3890,18 +4145,18 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("agy broke")
+                        adversarial_review.BackendError("agy broke")
                     ),
                     "opencode": lambda p, model_index=None: "never reached",
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="agy"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="agy"))
         self.assertIn("agy broke", str(cm.exception))
         self.assertNotIn("opencode", str(cm.exception))
 
@@ -3916,7 +4171,7 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
@@ -3929,8 +4184,8 @@ class BackendListFallbackTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="agy"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="agy"))
         msg = str(cm.exception)
         self.assertIn("--text-only", msg)
         self.assertNotIn("--dangerously-skip-permissions", msg)
@@ -3946,11 +4201,11 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "opencode": lambda p, model_index=None: (_ for _ in ()).throw(
-                        second_opinion.BackendError("opencode broke")
+                        adversarial_review.BackendError("opencode broke")
                     ),
                     "agy": lambda p, model_index=None: (_ for _ in ()).throw(
                         llm_backends.BackendToolPermissionDeniedError(
@@ -3962,8 +4217,8 @@ class BackendListFallbackTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="opencode,agy"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="opencode,agy"))
         msg = str(cm.exception)
         self.assertIn("--text-only", msg)
         self.assertNotIn("--dangerously-skip-permissions", msg)
@@ -3973,7 +4228,7 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "agy": lambda p, model_index=None: "   \n  ",
@@ -3981,7 +4236,7 @@ class BackendListFallbackTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="agy,opencode"), verbose=True
             )
         self.assertEqual(result.response_text, "opencode's critique")
@@ -3992,13 +4247,13 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", return_value="/usr/bin/agy"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None: "  \t\n"},
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="agy"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="agy"))
         self.assertIn("empty output", "".join(cm.exception.failures))
 
     def test_tool_use_transcript_quarantines_pair_for_process(self) -> None:
@@ -4018,12 +4273,12 @@ class BackendListFallbackTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion, "BACKEND_RUNNERS", {"opencode": opencode_runner}
+                adversarial_review, "BACKEND_RUNNERS", {"opencode": opencode_runner}
             ),
         ):
-            first = second_opinion.review_plan(self._plan(backend="opencode"))
+            first = adversarial_review.review_plan(self._plan(backend="opencode"))
             self.assertEqual(first.response_text, "critique from pool index 1")
-            second = second_opinion.review_plan(self._plan(backend="opencode"))
+            second = adversarial_review.review_plan(self._plan(backend="opencode"))
         self.assertEqual(second.response_text, "critique from pool index 1")
         self.assertEqual(calls, [0, 1, 1])
 
@@ -4036,14 +4291,14 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
     """
 
     ENV = {
-        "SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)",
-        "SECOND_OPINION_OPENCODE_MODEL_POOL": "model-a,model-b",
+        "ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b",
     }
 
-    def _plan(self, **kw: object) -> second_opinion.ReviewRequest:
+    def _plan(self, **kw: object) -> adversarial_review.ReviewRequest:
         defaults: dict[str, object] = {"plan_text": "my plan"}
         defaults.update(kw)
-        return second_opinion.ReviewRequest(**defaults)  # type: ignore[arg-type]
+        return adversarial_review.ReviewRequest(**defaults)  # type: ignore[arg-type]
 
     def test_single_name_grounded_ineligible_raises_review_error(self) -> None:
         with (
@@ -4053,11 +4308,11 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
                 side_effect=lambda b: "/usr/bin/codex" if b == "codex" else None,
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: False
+                adversarial_review.llm_backends, "containment_available", lambda: False
             ),
         ):
-            with self.assertRaises(second_opinion.ReviewError) as cm:
-                second_opinion.review_plan(self._plan(backend="codex"))
+            with self.assertRaises(adversarial_review.ReviewError) as cm:
+                adversarial_review.review_plan(self._plan(backend="codex"))
         self.assertIn("not eligible for grounded review", str(cm.exception))
         self.assertIn("grounded", str(cm.exception))
 
@@ -4072,11 +4327,11 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: False
+                adversarial_review.llm_backends, "containment_available", lambda: False
             ),
         ):
-            with self.assertRaises(second_opinion.NoBackendAvailableError) as cm:
-                second_opinion.review_plan(self._plan())
+            with self.assertRaises(adversarial_review.NoBackendAvailableError) as cm:
+                adversarial_review.review_plan(self._plan())
         self.assertIn("no backend is eligible for grounded review", str(cm.exception))
         self.assertIn("--text-only", str(cm.exception))
         self.assertIn("codex", str(cm.exception))
@@ -4088,15 +4343,15 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: False
+                adversarial_review.llm_backends, "containment_available", lambda: False
             ),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"codex": lambda p, model_index=None: "codex text critique"},
             ),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="codex", text_only=True)
             )
         self.assertEqual(result.response_text, "codex text critique")
@@ -4104,16 +4359,16 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
     def test_detect_mode_grounded_flags_unavailable(self) -> None:
         with (
             patch.object(
-                second_opinion.llm_backends, "containment_available", lambda: False
+                adversarial_review.llm_backends, "containment_available", lambda: False
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
         ):
-            args = second_opinion.build_parser().parse_args(
+            args = adversarial_review.build_parser().parse_args(
                 ["detect", "--mode", "grounded"]
             )
             buf = io.StringIO()
             with patch("sys.stdout", buf):
-                second_opinion.cmd_detect(args)
+                adversarial_review.cmd_detect(args)
         report = json.loads(buf.getvalue())
         self.assertFalse(report["codex"]["eligible"])
         self.assertIn("grounded", report["codex"]["reason"])
@@ -4132,20 +4387,20 @@ class PoolSkipRotationTests(unittest.TestCase):
     """
 
     ENV = {
-        "SECOND_OPINION_OPENCODE_MODEL_POOL": "dead-model,also-dead,healthy-model",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "dead-model,also-dead,healthy-model",
     }
     ACCESS_DISABLED = "Model access is disabled for this model id"
 
     def setUp(self) -> None:
         # Both are process-lifetime by design; tests must not leak state into
         # other tests in the same pytest worker process.
-        self.addCleanup(second_opinion._UNFIT_MODELS.clear)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
         self.addCleanup(setattr, llm_backends, "_pending_fallback_reason", None)
 
-    def _plan(self, **kw: object) -> second_opinion.ReviewRequest:
+    def _plan(self, **kw: object) -> adversarial_review.ReviewRequest:
         defaults: dict[str, object] = {"plan_text": "my plan"}
         defaults.update(kw)
-        return second_opinion.ReviewRequest(**defaults)  # type: ignore[arg-type]
+        return adversarial_review.ReviewRequest(**defaults)  # type: ignore[arg-type]
 
     @staticmethod
     def _runner(calls: list[int | None], *, bad: set[object], message: str):
@@ -4168,17 +4423,17 @@ class PoolSkipRotationTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": self._runner(calls, bad={0}, message=self.ACCESS_DISABLED)},
             ),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="opencode", model_index=0)
             )
         self.assertEqual(result.response_text, "critique from pool index 1")
         self.assertEqual(calls, [0, 1])
-        self.assertIn(("opencode", "dead-model"), second_opinion._UNFIT_MODELS)
+        self.assertIn(("opencode", "dead-model"), adversarial_review._UNFIT_MODELS)
 
     @pytest.mark.regression(
         "pool-skip-on-tool-use-reply",
@@ -4200,14 +4455,14 @@ class PoolSkipRotationTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"opencode": run}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"opencode": run}),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="opencode", model_index=1)
             )
         self.assertEqual(result.response_text, "critique from pool index 2")
         self.assertEqual(calls, [1, 2])
-        self.assertIn(("opencode", "also-dead"), second_opinion._UNFIT_MODELS)
+        self.assertIn(("opencode", "also-dead"), adversarial_review._UNFIT_MODELS)
 
     def test_exhausted_pool_fails_with_skip_telemetry(self) -> None:
         calls: list[int | None] = []
@@ -4216,7 +4471,7 @@ class PoolSkipRotationTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "opencode": self._runner(
@@ -4230,8 +4485,8 @@ class PoolSkipRotationTests(unittest.TestCase):
                 side_effect=lambda *a, **kw: logged.append((a, kw)),
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
                     self._plan(backend="opencode", model_index=0)
                 )
         self.assertEqual(calls, [0, 1, 2])
@@ -4250,11 +4505,11 @@ class PoolSkipRotationTests(unittest.TestCase):
         with (
             patch.dict(
                 os.environ,
-                {**self.ENV, "SECOND_OPINION_OPENCODE_MODEL": "solo-model"},
+                {**self.ENV, "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "solo-model"},
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "opencode": self._runner(
@@ -4263,11 +4518,11 @@ class PoolSkipRotationTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
-                second_opinion.review_plan(self._plan(backend="opencode"))
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(self._plan(backend="opencode"))
         self.assertEqual(calls, [None])
         self.assertNotIn("skipped to next pool model", str(cm.exception))
-        self.assertEqual(second_opinion._UNFIT_MODELS, set())
+        self.assertEqual(adversarial_review._UNFIT_MODELS, set())
 
     def test_default_model_attempt_fails_strictly(self) -> None:
         calls: list[int | None] = []
@@ -4275,7 +4530,7 @@ class PoolSkipRotationTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "opencode": self._runner(
@@ -4284,12 +4539,12 @@ class PoolSkipRotationTests(unittest.TestCase):
                 },
             ),
         ):
-            with self.assertRaises(second_opinion.AllBackendsFailedError):
-                second_opinion.review_plan(
+            with self.assertRaises(adversarial_review.AllBackendsFailedError):
+                adversarial_review.review_plan(
                     self._plan(backend="opencode"), quiet=True
                 )
         self.assertEqual(calls, [None])
-        self.assertEqual(second_opinion._UNFIT_MODELS, set())
+        self.assertEqual(adversarial_review._UNFIT_MODELS, set())
 
     def test_unpinned_rotation_skips_access_disabled_entry(self) -> None:
         calls: list[int | None] = []
@@ -4297,12 +4552,12 @@ class PoolSkipRotationTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": self._runner(calls, bad={0}, message=self.ACCESS_DISABLED)},
             ),
         ):
-            result = second_opinion.review_plan(self._plan(backend="opencode"))
+            result = adversarial_review.review_plan(self._plan(backend="opencode"))
         self.assertEqual(result.response_text, "critique from pool index 1")
         self.assertEqual(calls, [0, 1])
 
@@ -4327,7 +4582,7 @@ class PoolSkipRotationTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": runner},
             ),
@@ -4337,7 +4592,7 @@ class PoolSkipRotationTests(unittest.TestCase):
                 side_effect=lambda *a, **kw: logged.append((a, kw)),
             ),
         ):
-            result = second_opinion.review_plan(
+            result = adversarial_review.review_plan(
                 self._plan(backend="opencode", model_index=0), verbose=True
             )
         self.assertEqual(result.response_text, "critique from pool index 1")
@@ -4370,11 +4625,11 @@ class CmdProbeTests(unittest.TestCase):
     """
 
     ENV = {
-        "SECOND_OPINION_OPENCODE_MODEL_POOL": "m-ok,m-bad",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "m-ok,m-bad",
     }
 
     def setUp(self) -> None:
-        self.addCleanup(second_opinion._UNFIT_MODELS.clear)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
         self.addCleanup(setattr, llm_backends, "_pending_fallback_reason", None)
         # `probe` now also reads each backend's `--version`. Fake the
         # subprocess here rather than per test: under pytest a real Popen hits
@@ -4416,12 +4671,12 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion, "BACKEND_RUNNERS", {"opencode": self._runner(calls)}
+                adversarial_review, "BACKEND_RUNNERS", {"opencode": self._runner(calls)}
             ),
             patch("sys.stdout", out),
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         self.assertEqual(cm.exception.code, 1)
         # Text-only: the probe request must never hand the model tools.
         self.assertEqual({mode for _m, mode in calls}, {"text-only"})
@@ -4436,7 +4691,7 @@ class CmdProbeTests(unittest.TestCase):
         self.assertGreaterEqual(first["latency_seconds"], 0)
         self.assertEqual(first["config"], "pool")
         self.assertEqual(
-            first["pool_var"], "SECOND_OPINION_OPENCODE_MODEL_POOL"
+            first["pool_var"], "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL"
         )
         self.assertEqual(second["index"], 1)
         self.assertEqual(second["model"], "m-bad")
@@ -4456,10 +4711,10 @@ class CmdProbeTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"opencode": run}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"opencode": run}),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         self.assertEqual(len(calls), 2)
         self.assertEqual(json.loads(out.getvalue())["probes"][0]["status"], "ok")
 
@@ -4470,17 +4725,17 @@ class CmdProbeTests(unittest.TestCase):
             # over it (see _probe_attempts), so the pool var stays unset here.
             patch.dict(
                 os.environ,
-                {"SECOND_OPINION_OPENCODE_MODEL": "solo-model"},
+                {"ADVERSARIAL_REVIEW_OPENCODE_MODEL": "solo-model"},
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         entries = json.loads(out.getvalue())["probes"]
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["config"], "single")
@@ -4494,13 +4749,13 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, {}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         entries = json.loads(out.getvalue())["probes"]
         self.assertEqual(len(entries), 1)
         self.assertEqual(entries[0]["config"], "default")
@@ -4513,13 +4768,13 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", return_value=None),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "never"},
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         entries = json.loads(out.getvalue())["probes"]
         self.assertEqual(entries, [{"backend": "opencode", "status": "not_installed"}])
 
@@ -4529,20 +4784,20 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "SECOND_OPINION_AGY_MODEL": "Gemini 3.8 Flash (High)",
+                    "ADVERSARIAL_REVIEW_AGY_MODEL": "Gemini 3.8 Flash (High)",
                     **self.ENV,
                 },
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "available_backends", return_value=["agy"]),
+            patch.object(adversarial_review, "available_backends", return_value=["agy"]),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"agy": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(None))
+            adversarial_review.cmd_probe(self._args(None))
         entries = json.loads(out.getvalue())["probes"]
         self.assertEqual([e["backend"] for e in entries], ["agy"])
 
@@ -4556,7 +4811,7 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "opencode": lambda p, model_index=None, mode=None: (
@@ -4569,7 +4824,7 @@ class CmdProbeTests(unittest.TestCase):
             patch("sys.stdout", out),
             self.assertRaises(SystemExit),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         detail = json.loads(out.getvalue())["probes"][0]["detail"]
         self.assertNotIn("a1b2c3d4e5f6g7h8", detail)
         self.assertIn("[REDACTED]", detail)
@@ -4584,12 +4839,12 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion, "BACKEND_RUNNERS", {"opencode": self._runner([])}
+                adversarial_review, "BACKEND_RUNNERS", {"opencode": self._runner([])}
             ),
             patch("sys.stdout", out),
             self.assertRaises(SystemExit),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         entries = json.loads(out.getvalue())["probes"]
         self.assertEqual([e["status"] for e in entries], ["ok", "unavailable"])
         self.assertEqual([e["cli_version"] for e in entries], ["0.162.1", "0.162.1"])
@@ -4605,14 +4860,14 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         entry = self._probe_entry(out)
         self.assertIsNone(entry["cli_version"])
         self.assertEqual(entry["status"], "ok")
@@ -4625,14 +4880,14 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         self.assertIsNone(self._probe_entry(out)["cli_version"])
         self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
 
@@ -4642,14 +4897,14 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
         ):
             with patch("subprocess.run", return_value=self.version_proc) as run:
-                second_opinion.cmd_probe(self._args(["opencode", "opencode"]))
+                adversarial_review.cmd_probe(self._args(["opencode", "opencode"]))
         version_calls = [c for c in run.call_args_list if c.args[0][-1] == "--version"]
         self.assertEqual(len(version_calls), 1)
 
@@ -4659,13 +4914,13 @@ class CmdProbeTests(unittest.TestCase):
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}") as which,
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
         ):
-            second_opinion.cmd_probe(self._args(["opencode", "opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode", "opencode"]))
         self.assertEqual(which.call_count, 1)
 
     def test_probe_detail_of_an_already_bounded_failure_is_not_recut(self) -> None:
@@ -4682,11 +4937,11 @@ class CmdProbeTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"opencode": boom}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"opencode": boom}),
             patch("sys.stdout", out),
             self.assertRaises(SystemExit),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         detail = json.loads(out.getvalue())["probes"][0]["detail"]
         # Byte-for-byte: a second excerpt would drop the head window and add
         # a second marker, which the looser assertions below would not catch.
@@ -4713,11 +4968,11 @@ class CmdProbeTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self.ENV),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"opencode": boom}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"opencode": boom}),
             patch("sys.stdout", out),
             self.assertRaises(SystemExit),
         ):
-            second_opinion.cmd_probe(self._args(["opencode"]))
+            adversarial_review.cmd_probe(self._args(["opencode"]))
         detail = json.loads(out.getvalue())["probes"][0]["detail"]
         self.assertIn("0.162.1", detail)
         # Exactly one excerpt: re-excerpting an already-bounded message would
@@ -4734,7 +4989,7 @@ class DiffReviewTests(unittest.TestCase):
         )
 
     def test_build_prompt_diff_grounded_uses_diff_review_prompt(self) -> None:
-        prompt = second_opinion.build_prompt("+x = 1\n", None, diff=True)
+        prompt = adversarial_review.build_prompt("+x = 1\n", None, diff=True)
         self.assertIn("staged diff", prompt)
         self.assertIn("read-only access to the codebase", prompt)
         self.assertIn("No findings", prompt)
@@ -4744,13 +4999,13 @@ class DiffReviewTests(unittest.TestCase):
     def test_build_prompt_diff_asks_for_weak_tests(self) -> None:
         # The diff reviewer looks for tests that cannot fail; a plan review
         # has no tests to judge, so the item stays diff-only.
-        diff_prompt = second_opinion.build_prompt("+x = 1\n", None, diff=True)
-        plan_prompt = second_opinion.build_prompt("plan text\n", None)
+        diff_prompt = adversarial_review.build_prompt("+x = 1\n", None, diff=True)
+        plan_prompt = adversarial_review.build_prompt("plan text\n", None)
         self.assertIn("- weak tests:", diff_prompt)
         self.assertNotIn("weak tests", plan_prompt)
 
     def test_build_prompt_diff_includes_simplifications_instruction(self) -> None:
-        prompt = second_opinion.build_prompt("+x = 1\n", None, diff=True)
+        prompt = adversarial_review.build_prompt("+x = 1\n", None, diff=True)
         self.assertIn('headed "Simplifications:"', prompt)
         self.assertIn("then give the Simplifications section", prompt)
         self.assertNotIn('answer exactly "No findings." and stop', prompt)
@@ -4759,13 +5014,13 @@ class DiffReviewTests(unittest.TestCase):
     def test_build_prompt_diff_simplifications_present_with_focus_hints(
         self,
     ) -> None:
-        prompt = second_opinion.build_prompt("+x\n", "- the lock", diff=True)
+        prompt = adversarial_review.build_prompt("+x\n", "- the lock", diff=True)
         self.assertIn('headed "Simplifications:"', prompt)
         self.assertIn("then give the Simplifications section", prompt)
         self.assertIn("- the lock", prompt)
 
     def test_build_prompt_diff_text_only_says_no_tools(self) -> None:
-        prompt = second_opinion.build_prompt(
+        prompt = adversarial_review.build_prompt(
             "+x = 1\n", None, grounded=False, diff=True
         )
         self.assertIn("staged diff", prompt)
@@ -4773,12 +5028,12 @@ class DiffReviewTests(unittest.TestCase):
         self.assertNotIn("read-only access to the codebase", prompt)
 
     def test_build_prompt_diff_focus_section_names_the_change(self) -> None:
-        prompt = second_opinion.build_prompt("+x\n", "- the lock", diff=True)
+        prompt = adversarial_review.build_prompt("+x\n", "- the lock", diff=True)
         self.assertIn("- the lock", prompt)
         self.assertNotIn("plan's author", prompt)
 
     def test_build_prompt_diff_spec_adds_a_separate_spec_section(self) -> None:
-        prompt = second_opinion.build_prompt(
+        prompt = adversarial_review.build_prompt(
             "+x\n", None, diff=True, spec_text="Export writes CSV.\n"
         )
         self.assertIn('headed "Spec:"', prompt)
@@ -4791,37 +5046,37 @@ class DiffReviewTests(unittest.TestCase):
         self.assertLess(prompt.index("Export writes CSV."), prompt.index("+x\n"))
 
     def test_build_prompt_diff_without_spec_has_no_spec_section(self) -> None:
-        prompt = second_opinion.build_prompt("+x\n", None, diff=True)
+        prompt = adversarial_review.build_prompt("+x\n", None, diff=True)
         self.assertNotIn('headed "Spec:"', prompt)
 
     def test_cmd_review_spec_reaches_the_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             spec = Path(tmpdir) / "spec.md"
             spec.write_text("Export writes CSV.\n", encoding="utf-8")
-            args = second_opinion.build_parser().parse_args(
+            args = adversarial_review.build_parser().parse_args(
                 ["review", "--diff", "--spec", str(spec), "--prompt-only"]
             )
             with (
-                patch.object(second_opinion, "read_staged_diff", return_value="+x\n"),
+                patch.object(adversarial_review, "read_staged_diff", return_value="+x\n"),
                 patch("sys.stdout", io.StringIO()) as out,
             ):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         self.assertEqual(
             out.getvalue(),
-            second_opinion.build_prompt(
+            adversarial_review.build_prompt(
                 "+x\n", None, diff=True, spec_text="Export writes CSV.\n"
             ),
         )
 
     def test_cmd_review_spec_without_diff_is_an_error(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "plan text", "--spec", "spec.md"]
         )
         with (
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("--spec only applies with --diff", err.getvalue())
 
@@ -4829,16 +5084,16 @@ class DiffReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             spec = Path(tmpdir) / "spec.md"
             spec.write_bytes(content)
-            args = second_opinion.build_parser().parse_args(
+            args = adversarial_review.build_parser().parse_args(
                 ["review", "--diff", "--spec", str(spec), "--prompt-only"]
             )
             with (
-                patch.object(second_opinion, "read_staged_diff", return_value="+x\n"),
+                patch.object(adversarial_review, "read_staged_diff", return_value="+x\n"),
                 patch("sys.stdout", io.StringIO()),
                 redirect_stderr(io.StringIO()) as err,
                 self.assertRaises(SystemExit) as cm,
             ):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         self.assertEqual(cm.exception.code, 1)
         return err.getvalue()
 
@@ -4848,16 +5103,16 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("--spec is empty", self._spec_error(b"  \n\n"))
 
     def test_cmd_review_empty_spec_argument_is_an_error(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "--diff", "--spec", "", "--prompt-only"]
         )
         with (
-            patch.object(second_opinion, "read_staged_diff", return_value="+x\n"),
+            patch.object(adversarial_review, "read_staged_diff", return_value="+x\n"),
             patch("sys.stdout", io.StringIO()),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("--spec not found", err.getvalue())
 
@@ -4874,29 +5129,29 @@ class DiffReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             spec = Path(tmpdir) / "spec.md"
             spec.write_text("Export writes CSV.\n", encoding="utf-8")
-            args = second_opinion.build_parser().parse_args(
+            args = adversarial_review.build_parser().parse_args(
                 ["review", "--diff", "--spec", str(spec), "--backend", "codex"]
             )
             with (
                 patch("shutil.which", return_value="/usr/bin/codex"),
-                patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": fake_runner}),
-                patch.object(second_opinion, "read_staged_diff", return_value="+x\n"),
+                patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
+                patch.object(adversarial_review, "read_staged_diff", return_value="+x\n"),
                 patch("sys.stdout", io.StringIO()),
             ):
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         self.assertIn('headed "Spec:"', captured["prompt"])
         self.assertIn("Export writes CSV.", captured["prompt"])
 
     def test_cmd_review_missing_spec_file_is_an_error(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "--diff", "--spec", "/nonexistent/spec.md"]
         )
         with (
-            patch.object(second_opinion, "read_staged_diff", return_value="+x\n"),
+            patch.object(adversarial_review, "read_staged_diff", return_value="+x\n"),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("--spec not found", err.getvalue())
 
@@ -4907,8 +5162,8 @@ class DiffReviewTests(unittest.TestCase):
             calls.append(argv)
             return self._git_ok("diff --git a/x b/x\n+y\n")
 
-        with patch.object(second_opinion.subprocess, "run", side_effect=fake_run):
-            text = second_opinion.read_staged_diff(Path("/tmp/repo"))
+        with patch.object(adversarial_review.subprocess, "run", side_effect=fake_run):
+            text = adversarial_review.read_staged_diff(Path("/tmp/repo"))
         self.assertEqual(text, "diff --git a/x b/x\n+y\n")
         self.assertEqual(
             calls, [["git", "-C", "/tmp/repo", "diff", "--cached", "--no-color"]]
@@ -4917,12 +5172,12 @@ class DiffReviewTests(unittest.TestCase):
     def test_read_staged_diff_empty_is_an_error(self) -> None:
         with (
             patch.object(
-                second_opinion.subprocess, "run", return_value=self._git_ok("  \n")
+                adversarial_review.subprocess, "run", return_value=self._git_ok("  \n")
             ),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as cm,
         ):
-            second_opinion.read_staged_diff(Path("/tmp/repo"))
+            adversarial_review.read_staged_diff(Path("/tmp/repo"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("staged diff is empty", err.getvalue())
 
@@ -4931,11 +5186,11 @@ class DiffReviewTests(unittest.TestCase):
             args=["git"], returncode=128, stdout="", stderr="not a git repository"
         )
         with (
-            patch.object(second_opinion.subprocess, "run", return_value=failed),
+            patch.object(adversarial_review.subprocess, "run", return_value=failed),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit),
         ):
-            second_opinion.read_staged_diff(Path("/tmp/repo"))
+            adversarial_review.read_staged_diff(Path("/tmp/repo"))
         self.assertIn("not a git repository", err.getvalue())
 
     def test_cmd_review_diff_sends_staged_diff_with_diff_prompt(self) -> None:
@@ -4950,27 +5205,27 @@ class DiffReviewTests(unittest.TestCase):
         repo = Path("/tmp/my-repo")
         with (
             patch("shutil.which", return_value="/usr/bin/codex"),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": fake_runner}),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
             patch.object(
-                second_opinion.subprocess,
+                adversarial_review.subprocess,
                 "run",
                 return_value=self._git_ok(diff_text),
             ) as run,
             patch("sys.stdout", io.StringIO()) as out,
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan=None, diff=True, backend="codex", dir=repo, text_only=False)
             )
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][:3], ["git", "-C", str(repo.resolve())])
         self.assertEqual(
-            captured["prompt"], second_opinion.build_prompt(diff_text, None, diff=True)
+            captured["prompt"], adversarial_review.build_prompt(diff_text, None, diff=True)
         )
         self.assertEqual(captured["target_dir"], repo.resolve())
         self.assertIn("1. bug", out.getvalue())
 
     def test_parser_requires_exactly_one_of_plan_or_diff(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(["review", "--diff"])
         self.assertTrue(args.diff)
         self.assertIsNone(args.plan)
@@ -4979,24 +5234,24 @@ class DiffReviewTests(unittest.TestCase):
                 redirect_stderr(io.StringIO()),
                 self.assertRaises(SystemExit) as cm,
             ):
-                second_opinion.cmd_review(parser.parse_args(argv))
+                adversarial_review.cmd_review(parser.parse_args(argv))
             self.assertEqual(cm.exception.code, 1)
 
     def test_cmd_review_prompt_only_prints_prompt_and_calls_no_backend(self) -> None:
         diff_text = "diff --git a/a.py b/a.py\n+x\n"
         with (
             patch("shutil.which", return_value=None),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {}, clear=True),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {}, clear=True),
             patch.object(
-                second_opinion.subprocess, "run", return_value=self._git_ok(diff_text)
+                adversarial_review.subprocess, "run", return_value=self._git_ok(diff_text)
             ),
             patch("sys.stdout", io.StringIO()) as out,
         ):
-            second_opinion.cmd_review(
+            adversarial_review.cmd_review(
                 ns(plan=None, diff=True, dir=Path("/tmp/r"), prompt_only=True)
             )
         self.assertEqual(
-            out.getvalue(), second_opinion.build_prompt(diff_text, None, diff=True)
+            out.getvalue(), adversarial_review.build_prompt(diff_text, None, diff=True)
         )
 
     @pytest.mark.allow_real_subprocess  # a real git in a throwaway repo, so the flags' effects (not the flags) are what is asserted
@@ -5012,7 +5267,7 @@ class DiffReviewTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
             )
-            text = second_opinion.read_staged_diff(repo)
+            text = adversarial_review.read_staged_diff(repo)
         self.assertIsInstance(text, str)
         self.assertIn("+hello", text)
 
@@ -5021,15 +5276,15 @@ class DiffReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             err = io.StringIO()
             with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
-                second_opinion.read_staged_diff(Path(tmpdir))
+                adversarial_review.read_staged_diff(Path(tmpdir))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("git diff --cached failed", err.getvalue())
 
     def test_read_staged_diff_passes_pathspecs(self) -> None:
         with patch.object(
-            second_opinion.subprocess, "run", return_value=self._git_ok("+y\n")
+            adversarial_review.subprocess, "run", return_value=self._git_ok("+y\n")
         ) as run:
-            second_opinion.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
+            adversarial_review.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
         self.assertEqual(
             run.call_args.args[0],
             ["git", "-C", "/r", "diff", "--cached", "--no-color", "--",
@@ -5037,25 +5292,25 @@ class DiffReviewTests(unittest.TestCase):
         )
 
     def test_cmd_review_diff_path_flag_reaches_git(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(
             ["review", "--diff", "--diff-path", "a", "--diff-path", ":!b", "--prompt-only"]
         )
         with (
             patch.object(
-                second_opinion.subprocess, "run", return_value=self._git_ok("+y\n")
+                adversarial_review.subprocess, "run", return_value=self._git_ok("+y\n")
             ) as run,
             patch("sys.stdout", io.StringIO()),
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertEqual(run.call_args.args[0][-3:], ["--", "a", ":!b"])
 
     def test_diff_path_without_diff_is_an_error(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "plan.md", "--diff-path", "a"]
         )
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
 
     def test_exclude_backend_skips_the_author_harness(self) -> None:
         used: list[str] = []
@@ -5069,16 +5324,16 @@ class DiffReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.dict(
-                second_opinion.BACKEND_RUNNERS,
+                adversarial_review.BACKEND_RUNNERS,
                 {"codex": runner("codex"), "agy": runner("agy")},
                 clear=True,
             ),
             patch.object(
-                second_opinion, "available_backends", return_value=["codex", "agy"]
+                adversarial_review, "available_backends", return_value=["codex", "agy"]
             ),
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="+x\n", diff=True, exclude_backends=("codex",)
                 )
             )
@@ -5086,16 +5341,16 @@ class DiffReviewTests(unittest.TestCase):
 
     def test_exclude_backend_leaving_none_is_no_backend(self) -> None:
         with (
-            patch.object(second_opinion, "available_backends", return_value=["codex"]),
-            patch.dict(second_opinion.BACKEND_RUNNERS, {"codex": lambda p, **k: "x"}),
-            self.assertRaises(second_opinion.NoBackendAvailableError),
+            patch.object(adversarial_review, "available_backends", return_value=["codex"]),
+            patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": lambda p, **k: "x"}),
+            self.assertRaises(adversarial_review.NoBackendAvailableError),
         ):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="p", exclude_backends=("codex",))
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="p", exclude_backends=("codex",))
             )
 
     def test_exclude_backend_flag_parses_and_conflicts_with_backend(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(
             ["review", "p", "--exclude-backend", "codex", "--exclude-backend", "pi"]
         )
@@ -5104,14 +5359,14 @@ class DiffReviewTests(unittest.TestCase):
             ["review", "p", "--backend", "agy", "--exclude-backend", "codex"]
         )
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
 
     def test_exclude_backend_rejects_unknown_name(self) -> None:
-        args = second_opinion.build_parser().parse_args(
+        args = adversarial_review.build_parser().parse_args(
             ["review", "p", "--exclude-backend", "CODEX"]
         )
         with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertIn("unknown backend", err.getvalue())
 
 
@@ -5121,7 +5376,7 @@ class ImageReviewFacadeTests(unittest.TestCase):
         self._tmpdir = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmpdir.name)
         self.addCleanup(self._tmpdir.cleanup)
-        patcher = patch.object(second_opinion.llm_backends, "containment_available", lambda: True)
+        patcher = patch.object(adversarial_review.llm_backends, "containment_available", lambda: True)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -5132,9 +5387,9 @@ class ImageReviewFacadeTests(unittest.TestCase):
 
     def test_forced_agy_with_images_raises_image_support_error(self) -> None:
         png = str(self._png())
-        with self.assertRaises(second_opinion.ImageSupportError) as raised:
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+        with self.assertRaises(adversarial_review.ImageSupportError) as raised:
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="rubric", backend="agy", images=(png,)
                 )
             )
@@ -5144,20 +5399,20 @@ class ImageReviewFacadeTests(unittest.TestCase):
     def test_priority_selection_only_agy_raises_explicit(self) -> None:
         png = str(self._png())
         with (
-            patch.object(second_opinion, "available_backends", return_value=["agy"]),
+            patch.object(adversarial_review, "available_backends", return_value=["agy"]),
             patch("shutil.which", side_effect=lambda b: "/usr/bin/agy" if b == "agy" else None),
         ):
-            with self.assertRaises(second_opinion.NoBackendAvailableError) as raised:
-                second_opinion.review_plan(
-                    second_opinion.ReviewRequest(plan_text="rubric", images=(png,))
+            with self.assertRaises(adversarial_review.NoBackendAvailableError) as raised:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="rubric", images=(png,))
                 )
         self.assertIn("agy", str(raised.exception))
         self.assertIn("no headless image flag", str(raised.exception))
 
     def test_validation_error_translated_to_image_input_error(self) -> None:
-        with self.assertRaises(second_opinion.ImageInputError):
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+        with self.assertRaises(adversarial_review.ImageInputError):
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="rubric", images=("/nonexistent/x.png",)
                 )
             )
@@ -5178,12 +5433,12 @@ class ImageReviewFacadeTests(unittest.TestCase):
             return "critique"
 
         with (
-            patch.object(second_opinion, "available_backends", return_value=["codex"]),
+            patch.object(adversarial_review, "available_backends", return_value=["codex"]),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"codex": fake_runner}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"codex": fake_runner}),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="rubric", images=(png,))
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="rubric", images=(png,))
             )
         self.assertEqual(result.response_text, "critique")
         self.assertEqual(captured["images"], [png])
@@ -5205,10 +5460,10 @@ class ImageReviewFacadeTests(unittest.TestCase):
 
         with (
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}" if b == "codex" else None),
-            patch.object(second_opinion, "BACKEND_RUNNERS", {"codex": fake_runner}),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"codex": fake_runner}),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="rubric", backend="agy,codex", images=(png,)
                 )
             )
@@ -5216,43 +5471,43 @@ class ImageReviewFacadeTests(unittest.TestCase):
         self.assertEqual(captured["images"], [png])
 
     def test_image_prompt_is_used(self) -> None:
-        prompt = second_opinion.build_prompt("rubric", None, images=("a.png", "b.png"))
+        prompt = adversarial_review.build_prompt("rubric", None, images=("a.png", "b.png"))
         self.assertIn("2 attached image(s)", prompt)
         self.assertIn("rubric", prompt)
 
     def test_diff_and_images_are_rejected(self) -> None:
         png = str(self._png())
-        with self.assertRaises(second_opinion.ReviewError) as raised:
-            second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+        with self.assertRaises(adversarial_review.ReviewError) as raised:
+            adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="staged diff text", diff=True, images=(png,)
                 )
             )
         self.assertIn("mutually exclusive", str(raised.exception))
 
     def test_prompt_only_diff_image_conflict_rejected(self) -> None:
-        parser = second_opinion.build_parser()
+        parser = adversarial_review.build_parser()
         args = parser.parse_args(
             ["review", "--diff", "--image", "a.png", "--prompt-only"]
         )
         with (
             patch.object(
-                second_opinion, "read_staged_diff", return_value="fake diff"
+                adversarial_review, "read_staged_diff", return_value="fake diff"
             ),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit),
         ):
-            second_opinion.cmd_review(args)
+            adversarial_review.cmd_review(args)
         self.assertIn("do not combine", err.getvalue())
 
     def test_opencode_staging_failure_is_a_backend_error(self) -> None:
         with patch.object(
-            second_opinion.llm_backends,
+            adversarial_review.llm_backends,
             "stage_images",
             side_effect=PermissionError("read-only home"),
         ):
-            with self.assertRaises(second_opinion.BackendError) as raised:
-                second_opinion.run_opencode("rubric", images=["a.png"])
+            with self.assertRaises(adversarial_review.BackendError) as raised:
+                adversarial_review.run_opencode("rubric", images=["a.png"])
         self.assertIn("staging failed", str(raised.exception))
 
     def test_staging_failure_falls_through_to_next_backend(self) -> None:
@@ -5272,22 +5527,22 @@ class ImageReviewFacadeTests(unittest.TestCase):
 
         with (
             patch.object(
-                second_opinion.llm_backends,
+                adversarial_review.llm_backends,
                 "stage_images",
                 side_effect=PermissionError("read-only home"),
             ),
             patch.object(
-                second_opinion.llm_backends, "containment_preflight", lambda *a, **k: None
+                adversarial_review.llm_backends, "containment_preflight", lambda *a, **k: None
             ),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
-                {"opencode": second_opinion.run_opencode, "copilot": run_copilot},
+                {"opencode": adversarial_review.run_opencode, "copilot": run_copilot},
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(
                     plan_text="rubric", backend="opencode,copilot", images=(png,)
                 )
             )
@@ -5306,19 +5561,19 @@ class RotationOrderTests(unittest.TestCase):
 
     def test_empty_history_keeps_priority_order(self) -> None:
         self.assertEqual(
-            second_opinion.rotation_order(["codex", "agy", "pi"], ()),
+            adversarial_review.rotation_order(["codex", "agy", "pi"], ()),
             ["codex", "agy", "pi"],
         )
 
     def test_served_backends_move_behind_unserved_ones(self) -> None:
         self.assertEqual(
-            second_opinion.rotation_order(["codex", "agy", "pi"], ["codex"]),
+            adversarial_review.rotation_order(["codex", "agy", "pi"], ["codex"]),
             ["agy", "pi", "codex"],
         )
 
     def test_all_served_least_recent_first(self) -> None:
         self.assertEqual(
-            second_opinion.rotation_order(
+            adversarial_review.rotation_order(
                 ["codex", "agy", "pi"], ["codex", "agy", "pi", "codex"]
             ),
             ["agy", "pi", "codex"],
@@ -5326,18 +5581,18 @@ class RotationOrderTests(unittest.TestCase):
 
     def test_history_names_outside_candidates_are_ignored(self) -> None:
         self.assertEqual(
-            second_opinion.rotation_order(["agy", "pi"], ["codex", "agy"]),
+            adversarial_review.rotation_order(["agy", "pi"], ["codex", "agy"]),
             ["pi", "agy"],
         )
 
     def test_single_candidate(self) -> None:
-        self.assertEqual(second_opinion.rotation_order(["agy"], ["agy"]), ["agy"])
+        self.assertEqual(adversarial_review.rotation_order(["agy"], ["agy"]), ["agy"])
 
     def test_failed_backends_sort_behind_every_unfailed_candidate(self) -> None:
         # Failed beats never-served: the point of the rule is that a known-bad
         # backend never fronts a round again inside the run.
         self.assertEqual(
-            second_opinion.rotation_order(
+            adversarial_review.rotation_order(
                 ["pi", "opencode", "copilot"], (), ["opencode"]
             ),
             ["pi", "copilot", "opencode"],
@@ -5352,16 +5607,16 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
 
     BACKENDS = ["codex", "agy", "opencode"]
     ENV = {
-        "SECOND_OPINION_CODEX_MODEL": "gpt-x",
-        "SECOND_OPINION_AGY_MODEL": "gemini-x",
-        "SECOND_OPINION_OPENCODE_MODEL": "glm-x",
+        "ADVERSARIAL_REVIEW_CODEX_MODEL": "gpt-x",
+        "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "glm-x",
     }
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmpdir)
         test_layouts.activate_sandbox_home(Path(self.tmpdir), self.addCleanup)
-        self.addCleanup(second_opinion._UNFIT_MODELS.clear)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
         self.addCleanup(setattr, llm_backends, "_pending_fallback_reason", None)
         self.broken: set[str] = set()
         self.attempts: list[str] = []
@@ -5372,7 +5627,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         def run(prompt: str, model_index: int | None = None) -> str:
             self.attempts.append(name)
             if name in self.broken:
-                raise second_opinion.BackendError(f"{name} broke")
+                raise adversarial_review.BackendError(f"{name} broke")
             return f"{name} critique"
 
         return run
@@ -5392,7 +5647,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
             )
             stack.enter_context(
                 patch.object(
-                    second_opinion, "available_backends", return_value=self.BACKENDS
+                    adversarial_review, "available_backends", return_value=self.BACKENDS
                 )
             )
             # Every candidate is patched in below, so host containment state
@@ -5402,7 +5657,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
             )
             stack.enter_context(
                 patch.object(
-                    second_opinion,
+                    adversarial_review,
                     "BACKEND_RUNNERS",
                     {b: self._runner(b) for b in self.BACKENDS},
                 )
@@ -5411,9 +5666,9 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
             stack.enter_context(patch("sys.stderr", err))
             if expect_die:
                 with self.assertRaises(SystemExit):
-                    second_opinion.cmd_review(args)
+                    adversarial_review.cmd_review(args)
             else:
-                second_opinion.cmd_review(args)
+                adversarial_review.cmd_review(args)
         return out.getvalue(), err.getvalue()
 
     @staticmethod
@@ -5421,7 +5676,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         return out.split(" critique", 1)[0].rsplit("\n", 1)[-1]
 
     def _state(self, key: str = "run:rot-1") -> dict[str, object]:
-        path = second_opinion._run_state_path(key)
+        path = adversarial_review._run_state_path(key)
         return json.loads(path.read_text(encoding="utf-8"))
 
     def test_three_rounds_use_three_backends(self) -> None:
@@ -5430,7 +5685,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(self._state()["served"], ["codex", "agy", "opencode"])
         self.assertEqual(self._state()["count"], 3)
     @pytest.mark.regression(
-        "second-opinion-rotation-demotes-failed-backend",
+        "adversarial-review-rotation-demotes-failed-backend",
         "AssertionError: Lists differ: ['pi'] != ['copilot']",
     )
     def test_failed_backend_is_demoted_in_a_later_round(self) -> None:
@@ -5438,9 +5693,9 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         # ~90s later -- and every later round re-paid both before copilot.
         self.BACKENDS = ["pi", "opencode", "copilot"]
         self.ENV = {
-            "SECOND_OPINION_PI_MODEL": "pi-x",
-            "SECOND_OPINION_OPENCODE_MODEL": "glm-x",
-            "SECOND_OPINION_COPILOT_MODEL": "gpt-x",
+            "ADVERSARIAL_REVIEW_PI_MODEL": "pi-x",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "glm-x",
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL": "gpt-x",
         }
         self.broken = {"pi", "opencode"}
         self.assertEqual(self._served(self._run()[0]), "copilot")
@@ -5457,7 +5712,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         _out, err = self._run(verbose=False, quiet=False)
         notice = [ln for ln in err.splitlines() if "rotation preferred" in ln]
         self.assertEqual(len(notice), 1)
-        self.assertTrue(notice[0].startswith("[second_opinion] "))
+        self.assertTrue(notice[0].startswith("[adversarial_review] "))
         self.assertIn("preferred codex;", notice[0])
         self.assertIn("served by agy", notice[0])
         self.assertIn("codex: codex broke", notice[0])
@@ -5473,7 +5728,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(served, ["codex", "codex", "codex"])
 
     def test_model_index_does_not_rotate(self) -> None:
-        env = {**self.ENV, "SECOND_OPINION_CODEX_MODEL_POOL": "gpt-a,gpt-b"}
+        env = {**self.ENV, "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL": "gpt-a,gpt-b"}
         served = [
             self._served(self._run(model_index=0, env=env)[0]) for _ in range(2)
         ]
@@ -5501,13 +5756,13 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
 
     def test_tampered_round_records_nothing(self) -> None:
         self._run()
-        with patch.object(second_opinion, "_warn_if_output_tampered", return_value=True):
+        with patch.object(adversarial_review, "_warn_if_output_tampered", return_value=True):
             self._run()
         self.assertEqual(self._state()["served"], ["codex"])
         self.assertEqual(self._state()["count"], 1)
 
     def test_fresh_allow_extra_round_records_history_not_count(self) -> None:
-        runs_dir = second_opinion._runs_dir()
+        runs_dir = adversarial_review._runs_dir()
         self.assertFalse(runs_dir.exists())
         out, _err = self._run(allow_extra_round=True)
         self.assertEqual(self._served(out), "codex")
@@ -5516,39 +5771,39 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(self._served(self._run(allow_extra_round=True)[0]), "agy")
 
     def test_malformed_served_is_normalized(self) -> None:
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path("run:rot-1")
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path("run:rot-1")
         path.write_text(
             json.dumps(
                 {"key": "run:rot-1", "count": 1, "updated": 0.0,
                  "served": [["codex"], {"a": 1}, None, "bogus", "codex"]}
             )
         )
-        state = second_opinion._load_run_state(path, "run:rot-1")
+        state = adversarial_review._load_run_state(path, "run:rot-1")
         self.assertEqual(state["served"], ["codex"])
         self.assertEqual(state["count"], 1)
         path.write_text(json.dumps({"key": "run:rot-1", "count": 2, "served": "codex"}))
-        self.assertEqual(second_opinion._load_run_state(path, "run:rot-1")["served"], [])
+        self.assertEqual(adversarial_review._load_run_state(path, "run:rot-1")["served"], [])
         # And a round still rotates off the normalized history.
         self.assertEqual(self._served(self._run()[0]), "codex")
 
     def test_recording_onto_malformed_history_writes_a_clean_list(self) -> None:
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path("run:rot-1")
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path("run:rot-1")
         path.write_text(
             json.dumps({"key": "run:rot-1", "count": 1, "served": [None, "agy", ["x"]]})
         )
-        second_opinion._record_successful_review("run:rot-1", "codex")
+        adversarial_review._record_successful_review("run:rot-1", "codex")
         self.assertEqual(self._state()["served"], ["agy", "codex"])
 
     def test_plan_key_ttl_reset_clears_history(self) -> None:
         key = "plan:" + str(self.plan.resolve())
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path(key)
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path(key)
         path.write_text(
             json.dumps({"key": key, "count": 2, "updated": 1.0, "served": ["codex"]})
         )
-        state = second_opinion._load_state_for_key(path, key)
+        state = adversarial_review._load_state_for_key(path, key)
         self.assertEqual(state["count"], 0)
         self.assertEqual(state["served"], [])
 
@@ -5556,19 +5811,19 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         # A fresh critique of the same plan file must not inherit demotions
         # from the expired run.
         key = "plan:" + str(self.plan.resolve())
-        second_opinion._ensure_runs_dir()
-        path = second_opinion._run_state_path(key)
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path(key)
         path.write_text(
             json.dumps(
                 {"key": key, "count": 2, "updated": 1.0, "failed": ["pi"]}
             )
         )
-        state = second_opinion._load_state_for_key(path, key)
+        state = adversarial_review._load_state_for_key(path, key)
         self.assertEqual(state["failed"], [])
     def test_failed_history_does_not_change_a_pinned_call(self) -> None:
         # --backend turns rotation off, so a demoted backend named explicitly
         # is still tried first.
-        second_opinion._record_failed_round("run:rot-1", ["codex"])
+        adversarial_review._record_failed_round("run:rot-1", ["codex"])
         out, _err = self._run(backend="codex,agy")
         self.assertEqual(self._served(out), "codex")
         self.assertEqual(self.attempts, ["codex"])
@@ -5576,21 +5831,21 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         # A critique that already came back must reach the caller even when
         # the run state cannot be written; the failure is a stderr warning.
         with patch.object(
-            second_opinion, "_save_run_state", side_effect=OSError("read-only")
+            adversarial_review, "_save_run_state", side_effect=OSError("read-only")
         ):
             out, err = self._run(allow_extra_round=True)
         self.assertEqual(self._served(out), "codex")
         self.assertIn("read-only", err)
 
     @pytest.mark.regression(
-        "second-opinion-prune-non-object-stray-file-loses-critique",
+        "adversarial-review-prune-non-object-stray-file-loses-critique",
         "AttributeError: 'list' object has no attribute 'get'",
     )
     def test_non_object_stray_state_file_still_returns_the_critique(self) -> None:
         # A stray run file holding a JSON list made the prune pass raise
         # AttributeError on data.get, after the backend had already answered.
-        second_opinion._ensure_runs_dir()
-        (second_opinion._runs_dir() / "stray.json").write_text(
+        adversarial_review._ensure_runs_dir()
+        (adversarial_review._runs_dir() / "stray.json").write_text(
             "[]", encoding="utf-8"
         )
         out, _err = self._run()
@@ -5598,7 +5853,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertIn("codex critique", out)
 
     @pytest.mark.regression(
-        "second-opinion-prune-non-numeric-updated-loses-critique",
+        "adversarial-review-prune-non-numeric-updated-loses-critique",
         "TypeError: float() argument must be a string or a real number, not 'NoneType'",
     )
     def test_non_numeric_updated_in_stray_file_still_returns_the_critique(
@@ -5606,8 +5861,8 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
     ) -> None:
         # null is not numeric, so float(data["updated"]) raised TypeError in the
         # prune pass -- same lost-critique symptom, one shape over.
-        second_opinion._ensure_runs_dir()
-        (second_opinion._runs_dir() / "stray.json").write_text(
+        adversarial_review._ensure_runs_dir()
+        (adversarial_review._runs_dir() / "stray.json").write_text(
             json.dumps({"updated": None}), encoding="utf-8"
         )
         out, _err = self._run()
@@ -5619,7 +5874,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(served, ["codex", "agy"])
 
     def test_panel_style_recorder_call_still_counts(self) -> None:
-        second_opinion._record_successful_review("run:panel")
+        adversarial_review._record_successful_review("run:panel")
         state = self._state("run:panel")
         self.assertEqual(state["count"], 1)
         self.assertEqual(state.get("served", []), [])
@@ -5629,7 +5884,7 @@ class BackendRotationFacadeTests(unittest.TestCase):
     """review_plan's side of rotation: ordering, reasons, and the opt-outs."""
 
     def setUp(self) -> None:
-        self.addCleanup(second_opinion._UNFIT_MODELS.clear)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
         self.addCleanup(setattr, llm_backends, "_pending_fallback_reason", None)
 
     def _review(
@@ -5637,24 +5892,24 @@ class BackendRotationFacadeTests(unittest.TestCase):
         runners: dict[str, Callable[..., str]],
         env: dict[str, str],
         **kw: object,
-    ) -> second_opinion.ReviewResult:
+    ) -> adversarial_review.ReviewResult:
         with (
             patch.dict(os.environ, env),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion, "available_backends", return_value=list(runners)
+                adversarial_review, "available_backends", return_value=list(runners)
             ),
             patch.object(llm_backends, "eligibility_report", return_value={}),
-            patch.object(second_opinion, "BACKEND_RUNNERS", runners),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", runners),
         ):
-            return second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text="my plan", **kw)  # type: ignore[arg-type]
+            return adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text="my plan", **kw)  # type: ignore[arg-type]
             )
 
     def test_result_names_the_bare_backend(self) -> None:
         result = self._review(
             {"agy": lambda p, model_index=None: "c"},
-            {"SECOND_OPINION_AGY_MODEL": "gemini-x"},
+            {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x"},
         )
         self.assertEqual(result.backend, "agy")
 
@@ -5664,7 +5919,7 @@ class BackendRotationFacadeTests(unittest.TestCase):
                 "codex": lambda p, model_index=None: "codex c",
                 "agy": lambda p, model_index=None: "agy c",
             },
-            {"SECOND_OPINION_AGY_MODEL": "gemini-x", "SECOND_OPINION_CODEX_MODEL": "g"},
+            {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x", "ADVERSARIAL_REVIEW_CODEX_MODEL": "g"},
             rotation_history=("codex",),
         )
         self.assertEqual(result.backend, "agy")
@@ -5674,22 +5929,22 @@ class BackendRotationFacadeTests(unittest.TestCase):
                 "codex": lambda p, model_index=None: "codex c",
                 "agy": lambda p, model_index=None: "agy c",
             },
-            {"SECOND_OPINION_AGY_MODEL": "gemini-x", "SECOND_OPINION_CODEX_MODEL": "g"},
+            {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x", "ADVERSARIAL_REVIEW_CODEX_MODEL": "g"},
             backend="codex,agy",
             rotation_history=("codex",),
         )
         self.assertEqual(result.backend, "codex")
 
     def test_quarantined_preferred_backend_is_a_fallback_reason(self) -> None:
-        second_opinion._UNFIT_MODELS.update({("opencode", "m-a"), ("opencode", "m-b")})
+        adversarial_review._UNFIT_MODELS.update({("opencode", "m-a"), ("opencode", "m-b")})
         result = self._review(
             {
                 "opencode": lambda p, model_index=None: "never",
                 "agy": lambda p, model_index=None: "agy c",
             },
             {
-                "SECOND_OPINION_OPENCODE_MODEL_POOL": "m-a,m-b",
-                "SECOND_OPINION_AGY_MODEL": "gemini-x",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "m-a,m-b",
+                "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
             },
             rotation_history=(),
         )
@@ -5699,10 +5954,10 @@ class BackendRotationFacadeTests(unittest.TestCase):
         self.assertIn("opencode: every pool model quarantined", notice[0])
 
     def test_rotation_with_model_index_is_a_request_error(self) -> None:
-        with self.assertRaises(second_opinion.ReviewError):
+        with self.assertRaises(adversarial_review.ReviewError):
             self._review(
                 {"agy": lambda p, model_index=None: "c"},
-                {"SECOND_OPINION_AGY_MODEL_POOL": "a,b"},
+                {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "a,b"},
                 rotation_history=(),
                 model_index=0,
             )
@@ -5714,8 +5969,8 @@ class BackendRotationFacadeTests(unittest.TestCase):
         result = self._review(
             {"opencode": tool_hungry, "agy": lambda p, model_index=None: "agy c"},
             {
-                "SECOND_OPINION_OPENCODE_MODEL_POOL": "m-a,m-b",
-                "SECOND_OPINION_AGY_MODEL": "gemini-x",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "m-a,m-b",
+                "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
             },
             rotation_history=(),
         )
@@ -5729,11 +5984,11 @@ class BackendRotationFacadeTests(unittest.TestCase):
     def test_pi_size_skip_is_a_fallback_reason(self) -> None:
         big = "x" * (llm_backends.PI_MAX_PROMPT_BYTES + 10)
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL": "gemini-x"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x"}),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "available_backends", return_value=["pi", "agy"]),
+            patch.object(adversarial_review, "available_backends", return_value=["pi", "agy"]),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: "pi c",
@@ -5741,8 +5996,8 @@ class BackendRotationFacadeTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text=big, rotation_history=())
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text=big, rotation_history=())
             )
         self.assertEqual(result.backend, "agy")
         notice = [n for n in result.notices if "rotation preferred" in n]
@@ -5752,11 +6007,11 @@ class BackendRotationFacadeTests(unittest.TestCase):
         self.assertIn("pi: prompt size", notice[0])
 
     def test_fully_quarantined_pool_is_named_in_failures(self) -> None:
-        second_opinion._UNFIT_MODELS.update({("opencode", "m-a"), ("opencode", "m-b")})
-        with self.assertRaises(second_opinion.AllBackendsFailedError) as cm:
+        adversarial_review._UNFIT_MODELS.update({("opencode", "m-a"), ("opencode", "m-b")})
+        with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
             self._review(
                 {"opencode": lambda p, model_index=None: "never"},
-                {"SECOND_OPINION_OPENCODE_MODEL_POOL": "m-a,m-b"},
+                {"ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "m-a,m-b"},
             )
         self.assertTrue(
             any("opencode" in f and "quarantined" in f for f in cm.exception.failures)
@@ -5764,12 +6019,12 @@ class BackendRotationFacadeTests(unittest.TestCase):
     def test_pi_size_rule_out_is_not_a_failed_backend(self) -> None:
         big = "x" * (llm_backends.PI_MAX_PROMPT_BYTES + 10)
         with (
-            patch.dict(os.environ, {"SECOND_OPINION_AGY_MODEL": "gemini-x"}),
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x"}),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
-            patch.object(second_opinion, "available_backends", return_value=["pi", "agy"]),
+            patch.object(adversarial_review, "available_backends", return_value=["pi", "agy"]),
             patch.object(llm_backends, "eligibility_report", return_value={}),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {
                     "pi": lambda p, model_index=None: "pi c",
@@ -5777,8 +6032,8 @@ class BackendRotationFacadeTests(unittest.TestCase):
                 },
             ),
         ):
-            result = second_opinion.review_plan(
-                second_opinion.ReviewRequest(plan_text=big, rotation_history=())
+            result = adversarial_review.review_plan(
+                adversarial_review.ReviewRequest(plan_text=big, rotation_history=())
             )
         self.assertEqual(result.backend, "agy")
         self.assertEqual(result.failed_backends, ())
@@ -5797,12 +6052,12 @@ class PoolSkipClassificationTests(unittest.TestCase):
             stderr="",
             stdout=("event line\n" * 60) + vendor,
         )
-        self.assertTrue(second_opinion._pool_skip_condition("opencode", exc))
+        self.assertTrue(adversarial_review._pool_skip_condition("opencode", exc))
         # Positive control: the same marker with no excerpting involved.
         short = llm_backends._backend_failure(
             "opencode exited 1", stderr="", stdout=vendor
         )
-        self.assertTrue(second_opinion._pool_skip_condition("opencode", short))
+        self.assertTrue(adversarial_review._pool_skip_condition("opencode", short))
 
     def test_marker_in_the_omitted_middle_of_stderr_still_skips(self) -> None:
         # The excerpt drops the middle; classification must not consult it.
@@ -5813,7 +6068,7 @@ class PoolSkipClassificationTests(unittest.TestCase):
         )
         exc = llm_backends._backend_failure("opencode exited 1", stderr=stderr)
         self.assertNotIn("Model access is disabled", str(exc))
-        self.assertTrue(second_opinion._pool_skip_condition("opencode", exc))
+        self.assertTrue(adversarial_review._pool_skip_condition("opencode", exc))
 
 
 class SharedFamilyWarningTests(unittest.TestCase):
@@ -5839,15 +6094,15 @@ class SharedFamilyWarningTests(unittest.TestCase):
             "3x-model": None,
         }
         for model, token in cases.items():
-            self.assertEqual(second_opinion._family_token(model), token, model)
+            self.assertEqual(adversarial_review._family_token(model), token, model)
 
     def test_shared_pool_family_warns(self) -> None:
         env = {
-            "SECOND_OPINION_PI_MODEL_POOL": "glm-5.3-flash,kimi-k2.7-code",
-            "SECOND_OPINION_OPENCODE_MODEL_POOL": "opencode-go/qwen3.8,opencode-go/kimi-k2.7-code",
-            "SECOND_OPINION_AGY_MODEL": "gemini-x",
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "glm-5.3-flash,kimi-k2.7-code",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/qwen3.8,opencode-go/kimi-k2.7-code",
+            "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
         }
-        warnings = second_opinion._shared_family_warnings(env)
+        warnings = adversarial_review._shared_family_warnings(env)
         self.assertEqual(len(warnings), 1)
         self.assertIn("kimi", warnings[0])
         self.assertIn("pi", warnings[0])
@@ -5855,45 +6110,45 @@ class SharedFamilyWarningTests(unittest.TestCase):
 
     def test_disjoint_pools_are_quiet(self) -> None:
         env = {
-            "SECOND_OPINION_PI_MODEL_POOL": "glm-5.3-flash,glm-5.2",
-            "SECOND_OPINION_OPENCODE_MODEL_POOL": "opencode-go/qwen3.8",
-            "SECOND_OPINION_AGY_MODEL": "gemini-x",
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "glm-5.3-flash,glm-5.2",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/qwen3.8",
+            "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
         }
-        self.assertEqual(second_opinion._shared_family_warnings(env), [])
+        self.assertEqual(adversarial_review._shared_family_warnings(env), [])
 
     def test_single_override_hides_its_pool(self) -> None:
         env = {
-            "SECOND_OPINION_PI_MODEL": "glm-5.2",
-            "SECOND_OPINION_PI_MODEL_POOL": "kimi-k2.7-code",
-            "SECOND_OPINION_OPENCODE_MODEL_POOL": "opencode-go/kimi-k2.7-code",
-            "SECOND_OPINION_AGY_MODEL": "gemini-x",
+            "ADVERSARIAL_REVIEW_PI_MODEL": "glm-5.2",
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "kimi-k2.7-code",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/kimi-k2.7-code",
+            "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x",
         }
-        self.assertEqual(second_opinion._shared_family_warnings(env), [])
+        self.assertEqual(adversarial_review._shared_family_warnings(env), [])
 
     def test_agy_builtin_default_counts(self) -> None:
-        env = {"SECOND_OPINION_COPILOT_MODEL_POOL": "gemini-3-pro"}
-        warnings = second_opinion._shared_family_warnings(env)
+        env = {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gemini-3-pro"}
+        warnings = adversarial_review._shared_family_warnings(env)
         self.assertEqual(len(warnings), 1)
         self.assertIn("gemini", warnings[0])
 
     def _probe(self, quiet: bool) -> tuple[str, str]:
         env = {
-            "SECOND_OPINION_PI_MODEL_POOL": "kimi-a",
-            "SECOND_OPINION_OPENCODE_MODEL_POOL": "opencode-go/kimi-b",
+            "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "kimi-a",
+            "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/kimi-b",
         }
         out, err = io.StringIO(), io.StringIO()
         with (
             patch.dict(os.environ, env),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
-                second_opinion,
+                adversarial_review,
                 "BACKEND_RUNNERS",
                 {"opencode": lambda p, model_index=None, mode=None: "ok"},
             ),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            second_opinion.cmd_probe(
+            adversarial_review.cmd_probe(
                 argparse.Namespace(
                     cmd="probe", backend=["opencode"], quiet=quiet, verbose=False
                 )
@@ -5902,7 +6157,7 @@ class SharedFamilyWarningTests(unittest.TestCase):
 
     def test_probe_prints_warning_on_stderr_only(self) -> None:
         out, err = self._probe(quiet=False)
-        self.assertIn("[second_opinion] warning:", err)
+        self.assertIn("[adversarial_review] warning:", err)
         self.assertIn("kimi", err)
         self.assertNotIn("warning", out)
         json.loads(out)

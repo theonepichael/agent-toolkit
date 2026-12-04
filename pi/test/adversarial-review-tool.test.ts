@@ -1,9 +1,9 @@
 import { describe, expect, test } from "./helpers/tap";
-import secondOpinionExtension, {
+import adversarialReviewExtension, {
   assertFields,
   buildArgv,
   buildEnvPrefix,
-} from "../extensions/second-opinion-tool";
+} from "../extensions/adversarial-review-tool";
 
 describe("assertFields", () => {
   test("detect takes nothing", () => {
@@ -213,7 +213,7 @@ describe("assertFields", () => {
 
   test("backend must name only known backends", () => {
     // Arbitrary names would otherwise be turned into arbitrary
-    // SECOND_OPINION_<NAME>_* env vars the script silently ignores.
+    // ADVERSARIAL_REVIEW_<NAME>_* env vars the script silently ignores.
     expect(() =>
       assertFields("review", { action: "review", planFile: "/tmp/p.md", backend: "bogus" }),
     ).toThrow(/known backends/);
@@ -228,7 +228,7 @@ describe("assertFields", () => {
 
   test("model and modelIndex are mutually exclusive", () => {
     // An explicit --model-index selects the model pool over
-    // SECOND_OPINION_<BACKEND>_MODEL, silently replacing the pinned model.
+    // ADVERSARIAL_REVIEW_<BACKEND>_MODEL, silently replacing the pinned model.
     expect(() =>
       assertFields("review", {
         action: "review",
@@ -407,13 +407,13 @@ describe("buildEnvPrefix", () => {
         backend: "agy",
         model: "Gemini 3.7 Pro (High)",
       }),
-    ).toEqual(["SECOND_OPINION_AGY_MODEL=Gemini 3.7 Pro (High)"]);
+    ).toEqual(["ADVERSARIAL_REVIEW_AGY_MODEL=Gemini 3.7 Pro (High)"]);
   });
 
   test("timeout alone -> global var, clamped to ceiling", () => {
     expect(
       buildEnvPrefix({ action: "review", planFile: "/tmp/p.md", timeoutSeconds: 900 }),
-    ).toEqual(["SECOND_OPINION_TIMEOUT_SECONDS=600"]);
+    ).toEqual(["ADVERSARIAL_REVIEW_TIMEOUT_SECONDS=600"]);
   });
 
   test("timeout with backend -> per-backend var", () => {
@@ -424,12 +424,12 @@ describe("buildEnvPrefix", () => {
         backend: "pi",
         timeoutSeconds: 120,
       }),
-    ).toEqual(["SECOND_OPINION_PI_TIMEOUT_SECONDS=120"]);
+    ).toEqual(["ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS=120"]);
   });
 
   test("timeout floored at 1 (non-positive isn't silently dropped)", () => {
     expect(buildEnvPrefix({ action: "review", planFile: "/tmp/p.md", timeoutSeconds: 0 })).toEqual([
-      "SECOND_OPINION_TIMEOUT_SECONDS=1",
+      "ADVERSARIAL_REVIEW_TIMEOUT_SECONDS=1",
     ]);
   });
 
@@ -443,8 +443,8 @@ describe("buildEnvPrefix", () => {
         timeoutSeconds: 450,
       }),
     ).toEqual([
-      "SECOND_OPINION_OPENCODE_MODEL=opencode-go/glm-5.2",
-      "SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS=450",
+      "ADVERSARIAL_REVIEW_OPENCODE_MODEL=opencode-go/glm-5.2",
+      "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS=450",
     ]);
   });
 
@@ -459,14 +459,14 @@ describe("buildEnvPrefix", () => {
         timeoutSeconds: 120,
       }),
     ).toEqual([
-      "SECOND_OPINION_CODEX_TIMEOUT_SECONDS=120",
-      "SECOND_OPINION_AGY_TIMEOUT_SECONDS=120",
+      "ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS=120",
+      "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS=120",
     ]);
   });
 
   test("model with a backend list -> no malformed model var", () => {
     // assertFields blocks this combo, but buildEnvPrefix must stay safe: it
-    // must never emit SECOND_OPINION_CODEX,AGY_MODEL (a garbage variable).
+    // must never emit ADVERSARIAL_REVIEW_CODEX,AGY_MODEL (a garbage variable).
     expect(
       buildEnvPrefix({
         action: "review",
@@ -478,7 +478,7 @@ describe("buildEnvPrefix", () => {
   });
 });
 
-describe("secondOpinionExtension execute", () => {
+describe("adversarialReviewExtension execute", () => {
   test("passes restored cwd from branch to pi.exec", async () => {
     let capturedOptions: any;
     let toolDef: any;
@@ -491,7 +491,7 @@ describe("secondOpinionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -516,7 +516,7 @@ describe("secondOpinionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -543,7 +543,7 @@ describe("secondOpinionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -565,8 +565,8 @@ describe("secondOpinionExtension execute", () => {
     );
     // pi.exec has no `env` option, so env is delivered via the `env` command.
     expect(capturedCmd).toBe("env");
-    expect(capturedArgs).toContain("SECOND_OPINION_AGY_MODEL=Gemini 3.7 Pro (High)");
-    expect(capturedArgs).toContain("SECOND_OPINION_AGY_TIMEOUT_SECONDS=300");
+    expect(capturedArgs).toContain("ADVERSARIAL_REVIEW_AGY_MODEL=Gemini 3.7 Pro (High)");
+    expect(capturedArgs).toContain("ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS=300");
     expect(capturedArgs).toContain("python3");
     expect(capturedArgs).toContain("review");
     expect(capturedArgs).toContain("/tmp/p.md");
@@ -584,7 +584,7 @@ describe("secondOpinionExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
     const mockCtx = {
       cwd: "/launch/dir",
       sessionManager: { getBranch: () => [] },
@@ -593,7 +593,7 @@ describe("secondOpinionExtension execute", () => {
     expect(capturedCmd).toBe("python3");
   });
 
-  test("detect passes mode flag to second_opinion.py via pi.exec", async () => {
+  test("detect passes mode flag to adversarial_review.py via pi.exec", async () => {
     let capturedCmd: string | undefined;
     let capturedArgs: string[] | undefined;
     let toolDef: any;
@@ -607,7 +607,7 @@ describe("secondOpinionExtension execute", () => {
         return { code: 0, stdout: '{"backends": []}', stderr: "" };
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
 
     await toolDef.execute(
       "call-detect-mode",
@@ -676,7 +676,7 @@ describe("probe action", () => {
     }
   });
 
-  test("probe argv mirrors `second_opinion.py probe [--backend LIST]`", () => {
+  test("probe argv mirrors `adversarial_review.py probe [--backend LIST]`", () => {
     expect(buildArgv("probe", { action: "probe" })).toEqual(["probe"]);
     expect(buildArgv("probe", { action: "probe", backend: "codex,agy" })).toEqual([
       "probe",
@@ -688,7 +688,7 @@ describe("probe action", () => {
   test("probe model and timeout route through env like review", () => {
     expect(
       buildEnvPrefix({ action: "probe", backend: "agy", model: "m1", timeoutSeconds: 45 }),
-    ).toEqual(["SECOND_OPINION_AGY_MODEL=m1", "SECOND_OPINION_AGY_TIMEOUT_SECONDS=45"]);
+    ).toEqual(["ADVERSARIAL_REVIEW_AGY_MODEL=m1", "ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS=45"]);
   });
 });
 
@@ -705,7 +705,7 @@ describe("probe execute", () => {
         return result;
       },
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
     const ctx = { cwd: "/launch/dir", sessionManager: { getBranch: () => [] } } as any;
     const run = (params: Record<string, unknown>) =>
       toolDef.execute("call-p", { action: "probe", ...params }, undefined, undefined, ctx);
@@ -741,7 +741,8 @@ describe("probe execute", () => {
 
   test("stderr warnings get their own block after the summary, never inside the JSON", async () => {
     const stdout = report([ok]);
-    const stderr = "[second_opinion] warning: model family 'kimi' appears in more than one backend";
+    const stderr =
+      "[adversarial_review] warning: model family 'kimi' appears in more than one backend";
     const { run } = setup({ code: 0, stdout, stderr });
     const result = await run({});
     expect(result.content).toHaveLength(3);
@@ -791,7 +792,7 @@ describe("probe execute", () => {
       },
       exec: async () => ({ code: 1, stdout: report([bad]), stderr: "" }),
     } as any;
-    secondOpinionExtension(mockPi);
+    adversarialReviewExtension(mockPi);
     const ctx = { cwd: "/x", sessionManager: { getBranch: () => [] } } as any;
     await expect(
       toolDef.execute("c", { action: "detect" }, undefined, undefined, ctx),

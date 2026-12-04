@@ -119,7 +119,7 @@ the locally-installed CLI surface, except where noted.
 ## 2. Skills — ported (`copilot/skills/`)
 
 All 7 (`backlog-item`, `dashboard`, `grill-me`, `make-skill`,
-`second-opinion`, `spec`, `standup`) live in the repo at
+`adversarial-review`, `spec`, `standup`) live in the repo at
 `copilot/skills/<name>/SKILL.md` and are symlinked into
 `~/.copilot/skills/<name>/SKILL.md` by the `copilot/skills/*` entries in
 `links.toml`.
@@ -137,7 +137,7 @@ is hand-authored in `copilot/extensions/swarm/`, built from
 covers only the original 7; the 5 newer ones haven't had an equivalent
 live-CLI recheck logged here yet.
 
-`backlog-item` orchestrates `grill-me`/`second-opinion`/`spec`
+`backlog-item` orchestrates `grill-me`/`adversarial-review`/`spec`
 via mid-skill delegation (see the 2026-08-03 finding in section 3 below,
 verified the same day `backlog-item` was added — `spec` was added later,
 2026-08-12, and follows the same delegation shape). The other 5 (excluding
@@ -276,7 +276,7 @@ backlog verbatim.
   in one skill's own body can trigger a second skill's activation mid-run —
   not just user-prompt-triggered activation, which was the only thing
   previously confirmed above. This is what makes `backlog-item`'s
-  delegation to `grill-me`/`second-opinion` (section 2) viable as a ported
+  delegation to `grill-me`/`adversarial-review` (section 2) viable as a ported
   skill rather than requiring the user to invoke each step by hand.
 
 ---

@@ -1247,7 +1247,7 @@ _APPROVED_BASH_PATTERNS = frozenset(
         "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py *",
         "python3 ~/.agent-toolkit/scripts/dev_status.py *",
         "python3 ~/.agent-toolkit/scripts/grill.py *",
-        "python3 ~/.agent-toolkit/scripts/second_opinion.py *",
+        "python3 ~/.agent-toolkit/scripts/adversarial_review.py *",
         "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *",
         "python3 ~/.agent-toolkit/scripts/bundle_drift_check.py *",
         "python3 ~/.agent-toolkit/scripts/decision_registry.py *",
@@ -6288,6 +6288,25 @@ def test_data_transforms_move_the_decision_registry(
     assert {p.name: p.read_bytes() for p in new.iterdir()} == files
     assert not (_toolkit_decisions / "vitals").exists()
     assert "moved decision-registry" in capsys.readouterr().out
+    install.run_data_transforms(ctx)
+    assert capsys.readouterr().out == ""
+
+
+def test_data_transforms_move_the_adversarial_review_runs(
+    tmp_path, monkeypatch, capsys, _isolated_lock, _toolkit_decisions
+):
+    old = _toolkit_decisions / "second-opinion-runs"
+    old.mkdir()
+    files = {"0123abcd.json": b'{"rounds": 2}', "4567ef01.json": b'{"rounds": 1}'}
+    for name, data in files.items():
+        (old / name).write_bytes(data)
+    monkeypatch.setattr(install, "_transform_link_blockers", lambda ctx: [])
+    ctx = make_ctx(tmp_path)
+    install.run_data_transforms(ctx)
+    new = _toolkit_decisions / "adversarial-review-runs"
+    assert {p.name: p.read_bytes() for p in new.iterdir()} == files
+    assert not old.exists()
+    assert "moved adversarial-review-runs" in capsys.readouterr().out
     install.run_data_transforms(ctx)
     assert capsys.readouterr().out == ""
 

@@ -420,13 +420,13 @@ def test_enforce_grill_read_proceeds_when_the_data_dir_exists(
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
-def test_enforce_second_opinion_existing_data_dir_takes_no_scope(
+def test_enforce_adversarial_review_existing_data_dir_takes_no_scope(
     exclusive_holder, home
 ):
-    import second_opinion
+    import adversarial_review
 
     agent_toolkit_paths.path_for("decisions").mkdir(parents=True)
-    second_opinion.ensure_data_dir()
+    adversarial_review.ensure_data_dir()
     assert outcomes() == []
 
 
@@ -566,11 +566,11 @@ def test_ticket_batch_holds_one_scope_through_state_deletion(monkeypatch, tmp_pa
     assert_all_released()
 
 
-def test_grill_and_second_opinion_directory_creation_take_a_scope(
+def test_grill_and_adversarial_review_directory_creation_take_a_scope(
     monkeypatch, tmp_path, home
 ):
     import grill
-    import second_opinion
+    import adversarial_review
 
     sites: list[str] = []
     real = migration_lock.shared
@@ -581,7 +581,7 @@ def test_grill_and_second_opinion_directory_creation_take_a_scope(
 
     monkeypatch.setattr(migration_lock, "shared", spy)
     grill.ensure_data_dir(tmp_path / "g")
-    second_opinion.ensure_data_dir()
+    adversarial_review.ensure_data_dir()
     assert sites == ["grill", "decisions"]
 
 

@@ -61,7 +61,7 @@ call cap, send-back, approve and close — as a pi worker does (drill of
   restart: check its worktree and relaunch.
 - **Premature done state on turn end.** herdr reports an agy worker `done`
   whenever a turn ends, including while a background command it started (pytest,
-  a second_opinion review) is still running. Read the pane before treating a
+  an adversarial_review review) is still running. Read the pane before treating a
   `done` as a settle.
 - **Permission prompts take send-keys, not answer.** `answer` drives only
   question-tool pickers, not agy's own "Run this command?" permission prompt.

@@ -4,7 +4,7 @@
       "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/dev_status.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/grill.py *)",
-      "Bash(python3 ~/.agent-toolkit/scripts/second_opinion.py *)",
+      "Bash(python3 ~/.agent-toolkit/scripts/adversarial_review.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/bundle_drift_check.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/decision_registry.py *)",

@@ -234,7 +234,7 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "no-toolkit-data",
         "touches no toolkit data paths",
     ),
-    "pi/extensions/second-opinion-tool.ts": (
+    "pi/extensions/adversarial-review-tool.ts": (
         "no-toolkit-data",
         "calls the locked Python CLI; writes no toolkit data itself",
     ),
@@ -747,11 +747,14 @@ GENERATORS: dict[str, Generator] = {
         ("templates/*.md.tmpl", "agent-scripts/gen_skills_params.py"),
         lambda: sorted(_agent_script("gen_skills").OUTPUT_PATHS.values()),
     ),
-    "gen_second_opinion.py": Generator(
-        "python3 agent-scripts/gen_second_opinion.py",
-        "python3 agent-scripts/gen_second_opinion.py --check",
-        ("templates/second_opinion.md.tmpl", "agent-scripts/gen_second_opinion.py"),
-        lambda: sorted(_agent_script("gen_second_opinion").HARNESS_TABLE),
+    "gen_adversarial_review.py": Generator(
+        "python3 agent-scripts/gen_adversarial_review.py",
+        "python3 agent-scripts/gen_adversarial_review.py --check",
+        (
+            "templates/adversarial_review.md.tmpl",
+            "agent-scripts/gen_adversarial_review.py",
+        ),
+        lambda: sorted(_agent_script("gen_adversarial_review").HARNESS_TABLE),
     ),
     "gen_hooks.py": Generator(
         "python3 agent-scripts/gen_hooks.py",

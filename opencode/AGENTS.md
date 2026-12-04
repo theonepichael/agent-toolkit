@@ -14,11 +14,11 @@ wrap lives in `agent-scripts/`.
 
 - `opencode/command/*` and `opencode/skills/*` are generated from the shared
   `templates/*.tmpl` files. `agent-scripts/gen_skills.py` writes every
-  command except second-opinion, plus the `spec`, `grill-me`, `review-diff`
+  command except adversarial-review, plus the `spec`, `grill-me`, `review-diff`
   and `land` skills (its synthetic `opencode-skill` harness: same facts as
   the command copy, with `name:` frontmatter and no `$ARGUMENTS`, since
-  `skill({ name })` passes none). `gen_second_opinion.py` writes both
-  second-opinion copies. Never hand-edit either directory — edit the
+  `skill({ name })` passes none). `gen_adversarial_review.py` writes both
+  adversarial-review copies. Never hand-edit either directory — edit the
   template or the harness parameter table and regenerate; hand-edits are
   silently overwritten. A new skill that other skills load with
   `skill({ name })` on opencode needs an `opencode-skill` row in
@@ -67,4 +67,4 @@ run. Lint and format cover only `plugin` and `test`, deliberately leaving this
 file and its `CLAUDE.md` symlink outside Prettier's TypeScript path.
 
 Regenerate skills with `python3 agent-scripts/gen_skills.py` (and
-`python3 agent-scripts/gen_second_opinion.py` for second-opinion).
+`python3 agent-scripts/gen_adversarial_review.py` for adversarial-review).

@@ -64,24 +64,24 @@ already had that content — so it has been removed and this section restored.
 ## 2. Slash commands — DONE (6 repo-tracked as of 2026-08-03)
 
 **Status (2026-08-03): all 6 commands are tracked in the repo.** All 6
-(`dashboard`, `grill-me`, `make-skill`, `second-opinion`, `standup`,
+(`dashboard`, `grill-me`, `make-skill`, `adversarial-review`, `standup`,
 `backlog-item`) live at `opencode/command/<name>.md` and are symlinked into
 `~/.config/opencode/commands/<name>.md` by install.sh — so `git pull` +
 `install.sh --harness=opencode` reproduces the full command set on a fresh
 machine. This closes the drift class the earlier version of this section
 flagged: as of 2026-07-24 only `dashboard.md` and `grill-me.md` were in the
-repo, with the other 3 (`make-skill`, `second-opinion`, `standup`) sitting as
+repo, with the other 3 (`make-skill`, `adversarial-review`, `standup`) sitting as
 untracked manual copies in `~/.config/opencode/commands/` that a fresh
 `install.sh` run would silently drop. The 3 missing files have now been
 pulled into the repo and wired into install.sh alongside the existing two.
 
 **Update (2026-08-12): 7th command added.** `spec.md` was added at
 `opencode/command/spec.md` (plus a delegated `opencode/skills/spec/SKILL.md`
-copy, same split as `grill-me`/`second-opinion` below) and symlinked via
+copy, same split as `grill-me`/`adversarial-review` below) and symlinked via
 `links.toml` — the actual current linking mechanism; "install.sh" above is
 this doc's original, now-imprecise, shorthand for it.
 `backlog-item` was ported from Claude Code on 2026-08-03; because it
-delegates planning/critique to `grill-me`/`second-opinion` at runtime, the
+delegates planning/critique to `grill-me`/`adversarial-review` at runtime, the
 port also introduced this repo's first two opencode **skills** (see the
 Commands-vs-skills subsection below).
 
@@ -89,7 +89,7 @@ Commands-vs-skills subsection below).
 added at `opencode/command/`, same generated-via-`gen_skills.py`/linked-via-
 `links.toml` mechanism as `spec.md` above. Current full set:
 `backlog-item`, `dashboard`, `grill-me`, `make-skill`, `recap`,
-`second-opinion`, `spec`, `standup`, `to-tickets`.
+`adversarial-review`, `spec`, `standup`, `to-tickets`.
 
 ### Format (informed by the official Commands doc, `opencode.ai/docs/commands/`)
 
@@ -148,7 +148,7 @@ separate (see `opencode.ai/docs/commands/` vs `opencode.ai/docs/skills/`):
 
 - **Commands** (used by this repo): user-typed `/x` invocation, file body IS
   the prompt template. The commands in this repo are deliberately
-  user-typed — `/dashboard`, `/grill-me`, `/standup`, `/second-opinion`,
+  user-typed — `/dashboard`, `/grill-me`, `/standup`, `/adversarial-review`,
   `/make-skill`, `/backlog-item`, `/spec`, plus `/recap` and `/to-tickets`
   added 2026-09-18 (9 total; see the "Update, 2026-09-18" note above) —
   because the user explicitly initiates each one in a session the same way
@@ -159,15 +159,15 @@ separate (see `opencode.ai/docs/commands/` vs `opencode.ai/docs/skills/`):
   block) and load a skill with `skill({ name: "..." })` when relevant.
   opencode's `skill` tool only loads `SKILL.md` files — commands are
   invisible to it — so `backlog-item`'s runtime delegation to
-  grill-me/second-opinion/spec (which Claude Code does through its own Skill
+  grill-me/adversarial-review/spec (which Claude Code does through its own Skill
   tool) needs real skills here. This repo originally tracked three,
   `opencode/skills/grill-me/SKILL.md`,
-  `opencode/skills/second-opinion/SKILL.md`, and
+  `opencode/skills/adversarial-review/SKILL.md`, and
   `opencode/skills/spec/SKILL.md` (added 2026-08-12, once `backlog-item`
   started delegating to `spec` too), symlinked into
   `~/.config/opencode/skills/<name>/SKILL.md` via `links.toml`. They are
   model-invoked copies of the same protocols the user-typed `/grill-me`,
-  `/second-opinion`, and `/spec` commands carry — deliberate full
+  `/adversarial-review`, and `/spec` commands carry — deliberate full
   duplication, one copy per layer, each adapted to how its layer is
   invoked. **Update, 2026-09-18:** two more joined them,
   `opencode/skills/analyze-sessions/SKILL.md` and
@@ -201,8 +201,8 @@ separate (see `opencode.ai/docs/commands/` vs `opencode.ai/docs/skills/`):
   vitals step), so a delegated `skill({ name: "spec" })` load got stale
   instructions. `gen_skills.py` now renders `opencode/skills/{spec,grill-me,
   review-diff,land}/SKILL.md` from the same templates as the commands (its
-  `opencode-skill` harness), and `gen_second_opinion.py` renders
-  `opencode/skills/second-opinion/SKILL.md`. `backlog-item`'s review and
+  `opencode-skill` harness), and `gen_adversarial_review.py` renders
+  `opencode/skills/adversarial-review/SKILL.md`. `backlog-item`'s review and
   land steps load `review-diff` and `land` through `skill({ name })` too.
 
 ### History of the staged pull-into-repo (kept for reference)
@@ -221,14 +221,14 @@ separate (see `opencode.ai/docs/commands/` vs `opencode.ai/docs/skills/`):
 - **2026-07-25**: `grill-me.md` similarly pulled into the repo at
   `opencode/command/grill-me.md` + wired into install.sh.
 - **2026-07-28**: the remaining 3 — `make-skill.md`,
-  `second-opinion.md`, `standup.md` — pulled into the repo at
+  `adversarial-review.md`, `standup.md` — pulled into the repo at
   `opencode/command/<name>.md` and wired into install.sh. All 5 commands
   are now repo-tracked.
 - **2026-08-03 (this commit)**: `backlog-item.md` ported from Claude Code
   at `opencode/command/backlog-item.md` and wired into install.sh (6th
-  command). Its runtime delegation to grill-me/second-opinion goes through
+  command). Its runtime delegation to grill-me/adversarial-review goes through
   opencode's native `skill` tool, so this also adds the repo's first two
-  opencode skills — `opencode/skills/{grill-me,second-opinion}/SKILL.md` —
+  opencode skills — `opencode/skills/{grill-me,adversarial-review}/SKILL.md` —
   likewise wired into install.sh. All 6 commands are now repo-tracked.
 
 ---

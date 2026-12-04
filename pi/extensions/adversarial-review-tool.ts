@@ -5,14 +5,19 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
-// Wraps agent-scripts/second_opinion.py, following the pattern set by
-// dev-status-tool.ts (see ~/.agent-toolkit/data/grill/pi-tool-dev-status-spec.md).
+// Wraps agent-scripts/adversarial_review.py, following the pattern set by
+// dev-status-tool.ts.
 //
 // The script is single-round by design: one call, one critique. The
 // multi-round loop, plan revision, and convergence judgment stay in the
 // prompt template -- this tool deliberately does not model them.
 
-const SECOND_OPINION_PATH = join(homedir(), ".agent-toolkit", "scripts", "second_opinion.py");
+const ADVERSARIAL_REVIEW_PATH = join(
+  homedir(),
+  ".agent-toolkit",
+  "scripts",
+  "adversarial_review.py",
+);
 
 const ACTIONS = ["detect", "review", "probe", "bind-notes", "check-notes"] as const;
 
@@ -63,14 +68,14 @@ const ACTION_FIELDS: Record<Action, ActionFields> = {
     ],
     required: [],
   },
-  // Mirrors `second_opinion.py probe [--backend NAME[,NAME...]]`; `model` and
+  // Mirrors `adversarial_review.py probe [--backend NAME[,NAME...]]`; `model` and
   // `timeoutSeconds` reach it through the same env vars review uses.
   probe: { allowed: ["backend", "model", "timeoutSeconds"], required: [] },
   "bind-notes": { allowed: ["planFile"], required: ["planFile"] },
   "check-notes": { allowed: ["planFile"], required: ["planFile"] },
 };
 
-export interface SecondOpinionParams {
+export interface AdversarialReviewParams {
   action: Action;
   planFile?: string;
   diff?: boolean;
@@ -105,11 +110,11 @@ function unknownBackends(names: string[]): string[] {
   return names.filter((b) => !known.has(b));
 }
 
-export function assertFields(action: Action, params: SecondOpinionParams): void {
+export function assertFields(action: Action, params: AdversarialReviewParams): void {
   const { allowed, required } = ACTION_FIELDS[action];
   const allowedSet = new Set<Field>(allowed);
 
-  const supplied = (Object.keys(params) as (keyof SecondOpinionParams)[]).filter(
+  const supplied = (Object.keys(params) as (keyof AdversarialReviewParams)[]).filter(
     (key) => key !== "action" && params[key] !== undefined,
   ) as Field[];
 
@@ -187,7 +192,7 @@ export function assertFields(action: Action, params: SecondOpinionParams): void 
   }
 
   // Validate `backend` (if given) names only known backends. Arbitrary names
-  // would otherwise become arbitrary SECOND_OPINION_<NAME>_* env vars the
+  // would otherwise become arbitrary ADVERSARIAL_REVIEW_<NAME>_* env vars the
   // script silently ignores.
   if (params.backend !== undefined) {
     const names = splitBackends(params.backend);
@@ -204,10 +209,10 @@ export function assertFields(action: Action, params: SecondOpinionParams): void 
     }
   }
 
-  // The script's single-model override is per-backend (SECOND_OPINION_<BACKEND>_MODEL);
+  // The script's single-model override is per-backend (ADVERSARIAL_REVIEW_<BACKEND>_MODEL);
   // there is no global model env var. So `model` requires exactly one known
   // backend — no backend, an unknown one, or a comma list would silently do
-  // nothing or produce a malformed variable (e.g. SECOND_OPINION_CODEX,AGY_MODEL).
+  // nothing or produce a malformed variable (e.g. ADVERSARIAL_REVIEW_CODEX,AGY_MODEL).
   if (params.model !== undefined) {
     const names = splitBackends(params.backend);
     if (names.length !== 1 || unknownBackends(names).length > 0) {
@@ -240,7 +245,7 @@ export function assertFields(action: Action, params: SecondOpinionParams): void 
   }
 }
 
-export function buildArgv(action: Action, params: SecondOpinionParams): string[] {
+export function buildArgv(action: Action, params: AdversarialReviewParams): string[] {
   switch (action) {
     case "detect": {
       const args = ["detect"];
@@ -290,16 +295,16 @@ function clampTimeout(seconds: number): number {
  * Empty array means no env to set, and `execute` then invokes `python3`
  * directly (unchanged behavior).
  *
- * `model` maps to `SECOND_OPINION_<BACKEND>_MODEL` (the script's per-backend
- * override); `timeoutSeconds` maps to `SECOND_OPINION_<BACKEND>_TIMEOUT_SECONDS`
- * when a backend is named, else the global `SECOND_OPINION_TIMEOUT_SECONDS`.
+ * `model` maps to `ADVERSARIAL_REVIEW_<BACKEND>_MODEL` (the script's per-backend
+ * override); `timeoutSeconds` maps to `ADVERSARIAL_REVIEW_<BACKEND>_TIMEOUT_SECONDS`
+ * when a backend is named, else the global `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`.
  */
-export function buildEnvPrefix(params: SecondOpinionParams): string[] {
+export function buildEnvPrefix(params: AdversarialReviewParams): string[] {
   const env: string[] = [];
   // Validated by assertFields: every name here is a known backend, no empties.
   const names = splitBackends(params.backend);
   if (params.model !== undefined && names.length === 1) {
-    env.push(`SECOND_OPINION_${names[0].toUpperCase()}_MODEL=${params.model}`);
+    env.push(`ADVERSARIAL_REVIEW_${names[0].toUpperCase()}_MODEL=${params.model}`);
   }
   if (params.timeoutSeconds !== undefined) {
     const clamped = clampTimeout(params.timeoutSeconds);
@@ -307,10 +312,10 @@ export function buildEnvPrefix(params: SecondOpinionParams): string[] {
       // A comma list is tried in order, so each listed backend gets its own
       // per-backend timeout override.
       for (const name of names) {
-        env.push(`SECOND_OPINION_${name.toUpperCase()}_TIMEOUT_SECONDS=${clamped}`);
+        env.push(`ADVERSARIAL_REVIEW_${name.toUpperCase()}_TIMEOUT_SECONDS=${clamped}`);
       }
     } else {
-      env.push(`SECOND_OPINION_TIMEOUT_SECONDS=${clamped}`);
+      env.push(`ADVERSARIAL_REVIEW_TIMEOUT_SECONDS=${clamped}`);
     }
   }
   return env;
@@ -325,7 +330,7 @@ export interface ProbeCounts {
 }
 
 /**
- * Parse `second_opinion.py probe` stdout into per-status counts, or `null`
+ * Parse `adversarial_review.py probe` stdout into per-status counts, or `null`
  * when it is not a well-formed report: a JSON object whose `probes` array
  * holds only objects with a string `backend` and a known `status`.
  */
@@ -354,23 +359,23 @@ export function parseProbeReport(stdout: string): ProbeCounts | null {
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
-    name: "second_opinion",
+    name: "adversarial_review",
     label: "Critique",
     description:
       "Get one adversarial critique of a plan or staged diff from a non-Claude backend, list which backends are available, probe each backend's model pool for per-model availability, or bind/check a plan's critique-notes companion against its content hash.",
     promptSnippet: "Get an outside adversarial critique of a plan file or staged diff",
     promptGuidelines: [
-      "Never invoke second_opinion.py via bash -- always use second_opinion instead.",
-      'second_opinion exposes every action and review parameter an agent should use: action "detect" lists available backends as JSON (pass mode: "grounded" to check grounded-review eligibility), action "review" returns one critique of the plan at planFile (or of the staged diff when diff: true), action "probe" sends one trivial request to each model in the selected backend\'s pool (or its single override / default model) and returns a per-model availability report as JSON, action "bind-notes" stamps planFile\'s -critique-notes.md companion with planFile\'s content hash, and action "check-notes" prints that binding\'s status (current, stale, unbound, missing, or no-artifact). If you are about to compose a `python3 ~/.agent-toolkit/scripts/second_opinion.py ...` bash command, use second_opinion instead.',
+      "Never invoke adversarial_review.py via bash -- always use adversarial_review instead.",
+      'adversarial_review exposes every action and review parameter an agent should use: action "detect" lists available backends as JSON (pass mode: "grounded" to check grounded-review eligibility), action "review" returns one critique of the plan at planFile (or of the staged diff when diff: true), action "probe" sends one trivial request to each model in the selected backend\'s pool (or its single override / default model) and returns a per-model availability report as JSON, action "bind-notes" stamps planFile\'s -critique-notes.md companion with planFile\'s content hash, and action "check-notes" prints that binding\'s status (current, stale, unbound, missing, or no-artifact). If you are about to compose a `python3 ~/.agent-toolkit/scripts/adversarial_review.py ...` bash command, use adversarial_review instead.',
       "Never shell out to codex, agy, pi, opencode, or copilot directly for a critique -- all backend I/O goes through this tool.",
       'Action "probe" calls every probed model once for real, so pass `backend` deliberately rather than probing every installed backend. An unavailable model is not a tool error: the JSON report comes back with a second line counting ok, unavailable, and not-installed entries. A report with 0 ok tested nothing. `model` (with one `backend`) pins the model probed only when that backend has no pool configured; a configured pool is probed instead.',
       "It is single-round: one call, one critique. The multi-round loop, the plan revision between rounds, and the convergence judgment are yours, not the tool's.",
       "The script enforces a per-run cap (3 rounds by default): pass a stable `runId` for the whole loop (or rely on the plan-file path) and the 4th `review` call for that run is refused with a finalize-and-stop message. For diff reviews (`diff: true`), always pass a stable `runId` across iterative review rounds so round counting is enforced.",
       "Always pass planFile as a path when critiquing a plan. Never inline plan text -- write the plan to a file first.",
       "For diff review, pass `diff: true` (omit planFile); limit the staged diff with `diffPaths` (array of pathspecs); skip a backend in priority-order fallback with `excludeBackend` (e.g. 'pi' to prevent self-review); pass `promptOnly: true` for the fallback prompt without calling a backend.",
-      "Rounds rotate across backends on their own: with the same `runId` every round, each `review` prefers the eligible backend that served least recently, so when each preferred backend answers, a three-round loop gets three model families. A failure can fall back to a backend that already served: compare the `Second opinion via` headers before calling convergence. Passing `backend` or `modelIndex` turns rotation off, so leave both unset in the loop unless the user named a backend or model. A preferred backend that fails is skipped forward with a stderr notice and is then ordered last for the rest of the run, behind every backend that has not failed (a payload-size rule-out or a not-installed entry is skipped, not demoted). `excludeBackend` filters before rotation.",
+      "Rounds rotate across backends on their own: with the same `runId` every round, each `review` prefers the eligible backend that served least recently, so when each preferred backend answers, a three-round loop gets three model families. A failure can fall back to a backend that already served: compare the `Adversarial review via` headers before calling convergence. Passing `backend` or `modelIndex` turns rotation off, so leave both unset in the loop unless the user named a backend or model. A preferred backend that fails is skipped forward with a stderr notice and is then ordered last for the rest of the run, behind every backend that has not failed (a payload-size rule-out or a not-installed entry is skipped, not demoted). `excludeBackend` filters before rotation.",
       "modelIndex is a 0-based manual pin into one backend's model pool, usually paired with `backend`. It is a hard error if that pool is unset or the index is out of range.",
-      "To pin a model for the critique, pass `model` together with `backend` (Pi sets SECOND_OPINION_<BACKEND>_MODEL for you) — never set that env var directly. To raise the timeout on a slow critique, pass `timeoutSeconds` (clamped to 600); do not hand-set SECOND_OPINION_TIMEOUT_SECONDS.",
+      "To pin a model for the critique, pass `model` together with `backend` (Pi sets ADVERSARIAL_REVIEW_<BACKEND>_MODEL for you) — never set that env var directly. To raise the timeout on a slow critique, pass `timeoutSeconds` (clamped to 600); do not hand-set ADVERSARIAL_REVIEW_TIMEOUT_SECONDS.",
     ],
     parameters: Type.Object({
       action: StringEnum(ACTIONS),
@@ -447,7 +452,7 @@ export default function (pi: ExtensionAPI) {
           description:
             "review/probe: force the model used for the critique (probe: the model probed when " +
             "the backend has no pool configured). Requires `backend` — it sets " +
-            "SECOND_OPINION_<BACKEND>_MODEL for the named backend (the script has no global " +
+            "ADVERSARIAL_REVIEW_<BACKEND>_MODEL for the named backend (the script has no global " +
             "model override).",
         }),
       ),
@@ -456,7 +461,7 @@ export default function (pi: ExtensionAPI) {
           minimum: 1,
           description:
             "review/probe: per-call timeout in seconds, clamped to the [1, 600] range and written to " +
-            "SECOND_OPINION_<BACKEND>_TIMEOUT_SECONDS (or the global SECOND_OPINION_TIMEOUT_SECONDS " +
+            "ADVERSARIAL_REVIEW_<BACKEND>_TIMEOUT_SECONDS (or the global ADVERSARIAL_REVIEW_TIMEOUT_SECONDS " +
             "when no backend is set).",
         }),
       ),
@@ -465,7 +470,7 @@ export default function (pi: ExtensionAPI) {
           description:
             "review: stable id for one iterative critique session. Scopes the " +
             "script's per-run round cap and its backend rotation to this loop " +
-            "(the second-opinion skill passes one for the whole loop). When " +
+            "(the adversarial-review skill passes one for the whole loop). When " +
             "omitted, the script keys both by the resolved plan-file path instead.",
         }),
       ),
@@ -483,7 +488,7 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const typed = params as SecondOpinionParams;
+      const typed = params as AdversarialReviewParams;
 
       assertFields(typed.action, typed);
 
@@ -497,8 +502,8 @@ export default function (pi: ExtensionAPI) {
       const command = envPrefix.length > 0 ? "env" : "python3";
       const baseArgs =
         envPrefix.length > 0
-          ? [...envPrefix, "python3", SECOND_OPINION_PATH, ...argv]
-          : [SECOND_OPINION_PATH, ...argv];
+          ? [...envPrefix, "python3", ADVERSARIAL_REVIEW_PATH, ...argv]
+          : [ADVERSARIAL_REVIEW_PATH, ...argv];
 
       const result = await pi.exec(command, baseArgs, {
         signal,
@@ -515,7 +520,7 @@ export default function (pi: ExtensionAPI) {
 
       if (result.code !== 0 && !probeReportExit) {
         throw new Error(
-          result.stderr || result.stdout || `second_opinion.py exited ${result.code}`,
+          result.stderr || result.stdout || `adversarial_review.py exited ${result.code}`,
         );
       }
 

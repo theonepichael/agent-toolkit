@@ -14,6 +14,148 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+## release-8 — 2026-12-04
+
+- **Clean-break rename 5 (`second_opinion` → `adversarial_review`):** renamed
+  `agent-scripts/second_opinion.py` → `adversarial_review.py` (its `[...]`
+  stderr prefix now reads `[adversarial_review]`, and a critique's header
+  reads `Adversarial review via <backend>:`), `gen_second_opinion.py` →
+  `gen_adversarial_review.py`, `templates/second_opinion.md.tmpl` →
+  `adversarial_review.md.tmpl`, the `/second-opinion` workflow →
+  `/adversarial-review` in all six harnesses (regenerated), and the Pi
+  extension `second-opinion-tool.ts` → `adversarial-review-tool.ts` (tool
+  `second_opinion` → `adversarial_review`; its parameters are unchanged).
+  The round-cap and output-lock messages, the panel transcript markers
+  (`<!-- adversarial_review.panel (tool-written) -->`) and the dashboard's
+  review-health prefix (`adversarial-review:`) follow. Every skill that
+  calls the script, `links.toml`, the Claude and opencode permission seeds
+  (via `permission_matrix.py`), the opencode adversary agents' descriptions,
+  `INTERFACES.md`, `GLOSSARY.md`, `claude/CORE_INSTRUCTIONS.md`, docs and
+  tests are updated. Asking for "a second opinion" still triggers the
+  workflow. There is no alias.
+- **Renamed environment variables (fallback until release-9).** All 16
+  `SECOND_OPINION_*` variables become `ADVERSARIAL_REVIEW_*`:
+  `_TIMEOUT_SECONDS`, and for each of `CODEX`, `AGY`, `PI`, `OPENCODE` and
+  `COPILOT` the `_<BACKEND>_MODEL`, `_<BACKEND>_MODEL_POOL` and
+  `_<BACKEND>_TIMEOUT_SECONDS` variables. This is the first rename to use
+  `rename_transition.py`'s `LEGACY_ENV` fallback. Within each variable the
+  new name wins whenever it is set, even to an empty value; otherwise the old
+  name is read and the script prints a deprecation line for it, once per
+  variable per process, including under `--help` and `--quiet`. A `panel`
+  worker's line is discarded with the rest of its stderr when it succeeds. `./install.sh --report-legacy-env`
+  and the session-start check list every old name still set. The test
+  sandbox now drops every retired name, so a machine that still exports one
+  cannot leak it into the suite.
+- **Data upgrade: the run-counter directory moves.** The install moves
+  `~/.agent-toolkit/data/grill/second-opinion-runs/` to
+  `~/.agent-toolkit/data/grill/adversarial-review-runs/` (one atomic rename;
+  the files inside are untouched), as the second `MOVES` row. While the old
+  directory exists, with or without the new one, `review` (except
+  `--prompt-only`) and `panel` refuse with a one-line error before any
+  backend is called. `detect`, `probe`, `bind-notes` and `check-notes` never
+  touch the counters and keep working.
+- **Review-health warnings restart from zero.** The timing log's review
+  spans now carry `"script": "adversarial_review"`, and the dashboard reads
+  only that label; older spans are not counted. A backend's failure-rate
+  warning needs 5 fresh review attempts, and its latency warning 20, inside
+  the 24-hour window, so a lightly used backend can show no review warning
+  for more than a day after the upgrade.
+- **Historical records keep their spelling.** Backlog ids, grill file names
+  and other stored text that say `second-opinion` name existing records and
+  are not rewritten.
+  - **Don't roll the code back after the move** without first renaming
+    `adversarial-review-runs/` back to `second-opinion-runs/`. Older code
+    doesn't see the moved counters, and its next keyed review recreates
+    `second-opinion-runs/` beside the new directory. That state refuses every
+    review and every install until you merge it by hand.
+  - **Roll out between runs.** Before pulling, make sure no critique is in
+    flight on the machine: no `second_opinion.py review` or `panel`, no Pi
+    `second_opinion` call, no `/second-opinion` or `/review-diff` loop. An
+    old process that finishes after the move recreates the old directory.
+  - **Per-machine steps, in this order:**
+    1. Pull, then **immediately** run the installer explicitly with this
+       machine's own harness list (include `codex` wherever Codex is used)
+       and profile: the overlay wrapper where one exists, otherwise
+       `./install.sh --harness=... --profile=<profile>`. Do this even where
+       `agent-toolkit.postMergeInstall=true`: that hook runs `--harness=all`,
+       which silently drops any harness whose CLI isn't on the hook's
+       `PATH`, passes no `--profile`, always exits 0 (failures go only to
+       `.git/post-merge-install.log`) and never fires on `git pull --rebase`.
+       Until the install runs, `~/.agent-toolkit/scripts/second_opinion.py`
+       dangles and the new script isn't linked, so every critique fails with
+       a missing-file error. The data step prints
+       `moved adversarial-review-runs ... -> ...`; a re-run prints nothing
+       for it.
+    2. Confirm the move under the data root the installer used
+       (`$AGENT_TOOLKIT_HOME/data/grill` where that is set, otherwise
+       `~/.agent-toolkit/data/grill`): `ls -d <root>/second-opinion-runs`
+       must fail and, if the old directory existed before the install,
+       `ls -d <root>/adversarial-review-runs` must succeed. If the old one is
+       still there, the install skipped the data step (a link problem or
+       both directories present); its summary says which.
+    3. **Before `--check-links`**, confirm none of the old destinations
+       survive, dangling links included:
+       `~/.agent-toolkit/scripts/second_opinion.py`,
+       `~/.agent-toolkit/scripts/gen_second_opinion.py`,
+       `~/.claude/commands/second-opinion.md`,
+       `~/.copilot/skills/second-opinion/`,
+       `~/.config/opencode/commands/second-opinion.md`,
+       `~/.config/opencode/skills/second-opinion/`,
+       `~/.gemini/antigravity-cli/skills/second-opinion/`,
+       `~/.pi/agent/prompts/second-opinion.md`,
+       `~/.pi/agent/skills/second-opinion/` and
+       `~/.pi/agent/extensions/second-opinion-tool.ts`. Check a leftover's
+       target before removing it (the release-6 orphan caveat).
+    4. Codex skills are copied, not linked: delete
+       `~/.codex/skills/second-opinion/` by hand, then run
+       `grep -rni 'second[-_ ]opinion' ~/.codex/skills/`. It must return only
+       the "a second opinion" trigger phrase inside
+       `adversarial-review/SKILL.md`. Any other hit is a copy the install
+       didn't refresh (rerun it with `codex` in the harness list).
+    5. Close every Claude Code session, then in `~/.claude/settings.json`
+       (a copy-once seed) replace the
+       `python3 ~/.agent-toolkit/scripts/second_opinion.py *` allow pattern
+       with `adversarial_review.py`. Do the same in
+       `~/.config/opencode/opencode.jsonc` where it exists, and there also
+       update the `adversary` and `grounded_adversary` agent descriptions,
+       which `--audit-live` doesn't check. Don't use
+       `settings_seed_drift_check.py fix`; it only adds entries. Verify with
+       `python3 ~/.agent-toolkit/scripts/gen_permissions.py --audit-live`.
+    6. Rename every `SECOND_OPINION_*` variable in your shell config
+       (`~/.zshrc`, `~/.zshrc.local`, a sourced secrets file) to
+       `ADVERSARIAL_REVIEW_*`. In a fresh shell,
+       `./install.sh --report-legacy-env` must print
+       `no legacy environment variables set`.
+    7. Run `./install.sh --check-links` with the same `--harness` and
+       `--profile` values.
+    8. Start fresh Claude Code, Copilot, opencode, agy, Pi and Codex
+       sessions.
+    9. Run `python3 ~/.agent-toolkit/scripts/rename_transition.py checklist
+       second_opinion adversarial_review --release release-8`, then the same
+       for `second-opinion adversarial-review` and for
+       `SECOND_OPINION ADVERSARIAL_REVIEW`, each once more with
+       `--file ~/.claude/settings.json --file ~/.config/opencode/opencode.jsonc`
+       (drop the opencode file where none exists). Each run matches one
+       literal spelling. Where `~/.claude/CLAUDE.md` is composed from a
+       personal overlay, edit the overlay's source.
+
+### release-8: `second_opinion` -> `adversarial_review` checklist
+
+- [x] Defining source file renamed (`second_opinion.py` → `adversarial_review.py`, `gen_second_opinion.py` → `gen_adversarial_review.py`; Pi `second-opinion-tool.ts` → `adversarial-review-tool.ts`)
+- [x] Every Python import updated
+- [x] `links.toml` destination and manifest entry updated (the script, the generator, the Pi extension, and every harness's skill and command row)
+- [x] `install.py` / `install.sh` references updated (`install.py` names the script only through `links.toml` and the shared `MOVES` step; `install.sh` names nothing)
+- [x] Workflow files regenerated, per harness, from templates — never hand-edited (`adversarial_review.md.tmpl` via `gen_adversarial_review.py`; every template that calls the script via `gen_skills.py`; the retired `second-opinion` copies were moved, not left behind)
+- [x] Generator parameter tables updated (`gen_skills_params.py`, `permission_matrix.py` compiled by `gen_permissions.py`; `gen_interfaces.py` now reads `rename_transition.env` as an env accessor so the script's variables stay listed)
+- [x] `INTERFACES.md` regenerated
+- [x] `GLOSSARY.md` term added with its first-use definition
+- [x] `README.md` references updated
+- [x] Tests and fixtures updated; drift checks pass
+- [x] Persisted field or value transform written, with a version bump (N/A for content: no store field holds the name as a contract value. The run-counter *directory* moves via `MOVES`, and the timing log's review label switches with no transform; the review-health warnings restart from zero samples)
+- [x] Environment variable fallback added with a deprecation warning (16 `LEGACY_ENV` rows, fallback removed after release-9)
+- [x] Manual-edit checklist emitted for external instruction files (`rename_transition.py checklist`, three spellings; each machine runs its own scan at rollout, per step 9)
+- [x] No undocumented alias left behind, except the env-var fallback window (the old names survive only in the removal-tagged `LEGACY_ENV` rows, the `MOVES` row and the runs-directory guard, the test sandbox's retired-name scrub, the skill's "a second opinion" trigger phrase, and comments citing historical records)
+
 ## release-7 — 2026-11-29
 
 - **Clean-break rename 4 (`vitals` → `decision_registry`):** renamed

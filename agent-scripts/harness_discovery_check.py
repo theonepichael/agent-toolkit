@@ -231,7 +231,7 @@ def _extract_version(name: str, first_line: str) -> str:
 
     Thin alias for :func:`cli_common.extract_version`, kept because this
     module's tests and callers name the private helper; the vendor-format
-    table itself lives in ``cli_common`` so ``second_opinion.py``'s ``probe``
+    table itself lives in ``cli_common`` so ``adversarial_review.py``'s ``probe``
     reports versions the same way this check does.
     """
     return cli_common.extract_version(first_line)

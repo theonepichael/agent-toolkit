@@ -33,6 +33,7 @@ House style for these interfaces is in `STYLE.md`.
 
 | Module | Purpose |
 | --- | --- |
+| [`adversarial_review.py`](#agentscriptsadversarialreviewpy) | adversarial_review.py — one-shot adversarial critique of a plan from a non-Claude backend. Single-round by design: the multi-round loop, plan revision, and convergence judgment all require LLM reasoning and live in prose instructions, not here. |
 | [`agent_toolkit_paths.py`](#agentscriptsagenttoolkitpathspy) | Single source of truth for toolkit data paths. |
 | [`agy_workspace_trust.py`](#agentscriptsagyworkspacetrustpy) | Read-modify-write agy's ``trustedWorkspaces`` list safely. |
 | [`analyze_sessions.py`](#agentscriptsanalyzesessionspy) | analyze_sessions.py — multi-harness session analysis tool. |
@@ -48,11 +49,11 @@ House style for these interfaces is in `STYLE.md`.
 | [`dev_status_storage.py`](#agentscriptsdevstatusstoragepy) | Backlog persistence, lock coordination, and journal primitives. |
 | [`dev_status_types.py`](#agentscriptsdevstatustypespy) | Backlog data model — the on-disk shapes shared across the dev_status stack. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
+| [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
 | [`gen_interfaces.py`](#agentscriptsgeninterfacespy) | gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources. |
 | [`gen_keybinds.py`](#agentscriptsgenkeybindspy) | Regenerate the opencode leader-chord table in the parity doc from an opencode binary. |
 | [`gen_permissions.py`](#agentscriptsgenpermissionspy) | gen_permissions.py — compile the shared bash-permission matrix into every seed. |
-| [`gen_second_opinion.py`](#agentscriptsgensecondopinionpy) | gen_second_opinion.py — regenerate the second-opinion skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_shell_completion.py`](#agentscriptsgenshellcompletionpy) | Generate a zsh `#compdef` completion file for a harness CLI. |
 | [`gen_skills.py`](#agentscriptsgenskillspy) | gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; swarm covers only claude/copilot (user-directed; pi already owns the orchestration surface) — see AGENTS.md's "Harness maintenance tiers" section. |
 | [`gen_skills_params.py`](#agentscriptsgenskillsparamspy) | gen_skills_params.py — per-(skill, harness) content tables for gen_skills.py. |
@@ -66,7 +67,7 @@ House style for these interfaces is in `STYLE.md`.
 | [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items. |
 | [`link_drift_check.py`](#agentscriptslinkdriftcheckpy) | SessionStart hook + CLI: flag when a managed symlink on this machine no longer points where links.toml says it should. |
 | [`link_inspect.py`](#agentscriptslinkinspectpy) | link_inspect.py — link inspection, path classification, drift finding, and the self-contained audit assembly for install.py's ``--check-links`` audit and link_drift_check.py's SessionStart hook. |
-| [`llm_backends.py`](#agentscriptsllmbackendspy) | llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from second_opinion.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it. |
+| [`llm_backends.py`](#agentscriptsllmbackendspy) | llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it. |
 | [`migration_lock.py`](#agentscriptsmigrationlockpy) | Machine-wide migration lock: writers share it, the toolkit-home migrator owns it. |
 | [`notify.py`](#agentscriptsnotifypy) | Cross-platform agent notification dispatcher. |
 | [`opencode_trust.py`](#agentscriptsopencodetrustpy) | Control per-session trust for the supported OpenCode permission plugin. |
@@ -74,7 +75,6 @@ House style for these interfaces is in `STYLE.md`.
 | [`outlook_email.py`](#agentscriptsoutlookemailpy) | outlook_email.py — CLI tool and agent interface for Windows Outlook via PowerShell COM. |
 | [`permission_matrix.py`](#agentscriptspermissionmatrixpy) | Declarative bash-permission matrix shared by every harness's global seed. |
 | [`rename_transition.py`](#agentscriptsrenametransitionpy) | Temporary machinery for the clean-break renames: env fallbacks and store transforms. |
-| [`second_opinion.py`](#agentscriptssecondopinionpy) | second_opinion.py — one-shot adversarial critique of a plan from a non-Claude backend. Single-round by design: the multi-round loop, plan revision, and convergence judgment all require LLM reasoning and live in prose instructions, not here. |
 | [`seed_hook_subset_guard.py`](#agentscriptsseedhooksubsetguardpy) | seed_hook_subset_guard.py — refuse a commit that drops a seed's SessionStart hook groups. |
 | [`sessionstart_checks.py`](#agentscriptssessionstartcheckspy) | sessionstart_checks.py — run the SessionStart context checks concurrently. |
 | [`settings_seed.py`](#agentscriptssettingsseedpy) | Copy-once settings seeding, adoption, reseed, and drift detection. |
@@ -89,6 +89,95 @@ House style for these interfaces is in `STYLE.md`.
 | [`worker_run_metrics.py`](#agentscriptsworkerrunmetricspy) | worker_run_metrics.py — read-only worker-run metrics report. |
 | [`worktree.py`](#agentscriptsworktreepy) | worktree.py — automated worktree creation and dependency bootstrapping. |
 | [`worktree_provenance.py`](#agentscriptsworktreeprovenancepy) | Per-worktree backlog provenance: one explicit marker, shared predicates. |
+
+### `agent-scripts/adversarial_review.py`
+
+adversarial_review.py — one-shot adversarial critique of a plan from a non-Claude backend. Single-round by design: the multi-round loop, plan revision, and convergence judgment all require LLM reasoning and live in prose instructions, not here.
+
+- Installed at: `~/.agent-toolkit/scripts/adversarial_review.py` (all harnesses)
+- Entrypoint: executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): one-shot adversarial critique of a plan from a non-Claude backend
+  - `--quiet/-q`
+  - `--verbose/-v`
+- Subcommands:
+  - `detect [--mode {text-only,grounded}]` — list available backends as JSON
+    - `--mode` — contract view to report: text-only (default) or grounded (checks the per-mode read-reach override, so a containment-dependent backend reports as unavailable for grounded mode when containment is unavailable) (choices: text-only, grounded; default: text-only)
+  - `probe [--backend NAME[,NAME...]]` — probe each backend's model pool and report per-model availability and the installed CLI version as JSON
+    - `--backend` — probe only these backend(s) (comma-separated list allowed) instead of every installed backend in priority order; an entry not installed is reported as not_installed, not an error
+  - `review [<plan-file-or-text>] [--diff] [--image PATH] [--backend NAME[,NAME...]] [--dir <DIR>] [--text-only] [--spec FILE] [--focus-file <FOCUS_FILE>] [--model-index N] [--exclude-backend NAME] [--diff-path PATHSPEC] [--prompt-only] [--run-id ID] [--allow-extra-round]` — get one critique from the priority-selected (per-run rotated) backend
+    - `plan` (nargs: ?)
+    - `--diff` — review the staged diff (git diff --cached in --dir) for bugs instead of critiquing a plan; do not also pass a plan (default: False)
+    - `--image` — attach an image file to the review (repeatable), sending the images plus the rubric to a vision-capable backend; the review then runs text-only, and is mutually exclusive with --diff. Images are size/count/format limited, and a backend without a headless image flag (agy) is skipped or fails explicitly, never a silent text-only fallback
+    - `--backend` — force backend(s) in order, first success wins (comma-separated list allowed) instead of priority-order fallback; a single name keeps the strict one-backend-only contract, while a list skips an entry that is not installed with a notice. Turns backend rotation off: every round uses the named backend(s)
+    - `--dir` — root directory of the codebase to inspect in grounded review (defaults to current working directory)
+    - `--text-only` — disable codebase exploration and run ungrounded text-only critique (default: False)
+    - `--spec` — with --diff, the spec the change implements: the reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line
+    - `--focus-file` — path to a file of plan-specific risk hints, appended to the critique prompt as areas to scrutinize (supplements, not replaces, the generic adversarial mandate)
+    - `--model-index` — 0-based index into the selected backend's model pool (ADVERSARIAL_REVIEW_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this call, for manually pinning one pool entry. Turns backend rotation off (a pool-skip can still advance within the backend). An explicit index selects the pool even when a single-model override is set, and is a hard error if the pool is unset/empty or the index is out of range. Usually paired with --backend.
+    - `--exclude-backend` — skip this backend in priority-order selection (repeatable) — e.g. the harness that wrote the change, so the review really comes from another model; cannot be combined with --backend
+    - `--diff-path` — with --diff, limit the staged diff to this git pathspec (repeatable; ':!<glob>' excludes) — for splitting a diff too large for one review
+    - `--prompt-only` — print the prompt this review would send and exit, calling no backend and spending no round (for a caller's own reviewer) (default: False)
+    - `--run-id` — stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the backend that served least recently and demotes one that failed earlier in the run. The adversarial-review skill passes one for the whole loop.
+    - `--allow-extra-round` — permit review calls beyond the per-run cap (for a user who deliberately wants another round); an extra round still records which backend served and which failed, so rotation continues (default: False)
+  - `panel [<plan-file-or-text>] --backends NAME[,NAME...] [--transcript PATH] [--dir <DIR>] [--text-only] [--focus-file <FOCUS_FILE>] [--run-id ID] [--allow-extra-round]` — run a multi-model panel discussion (round 1 parallel, one cross-round, synthesis)
+    - `plan` (nargs: ?)
+    - `--backends` (required)
+    - `--transcript` — transcript file (append-only, never truncated); default a unique timestamped file under the data dir. Printed at start.
+    - `--dir` — root directory of the codebase to inspect in the grounded round 1 (defaults to current working directory)
+    - `--text-only` — disable codebase exploration for round 1 (round 2 is always text-only) (default: False)
+    - `--focus-file` — path to a file of plan-specific risk hints, appended to the round-1 brief
+    - `--run-id` — stable id for the per-run round cap (one panel consumes one round, keyed by --run-id or the plan-file path)
+    - `--allow-extra-round` — permit panel runs beyond the per-run cap (default: False)
+  - `panel-worker --backend NAME --prompt-file PATH [--dir <DIR>] [--text-only]`
+    - `--backend` (required)
+    - `--prompt-file` (required)
+    - `--text-only` (default: False)
+  - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
+  - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
+- Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
+- Filesystem constants:
+  - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
+- Explicit exit codes: `1`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
+- Exceptions:
+  - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
+  - `class NoBackendAvailableError(ReviewError)` — No backend is installed/on PATH and no ``--backend`` was forced.
+  - `class UnknownBackendError(ReviewError)` — The forced ``--backend`` is not present on PATH.
+  - `class ModelIndexConfigError(ReviewError)` — ``--model-index`` names a pool that is unset/empty or an out-of-range index.
+  - `class ImageInputError(ReviewError)` — An image request failed validation (bad path, count, size, or format).
+  - `class ImageSupportError(ReviewError)` — A forced backend cannot accept image input (no headless image flag).
+  - `class AllBackendsFailedError(BackendError)` — Every candidate backend was tried and failed (or was size-ruled-out).
+  - `class PanelError(ReviewError)` — Panel-level failure: fewer than 2 usable backends, or no synthesis.
+- Public classes:
+  - `class ReviewRequest` — One review request for :func:`review_plan`.
+  - `class ReviewResult` — A successful critique: the backend used, its response, and diagnostics.
+- Public functions:
+  - `build_prompt(plan_text: str, focus_hints: str | None, *, grounded: bool = True, diff: bool = False, images: tuple[str, ...] = (), spec_text: str | None = None) -> str` — Build the critique prompt, optionally inserting plan-specific focus hints.
+  - `die(msg: str) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.
+  - `sanitize_plan_text(plan_text: str) -> tuple[str, int]` — Strip ephemeral review debris headers/sections from a plan.
+  - `read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> str` — Return the staged diff (``git diff --cached``) of the repo at ``target_dir``.
+  - `resolve_plan_text(arg: str) -> str` — Resolve a CLI argument to plan text: a file's contents, or the arg itself.
+  - `round_count_for(state: dict[str, object]) -> int` — The number of reviews already recorded for a run's state dict.
+  - `would_exceed_cap(count: int) -> bool` — True when ``count`` already reaches the cap (the call must be refused).
+  - `record_review(state: dict[str, object]) -> dict[str, object]` — Return a copy of ``state`` with the review count incremented and the ``updated`` timestamp refreshed.
+  - `rotation_history_for(key: str) -> tuple[str, ...]` — The backends that served ``key``'s earlier rounds, oldest first.
+  - `run_codex(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``codex`` backend and return its critique text.
+  - `run_agy(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None) -> str` — Run the ``agy`` backend and return its critique text.
+  - `run_opencode(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``opencode`` backend's adversary agent and return its critique text.
+  - `run_copilot(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its critique text.
+  - `run_pi(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``pi`` backend and return its critique text.
+  - `backend_label(backend: str, *, model_index: int | None = None, model: object = _UNSET) -> str` — Return ``backend``'s display label, appending the resolved model if any.
+  - `rotation_order(candidates: list[str], history: Sequence[str], failed: Sequence[str] = ()) -> list[str]` — Order ``candidates`` so the next round tries the healthiest backend first.
+  - `review_plan(request: ReviewRequest, *, verbose: bool = False, quiet: bool = False) -> ReviewResult` — Run one adversarial review of ``request.plan_text`` and return the result.
+  - `run_panel(plan_text: str, backends: list[str], *, focus_hints: str | None, transcript_path: Path, target_dir: Path, text_only: bool) -> tuple[str, list[str]]` — Run the panel and return ``(summary_text, failure_lines)``.
+  - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
+  - `critique_notes_path(artifact: Path) -> Path` — Return the ``<artifact without suffix>-critique-notes.md`` companion.
+  - `artifact_digest(artifact: Path) -> str` — Return the SHA-256 hex digest of the artifact's raw bytes.
+  - `bind_notes(artifact: Path) -> Path` — Stamp the artifact's digest as the notes file's first line.
+  - `notes_status(artifact: Path) -> str` — Classify the artifact's critique-notes binding (see check-notes).
+  - `ensure_data_dir() -> None` — Create the shared artifact directory if it is missing.
+- Subcommand handlers: `cmd_detect`, `cmd_probe`, `cmd_review`, `cmd_panel`, `cmd_panel_worker`, `cmd_bind_notes`, `cmd_check_notes`
+- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_concurrency.py`, `test/test_adversarial_review_panel.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`
 
 ### `agent-scripts/agent_toolkit_paths.py`
 
@@ -107,7 +196,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root() -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_agent_toolkit_paths.py`, `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_second_opinion.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -307,7 +396,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_settings_seed.py`, `test/test_timing.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_harness_discovery_check.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_settings_seed.py`, `test/test_timing.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -721,6 +810,36 @@ Named crash points for proving what a killed process leaves behind.
   - `checkpoint(name: str) -> None` — Die here by SIGKILL if the harness armed this checkpoint; else return.
 - Tested by: `agent-scripts/test_fault_injection.py`, `test/test_fault_checkpoint.py`
 
+### `agent-scripts/gen_adversarial_review.py`
+
+gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template.
+
+- Installed at: `~/.agent-toolkit/scripts/gen_adversarial_review.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): regenerate the adversarial-review skill copies from one template
+  - `--quiet/-q`
+  - `--verbose/-v`
+  - `--check` — exit 1 (with diffs on stderr) if any copy, the contract shape, or a guard phrase is stale
+  - `--stdout` — print the rendered copies, write nothing
+  - `--repo-root` — repository root (default: inferred from this script's path)
+- Explicit exit codes: `1`, `2`
+- Depends on: `cli_common.py`, `harness_spec.py`
+- Public classes:
+  - `class HarnessParams` — One harness's frontmatter block plus its body placeholder values.
+- Public functions:
+  - `is_native_tool(params: HarnessParams) -> bool` — Return True for a harness that reaches the script through Pi's tool.
+  - `render_flag(marker_body: str, params: HarnessParams) -> str` — Render one `{{FLAG:...}}` marker body for ``params``'s harness.
+  - `substitutions(params: HarnessParams) -> dict[str, str]` — Map each `{{TOKEN}}` in the template to this harness's value.
+  - `apply_placeholders(text: str, values: dict[str, str]) -> str` — Replace every `{{TOKEN}}` in ``text`` with its harness-specific value.
+  - `validate_template_markers(template_text: str) -> None` — Raise ``ValueError`` for a malformed or unknown ``{{`` opener.
+  - `render_body(template_text: str, params: HarnessParams) -> str` — Render one harness's body: substitute placeholders, then reflow prose.
+  - `render_file(template_text: str, relpath: str, params: HarnessParams) -> str` — Render one harness's complete file: frontmatter, marker, body.
+  - `render_all(repo_root: Path) -> dict[str, str]` — Render every harness's file, keyed by its repo-relative output path.
+  - `check_contract_shape(repo_root: Path, template_text: str) -> list[str]` — Return problems where a CONTRACT_TOKENS entry is missing from the template.
+  - `check_row_comments(repo_root: Path) -> list[str]` — Return problems where a HARNESS_TABLE keyword argument has no comment on the line immediately above it.
+  - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
+- Tested by: `test/test_gen_adversarial_review.py`
+
 ### `agent-scripts/gen_hooks.py`
 
 gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy.
@@ -892,36 +1011,6 @@ gen_permissions.py — compile the shared bash-permission matrix into every seed
   - `audit_live(repo_root: Path, home: Path) -> tuple[int, list[str]]` — Compare live Claude/opencode permission rules to the generated seeds.
 - Tested by: `test/test_gen_permissions.py`, `test/test_install.py`, `test/test_settings_seed_drift_check.py`
 
-### `agent-scripts/gen_second_opinion.py`
-
-gen_second_opinion.py — regenerate the second-opinion skill copies (one per harness, named in HARNESS_TABLE) from one canonical template.
-
-- Installed at: `~/.agent-toolkit/scripts/gen_second_opinion.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): regenerate the second-opinion skill copies from one template
-  - `--quiet/-q`
-  - `--verbose/-v`
-  - `--check` — exit 1 (with diffs on stderr) if any copy, the contract shape, or a guard phrase is stale
-  - `--stdout` — print the rendered copies, write nothing
-  - `--repo-root` — repository root (default: inferred from this script's path)
-- Explicit exit codes: `1`, `2`
-- Depends on: `cli_common.py`, `harness_spec.py`
-- Public classes:
-  - `class HarnessParams` — One harness's frontmatter block plus its body placeholder values.
-- Public functions:
-  - `is_native_tool(params: HarnessParams) -> bool` — Return True for a harness that reaches the script through Pi's tool.
-  - `render_flag(marker_body: str, params: HarnessParams) -> str` — Render one `{{FLAG:...}}` marker body for ``params``'s harness.
-  - `substitutions(params: HarnessParams) -> dict[str, str]` — Map each `{{TOKEN}}` in the template to this harness's value.
-  - `apply_placeholders(text: str, values: dict[str, str]) -> str` — Replace every `{{TOKEN}}` in ``text`` with its harness-specific value.
-  - `validate_template_markers(template_text: str) -> None` — Raise ``ValueError`` for a malformed or unknown ``{{`` opener.
-  - `render_body(template_text: str, params: HarnessParams) -> str` — Render one harness's body: substitute placeholders, then reflow prose.
-  - `render_file(template_text: str, relpath: str, params: HarnessParams) -> str` — Render one harness's complete file: frontmatter, marker, body.
-  - `render_all(repo_root: Path) -> dict[str, str]` — Render every harness's file, keyed by its repo-relative output path.
-  - `check_contract_shape(repo_root: Path, template_text: str) -> list[str]` — Return problems where a CONTRACT_TOKENS entry is missing from the template.
-  - `check_row_comments(repo_root: Path) -> list[str]` — Return problems where a HARNESS_TABLE keyword argument has no comment on the line immediately above it.
-  - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
-- Tested by: `test/test_gen_second_opinion.py`
-
 ### `agent-scripts/gen_shell_completion.py`
 
 Generate a zsh `#compdef` completion file for a harness CLI.
@@ -1083,7 +1172,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `frontier_of(session: Session) -> DecisionList` — Service-API name for :func:`frontier` — every open decision whose dependencies are all resolved.
   - `render_markdown(session: Session) -> str` — Render a session's status as a Markdown document.
 - Subcommand handlers: `cmd_new`, `cmd_ask`, `cmd_decide`, `cmd_revise`, `cmd_rm`, `cmd_verdict`, `cmd_plan`, `cmd_mark_pending_execution`, `cmd_pending_plan`, `cmd_next`, `cmd_frontier`, `cmd_render`, `cmd_list`, `cmd_show`
-- Tested by: `test/test_grill.py`, `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_grill.py`, `test/test_migration_lock_adoption.py`, `test/test_to_tickets_runner.py`
 
 ### `agent-scripts/guard_rails.py`
 
@@ -1488,7 +1577,7 @@ link_inspect.py — link inspection, path classification, drift finding, and the
 
 ### `agent-scripts/llm_backends.py`
 
-llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from second_opinion.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it.
+llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it.
 
 - Installed at: `~/.agent-toolkit/scripts/llm_backends.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
@@ -1528,7 +1617,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `run_copilot(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its text output.
   - `run_pi(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Pi's headless mode and return its text output.
   - `run_opencode(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None) -> str` — Run opencode's default agent (no ``--agent`` override) and return its text output.
-- Tested by: `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_dev_status.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_second_opinion_panel.py`, `test/test_timing.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_panel.py`, `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_dev_status.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`
 
 ### `agent-scripts/migration_lock.py`
 
@@ -1734,96 +1823,7 @@ Temporary machinery for the clean-break renames: env fallbacks and store transfo
   - `run_transforms(home: Path, *, dry_run: bool, adapters: Sequence[StoreAdapter] | None = None, transforms: Sequence[Transform] | None = None, moves: Sequence[StoreMove] | None = None) -> list[str]` — Run every pending store move, then bring every store file under ``home`` to its adapter's current version.
   - `checklist(old: str, new: str, release: str, *, files: Sequence[Path] | None = None) -> str` — Markdown checklist for one rename: the ledger items plus manual-edit hits.
   - `build_parser() -> argparse.ArgumentParser`
-- Tested by: `test/test_install.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`
-
-### `agent-scripts/second_opinion.py`
-
-second_opinion.py — one-shot adversarial critique of a plan from a non-Claude backend. Single-round by design: the multi-round loop, plan revision, and convergence judgment all require LLM reasoning and live in prose instructions, not here.
-
-- Installed at: `~/.agent-toolkit/scripts/second_opinion.py` (all harnesses)
-- Entrypoint: executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): one-shot adversarial critique of a plan from a non-Claude backend
-  - `--quiet/-q`
-  - `--verbose/-v`
-- Subcommands:
-  - `detect [--mode {text-only,grounded}]` — list available backends as JSON
-    - `--mode` — contract view to report: text-only (default) or grounded (checks the per-mode read-reach override, so a containment-dependent backend reports as unavailable for grounded mode when containment is unavailable) (choices: text-only, grounded; default: text-only)
-  - `probe [--backend NAME[,NAME...]]` — probe each backend's model pool and report per-model availability and the installed CLI version as JSON
-    - `--backend` — probe only these backend(s) (comma-separated list allowed) instead of every installed backend in priority order; an entry not installed is reported as not_installed, not an error
-  - `review [<plan-file-or-text>] [--diff] [--image PATH] [--backend NAME[,NAME...]] [--dir <DIR>] [--text-only] [--spec FILE] [--focus-file <FOCUS_FILE>] [--model-index N] [--exclude-backend NAME] [--diff-path PATHSPEC] [--prompt-only] [--run-id ID] [--allow-extra-round]` — get one critique from the priority-selected (per-run rotated) backend
-    - `plan` (nargs: ?)
-    - `--diff` — review the staged diff (git diff --cached in --dir) for bugs instead of critiquing a plan; do not also pass a plan (default: False)
-    - `--image` — attach an image file to the review (repeatable), sending the images plus the rubric to a vision-capable backend; the review then runs text-only, and is mutually exclusive with --diff. Images are size/count/format limited, and a backend without a headless image flag (agy) is skipped or fails explicitly, never a silent text-only fallback
-    - `--backend` — force backend(s) in order, first success wins (comma-separated list allowed) instead of priority-order fallback; a single name keeps the strict one-backend-only contract, while a list skips an entry that is not installed with a notice. Turns backend rotation off: every round uses the named backend(s)
-    - `--dir` — root directory of the codebase to inspect in grounded review (defaults to current working directory)
-    - `--text-only` — disable codebase exploration and run ungrounded text-only critique (default: False)
-    - `--spec` — with --diff, the spec the change implements: the reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line
-    - `--focus-file` — path to a file of plan-specific risk hints, appended to the critique prompt as areas to scrutinize (supplements, not replaces, the generic adversarial mandate)
-    - `--model-index` — 0-based index into the selected backend's model pool (SECOND_OPINION_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this call, for manually pinning one pool entry. Turns backend rotation off (a pool-skip can still advance within the backend). An explicit index selects the pool even when a single-model override is set, and is a hard error if the pool is unset/empty or the index is out of range. Usually paired with --backend.
-    - `--exclude-backend` — skip this backend in priority-order selection (repeatable) — e.g. the harness that wrote the change, so the review really comes from another model; cannot be combined with --backend
-    - `--diff-path` — with --diff, limit the staged diff to this git pathspec (repeatable; ':!<glob>' excludes) — for splitting a diff too large for one review
-    - `--prompt-only` — print the prompt this review would send and exit, calling no backend and spending no round (for a caller's own reviewer) (default: False)
-    - `--run-id` — stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the backend that served least recently and demotes one that failed earlier in the run. The second-opinion skill passes one for the whole loop.
-    - `--allow-extra-round` — permit review calls beyond the per-run cap (for a user who deliberately wants another round); an extra round still records which backend served and which failed, so rotation continues (default: False)
-  - `panel [<plan-file-or-text>] --backends NAME[,NAME...] [--transcript PATH] [--dir <DIR>] [--text-only] [--focus-file <FOCUS_FILE>] [--run-id ID] [--allow-extra-round]` — run a multi-model panel discussion (round 1 parallel, one cross-round, synthesis)
-    - `plan` (nargs: ?)
-    - `--backends` (required)
-    - `--transcript` — transcript file (append-only, never truncated); default a unique timestamped file under the data dir. Printed at start.
-    - `--dir` — root directory of the codebase to inspect in the grounded round 1 (defaults to current working directory)
-    - `--text-only` — disable codebase exploration for round 1 (round 2 is always text-only) (default: False)
-    - `--focus-file` — path to a file of plan-specific risk hints, appended to the round-1 brief
-    - `--run-id` — stable id for the per-run round cap (one panel consumes one round, keyed by --run-id or the plan-file path)
-    - `--allow-extra-round` — permit panel runs beyond the per-run cap (default: False)
-  - `panel-worker --backend NAME --prompt-file PATH [--dir <DIR>] [--text-only]`
-    - `--backend` (required)
-    - `--prompt-file` (required)
-    - `--text-only` (default: False)
-  - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
-  - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
-- Environment: `SECOND_OPINION_AGY_MODEL`, `SECOND_OPINION_AGY_MODEL_POOL`, `SECOND_OPINION_AGY_TIMEOUT_SECONDS`, `SECOND_OPINION_CODEX_MODEL`, `SECOND_OPINION_CODEX_MODEL_POOL`, `SECOND_OPINION_CODEX_TIMEOUT_SECONDS`, `SECOND_OPINION_COPILOT_MODEL`, `SECOND_OPINION_COPILOT_MODEL_POOL`, `SECOND_OPINION_COPILOT_TIMEOUT_SECONDS`, `SECOND_OPINION_OPENCODE_MODEL`, `SECOND_OPINION_OPENCODE_MODEL_POOL`, `SECOND_OPINION_OPENCODE_TIMEOUT_SECONDS`, `SECOND_OPINION_PI_MODEL`, `SECOND_OPINION_PI_MODEL_POOL`, `SECOND_OPINION_PI_TIMEOUT_SECONDS`, `SECOND_OPINION_TIMEOUT_SECONDS`
-- Filesystem constants:
-  - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
-- Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `llm_backends.py`, `migration_lock.py`
-- Exceptions:
-  - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
-  - `class NoBackendAvailableError(ReviewError)` — No backend is installed/on PATH and no ``--backend`` was forced.
-  - `class UnknownBackendError(ReviewError)` — The forced ``--backend`` is not present on PATH.
-  - `class ModelIndexConfigError(ReviewError)` — ``--model-index`` names a pool that is unset/empty or an out-of-range index.
-  - `class ImageInputError(ReviewError)` — An image request failed validation (bad path, count, size, or format).
-  - `class ImageSupportError(ReviewError)` — A forced backend cannot accept image input (no headless image flag).
-  - `class AllBackendsFailedError(BackendError)` — Every candidate backend was tried and failed (or was size-ruled-out).
-  - `class PanelError(ReviewError)` — Panel-level failure: fewer than 2 usable backends, or no synthesis.
-- Public classes:
-  - `class ReviewRequest` — One review request for :func:`review_plan`.
-  - `class ReviewResult` — A successful critique: the backend used, its response, and diagnostics.
-- Public functions:
-  - `build_prompt(plan_text: str, focus_hints: str | None, *, grounded: bool = True, diff: bool = False, images: tuple[str, ...] = (), spec_text: str | None = None) -> str` — Build the critique prompt, optionally inserting plan-specific focus hints.
-  - `die(msg: str) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.
-  - `sanitize_plan_text(plan_text: str) -> tuple[str, int]` — Strip ephemeral review debris headers/sections from a plan.
-  - `read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> str` — Return the staged diff (``git diff --cached``) of the repo at ``target_dir``.
-  - `resolve_plan_text(arg: str) -> str` — Resolve a CLI argument to plan text: a file's contents, or the arg itself.
-  - `round_count_for(state: dict[str, object]) -> int` — The number of reviews already recorded for a run's state dict.
-  - `would_exceed_cap(count: int) -> bool` — True when ``count`` already reaches the cap (the call must be refused).
-  - `record_review(state: dict[str, object]) -> dict[str, object]` — Return a copy of ``state`` with the review count incremented and the ``updated`` timestamp refreshed.
-  - `rotation_history_for(key: str) -> tuple[str, ...]` — The backends that served ``key``'s earlier rounds, oldest first.
-  - `run_codex(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``codex`` backend and return its critique text.
-  - `run_agy(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None) -> str` — Run the ``agy`` backend and return its critique text.
-  - `run_opencode(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``opencode`` backend's adversary agent and return its critique text.
-  - `run_copilot(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its critique text.
-  - `run_pi(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``pi`` backend and return its critique text.
-  - `backend_label(backend: str, *, model_index: int | None = None, model: object = _UNSET) -> str` — Return ``backend``'s display label, appending the resolved model if any.
-  - `rotation_order(candidates: list[str], history: Sequence[str], failed: Sequence[str] = ()) -> list[str]` — Order ``candidates`` so the next round tries the healthiest backend first.
-  - `review_plan(request: ReviewRequest, *, verbose: bool = False, quiet: bool = False) -> ReviewResult` — Run one adversarial review of ``request.plan_text`` and return the result.
-  - `run_panel(plan_text: str, backends: list[str], *, focus_hints: str | None, transcript_path: Path, target_dir: Path, text_only: bool) -> tuple[str, list[str]]` — Run the panel and return ``(summary_text, failure_lines)``.
-  - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
-  - `critique_notes_path(artifact: Path) -> Path` — Return the ``<artifact without suffix>-critique-notes.md`` companion.
-  - `artifact_digest(artifact: Path) -> str` — Return the SHA-256 hex digest of the artifact's raw bytes.
-  - `bind_notes(artifact: Path) -> Path` — Stamp the artifact's digest as the notes file's first line.
-  - `notes_status(artifact: Path) -> str` — Classify the artifact's critique-notes binding (see check-notes).
-  - `ensure_data_dir() -> None` — Create the shared artifact directory if it is missing.
-- Subcommand handlers: `cmd_detect`, `cmd_probe`, `cmd_review`, `cmd_panel`, `cmd_panel_worker`, `cmd_bind_notes`, `cmd_check_notes`
-- Tested by: `test/test_migration_lock_adoption.py`, `test/test_second_opinion.py`, `test/test_second_opinion_concurrency.py`, `test/test_second_opinion_panel.py`, `test/test_timing.py`
+- Tested by: `agent-scripts/test_bootstrap.py`, `test/test_adversarial_review.py`, `test/test_gen_interfaces.py`, `test/test_install.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`
 
 ### `agent-scripts/seed_hook_subset_guard.py`
 
@@ -2184,13 +2184,14 @@ Per-worktree backlog provenance: one explicit marker, shared predicates.
 
 Workflow availability by harness. Each row is a workflow this repository
 ships; the shared workflows are generated from `templates/*.tmpl` by
-`gen_skills.py` (and `gen_second_opinion.py` for `/second-opinion`), so their
+`gen_skills.py` (and `gen_adversarial_review.py` for `/adversarial-review`), so their
 `claude/commands/` copies are rendered ports rather than the canonical
 source. Presence below is the file existing in the repo; the description is
 the workflow's template plus its generator's capability/parameter tables.
 
 | Workflow | Origin | claude | copilot | opencode | agy | pi | codex |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `/adversarial-review` | template | yes | yes | yes | yes | yes | yes |
 | `/analyze-sessions` | template | yes | yes | yes | yes | yes | yes |
 | `/backlog-item` | template | yes | yes | yes | yes | yes | yes |
 | `/dashboard` | template | yes | yes | yes | yes | yes | yes |
@@ -2204,7 +2205,6 @@ the workflow's template plus its generator's capability/parameter tables.
 | `/recap` | template | yes | yes | yes | yes | yes | yes |
 | `/retro` | template | yes | yes | yes | yes | yes | yes |
 | `/review-diff` | template | yes | yes | yes | yes | yes | yes |
-| `/second-opinion` | template | yes | yes | yes | yes | yes | yes |
 | `/shunt-artifacts` | template | yes | yes | yes | yes | yes | yes |
 | `/skill-drift-audit` | hand-authored | yes | — | — | — | — | — |
 | `/skill-map` | hand-authored | yes | — | — | — | — | — |
@@ -2213,11 +2213,15 @@ the workflow's template plus its generator's capability/parameter tables.
 | `/swarm` | template | yes | yes | — | — | — | — |
 | `/to-tickets` | template | yes | yes | yes | yes | yes | yes |
 
+- **`/adversarial-review`** — Send a plan to a non-Claude model for adversarial critique, then iterate — revise, re-send, repeat — until the critique stops surfacing anything new or a round cap is hit. Use when the user wants a second opinion, an outside critique, or to stress-test a plan against a different model.
+  - Generated from: `templates/adversarial_review.md.tmpl` by `gen_adversarial_review.py`
+  - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
+  - Installed at: `~/.claude/commands/adversarial-review.md` (claude)
 - **`/analyze-sessions`** — Analyze coding-agent sessions across pi, Claude Code, opencode, Copilot CLI, agy, and Codex: calculate token/USD cost rollups, report first-write milestones, list user prompts, or search message transcripts. Use when the user asks about session costs, token usage, previous prompts, time to first write, or wants to search past coding session transcripts across harnesses.
   - Generated from: `templates/analyze_sessions.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/analyze-sessions.md` (claude)
-- **`/backlog-item`** — Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), second-opinion critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item.
+- **`/backlog-item`** — Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item.
   - Generated from: `templates/backlog_item.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/backlog-item.md` (claude)
@@ -2260,14 +2264,10 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/retro.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/retro.md` (claude)
-- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (second_opinion.py review --diff), then triage each finding fix or reject-with-reason, record simplifications report-only, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent when no backend is available. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
+- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (adversarial_review.py review --diff), then triage each finding fix or reject-with-reason, record simplifications report-only, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent when no backend is available. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
   - Generated from: `templates/review_diff.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/review-diff.md` (claude)
-- **`/second-opinion`** — Send a plan to a non-Claude model for adversarial critique, then iterate — revise, re-send, repeat — until the critique stops surfacing anything new or a round cap is hit. Use when the user wants a second opinion, an outside critique, or to stress-test a plan against a different model.
-  - Generated from: `templates/second_opinion.md.tmpl` by `gen_second_opinion.py`
-  - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
-  - Installed at: `~/.claude/commands/second-opinion.md` (claude)
 - **`/shunt-artifacts`** — Shunt a ticket worktree's untracked files out of the repo: move personal artifacts (runbooks, demo decks, screenshots) to a per-ticket folder, stage forgotten code, leave junk in place, each after the user confirms its label. Never deletes. Use when the user says 'shunt my artifacts', 'file away my runbook', 'move my notes out of the worktree', 'what is untracked here', or when land delegates its untracked-files step.
   - Generated from: `templates/shunt_artifacts.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
@@ -2359,6 +2359,7 @@ are copy-once seeds for exactly that reason.
 | `pi/AGENTS.md` | not symlinked by `links.toml` |
 | `pi/CLAUDE.md` | not symlinked by `links.toml` |
 | `pi/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
+| `pi/extensions/adversarial-review-tool.ts` | `~/.pi/agent/extensions/adversarial-review-tool.ts` (pi) |
 | `pi/extensions/compaction-backlog-sync.ts` | `~/.pi/agent/extensions/compaction-backlog-sync.ts` (pi) |
 | `pi/extensions/custom-footer.ts` | `~/.pi/agent/extensions/custom-footer.ts` (pi) |
 | `pi/extensions/cwd.ts` | `~/.pi/agent/extensions/cwd.ts` (pi) |
@@ -2377,7 +2378,6 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/philosophy-header.ts` | `~/.pi/agent/extensions/philosophy-header.ts` (pi) |
 | `pi/extensions/question-tool.ts` | `~/.pi/agent/extensions/question-tool.ts` (pi) |
 | `pi/extensions/ruff-format-on-edit.ts` | `~/.pi/agent/extensions/ruff-format-on-edit.ts` (pi) |
-| `pi/extensions/second-opinion-tool.ts` | `~/.pi/agent/extensions/second-opinion-tool.ts` (pi) |
 | `pi/extensions/standup-tool.ts` | `~/.pi/agent/extensions/standup-tool.ts` (pi) |
 | `pi/extensions/swarm-amend-ack.ts` | `~/.pi/agent/extensions/swarm-amend-ack.ts` (pi) |
 | `pi/extensions/swarm-lib/swarm-herdr.ts` | not symlinked by `links.toml` |
@@ -2390,6 +2390,7 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/trust-session.ts` | `~/.pi/agent/extensions/trust-session.ts` (pi) |
 | `pi/package-lock.json` | not symlinked by `links.toml` |
 | `pi/package.json` | not symlinked by `links.toml` |
+| `pi/prompts/adversarial-review.md` | `~/.pi/agent/prompts/adversarial-review.md` (pi) |
 | `pi/prompts/analyze-sessions.md` | `~/.pi/agent/prompts/analyze-sessions.md` (pi) |
 | `pi/prompts/backlog-item.md` | `~/.pi/agent/prompts/backlog-item.md` (pi) |
 | `pi/prompts/dashboard.md` | `~/.pi/agent/prompts/dashboard.md` (pi) |
@@ -2401,12 +2402,12 @@ are copy-once seeds for exactly that reason.
 | `pi/prompts/recap.md` | `~/.pi/agent/prompts/recap.md` (pi) |
 | `pi/prompts/retro.md` | `~/.pi/agent/prompts/retro.md` (pi) |
 | `pi/prompts/review-diff.md` | `~/.pi/agent/prompts/review-diff.md` (pi) |
-| `pi/prompts/second-opinion.md` | `~/.pi/agent/prompts/second-opinion.md` (pi) |
 | `pi/prompts/shunt-artifacts.md` | `~/.pi/agent/prompts/shunt-artifacts.md` (pi) |
 | `pi/prompts/spec.md` | `~/.pi/agent/prompts/spec.md` (pi) |
 | `pi/prompts/standup.md` | `~/.pi/agent/prompts/standup.md` (pi) |
 | `pi/prompts/to-tickets.md` | `~/.pi/agent/prompts/to-tickets.md` (pi) |
 | `pi/settings.json` | not symlinked by `links.toml` |
+| `pi/test/adversarial-review-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/compaction-backlog-sync.test.ts` | not symlinked by `links.toml` |
 | `pi/test/copilot-plugin-dir.test.ts` | not symlinked by `links.toml` |
 | `pi/test/copilot-swarm.test.ts` | not symlinked by `links.toml` |
@@ -2428,7 +2429,6 @@ are copy-once seeds for exactly that reason.
 | `pi/test/question-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/render-picker-fixtures.ts` | not symlinked by `links.toml` |
 | `pi/test/ruff-format-on-edit.test.ts` | not symlinked by `links.toml` |
-| `pi/test/second-opinion-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/standup-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/swarm-amend-ack.test.ts` | not symlinked by `links.toml` |
 | `pi/test/swarm-module-surface.test.ts` | not symlinked by `links.toml` |
@@ -2653,6 +2653,39 @@ invocation of a given script is not listed. `--check` exits `3` (not
 `1`) when this section would change, since the fix is editing the
 named doc, not regenerating this file.
 
+### `adversarial_review.py`
+
+| Doc | Status |
+| --- | --- |
+| `agy/skills/adversarial-review/SKILL.md` | OK |
+| `agy/skills/grill-me/SKILL.md` | OK |
+| `agy/skills/review-diff/SKILL.md` | OK |
+| `agy/skills/spec/SKILL.md` | OK |
+| `claude/commands/adversarial-review.md` | OK |
+| `claude/commands/grill-me.md` | OK |
+| `claude/commands/review-diff.md` | OK |
+| `claude/commands/spec.md` | OK |
+| `codex/skills/adversarial-review/SKILL.md` | OK |
+| `codex/skills/grill-me/SKILL.md` | OK |
+| `codex/skills/review-diff/SKILL.md` | OK |
+| `codex/skills/spec/SKILL.md` | OK |
+| `copilot/skills/adversarial-review/SKILL.md` | OK |
+| `copilot/skills/grill-me/SKILL.md` | OK |
+| `copilot/skills/review-diff/SKILL.md` | OK |
+| `copilot/skills/spec/SKILL.md` | OK |
+| `opencode/command/adversarial-review.md` | OK |
+| `opencode/command/grill-me.md` | OK |
+| `opencode/command/review-diff.md` | OK |
+| `opencode/command/spec.md` | OK |
+| `opencode/skills/adversarial-review/SKILL.md` | OK |
+| `opencode/skills/grill-me/SKILL.md` | OK |
+| `opencode/skills/review-diff/SKILL.md` | OK |
+| `opencode/skills/spec/SKILL.md` | OK |
+| `pi/skills/adversarial-review/SKILL.md` | OK |
+| `pi/skills/grill-me/SKILL.md` | OK |
+| `pi/skills/review-diff/SKILL.md` | OK |
+| `pi/skills/spec/SKILL.md` | OK |
+
 ### `analyze_sessions.py`
 
 | Doc | Status |
@@ -2686,66 +2719,72 @@ named doc, not regenerating this file.
 
 | Doc | Status |
 | --- | --- |
+| `agy/skills/adversarial-review/SKILL.md` | OK |
 | `agy/skills/backlog-item/SKILL.md` | OK |
 | `agy/skills/dashboard/SKILL.md` | OK |
 | `agy/skills/land/SKILL.md` | OK |
 | `agy/skills/obe-triage/SKILL.md` | OK |
 | `agy/skills/recap/SKILL.md` | OK |
-| `agy/skills/second-opinion/SKILL.md` | OK |
 | `agy/skills/shunt-artifacts/SKILL.md` | OK |
 | `agy/skills/standup/SKILL.md` | OK |
 | `agy/skills/to-tickets/SKILL.md` | OK |
+| `claude/commands/adversarial-review.md` | OK |
 | `claude/commands/backlog-item.md` | OK |
 | `claude/commands/dashboard.md` | OK |
 | `claude/commands/foreman.md` | OK |
 | `claude/commands/land.md` | OK |
 | `claude/commands/obe-triage.md` | OK |
 | `claude/commands/recap.md` | OK |
-| `claude/commands/second-opinion.md` | OK |
 | `claude/commands/shunt-artifacts.md` | OK |
 | `claude/commands/standup.md` | OK |
 | `claude/commands/swarm.md` | OK |
 | `claude/commands/to-tickets.md` | OK |
+| `codex/skills/adversarial-review/SKILL.md` | OK |
 | `codex/skills/backlog-item/SKILL.md` | OK |
 | `codex/skills/dashboard/SKILL.md` | OK |
 | `codex/skills/land/SKILL.md` | OK |
 | `codex/skills/obe-triage/SKILL.md` | OK |
 | `codex/skills/recap/SKILL.md` | OK |
-| `codex/skills/second-opinion/SKILL.md` | OK |
 | `codex/skills/shunt-artifacts/SKILL.md` | OK |
 | `codex/skills/standup/SKILL.md` | OK |
 | `codex/skills/to-tickets/SKILL.md` | OK |
+| `copilot/skills/adversarial-review/SKILL.md` | OK |
 | `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/dashboard/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 | `copilot/skills/land/SKILL.md` | OK |
 | `copilot/skills/obe-triage/SKILL.md` | OK |
 | `copilot/skills/recap/SKILL.md` | OK |
-| `copilot/skills/second-opinion/SKILL.md` | OK |
 | `copilot/skills/shunt-artifacts/SKILL.md` | OK |
 | `copilot/skills/standup/SKILL.md` | OK |
 | `copilot/skills/swarm/SKILL.md` | OK |
 | `copilot/skills/to-tickets/SKILL.md` | OK |
+| `opencode/command/adversarial-review.md` | OK |
 | `opencode/command/backlog-item.md` | OK |
 | `opencode/command/dashboard.md` | OK |
 | `opencode/command/land.md` | OK |
 | `opencode/command/obe-triage.md` | OK |
 | `opencode/command/recap.md` | OK |
-| `opencode/command/second-opinion.md` | OK |
 | `opencode/command/shunt-artifacts.md` | OK |
 | `opencode/command/standup.md` | OK |
 | `opencode/command/to-tickets.md` | OK |
+| `opencode/skills/adversarial-review/SKILL.md` | OK |
 | `opencode/skills/land/SKILL.md` | OK |
-| `opencode/skills/second-opinion/SKILL.md` | OK |
 | `opencode/skills/shunt-artifacts/SKILL.md` | OK |
+| `pi/skills/adversarial-review/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
 | `pi/skills/dashboard/SKILL.md` | OK |
 | `pi/skills/land/SKILL.md` | OK |
 | `pi/skills/obe-triage/SKILL.md` | OK |
 | `pi/skills/recap/SKILL.md` | OK |
-| `pi/skills/second-opinion/SKILL.md` | OK |
 | `pi/skills/shunt-artifacts/SKILL.md` | OK |
 | `pi/skills/standup/SKILL.md` | OK |
+
+### `gen_adversarial_review.py`
+
+| Doc | Status |
+| --- | --- |
+| `claude/commands/skill-drift-audit.md` | OK |
 
 ### `gen_interfaces.py`
 
@@ -2753,12 +2792,6 @@ named doc, not regenerating this file.
 | --- | --- |
 | `claude/commands/skill-drift-audit.md` | OK |
 | `claude/commands/skill-map.md` | OK |
-
-### `gen_second_opinion.py`
-
-| Doc | Status |
-| --- | --- |
-| `claude/commands/skill-drift-audit.md` | OK |
 
 ### `gen_skills.py`
 
@@ -2776,31 +2809,31 @@ named doc, not regenerating this file.
 
 | Doc | Status |
 | --- | --- |
+| `agy/skills/adversarial-review/SKILL.md` | OK |
 | `agy/skills/grill-me/SKILL.md` | OK |
-| `agy/skills/second-opinion/SKILL.md` | OK |
 | `agy/skills/spec/SKILL.md` | OK |
 | `agy/skills/to-tickets/SKILL.md` | OK |
+| `claude/commands/adversarial-review.md` | OK |
 | `claude/commands/grill-me.md` | OK |
-| `claude/commands/second-opinion.md` | OK |
 | `claude/commands/spec.md` | OK |
 | `claude/commands/to-tickets.md` | OK |
+| `codex/skills/adversarial-review/SKILL.md` | OK |
 | `codex/skills/grill-me/SKILL.md` | OK |
-| `codex/skills/second-opinion/SKILL.md` | OK |
 | `codex/skills/spec/SKILL.md` | OK |
 | `codex/skills/to-tickets/SKILL.md` | OK |
+| `copilot/skills/adversarial-review/SKILL.md` | OK |
 | `copilot/skills/grill-me/SKILL.md` | OK |
-| `copilot/skills/second-opinion/SKILL.md` | OK |
 | `copilot/skills/spec/SKILL.md` | OK |
 | `copilot/skills/to-tickets/SKILL.md` | OK |
+| `opencode/command/adversarial-review.md` | OK |
 | `opencode/command/grill-me.md` | OK |
-| `opencode/command/second-opinion.md` | OK |
 | `opencode/command/spec.md` | OK |
 | `opencode/command/to-tickets.md` | OK |
+| `opencode/skills/adversarial-review/SKILL.md` | OK |
 | `opencode/skills/grill-me/SKILL.md` | OK |
-| `opencode/skills/second-opinion/SKILL.md` | OK |
 | `opencode/skills/spec/SKILL.md` | OK |
+| `pi/skills/adversarial-review/SKILL.md` | OK |
 | `pi/skills/grill-me/SKILL.md` | OK |
-| `pi/skills/second-opinion/SKILL.md` | OK |
 | `pi/skills/spec/SKILL.md` | OK |
 | `pi/skills/to-tickets/SKILL.md` | OK |
 
@@ -2832,39 +2865,6 @@ named doc, not regenerating this file.
 | `copilot/skills/foreman/SKILL.md` | OK |
 | `copilot/skills/swarm/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
-
-### `second_opinion.py`
-
-| Doc | Status |
-| --- | --- |
-| `agy/skills/grill-me/SKILL.md` | OK |
-| `agy/skills/review-diff/SKILL.md` | OK |
-| `agy/skills/second-opinion/SKILL.md` | OK |
-| `agy/skills/spec/SKILL.md` | OK |
-| `claude/commands/grill-me.md` | OK |
-| `claude/commands/review-diff.md` | OK |
-| `claude/commands/second-opinion.md` | OK |
-| `claude/commands/spec.md` | OK |
-| `codex/skills/grill-me/SKILL.md` | OK |
-| `codex/skills/review-diff/SKILL.md` | OK |
-| `codex/skills/second-opinion/SKILL.md` | OK |
-| `codex/skills/spec/SKILL.md` | OK |
-| `copilot/skills/grill-me/SKILL.md` | OK |
-| `copilot/skills/review-diff/SKILL.md` | OK |
-| `copilot/skills/second-opinion/SKILL.md` | OK |
-| `copilot/skills/spec/SKILL.md` | OK |
-| `opencode/command/grill-me.md` | OK |
-| `opencode/command/review-diff.md` | OK |
-| `opencode/command/second-opinion.md` | OK |
-| `opencode/command/spec.md` | OK |
-| `opencode/skills/grill-me/SKILL.md` | OK |
-| `opencode/skills/review-diff/SKILL.md` | OK |
-| `opencode/skills/second-opinion/SKILL.md` | OK |
-| `opencode/skills/spec/SKILL.md` | OK |
-| `pi/skills/grill-me/SKILL.md` | OK |
-| `pi/skills/review-diff/SKILL.md` | OK |
-| `pi/skills/second-opinion/SKILL.md` | OK |
-| `pi/skills/spec/SKILL.md` | OK |
 
 ### `standup.py`
 
@@ -2926,24 +2926,24 @@ new one, `--check` catches it the same as any other stale content.
 
 | Skill | Mentions |
 | --- | --- |
+| `/adversarial-review` | `backlog-item`, `review-diff` |
 | `/analyze-sessions` | `backlog-item` |
-| `/backlog-item` | `dashboard`, `foreman`, `grill-me`, `land`, `review-diff`, `second-opinion`, `shunt-artifacts`, `spec` |
+| `/backlog-item` | `adversarial-review`, `dashboard`, `foreman`, `grill-me`, `land`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/dashboard` | `recap` |
 | `/draft-voice` | — |
 | `/foreman` | `backlog-item`, `land`, `shunt-artifacts`, `swarm` |
-| `/grill-me` | `second-opinion`, `spec` |
+| `/grill-me` | `adversarial-review`, `spec` |
 | `/guidance-audit` | — |
 | `/land` | `backlog-item`, `dashboard`, `review-diff`, `shunt-artifacts`, `spec` |
-| `/make-skill` | `draft-voice`, `grill-me`, `guidance-audit`, `obe-triage`, `second-opinion`, `spec`, `standup`, `to-tickets` |
+| `/make-skill` | `adversarial-review`, `draft-voice`, `grill-me`, `guidance-audit`, `obe-triage`, `spec`, `standup`, `to-tickets` |
 | `/obe-triage` | — |
 | `/recap` | — |
 | `/retro` | — |
 | `/review-diff` | `backlog-item`, `land`, `spec` |
-| `/second-opinion` | `backlog-item`, `review-diff` |
 | `/shunt-artifacts` | `foreman`, `land`, `review-diff` |
 | `/skill-drift-audit` | `land` |
 | `/skill-map` | — |
-| `/spec` | `backlog-item`, `grill-me`, `second-opinion` |
+| `/spec` | `adversarial-review`, `backlog-item`, `grill-me` |
 | `/standup` | `dashboard`, `land` |
 | `/swarm` | `backlog-item`, `foreman` |
-| `/to-tickets` | `grill-me`, `second-opinion`, `spec` |
+| `/to-tickets` | `adversarial-review`, `grill-me`, `spec` |

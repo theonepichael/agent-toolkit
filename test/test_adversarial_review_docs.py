@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Keep the second-opinion guidance copies in sync.
+"""Keep the adversarial-review guidance copies in sync.
 
-The second-opinion contract lives in five hand-maintained copies
-(claude/commands/second-opinion.md plus four sibling skill/command forms).
+The adversarial-review contract lives in five hand-maintained copies
+(claude/commands/adversarial-review.md plus four sibling skill/command forms).
 They have drifted before and each drift caused a real bug. This test asserts
 every copy still carries the required contract markers, so a future edit to
 one copy that forgets the model-pool rotation / no-pool safety net fails
-loudly here. The single-source generator (meta-second-opinion-single-source)
+loudly here. The single-source generator (gen_adversarial_review.py)
 is meant to replace these copies eventually; until then this holds the line.
 """
 
@@ -17,7 +17,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Every copy must carry all of these markers. Keep in sync with
-# claude/commands/second-opinion.md (the canonical copy).
+# claude/commands/adversarial-review.md (the canonical copy).
 REQUIRED_MARKERS = (
     # rounds sharing a run id rotate across backends (model families)
     "Rounds rotate across backends on their own",
@@ -50,29 +50,29 @@ REQUIRED_MARKERS = (
 # Finalize binds the critique-notes file to the saved plan's content hash —
 # backlog-item's resume check trusts only a binding that still matches. Five
 # copies run the script; pi's names its native tool's action, because
-# second_opinion.py is deliberately off pi's bash allowlist.
+# adversarial_review.py is deliberately off pi's bash allowlist.
 BIND_NOTES_MARKERS = {
-    "pi/prompts/second-opinion.md": ("`second_opinion` tool's `bind-notes` action",),
-    "pi/skills/second-opinion/SKILL.md": (
-        "`second_opinion` tool's `bind-notes` action",
+    "pi/prompts/adversarial-review.md": ("`adversarial_review` tool's `bind-notes` action",),
+    "pi/skills/adversarial-review/SKILL.md": (
+        "`adversarial_review` tool's `bind-notes` action",
     ),
 }
-DEFAULT_BIND_NOTES_MARKERS = ("second_opinion.py bind-notes <plan path>",)
+DEFAULT_BIND_NOTES_MARKERS = ("adversarial_review.py bind-notes <plan path>",)
 
 # The usage block and the loop's per-round call are the two sections whose
 # form is genuinely per-harness: five copies show runnable commands naming
 # the CLI flags, while pi's name the tool's parameters instead, because pi
-# calls the native second_opinion tool rather than shelling out. Both forms
+# calls the native adversarial_review tool rather than shelling out. Both forms
 # keep the model-index knob in the usage block (a manual pin), while the
 # loop's per-round call passes only the run id, which drives backend
 # rotation — these are the markers for it. Everything else in REQUIRED_MARKERS is identical across
 # every copy and stays there.
 MODEL_INDEX_MARKERS = {
-    "pi/prompts/second-opinion.md": (
+    "pi/prompts/adversarial-review.md": (
         "modelIndex",
         "runId = <run_id> # one call; rotates backends per runId",
     ),
-    "pi/skills/second-opinion/SKILL.md": (
+    "pi/skills/adversarial-review/SKILL.md": (
         "modelIndex",
         "runId = <run_id> # one call; rotates backends per runId",
     ),
@@ -97,16 +97,16 @@ FORBIDDEN_MARKERS = (
 # pi/extensions/permission-gate.ts's bash allowlist — a bash call to it there
 # stalls on a confirmation prompt or fails outright headless.
 GRILL_LOOKUP_MARKERS = {
-    "pi/prompts/second-opinion.md": ("`grill` tool's `show` action",),
-    "pi/skills/second-opinion/SKILL.md": ("`grill` tool's `show` action",),
+    "pi/prompts/adversarial-review.md": ("`grill` tool's `show` action",),
+    "pi/skills/adversarial-review/SKILL.md": ("`grill` tool's `show` action",),
 }
 DEFAULT_GRILL_LOOKUP_MARKERS = ("`grill.py show`",)
 
 # The focus-hints mechanism (callers + risk areas). Seven copies pass it as
 # the script's flag; pi's name the native tool's `focusFile` parameter.
 FOCUS_FILE_MARKERS = {
-    "pi/prompts/second-opinion.md": ("focusFile = <that path>",),
-    "pi/skills/second-opinion/SKILL.md": ("focusFile = <that path>",),
+    "pi/prompts/adversarial-review.md": ("focusFile = <that path>",),
+    "pi/skills/adversarial-review/SKILL.md": ("focusFile = <that path>",),
 }
 DEFAULT_FOCUS_FILE_MARKERS = ("--focus-file",)
 
@@ -116,35 +116,35 @@ DEFAULT_FOCUS_FILE_MARKERS = ("--focus-file",)
 # copies point at `detect --mode grounded`. Pi's copies drive the native tool,
 # whose actions are described in prose and whose detect takes mode grounded.
 USAGE_MARKERS = {
-    "pi/prompts/second-opinion.md": ("`detect` with `mode` `grounded`",),
-    "pi/skills/second-opinion/SKILL.md": ("`detect` with `mode` `grounded`",),
+    "pi/prompts/adversarial-review.md": ("`detect` with `mode` `grounded`",),
+    "pi/skills/adversarial-review/SKILL.md": ("`detect` with `mode` `grounded`",),
 }
 DEFAULT_USAGE_MARKERS = (
-    "second_opinion.py detect --mode grounded",
-    "second_opinion.py probe",
+    "adversarial_review.py detect --mode grounded",
+    "adversarial_review.py probe",
     "--run-id <run_id>",
-    "second_opinion.py check-notes",
+    "adversarial_review.py check-notes",
 )
 
 COPIES = (
-    "claude/commands/second-opinion.md",
-    "opencode/command/second-opinion.md",
-    "opencode/skills/second-opinion/SKILL.md",
-    "copilot/skills/second-opinion/SKILL.md",
-    "agy/skills/second-opinion/SKILL.md",
-    "pi/prompts/second-opinion.md",
-    "pi/skills/second-opinion/SKILL.md",
-    "codex/skills/second-opinion/SKILL.md",
+    "claude/commands/adversarial-review.md",
+    "opencode/command/adversarial-review.md",
+    "opencode/skills/adversarial-review/SKILL.md",
+    "copilot/skills/adversarial-review/SKILL.md",
+    "agy/skills/adversarial-review/SKILL.md",
+    "pi/prompts/adversarial-review.md",
+    "pi/skills/adversarial-review/SKILL.md",
+    "codex/skills/adversarial-review/SKILL.md",
 )
 
 
 def missing_markers(rel_path: str, text: str) -> list[str]:
     """Return the contract markers absent from one copy's ``text``.
 
-    Shared with ``test/test_gen_second_opinion.py``'s end-to-end
+    Shared with ``test/test_gen_adversarial_review.py``'s end-to-end
     check so the marker logic has one source of truth.
 
-    Markers are matched whitespace-insensitively: gen_second_opinion.py
+    Markers are matched whitespace-insensitively: gen_adversarial_review.py
     reflows every prose paragraph with textwrap.fill, so any phrase can be
     split across a line break depending on unrelated wording elsewhere in
     the paragraph. Matching on collapsed whitespace checks the contract
@@ -171,18 +171,18 @@ def missing_markers(rel_path: str, text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("rel_path", COPIES)
-def test_second_opinion_copy_carries_contract(rel_path: str) -> None:
+def test_adversarial_review_copy_carries_contract(rel_path: str) -> None:
     path = REPO_ROOT / rel_path
-    assert path.exists(), f"missing second-opinion copy: {rel_path}"
+    assert path.exists(), f"missing adversarial-review copy: {rel_path}"
     text = path.read_text(encoding="utf-8")
     missing = missing_markers(rel_path, text)
     assert not missing, (
-        f"{rel_path} is missing second-opinion contract markers: {missing}"
+        f"{rel_path} is missing adversarial-review contract markers: {missing}"
     )
 
 
 @pytest.mark.parametrize("rel_path", COPIES)
-def test_second_opinion_copy_drops_per_round_index(rel_path: str) -> None:
+def test_adversarial_review_copy_drops_per_round_index(rel_path: str) -> None:
     flat_text = " ".join((REPO_ROOT / rel_path).read_text(encoding="utf-8").split())
     present = [m for m in FORBIDDEN_MARKERS if m in flat_text]
     assert not present, f"{rel_path} still pins rounds to one backend: {present}"
