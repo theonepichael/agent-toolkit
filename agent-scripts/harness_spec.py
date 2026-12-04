@@ -89,8 +89,9 @@ class HarnessSpec:
     icon: str = ""
     # The npm package whose exact devDependency pin in the harness's
     # package.json names the release the repo builds and checks against
-    # (opencode: gen_keybinds.py's --fetch-pinned shortcut-table check). It
-    # pins the SDK the plugins type-check against, not the installed CLI.
+    # (opencode: gen_keybinds.py's --fetch-pinned shortcut-table check). For
+    # opencode that is the v2 plugin SDK, whose version tracks the CLI release;
+    # it pins what the plugins build against, not the installed CLI.
     version_pin_package: str = ""
 
     def process_basename(self) -> str:
@@ -191,7 +192,7 @@ HARNESSES: dict[str, HarnessSpec] = {
         display_name="OpenCode",
         app_id="Agent.OpenCode",
         icon="opencode.png",
-        version_pin_package="@opencode-ai/plugin",
+        version_pin_package="@opencode/plugin",
     ),
     "agy": HarnessSpec(
         name="agy",

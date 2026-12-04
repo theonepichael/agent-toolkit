@@ -283,23 +283,29 @@ setting everything to `allow`, since explicit `deny` rules still apply).
 
 Harness-owned chords, added 2026-09-25. `<leader>d` toggles trust mode for the
 current session (guard-rails + permission prompts); `<leader>p` toggles the
-permission gate alone. Both are chosen from the free letters below.
+permission gate alone; `<leader>o` opens the model comparison overlay. All
+three are chosen from the free letters below (the model picker moved off
+`<leader>i`, which 2.4.4 gave to `prompt_images_view`).
 
 ### Core leader chords
 
-Source: [opencode.ai/docs/keybinds](https://opencode.ai/docs/keybinds),
-cross-checked against the keybind definitions object in the opencode 1.18.35
-binary (184 keybinds, 26 leader chords). The two agree exactly. Last verified
-2026-09-30.
+Source: the keybind definitions object in the pinned opencode binary (2.4.4:
+183 keybinds, 28 leader chords), which is what the generator reads.
+[opencode.ai/docs/keybinds](https://opencode.ai/docs/keybinds) is the published
+reference; it was cross-checked exactly once, against the 1.18.35 binary
+(184 keybinds, 26 leader chords) on 2026-09-30, and the 2.4.4 table below is
+verified from the binary alone (the locally installed 2.4.4 and the
+npm-packed pinned platform package render identically). Do not read this as a
+fresh docs cross-check.
 
 The block below is **generated** — edit
 `agent-scripts/gen_keybinds.py`, never the table. It tracks the **pinned**
-opencode release (the `@opencode-ai/plugin` version in `opencode/package.json`;
-it pins the SDK and this check, not the CLI you have installed). Regenerate with
+opencode release (the `@opencode/plugin` version in `opencode/package.json` —
+the v2 SDK the plugins build against, whose release number tracks the CLI's; it
+pins the SDK and this check, not the CLI you have installed). Regenerate with
 `python3 agent-scripts/gen_keybinds.py --fetch-pinned`, which downloads that
-release's binary with `npm pack` and extracts the table from it; writing from
-any other build is refused. `opencode.ai/docs/keybinds` is the published
-reference and the two agreed when this was last generated.
+release's platform package (`@opencode/cli-<os>-<arch>`) with `npm pack` and
+extracts the table from it; writing from any other build is refused.
 
 What checks it:
 
@@ -313,7 +319,8 @@ What checks it:
   a development build that diverges from the pinned table fails the suite on
   that machine.
 - **Weekly**, the `opencode-upstream-chords` workflow runs `--check
-  --fetch-latest` against the newest release (npm `latest` of `opencode-ai`),
+  --fetch-latest` against the newest release (npm `latest` of
+  `@opencode/cli`),
   so a release nobody has pinned or installed yet is reported before the pin
   is bumped. It only reports: a scheduled run fails (and GitHub notifies) on
   drift or when that release cannot be read, but it has no push or PR trigger,
@@ -324,45 +331,62 @@ What checks it:
 table and pins the letter set separately, so a regenerated table fails the suite
 until someone confirms the change was intended. If a harness chord ever appears
 here, move the harness chord — never delete a core row. Note that
-`messages_toggle_conceal` and `tips_toggle` share `<leader>h`, and
-`app_exit` shares `<leader>q` with `session_queued_prompts`, so there is not
-one row per command. Digits 1-9 and `<leader>down` are chords too and are listed
-here like any other.
+`app_exit` shares `<leader>q` with `session_queued_prompts`, and in 2.4.4 each
+digit `1`-`9` carries `session_tab_select_N` beside `session_quick_switch_N`
+(while `<leader>0` is `session_tab_select_10` alone), so there is not one row
+per command. Digits 0-9 and `<leader>return` (`prompt_queue`) are chords too and
+are listed here like any other; `<leader>w` is `session_tab_close`. (2.4.4's
+ingest table no longer lists v1's `<leader>h` or `<leader>down` — but see the
+next paragraph before treating `down` as free: the description catalogue still
+binds the arrow chords.)
+
+Free letters in `core` at 2.4.4: `d f h j k o p v z`. Two of those are spoken
+for by harness commands (`d`, `p`), one by the model picker (`o`), and one more
+— `f` — is **reserved anyway**: the 2.4.4 binary also binds `f`, `down`, `up`,
+`left` and `right` in a compiled description catalogue outside the object this
+generator parses (`<leader>f` is "Find in session"; the arrows focus panes and
+terminals). Those five have no row here because the generator cannot read that
+surface yet, so the harness guard carries them as a hand-kept reservation
+instead — bind none of them.
 
 <!-- leader-chords-core:begin -->
 
 | Chord | Core keybind |
 |---|---|
-| `<leader>1` | `session_quick_switch_1` |
-| `<leader>2` | `session_quick_switch_2` |
-| `<leader>3` | `session_quick_switch_3` |
-| `<leader>4` | `session_quick_switch_4` |
-| `<leader>5` | `session_quick_switch_5` |
-| `<leader>6` | `session_quick_switch_6` |
-| `<leader>7` | `session_quick_switch_7` |
-| `<leader>8` | `session_quick_switch_8` |
-| `<leader>9` | `session_quick_switch_9` |
+| `<leader>0` | `session_tab_select_10` |
+| `<leader>1` | `session_quick_switch_1`, `session_tab_select_1` |
+| `<leader>2` | `session_quick_switch_2`, `session_tab_select_2` |
+| `<leader>3` | `session_quick_switch_3`, `session_tab_select_3` |
+| `<leader>4` | `session_quick_switch_4`, `session_tab_select_4` |
+| `<leader>5` | `session_quick_switch_5`, `session_tab_select_5` |
+| `<leader>6` | `session_quick_switch_6`, `session_tab_select_6` |
+| `<leader>7` | `session_quick_switch_7`, `session_tab_select_7` |
+| `<leader>8` | `session_quick_switch_8`, `session_tab_select_8` |
+| `<leader>9` | `session_quick_switch_9`, `session_tab_select_9` |
 | `<leader>a` | `agent_list` |
 | `<leader>b` | `sidebar_toggle` |
 | `<leader>c` | `session_compact` |
-| `<leader>down` | `session_child_first` |
 | `<leader>e` | `editor_open` |
 | `<leader>g` | `session_timeline` |
-| `<leader>h` | `messages_toggle_conceal`, `tips_toggle` |
+| `<leader>i` | `prompt_images_view` |
 | `<leader>l` | `session_list` |
 | `<leader>m` | `model_list` |
 | `<leader>n` | `session_new` |
 | `<leader>q` | `app_exit`, `session_queued_prompts` |
 | `<leader>r` | `messages_redo` |
+| `<leader>return` | `prompt_queue` |
 | `<leader>s` | `status_view` |
 | `<leader>t` | `theme_list` |
 | `<leader>u` | `messages_undo` |
+| `<leader>w` | `session_tab_close` |
 | `<leader>x` | `session_export` |
 | `<leader>y` | `messages_copy` |
 
 <!-- leader-chords-core:end -->
 
-Free letters: `d f i j k o p v w z`.
+Letters free in `core` at 2.4.4: `d f h j k o p v z` — and of those, `f` is
+reserved for the catalogue (see above), and `d`/`o`/`p` are harness chords.
+What is genuinely available: `h j k v z`.
 
 ### Harness-owned chords
 
@@ -376,7 +400,7 @@ not typed slash commands.
 |---|---|---|
 | `<leader>d` | `trust-session.toggle` | this session |
 | `<leader>p` | `permission-gate.toggle` | this session |
-| `<leader>i` | `model-picker.open` | global |
+| `<leader>o` | `model-picker.open` | global |
 
 <!-- leader-chords-harness:end -->
 
@@ -564,10 +588,11 @@ conflicting keys), same pattern as Claude Code's `~/.claude/settings.json` +
 
 1. ~~Which extra permission-mode agents to define beyond Build/Plan~~ —
    **decided: none, 2-state Build/Plan cycle is fine as-is (see §3)**
-2. ~~Bind `session_toggle_generic_tool_output` → `ctrl+o` (no conflict,
-   low-risk) — yes/no?~~ **Done: yes — under v2, merged into the user's
-   `~/.config/opencode/cli.json` as `session.verbosity.cycle` → `ctrl+o`
-   by `install.py:merge_opencode_cli_config`** (see §4)
+2. ~~v1 (superseded): bind `session_toggle_generic_tool_output` → `ctrl+o`
+   (no conflict, low-risk) — yes/no?~~ **Done: yes — under v2 that action is
+   `session.verbosity.cycle`, merged into the user's
+   `~/.config/opencode/cli.json` by `install.py:merge_opencode_cli_config`**
+   (see §4)
 3. ~~Remap the leader key off `ctrl+x`~~ — **decided: no, keep default**
    (no tmux collision, user wants the shortcuts as-is)
 4. ~~Scope of command porting~~ — **decided/done: all 6 commands already
@@ -661,7 +686,7 @@ The supported invocations are:
 |---|---|
 | Trust mode for this session | `<leader>d` |
 | Permission gate for this session | `<leader>p` |
-| Model comparison overlay | `<leader>i` |
+| Model comparison overlay | `<leader>o` |
 | Any, discovered | `ctrl+p`, then search `trust` / `permission` / `model` |
 | Any, by typing | `/trust-session`, `/permission-gate`, `/model-info`, then enter |
 
@@ -738,7 +763,7 @@ reappear under v2.
 - https://opencode.ai/docs/commands/
 - https://opencode.ai/docs/cli/
 - https://opencode.ai/docs/plugins/ — plugin file shape, global location; does **not** document `tool.execute.after`'s field-level schema or built-in tool arg shapes (`args` is untyped in its own examples)
-- `@opencode-ai/plugin` npm package, `dist/index.d.ts` (the exact version pinned in `opencode/package.json`, pulled straight from the registry tarball rather than trusted from docs prose; it was the installed CLI's version when this was measured, and is no longer required to match it) — ground truth for `tool.execute.after`'s exact signature (`input.tool`/`sessionID`/`callID`/`args`, `output.title`/`output`/`metadata`)
+- `@opencode-ai/plugin` npm package at `1.18.35`, `dist/index.d.ts` (the v1 SDK, pulled straight from the registry tarball rather than trusted from docs prose; it was the installed CLI's version when this was measured, and is no longer pinned — the v2 port imports `@opencode/plugin`, and `@opencode-ai/plugin` was dropped from `opencode/package.json`) — ground truth for `tool.execute.after`'s exact signature (`input.tool`/`sessionID`/`callID`/`args`, `output.title`/`output`/`metadata`)
 - Live probe (2026-08-13): a diagnostic `tool.execute.after` plugin dumping raw `input`/`output` to a file, wired at `~/.config/opencode/plugin/zz-probe.ts`, run against a real `opencode run --auto` edit and a real create → confirmed built-in tool names (`edit`, `write`) and their shared file-path arg key (`args.filePath`), none of which the SDK types or docs page publish
 
 ## Pre-tool guard (`tool.execute.before`)

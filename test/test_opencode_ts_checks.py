@@ -12,7 +12,7 @@ PACKAGE_JSON = OPENCODE_DIR / "package.json"
 LOCKFILE = OPENCODE_DIR / "package-lock.json"
 STAGES = ("test", "typecheck", "lint", "format:check")
 REQUIRED_PACKAGES = (
-    "@opencode-ai/plugin",
+    "@opencode/plugin",
     "@types/node",
     "tsx",
     "typescript",
@@ -37,7 +37,7 @@ def _manifest_sdk_version() -> str:
     package = _read_object(PACKAGE_JSON)
     dev_dependencies = package.get("devDependencies")
     assert isinstance(dev_dependencies, dict), "opencode package has no devDependencies"
-    version = dev_dependencies.get("@opencode-ai/plugin")
+    version = dev_dependencies.get("@opencode/plugin")
     assert isinstance(version, str), "opencode package has no plugin SDK version"
     return version
 
@@ -94,7 +94,7 @@ def test_opencode_ts_stage(stage: str) -> None:
 def test_installed_opencode_matches_sdk_pin() -> None:
     expected = _manifest_sdk_version()
     installed = _read_object(
-        OPENCODE_DIR / "node_modules" / "@opencode-ai" / "plugin" / "package.json"
+        OPENCODE_DIR / "node_modules" / "@opencode" / "plugin" / "package.json"
     ).get("version")
     assert installed == expected, (
         f"installed plugin SDK {installed!r} does not match manifest pin {expected!r}; "
@@ -132,7 +132,7 @@ def test_absent_npm_skips_rather_than_fails(
 def test_plugin_sdk_pin_is_exact() -> None:
     version = _manifest_sdk_version()
     assert EXACT_SEMVER.fullmatch(version), (
-        f"@opencode-ai/plugin must use an exact semantic version, got {version!r}"
+        f"@opencode/plugin must use an exact semantic version, got {version!r}"
     )
 
 
@@ -145,8 +145,8 @@ def test_lockfile_sdk_versions_match_manifest() -> None:
     assert isinstance(root_package, dict), "package-lock has no root package"
     root_dependencies = root_package.get("devDependencies")
     assert isinstance(root_dependencies, dict), "package-lock root has no devDependencies"
-    assert root_dependencies.get("@opencode-ai/plugin") == expected
-    installed_package = packages.get("node_modules/@opencode-ai/plugin")
+    assert root_dependencies.get("@opencode/plugin") == expected
+    installed_package = packages.get("node_modules/@opencode/plugin")
     assert isinstance(installed_package, dict), "package-lock has no installed SDK entry"
     assert installed_package.get("version") == expected
 
@@ -175,7 +175,7 @@ def test_smoke_spec_glob_is_not_empty() -> None:
 
 def test_required_packages_and_binaries_cover_all_tools() -> None:
     assert set(REQUIRED_PACKAGES) == {
-        "@opencode-ai/plugin",
+        "@opencode/plugin",
         "@types/node",
         "tsx",
         "typescript",

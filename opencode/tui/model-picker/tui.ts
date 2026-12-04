@@ -439,7 +439,7 @@ export const ModelPicker = Plugin.define({
           id: "model-picker.open",
           title: "Model info: compare models",
           group: "Model info",
-          bind: "<leader>i",
+          bind: "<leader>o",
           palette: true,
           slash: { name: "model-info" },
           run: () => openPicker(ctx),

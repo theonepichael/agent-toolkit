@@ -9,8 +9,9 @@ the whole suite stayed green.
 
 So the table of taken chords is generated from a real opencode binary rather than
 hand-copied. The committed table tracks the PINNED release -- the version of
-``@opencode-ai/plugin`` in ``opencode/package.json``, which the repo already treats
-as the CLI pin -- so it is the same table on every machine and in CI.
+``@opencode/plugin`` in ``opencode/package.json``, the v2 SDK the plugins build
+against, whose release number matches the CLI's -- so it is the same table on
+every machine and in CI.
 
 Where the binary comes from:
 
@@ -18,12 +19,12 @@ Where the binary comes from:
   ``npm pack`` into a temporary directory. CI runs ``--check --fetch-pinned``: its
   runners have no opencode, so this is the only way CI can compare anything.
 - ``--fetch-latest`` (with ``--check`` only) downloads the newest release instead:
-  the ``latest`` npm dist-tag of ``opencode-ai``, the CLI package, packed as that
+  the ``latest`` npm dist-tag of ``@opencode/cli``, the CLI package, packed as that
   exact version of the platform package. A scheduled workflow runs it so drift in
   a release nobody has pinned yet is reported before the pin is bumped. It
   compares without ``--allow-unpinned`` and never writes. It compares whatever
   ``latest`` names, even a release older than the pin: that is what a fresh
-  ``npm i -g opencode-ai`` installs.
+  ``npm i -g @opencode/cli`` installs.
 - ``--binary PATH`` uses that file.
 - Otherwise the ``opencode`` on ``PATH``.
 
@@ -100,10 +101,13 @@ MIN_KEYBINDS_PARSED = 50
 MIN_LEADER_CHORDS = 10
 IDENTITY_KEYS = frozenset({"app_exit", "session_new", "messages_copy"})
 
-# What `opencode --version` may print: the same grammar the SDK pin check in
-# test_opencode_ts_checks.py accepts (optional leading v, optional +build).
+# What `opencode --version` may print: v1 printed a bare ``1.18.35``, v2 prints
+# ``opencode v2.4.4``. The version grammar is the shared one (optional leading
+# ``v``, optional ``+build``); only the name prefix is new, and it is optional so
+# both banners parse. The match is still whole-line, so ``opencode rocks`` is
+# still a refusal.
 VERSION_LINE_RE = re.compile(
-    r"v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
+    r"(?:opencode\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
 )
 # Strict SemVer 2.0 without build metadata: what npm's ``latest`` tag holds
 # (npm strips ``+build`` on publish). Anything else is refused rather than packed.
@@ -113,7 +117,10 @@ SEMVER_RE = re.compile(
     rf"({_SEMVER_NUM})\.({_SEMVER_NUM})\.({_SEMVER_NUM})"
     rf"(?:-({_SEMVER_ID}(?:\.{_SEMVER_ID})*))?"
 )
-CLI_PACKAGE = "opencode-ai"
+# The v2 CLI distribution: ``@opencode/cli`` plus one platform package per
+# os/arch, e.g. ``@opencode/cli-linux-x64``. v1 spelled these unscoped
+# (``opencode-ai`` / ``opencode-linux-x64``); both v2 packages exist for 2.4.4.
+CLI_PACKAGE = "@opencode/cli"
 NPM_OS = {"Linux": "linux", "Darwin": "darwin"}
 NPM_ARCH = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}
 PACKED_BINARY = "package/bin/opencode"
@@ -124,7 +131,7 @@ class KeybindExtractionError(RuntimeError):
 
 
 def pinned_version(package_json: Path) -> str:
-    """The pinned opencode release: the ``@opencode-ai/plugin`` devDependency."""
+    """The pinned opencode release: the ``@opencode/plugin`` devDependency."""
     try:
         return harness_spec.read_manifest_pin(package_json, PIN_PACKAGE)
     except harness_spec.VersionPinError as exc:
@@ -137,8 +144,9 @@ def opencode_version(binary: Path) -> str:
     Deliberately its own runner, unlike the shared
     :func:`cli_common.binary_version` that ``probe`` and the harness discovery
     check use: this one needs a full-line match (an opencode whose banner is
-    not a bare version is a refusal, not a degradation), so folding it into
-    the shared lookup would loosen that check.
+    anything but an optional ``opencode`` name plus a version -- bare for v1,
+    ``opencode v2.4.4`` for v2 -- is a refusal, not a degradation), so folding
+    it into the shared lookup would loosen that check.
     """
     try:
         result = subprocess.run(
@@ -180,7 +188,7 @@ def fetch_pinned_binary(version: str, dest: Path) -> Path:
     npm = shutil.which("npm")
     if npm is None:
         raise KeybindExtractionError("--fetch-pinned needs npm on PATH")
-    spec = f"opencode-{npm_os}-{npm_arch}@{version}"
+    spec = f"{CLI_PACKAGE}-{npm_os}-{npm_arch}@{version}"
     result = subprocess.run(
         [npm, "pack", spec, "--pack-destination", str(dest)],
         capture_output=True,
@@ -211,9 +219,9 @@ def fetch_pinned_binary(version: str, dest: Path) -> Path:
 def latest_version() -> str:
     """The newest opencode release: the ``latest`` npm dist-tag of the CLI package.
 
-    Read from ``opencode-ai`` itself rather than a platform package, whose tag could
-    lag or be rolled back independently. Raises unless npm printed exactly one
-    strict version (a JSON string, or a one-element list).
+    Read from ``@opencode/cli`` itself rather than a platform package, whose tag
+    could lag or be rolled back independently. Raises unless npm printed exactly
+    one strict version (a JSON string, or a one-element list).
     """
     npm = shutil.which("npm")
     if npm is None:
@@ -660,7 +668,7 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "with --check: compare against the newest release (npm latest of "
-            "opencode-ai) instead of the pin"
+            "@opencode/cli) instead of the pin"
         ),
     )
     parser.add_argument(

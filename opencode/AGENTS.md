@@ -31,10 +31,12 @@ wrap lives in `agent-scripts/`.
   literal in `test/test_install.py`, then regenerate; `--check` fails
   pre-commit and CI on drift. `external_directory` is still hand-authored.
   Codex's rules are not generated and stay aligned by hand.
-- `package.json` pins two plugin SDKs at exact versions:
-  @opencode-ai/plugin as the release marker `gen_keybinds.py` reads for the
-  shortcut table, and @opencode/plugin (v2) for every runtime plugin under
-  `opencode/plugin/`, `opencode/plugins/`, and `opencode/tui/`. TUI plugins
+- `package.json` pins one plugin SDK at an exact version: @opencode/plugin
+  (v2), used by every runtime plugin under `opencode/plugin/`,
+  `opencode/plugins/`, and `opencode/tui/` and doubling as the release marker
+  `gen_keybinds.py` reads for the shortcut table (its version tracks the CLI
+  release; the v1 SDK package stopped at 1.x and is no longer a dependency).
+  TUI plugins
   need no config entry: v2 auto-discovers a tui.ts entrypoint inside each
   subdirectory of ~/.config/opencode/plugins/, and links.toml installs the
   repo's opencode/tui/<name>/tui.ts files there. v2 ignores a shipped
@@ -45,11 +47,12 @@ wrap lives in `agent-scripts/`.
   the user's own ~/.config/opencode/cli.json by
   `install.py:merge_opencode_cli_config` — set-if-absent, stale ./tui/*.ts
   plugin entries removed, every user entry preserved.
-  The release `gen_keybinds.py --fetch-pinned` checks the shortcut table
-  against the pinned release in CI. Neither pin is
-  compared with the installed opencode CLI: upgrading opencode locally needs
-  no pin bump. Bump one only to build against a newer plugin API, together
-  with `package-lock.json`. Instruction-file discovery is verified per
+  `gen_keybinds.py --check --fetch-pinned` checks the shortcut table against
+  the pinned release in CI. That pin is not compared with the installed
+  opencode CLI: upgrading opencode locally needs no pin bump. Bump it to build
+  against a newer plugin API, or to move the release the generated chord table
+  tracks — together with `package-lock.json`. Instruction-file discovery is
+  verified per
   machine instead: `harness_discovery_check.py` probes a new opencode binary
   in the background on the next Claude Code or Copilot session start.
 - Full porting/parity record (confirmed facts, open decisions, keybind

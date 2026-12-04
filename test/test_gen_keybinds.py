@@ -208,8 +208,29 @@ def test_version_accepts_release_and_dev_builds(
 def test_version_accepts_the_forms_the_sdk_pin_check_accepts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str, expected: str
 ) -> None:
-    """Same version-line grammar as test_opencode_ts_checks.VERSION_LINE: an
-    optional leading ``v`` (stripped) and optional ``+build`` metadata."""
+    """The shared version grammar: an optional leading ``v`` (stripped) and
+    optional ``+build`` metadata."""
+    monkeypatch.setattr(gk.subprocess, "run", _fake_run(line + "\n"))
+    assert gk.opencode_version(tmp_path / "opencode") == expected
+
+
+V2 = "2.4.4"
+V2_BANNER = f"opencode v{V2}"
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [(V2_BANNER, V2), ("opencode 1.18.35", "1.18.35")],
+)
+def test_version_accepts_the_prefixed_banner(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str, expected: str
+) -> None:
+    """v2 prints ``opencode v2.4.4``; v1 printed the bare version.
+
+    No regression marker here: the parametrization covers two different banners,
+    so a single verbatim pre-fix failure cannot describe both. The end-to-end
+    test below carries the marker for the real one.
+    """
     monkeypatch.setattr(gk.subprocess, "run", _fake_run(line + "\n"))
     assert gk.opencode_version(tmp_path / "opencode") == expected
 
@@ -227,7 +248,7 @@ def test_version_failure_raises(
 
 def test_pinned_version_reads_the_sdk_pin(tmp_path: Path) -> None:
     pkg = tmp_path / "package.json"
-    pkg.write_text(json.dumps({"devDependencies": {"@opencode-ai/plugin": "1.2.3"}}))
+    pkg.write_text(json.dumps({"devDependencies": {"@opencode/plugin": "1.2.3"}}))
     assert gk.pinned_version(pkg) == "1.2.3"
     pkg.write_text(json.dumps({"devDependencies": {}}))
     with pytest.raises(gk.KeybindExtractionError):
@@ -258,9 +279,12 @@ def _fake_npm(members: dict[str, bytes], calls: list[list[str]], code: int = 0):
     def run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
         dest = Path(cmd[cmd.index("--pack-destination") + 1])
-        (dest / "opencode-linux-x64-1.18.32.tgz").write_bytes(_tgz(members))
+        (dest / "opencode-cli-linux-x64-1.18.32.tgz").write_bytes(_tgz(members))
         return subprocess.CompletedProcess(
-            cmd, code, "opencode-linux-x64-1.18.32.tgz\n", "boom" if code else ""
+            cmd,
+            code,
+            "opencode-cli-linux-x64-1.18.32.tgz\n",
+            "boom" if code else "",
         )
 
     return run
@@ -283,7 +307,7 @@ def test_fetch_packs_the_pinned_platform_package(
     path = gk.fetch_pinned_binary("1.18.32", tmp_path)
     assert path.read_bytes() == b"BIN"
     assert path.is_relative_to(tmp_path)
-    assert "opencode-linux-x64@1.18.32" in calls[0]
+    assert "@opencode/cli-linux-x64@1.18.32" in calls[0]
     assert calls[0][:2] == ["/usr/bin/npm", "pack"]
 
 
@@ -331,7 +355,7 @@ def repo(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         f"{gk.BEGIN_ANCHOR}\n\n{body}\n{gk.END_ANCHOR}\n\ntrailing prose\n"
     )
     pkg = tmp_path / "package.json"
-    pkg.write_text(json.dumps({"devDependencies": {"@opencode-ai/plugin": PIN}}))
+    pkg.write_text(json.dumps({"devDependencies": {"@opencode/plugin": PIN}}))
     monkeypatch.setattr(gk, "PARITY_DOC", doc)
     monkeypatch.setattr(gk, "PACKAGE_JSON", pkg)
     return tmp_path
@@ -411,6 +435,32 @@ def test_fetch_pinned_path(monkeypatch: pytest.MonkeyPatch, repo: Path) -> None:
     monkeypatch.setattr(gk, "opencode_version", lambda _b: PIN)
     assert gk.main(["--check", "--fetch-pinned"]) == 0
     assert seen == [PIN]
+
+
+@pytest.mark.regression(
+    "gen-keybinds-rejects-the-v2-version-banner",
+    "--version exited 0 with 'opencode v2.4.4'; cannot tell which opencode this is",
+)
+def test_main_accepts_the_v2_banner_from_the_version_subprocess(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole path, not just the parser: pin read, `--version`, compare.
+
+    Both SDK keys sit at the same version on purpose. ``main()`` reads the
+    pinned version *before* it runs ``--version``, and the pre-change code read
+    the v1 key, so a v2-only manifest would fail the red run at the pin lookup
+    instead of at the banner this test is about.
+    """
+    (repo / "package.json").write_text(
+        json.dumps(
+            {"devDependencies": {"@opencode/plugin": V2, "@opencode-ai/plugin": V2}}
+        )
+    )
+    fetched = _binary(repo, _table("H"), "fetched")
+    monkeypatch.setattr(gk, "fetch_pinned_binary", lambda _v, _d: fetched)
+    monkeypatch.setattr(gk.subprocess, "run", _fake_run(V2_BANNER + "\n"))
+    code = gk.main(["--check", "--fetch-pinned"])
+    assert code == 0, capsys.readouterr().err
 
 
 def test_fetched_binary_with_wrong_version_exits_2(
@@ -509,7 +559,7 @@ def test_latest_version_reads_the_cli_latest_dist_tag(
     monkeypatch.setattr(gk.subprocess, "run", _fake_npm_view(stdout, calls))
     assert gk.latest_version() == "1.18.33"
     assert calls[0][:2] == ["/usr/bin/npm", "view"]
-    assert "opencode-ai" in calls[0]
+    assert "@opencode/cli" in calls[0]
     assert "dist-tags.latest" in calls[0]
     assert "--json" in calls[0]
 
@@ -639,7 +689,7 @@ def test_fetch_latest_equal_to_pin_is_a_pinned_comparison(
 def test_fetch_latest_older_than_pin_is_still_compared(
     monkeypatch: pytest.MonkeyPatch, repo: Path, latest: str
 ) -> None:
-    # Users installing opencode-ai@latest run this release even when the pin is
+    # Users installing @opencode/cli@latest run this release even when the pin is
     # ahead of it, and --check never reports success without comparing.
     seen = _latest(monkeypatch, repo, latest)
     assert gk.main(["--check", "--fetch-latest"]) == 0

@@ -960,7 +960,7 @@ Regenerate the opencode leader-chord table in the parity doc from an opencode bi
   - `--check` — exit 1 if the committed table is stale, 2 if it cannot be checked
   - `--binary` — read this opencode binary instead of PATH's
   - `--fetch-pinned` — download the pinned release with npm pack and read that (what CI runs)
-  - `--fetch-latest` — with --check: compare against the newest release (npm latest of opencode-ai) instead of the pin
+  - `--fetch-latest` — with --check: compare against the newest release (npm latest of @opencode/cli) instead of the pin
   - `--allow-unpinned` — with --check: compare against a binary that is not the pinned release
 - Filesystem constants:
   - `REPO_ROOT = Path(__file__).resolve().parent.parent`
@@ -970,7 +970,7 @@ Regenerate the opencode leader-chord table in the parity doc from an opencode bi
 - Exceptions:
   - `class KeybindExtractionError(RuntimeError)` — The opencode keybind table could not be read with confidence.
 - Public functions:
-  - `pinned_version(package_json: Path) -> str` — The pinned opencode release: the ``@opencode-ai/plugin`` devDependency.
+  - `pinned_version(package_json: Path) -> str` — The pinned opencode release: the ``@opencode/plugin`` devDependency.
   - `opencode_version(binary: Path) -> str` — The binary's reported version; raises unless it ran and printed one.
   - `fetch_pinned_binary(version: str, dest: Path) -> Path` — Download the pinned release's binary for this platform into ``dest``.
   - `latest_version() -> str` — The newest opencode release: the ``latest`` npm dist-tag of the CLI package.

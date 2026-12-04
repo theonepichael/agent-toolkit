@@ -10,7 +10,6 @@
     "format:check": "prettier --check plugin plugins test tui trust-state.ts"
   },
   "devDependencies": {
-    "@opencode-ai/plugin": "1.18.35",
     "@opencode/plugin": "2.4.4",
     "@opencode/theme": "^2.4.4",
     "@opentui/core": "^0.9.12",
