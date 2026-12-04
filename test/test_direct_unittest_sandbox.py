@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests proving direct python3 test_X.py entrypoints are sandboxed."""
 
+import ast
 import os
 import shutil
 import subprocess
@@ -42,7 +43,9 @@ def test_direct_run_redirects_home(tmp_path):
 @pytest.mark.allow_real_subprocess
 def test_direct_run_path_guard_blocks_real_home_write(tmp_path):
     driver = tmp_path / "driver_write.py"
-    probe_target = test_bootstrap.REAL_HOME / ".claude" / f"sandbox-probe-{os.getpid()}.txt"
+    probe_target = (
+        test_bootstrap.REAL_HOME / ".claude" / f"sandbox-probe-{os.getpid()}.txt"
+    )
     driver.write_text(
         "import sys\n"
         "from pathlib import Path\n"
@@ -169,7 +172,9 @@ def test_guarded_mutation_apis_probe_delegation_when_inactive(tmp_path):
                     spec.probe(fake_home)
                 except RuntimeError as e:
                     if "allow_production_paths" in str(e):
-                        pytest.fail(f"API {name} raised guard RuntimeError under paths=False")
+                        pytest.fail(
+                            f"API {name} raised guard RuntimeError under paths=False"
+                        )
                 except Exception:
                     # Non-guard exceptions (e.g. underlying OS errors if unsupported) are fine
                     pass
@@ -178,7 +183,10 @@ def test_guarded_mutation_apis_probe_delegation_when_inactive(tmp_path):
 
 
 def test_toolkit_home_is_in_the_guarded_set():
-    assert test_bootstrap.REAL_HOME / ".agent-toolkit" in test_bootstrap.GUARDED_HOME_SUBDIRS
+    assert (
+        test_bootstrap.REAL_HOME / ".agent-toolkit"
+        in test_bootstrap.GUARDED_HOME_SUBDIRS
+    )
 
 
 @pytest.mark.regression(
@@ -194,7 +202,9 @@ def test_toolkit_home_write_blocked_by_resolution():
     fake_toolkit = root / ".agent-toolkit"
     fake_toolkit.mkdir()
     target = fake_toolkit / "probe.txt"
-    assert not any(m in str(target) for m in (".claude", ".config", ".local/state")), target
+    assert not any(m in str(target) for m in (".claude", ".config", ".local/state")), (
+        target
+    )
 
     orig_subdirs = list(test_bootstrap.GUARDED_HOME_SUBDIRS)
     test_bootstrap.GUARDED_HOME_SUBDIRS[:] = [fake_toolkit.resolve()]
@@ -282,8 +292,10 @@ def test_symlink_alias_into_guarded_root_denied(tmp_path):
         test_bootstrap.GUARDED_HOME_SUBDIRS[:] = orig
 
 
-_FD_LINK_BASE = "/proc/self/fd" if os.path.isdir("/proc/self/fd") else (
-    "/dev/fd" if os.path.isdir("/dev/fd") else None
+_FD_LINK_BASE = (
+    "/proc/self/fd"
+    if os.path.isdir("/proc/self/fd")
+    else ("/dev/fd" if os.path.isdir("/dev/fd") else None)
 )
 
 
@@ -342,9 +354,7 @@ def _keyword_probe(guarded: Path, qualname: str) -> None:
         ),
         "os.chmod": lambda: os.chmod(path=str(guarded / "probe.txt"), mode=0o600),
         "os.utime": lambda: os.utime(path=str(guarded / "probe.txt")),
-        "os.truncate": lambda: os.truncate(
-            path=str(guarded / "probe.txt"), length=0
-        ),
+        "os.truncate": lambda: os.truncate(path=str(guarded / "probe.txt"), length=0),
         "shutil.rmtree": lambda: shutil.rmtree(path=str(guarded / "tree")),
         "shutil.move": lambda: shutil.move(
             src=str(guarded / "a.txt"), dst=str(guarded / "mv.txt")
@@ -365,11 +375,25 @@ def _keyword_probe(guarded: Path, qualname: str) -> None:
 _KEYWORD_APIS = tuple(
     name
     for name in test_bootstrap.GUARDED_MUTATION_APIS
-    if name in {
-        "os.remove", "os.unlink", "os.rmdir", "os.mkdir", "os.makedirs",
-        "os.rename", "os.replace", "os.link", "os.symlink", "os.chmod",
-        "os.utime", "os.truncate", "shutil.rmtree", "shutil.move",
-        "shutil.copy", "shutil.copyfile", "shutil.copytree",
+    if name
+    in {
+        "os.remove",
+        "os.unlink",
+        "os.rmdir",
+        "os.mkdir",
+        "os.makedirs",
+        "os.rename",
+        "os.replace",
+        "os.link",
+        "os.symlink",
+        "os.chmod",
+        "os.utime",
+        "os.truncate",
+        "shutil.rmtree",
+        "shutil.move",
+        "shutil.copy",
+        "shutil.copyfile",
+        "shutil.copytree",
     }
 )
 
@@ -532,6 +556,254 @@ def test_contract_files_import_without_pytest():
         )
 
 
+def _attr_chain(node: ast.AST) -> str | None:
+    """Dotted name for a Name/Attribute chain, e.g. 'test_bootstrap.run_unittest_main'.
+
+    None when the chain's root is not a plain name: ``get_launcher().x.y`` is
+    not ``x.y``, and treating it as such would let an arbitrary receiver
+    impersonate the bootstrap call.
+    """
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        base = _attr_chain(node.value)
+        if base is None:
+            return None
+        return f"{base}.{node.attr}"
+    return None
+
+
+def _is_main_guard(test: ast.expr) -> bool:
+    if not isinstance(test, ast.Compare) or len(test.ops) != 1:
+        return False
+    if not isinstance(test.ops[0], ast.Eq):
+        return False
+    sides = [test.left, *test.comparators]
+    names = {side.id for side in sides if isinstance(side, ast.Name)}
+    values = {side.value for side in sides if isinstance(side, ast.Constant)}
+    return names == {"__name__"} and values == {"__main__"}
+
+
+def _direct_entrypoints(root: Path = REPO_ROOT / "test") -> list[tuple[Path, ast.If]]:
+    """Every test module with a top-level ``if __name__ == "__main__":`` block.
+
+    Discovered by glob, never a hand-kept list: the launcher shape used to be
+    policed only by a remembered one, which is how three unsandboxed
+    entrypoints shipped. ``CONTRACT_TEST_FILES`` still drives its own,
+    unrelated dependency-free import check; it never covered launchers.
+    ``root`` is a parameter so the planted-offender test drives this same
+    discovery path.
+    """
+    entrypoints: list[tuple[Path, ast.If]] = []
+    for path in sorted(root.glob("test_*.py")):
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except SyntaxError:
+            continue
+        for node in tree.body:
+            if isinstance(node, ast.If) and _is_main_guard(node.test):
+                entrypoints.append((path, node))
+    return entrypoints
+
+
+def _outermost_call(block: ast.If) -> ast.Call | None:
+    """The block's single statement's outermost call, unwrapping ``sys.exit(..)``."""
+    if len(block.body) != 1:
+        return None
+    statement = block.body[0]
+    if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+        return None
+    call = statement.value
+    if _attr_chain(call.func) == "sys.exit" and call.args:
+        inner = call.args[0]
+        return inner if isinstance(inner, ast.Call) else None
+    return call
+
+
+def _is_pytest_main(call: ast.Call) -> bool:
+    func = call.func
+    if not isinstance(func, ast.Attribute) or func.attr != "main":
+        return False
+    target = func.value
+    if _attr_chain(target) == "pytest":
+        return True
+    return (
+        isinstance(target, ast.Call)
+        and _attr_chain(target.func) == "__import__"
+        and bool(target.args)
+        and isinstance(target.args[0], ast.Constant)
+        and target.args[0].value == "pytest"
+    )
+
+
+# The only pytest argv this check accepts: the file itself plus value-free
+# verbosity/selection flags. Everything else fails closed, because pytest's
+# flag surface is open-ended and several options (--noconftest,
+# --confcutdir, -p no:conftest, -o addopts=--noconftest) stop conftest.py
+# loading — which is what redirects HOME for a pytest-style module.
+_SAFE_PYTEST_FLAGS = frozenset({"-v", "-q", "-x", "-s", "--verbose", "--quiet"})
+
+
+def _pytest_argv_keeps_the_sandbox(call: ast.Call) -> bool:
+    """A pytest.main launcher must collect ``__file__`` with conftest intact."""
+    if len(call.args) != 1 or call.keywords:
+        # Extra positional args or keywords (plugins=, **extra) are not part
+        # of any launcher this tree has, and could disable conftest loading.
+        return False
+    if not isinstance(call.args[0], ast.List):
+        return False
+    elements = call.args[0].elts
+    if not any(
+        isinstance(element, ast.Name) and element.id == "__file__"
+        for element in elements
+    ):
+        return False
+    for element in elements:
+        if isinstance(element, ast.Constant) and element.value in _SAFE_PYTEST_FLAGS:
+            continue
+        if isinstance(element, ast.Name) and element.id == "__file__":
+            continue
+        return False
+    return True
+
+
+def _routes_through_bootstrap(block: ast.If) -> bool:
+    """Whether the block's single statement calls a sandboxed entrypoint."""
+    call = _outermost_call(block)
+    if call is None:
+        return False
+    if _attr_chain(call.func) == "test_bootstrap.run_unittest_main":
+        return True
+    return _is_pytest_main(call) and _pytest_argv_keeps_the_sandbox(call)
+
+
+def _main_block_problems(path: Path, node: ast.If) -> tuple[str, ...]:
+    """Every way one ``__main__`` block breaks the direct-run contract."""
+    problems: list[str] = []
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    last = tree.body[-1]
+    if (last.lineno, last.col_offset) != (node.lineno, node.col_offset):
+        problems.append("not-last-statement")
+    if not _routes_through_bootstrap(node):
+        problems.append("unsandboxed-entrypoint")
+    return tuple(problems)
+
+
+@pytest.mark.regression(
+    "unittest-direct-entrypoint-sandboxed",
+    "test_adversarial_review_panel.py:1760 ('unsandboxed-entrypoint',)\n"
+    "test_dev_status_validate.py:120 ('unsandboxed-entrypoint',)\n"
+    "test_herdr_watch_answer.py:2795 ('unsandboxed-entrypoint',)\n"
+    "test_llm_backends.py:3423 ('unsandboxed-entrypoint',)",
+)
+def test_every_direct_main_block_routes_through_the_bootstrap() -> None:
+    entrypoints = _direct_entrypoints()
+    # Discovery control: an empty discovery pass is not compliance.
+    assert len(entrypoints) >= 45, f"discovery found {len(entrypoints)}"
+    names = {path.name for path, _ in entrypoints}
+    assert {
+        "test_adversarial_review.py",
+        "test_dev_status.py",
+        "test_slug_check_hook.py",
+    } <= names
+    offenders = []
+    for path, node in entrypoints:
+        problems = _main_block_problems(path, node)
+        if "unsandboxed-entrypoint" in problems:
+            offenders.append(f"{path.name}:{node.lineno} {problems}")
+    assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.regression(
+    "unittest-main-block-mid-file",
+    "test_adversarial_review.py:4038",
+)
+def test_every_direct_main_block_is_the_last_statement() -> None:
+    entrypoints = _direct_entrypoints()
+    assert len(entrypoints) >= 45, f"discovery found {len(entrypoints)}"
+    assert "test_adversarial_review.py" in {path.name for path, _ in entrypoints}
+    offenders = []
+    for path, node in entrypoints:
+        problems = _main_block_problems(path, node)
+        if "not-last-statement" in problems:
+            offenders.append(f"{path.name}:{node.lineno}")
+    assert not offenders, "\n".join(offenders)
+
+
+def test_planted_main_blocks_report_their_reason_codes(tmp_path: Path) -> None:
+    sources = {
+        "test_bare_main.py": "import unittest\n\n\nif __name__ == '__main__':\n    unittest.main()\n",
+        "test_bootstrapped.py": (
+            "import sys\nfrom pathlib import Path\n\n"
+            "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
+            "import test_bootstrap\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    test_bootstrap.run_unittest_main()\n"
+        ),
+        "test_pytest_launcher.py": (
+            "import sys\nimport test_bootstrap\nimport pytest\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    sys.exit(pytest.main([__file__, '-v']))\n"
+        ),
+        "test_dunder_import_launcher.py": (
+            "import sys\nimport test_bootstrap\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    sys.exit(__import__('pytest').main([__file__]))\n"
+        ),
+        "test_noconftest_launcher.py": (
+            "import sys\nimport test_bootstrap\nimport pytest\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    sys.exit(pytest.main(['--noconftest', __file__]))\n"
+        ),
+        "test_override_ini_launcher.py": (
+            "import sys\nimport test_bootstrap\nimport pytest\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    sys.exit(pytest.main([__file__, '-o', 'addopts=--noconftest']))\n"
+        ),
+        "test_main_block_before_eof.py": (
+            "import unittest\nimport test_bootstrap\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    test_bootstrap.run_unittest_main()\n\n\n"
+            "class Later(unittest.TestCase):\n    def test_ok(self) -> None:\n        pass\n"
+        ),
+        "test_mid_file.py": (
+            "import unittest\nimport test_bootstrap\n\n\n"
+            "if __name__ == '__main__':\n    unittest.main()\n\n\n"
+            "class Later(unittest.TestCase):\n    def test_ok(self) -> None:\n        pass\n"
+        ),
+        "test_starred_argv.py": (
+            "import sys\nimport test_bootstrap\nimport pytest\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    sys.exit(pytest.main([__file__, *['--noconftest']]))\n"
+        ),
+        "test_foreign_receiver.py": (
+            "import sys\nimport test_bootstrap\n\n\n"
+            "def get_launcher() -> object:\n    return object()\n\n\n"
+            "if __name__ == '__main__':\n"
+            "    get_launcher().test_bootstrap.run_unittest_main()\n"
+        ),
+    }
+    for name, source in sources.items():
+        (tmp_path / name).write_text(source, encoding="utf-8")
+
+    entrypoints = _direct_entrypoints(tmp_path)
+    discovered = {
+        path.name: _main_block_problems(path, node) for path, node in entrypoints
+    }
+    assert discovered == {
+        "test_bare_main.py": ("unsandboxed-entrypoint",),
+        "test_bootstrapped.py": (),
+        "test_pytest_launcher.py": (),
+        "test_dunder_import_launcher.py": (),
+        "test_noconftest_launcher.py": ("unsandboxed-entrypoint",),
+        "test_override_ini_launcher.py": ("unsandboxed-entrypoint",),
+        "test_main_block_before_eof.py": ("not-last-statement",),
+        "test_starred_argv.py": ("unsandboxed-entrypoint",),
+        "test_foreign_receiver.py": ("unsandboxed-entrypoint",),
+        "test_mid_file.py": ("not-last-statement", "unsandboxed-entrypoint"),
+    }
+
+
 @pytest.mark.allow_real_subprocess
 def test_direct_run_scrubs_git_config_env(tmp_path):
     driver = tmp_path / "driver_git_config.py"
@@ -652,4 +924,3 @@ def test_copilot_git_config_env_does_not_break_suite():
         check=False,
     )
     assert result.returncode == 0, f"stdout: {result.stdout}, stderr: {result.stderr}"
-

@@ -118,4 +118,4 @@ class ValidateStoreTestCase(BacklogFixture):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    test_bootstrap.run_unittest_main()

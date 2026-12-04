@@ -3416,9 +3416,5 @@ class BackendErrorDetailTests(unittest.TestCase):
             llm_backends.run_copilot("prompt", model="opencode-go/hy3", timeout=60)
 
 
-def _run_unittest() -> None:
-    test_bootstrap.run_unittest_main(verbosity=1)
-
-
 if __name__ == "__main__":
-    _run_unittest()
+    test_bootstrap.run_unittest_main(verbosity=1)

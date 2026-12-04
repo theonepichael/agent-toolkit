@@ -1256,10 +1256,14 @@ class CopilotKindTests(DelegateTests):
     def test_swarm_state_dir_copilot(self) -> None:
         with mock.patch.dict(os.environ, {"COPILOT_SWARM_STATE_DIR": "/custom/copilot/state"}):
             self.assertEqual(herdr_queue_runner.swarm_state_dir("copilot"), Path("/custom/copilot/state"))
-        with mock.patch.dict(os.environ, {}, clear=True):
+        # An explicit fake HOME, not Path.home() recomputed inside the block:
+        # the assertion then proves the fallback follows HOME instead of
+        # comparing the real home against itself.
+        fake_home = Path(tempfile.gettempdir()) / f"atk-fake-home-{os.getpid()}"
+        with mock.patch.dict(os.environ, {"HOME": str(fake_home)}, clear=True):
             self.assertEqual(
                 herdr_queue_runner.swarm_state_dir("copilot"),
-                Path.home() / ".copilot" / "state",
+                fake_home / ".copilot" / "state",
             )
 
     def test_launch_copilot_passes_plugin_dir_and_flags(self) -> None:

@@ -5881,7 +5881,9 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             self.assertEqual(dev_status._detect_harness(), "copilot")
         with patch.dict(os.environ, _only_harness_env(COPILOT="1")):
             self.assertEqual(dev_status._detect_harness(), "copilot")
-        with patch.dict(os.environ, {}, clear=True):
+        # Keep the sandbox HOME: a cleared env would resolve data paths
+        # under the real home instead.
+        with patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True):
             self.assertEqual(dev_status._detect_harness(), "cli")
 
     def test_detect_harness_priority_order(self):

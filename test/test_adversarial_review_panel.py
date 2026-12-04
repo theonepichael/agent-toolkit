@@ -20,6 +20,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 
+import test_bootstrap  # noqa: E402 — HOME must be redirected before production imports
 import llm_backends  # noqa: E402
 import adversarial_review  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
@@ -1758,4 +1759,4 @@ def _prompts(spawned, *markers: str) -> list[str]:
 
 
 if __name__ == "__main__":
-    unittest.main()
+    test_bootstrap.run_unittest_main()

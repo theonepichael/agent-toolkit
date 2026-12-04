@@ -1816,7 +1816,9 @@ class ReviewPlanTests(unittest.TestCase):
 
     def test_review_plan_quiet_suppresses_absent_config_notice(self) -> None:
         with (
-            patch.dict(os.environ, {}, clear=True),
+            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # under the real home instead.
+            patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
                 adversarial_review,
@@ -1883,7 +1885,9 @@ class ReviewPlanTests(unittest.TestCase):
     def test_review_plan_model_index_config_error_raises_before_runner(self) -> None:
         called: list[str] = []
         with (
-            patch.dict(os.environ, {}, clear=True),
+            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # under the real home instead.
+            patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
                 adversarial_review,
@@ -2025,9 +2029,10 @@ class DefaultFallbackNoticeTests(unittest.TestCase):
     ) -> tuple[str, str]:
         out, err = io.StringIO(), io.StringIO()
         with (
-            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # Keep the sandbox HOME; **argv_env goes first so it cannot
+            # override it — a cleared or real-home env resolves data paths
             # under the real home instead.
-            patch.dict(os.environ, {"HOME": os.environ["HOME"], **argv_env}, clear=True),
+            patch.dict(os.environ, {**argv_env, "HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
                 adversarial_review,
@@ -4035,9 +4040,6 @@ class RoundCapHelperTests(unittest.TestCase):
         )
 
 
-if __name__ == "__main__":
-    test_bootstrap.run_unittest_main(verbosity=1)
-
 
 class BackendListFallbackTests(unittest.TestCase):
     """--backend accepts a comma-separated list; runtime failures rotate.
@@ -4646,7 +4648,9 @@ class PoolSkipRotationTests(unittest.TestCase):
     def test_default_model_attempt_fails_strictly(self) -> None:
         calls: list[int | None] = []
         with (
-            patch.dict(os.environ, {}, clear=True),
+            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # under the real home instead.
+            patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
                 adversarial_review,
@@ -4865,7 +4869,9 @@ class CmdProbeTests(unittest.TestCase):
     def test_probe_default_config_probes_backend_default(self) -> None:
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {}, clear=True),
+            # Keep the sandbox HOME: a cleared env would resolve data paths
+            # under the real home instead.
+            patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True),
             patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
             patch.object(
                 adversarial_review,
@@ -6302,3 +6308,7 @@ class SharedFamilyWarningTests(unittest.TestCase):
         out, err = self._probe(quiet=True)
         self.assertEqual(len(json.loads(out)["probes"]), 1)
         self.assertNotIn("warning", err)
+
+
+if __name__ == "__main__":
+    test_bootstrap.run_unittest_main(verbosity=1)

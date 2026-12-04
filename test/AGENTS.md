@@ -77,7 +77,11 @@ A reviewer sends back a test that breaks one.
   it is then asserted to return) passes whatever the code does.
 
 `test_smell_ratchet.py` enforces the waiting and prose rules mechanically,
-and its allowlist freezes the hits that predate it. Clearing an entry means
+and its allowlist freezes the hits that predate it. It also carries the
+sandbox-`HOME` rule: `patch.dict(os.environ, ..., clear=True)` must bind
+`HOME` (after any `**` unpacking, which can override it), because clearing
+it drops the sandbox and lets `Path.home()` resolve to the real home.
+Clearing an entry means
 making the assertion structural, not hiding it from the detector. None of
 these count as a fix, because each passes the ratchet and leaves the test
 weaker:

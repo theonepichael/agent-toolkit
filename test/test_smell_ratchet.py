@@ -3,8 +3,11 @@
 
 Enforces the mechanical half of test/AGENTS.md's "A test must be able to
 fail": no real sleeps (time.sleep / asyncio.sleep / setTimeout used to
-wait), no wall-clock reads (time.time / monotonic / perf_counter), and no
-assertion against a 40+ character string literal. Every current hit is
+wait), no wall-clock reads (time.time / monotonic / perf_counter), no
+assertion against a 40+ character string literal, and no ``patch.dict``
+that clears ``os.environ`` without keeping the sandbox ``HOME`` (the
+sandbox exists only because ``HOME`` is redirected, so dropping it makes
+``Path.home()`` resolve to the real home). Every current hit is
 frozen in ``test_smell_allowlist.json`` keyed by relative file path and a
 stable fingerprint (normalized matched text, never line numbers); the check
 fails on any hit without an entry, and on any entry whose hit no longer
@@ -202,6 +205,78 @@ def _assertion_literals(expr: ast.AST) -> list[str]:
     return found
 
 
+def _home_clearing_fingerprint(node: ast.Call) -> str | None:
+    """Fingerprint for a ``patch.dict`` that clears HOME out of ``os.environ``.
+
+    The sandbox redirects ``os.environ["HOME"]``; ``clear=True`` removes that
+    key, after which ``Path.home()``/``expanduser("~")`` resolve to the real
+    home. Two rules: a cleared environ whose mapping never binds ``HOME``
+    (``home-missing``), and one that binds it *before* a ``**`` unpacking that
+    can override it (``home-overridable``). A mapping that is not a literal is
+    not judged — no such call exists here, and guessing at it is worse than
+    leaving it to review.
+    """
+    func = node.func
+    if not isinstance(func, ast.Attribute) or func.attr != "dict":
+        return None
+    receiver = func.value
+    is_patch = (isinstance(receiver, ast.Name) and receiver.id == "patch") or (
+        isinstance(receiver, ast.Attribute) and receiver.attr == "patch"
+    )
+    if not is_patch or not node.args:
+        return None
+    target = node.args[0]
+    # Exactly os.environ, a bare `environ` import, or the dotted-string form
+    # `patch.dict("os.environ", ...)`; `fake.environ` is some fixture
+    # dictionary, not the process environment.
+    is_environ = (
+        (isinstance(target, ast.Name) and target.id == "environ")
+        or (
+            isinstance(target, ast.Attribute)
+            and target.attr == "environ"
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "os"
+        )
+        or (isinstance(target, ast.Constant) and target.value == "os.environ")
+    )
+    if not is_environ:
+        return None
+    clear = next(
+        (keyword.value for keyword in node.keywords if keyword.arg == "clear"), None
+    )
+    if clear is None and len(node.args) > 2:
+        clear = node.args[2]
+    if not (isinstance(clear, ast.Constant) and clear.value is True):
+        return None
+    if any(keyword.arg == "HOME" for keyword in node.keywords):
+        return None
+    call = _normalize(ast.unparse(node))
+    if any(keyword.arg is None for keyword in node.keywords):
+        # kwargs are applied after `values`, so a `**extra` could overwrite
+        # the HOME the mapping binds.
+        return f"home-overridable: {call}"
+    values = node.args[1] if len(node.args) > 1 else None
+    if values is None:
+        values = next(
+            (keyword.value for keyword in node.keywords if keyword.arg == "values"),
+            None,
+        )
+    if not isinstance(values, ast.Dict):
+        # patch.dict(os.environ, clear=True): values defaults to (), so the
+        # environment is cleared and nothing puts HOME back.
+        return f"home-missing: {call}" if values is None else None
+    home = [
+        position
+        for position, key in enumerate(values.keys)
+        if isinstance(key, ast.Constant) and key.value == "HOME"
+    ]
+    if not home:
+        return f"home-missing: {call}"
+    if any(key is None for key in values.keys[home[-1] + 1 :]):
+        return f"home-overridable: {call}"
+    return None
+
+
 def _sleep_fingerprint(node: ast.Call) -> str | None:
     func = node.func
     if (
@@ -237,6 +312,9 @@ def scan_python_file(path: Path) -> Counter[str]:
         return hits
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
+            home = _home_clearing_fingerprint(node)
+            if home is not None:
+                hits[home] += 1
             sleep = _sleep_fingerprint(node)
             if sleep is not None:
                 hits[sleep] += 1
@@ -413,6 +491,59 @@ def test_clean_fixture_has_no_hits() -> None:
     assert not scan_python_file(fixtures / "clean_fixture.py")
 
 
+def test_home_clearing_is_detected() -> None:
+    fixtures = REPO_ROOT / "test" / "fixtures" / "test_smell_ratchet"
+    hits = scan_python_file(fixtures / "home_clearing_fixture.py")
+    assert sorted(fp.split(":")[0] for fp in hits) == [
+        "home-missing",
+        "home-missing",
+        "home-overridable",
+    ]
+    assert all(count == 1 for count in hits.values())
+
+
+def test_home_clearing_clean_fixture_has_no_hits() -> None:
+    fixtures = REPO_ROOT / "test" / "fixtures" / "test_smell_ratchet"
+    assert not scan_python_file(fixtures / "home_clean_fixture.py")
+    # Positive control: the same detector does fire on its offender.
+    assert scan_python_file(fixtures / "home_clearing_fixture.py")
+
+
+def test_planted_home_clearing_offender_reports_as_unlisted(tmp_path: Path) -> None:
+    planted = tmp_path / "test_planted_home.py"
+    planted.write_text(
+        "import os\n\nfrom unittest.mock import patch\n\n\n"
+        "def _probe() -> None:\n    patch.dict(os.environ, {}, clear=True)\n",
+        encoding="utf-8",
+    )
+    hits = scan_surface({"test/test_planted_home.py": planted})
+    unlisted, stale = diff(hits, {})
+    assert len(unlisted) == 1
+    assert "home-missing" in unlisted[0]
+    assert not stale
+
+
+def test_fixture_dictionary_named_environ_is_not_the_process_environ(
+    tmp_path: Path,
+) -> None:
+    planted = tmp_path / "test_fake_environ.py"
+    planted.write_text(
+        "from unittest.mock import patch\n\n\n"
+        "def _probe(fake: object) -> None:\n"
+        "    patch.dict(fake.environ, {}, clear=True)\n",
+        encoding="utf-8",
+    )
+    assert not scan_python_file(planted)
+    # Positive control: the real os.environ target is still reported.
+    planted.write_text(
+        "import os\n\nfrom unittest.mock import patch\n\n\n"
+        "def _probe() -> None:\n"
+        "    patch.dict(os.environ, {}, clear=True)\n",
+        encoding="utf-8",
+    )
+    assert scan_python_file(planted)
+
+
 def test_forty_char_boundary(tmp_path: Path) -> None:
     under = "x" * 39
     over = "y" * 40
@@ -555,6 +686,18 @@ def test_blank_reason_is_rejected(tmp_path: Path) -> None:
         load_allowlist(path)
 
 
+@pytest.mark.regression(
+    "test-clears-sandbox-home",
+    "test/test_adversarial_review.py: 4x 'home-missing: "
+    "patch.dict(os.environ, {}, clear=True)' not in the allowlist\n"
+    'test/test_adversarial_review.py: 1x "home-overridable: '
+    "patch.dict(os.environ, {'HOME': os.environ['HOME'], **argv_env}, "
+    'clear=True)" not in the allowlist\n'
+    "test/test_dev_status.py: 1x 'home-missing: "
+    "patch.dict(os.environ, {}, clear=True)' not in the allowlist\n"
+    "test/test_herdr_queue_runner.py: 1x 'home-missing: "
+    "mock.patch.dict(os.environ, {}, clear=True)' not in the allowlist",
+)
 def test_real_tree_matches_allowlist() -> None:
     targets = collect_targets()
     # Positive control: discovery must find the surface — an empty scan
