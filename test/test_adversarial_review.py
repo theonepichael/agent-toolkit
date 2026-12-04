@@ -4374,6 +4374,125 @@ class GroundedEligibilityFilterTests(unittest.TestCase):
         self.assertIn("grounded", report["codex"]["reason"])
 
 
+class DaemonEligibilityFilterTests(unittest.TestCase):
+    """A listening vendor daemon is filtered at eligibility time rather than
+    escaping the attempt loop as an uncaught IsolationError."""
+
+    ENV = {
+        "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "model-a,model-b",
+        "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "pi-model-a",
+    }
+
+    def _plan(self, **kw: object) -> adversarial_review.ReviewRequest:
+        defaults: dict[str, object] = {"plan_text": "my plan"}
+        defaults.update(kw)
+        return adversarial_review.ReviewRequest(**defaults)  # type: ignore[arg-type]
+
+    @pytest.mark.regression(
+        "opencode-daemon-rotation-falls-through",
+        "llm_backends.IsolationError: opencode: a vendor daemon is already listening, "
+        "which can hold session state that neither the isolation flags nor the $HOME "
+        "sandbox can reach — refusing the `session` clause. Stop it and retry.",
+    )
+    def test_rotation_skips_opencode_when_daemon_listening(self) -> None:
+        with (
+            patch.dict(os.environ, self.ENV),
+            patch(
+                "shutil.which",
+                side_effect=lambda b: (
+                    f"/usr/bin/{b}" if b in ("opencode", "pi") else None
+                ),
+            ),
+            patch.object(
+                adversarial_review.llm_backends,
+                "daemon_listening",
+                lambda b: b == "opencode",
+            ),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {
+                    "opencode": adversarial_review.run_opencode,
+                    "pi": lambda p, model_index=None: "pi critique",
+                },
+            ),
+        ):
+            result = adversarial_review.review_plan(
+                self._plan(rotation_history=("pi",))
+            )
+        self.assertEqual(result.backend, "pi")
+        self.assertEqual(result.response_text, "pi critique")
+        self.assertTrue(
+            any("opencode" in n and "daemon" in n for n in result.notices),
+            result.notices,
+        )
+
+    @pytest.mark.regression(
+        "opencode-daemon-forced-raises-review-error",
+        "llm_backends.IsolationError: opencode: a vendor daemon is already listening, "
+        "which can hold session state that neither the isolation flags nor the $HOME "
+        "sandbox can reach — refusing the `session` clause. Stop it and retry.",
+    )
+    def test_forced_opencode_raises_review_error_when_daemon_listening(self) -> None:
+        with (
+            patch.dict(os.environ, self.ENV),
+            patch(
+                "shutil.which",
+                side_effect=lambda b: "/usr/bin/opencode" if b == "opencode" else None,
+            ),
+            patch.object(
+                adversarial_review.llm_backends,
+                "daemon_listening",
+                lambda b: b == "opencode",
+            ),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {"opencode": adversarial_review.run_opencode},
+            ),
+        ):
+            with self.assertRaises(adversarial_review.ReviewError) as cm:
+                adversarial_review.review_plan(self._plan(backend="opencode"))
+        msg = str(cm.exception)
+        self.assertIn("opencode", msg)
+        self.assertIn("daemon", msg)
+
+    @pytest.mark.regression(
+        "opencode-daemon-forced-cli-exits-cleanly",
+        "llm_backends.IsolationError: opencode: a vendor daemon is already listening, "
+        "which can hold session state that neither the isolation flags nor the $HOME "
+        "sandbox can reach — refusing the `session` clause. Stop it and retry.",
+    )
+    def test_forced_cli_exits_nonzero_with_daemon_reason_when_daemon_listening(
+        self,
+    ) -> None:
+        err = io.StringIO()
+        with (
+            patch.dict(os.environ, self.ENV),
+            patch(
+                "shutil.which",
+                side_effect=lambda b: "/usr/bin/opencode" if b == "opencode" else None,
+            ),
+            patch.object(
+                adversarial_review.llm_backends,
+                "daemon_listening",
+                lambda b: b == "opencode",
+            ),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {"opencode": adversarial_review.run_opencode},
+            ),
+            redirect_stderr(err),
+        ):
+            with self.assertRaises(SystemExit) as cm:
+                adversarial_review.cmd_review(ns(plan="my plan", backend="opencode"))
+        self.assertEqual(cm.exception.code, 1)
+        stderr_text = err.getvalue()
+        self.assertIn("opencode", stderr_text)
+        self.assertIn("daemon", stderr_text)
+
+
 class PoolSkipRotationTests(unittest.TestCase):
     """Skip-to-next-model pool rotation.
 

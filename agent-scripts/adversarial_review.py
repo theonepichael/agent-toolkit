@@ -2408,10 +2408,11 @@ def review_plan(
             )
     # Filter candidates against the per-mode eligibility view before dispatch.
     # Grounded mode can re-enable reach that text-only vendor flags remove;
-    # either mode can depend on OS containment whose required binds may fail.
-    # build_isolated_command raises IsolationError for unavailable containment,
-    # a capability failure rather than a BackendError, so the attempt loop
-    # below would let it escape instead of falling through.
+    # either mode can depend on OS containment whose required binds may fail,
+    # a listening vendor daemon, or backend credential constraints.
+    # build_isolated_command raises IsolationError for those conditions, a
+    # capability failure rather than a BackendError, so the attempt loop below
+    # would let it escape instead of falling through.
     #
     # Keep missing installs in the list so the loop emits its existing
     # "not found on PATH" notice; only installed but ineligible backends drop.

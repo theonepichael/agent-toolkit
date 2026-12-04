@@ -145,6 +145,7 @@ class AvailableBackendsTests(unittest.TestCase):
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: None,
             ),
+            patch.object(llm_backends, "daemon_listening", lambda b: False),
         ):
             self.assertEqual(llm_backends.resolve_backend(), "codex")
 
@@ -172,6 +173,110 @@ class AvailableBackendsTests(unittest.TestCase):
             patch.object(llm_backends, "containment_available", lambda: False),
         ):
             self.assertIsNone(llm_backends.resolve_backend())
+
+    @pytest.mark.regression(
+        "eligibility-report-marks-opencode-daemon-ineligible",
+        "AssertionError: True is not false : text-only",
+    )
+    def test_20_eligibility_report_marks_opencode_ineligible_when_daemon_listening(
+        self,
+    ) -> None:
+        which_pair = lambda b: f"/usr/bin/{b}" if b in ("opencode", "pi") else None
+        for mode in ("text-only", "grounded"):
+            with (
+                patch("shutil.which", side_effect=which_pair),
+                patch.object(llm_backends, "containment_available", lambda: True),
+                patch.object(
+                    llm_backends,
+                    "containment_preflight",
+                    lambda backend, mode="text-only", target_dir=None: None,
+                ),
+                patch.object(
+                    llm_backends, "daemon_listening", lambda b: b == "opencode"
+                ),
+            ):
+                report = llm_backends.eligibility_report(mode=mode)
+                eligible = llm_backends.eligible_backends(mode=mode)
+                with self.assertRaises(llm_backends.IsolationError) as cm:
+                    llm_backends.build_isolated_command("opencode", "p", mode=mode)
+            self.assertIn("opencode", str(cm.exception), mode)
+            self.assertIn("daemon", str(cm.exception), mode)
+            self.assertTrue(report["opencode"]["present"], mode)
+            self.assertFalse(report["opencode"]["eligible"], mode)
+            reason = str(report["opencode"]["reason"])
+            self.assertIn("daemon", reason, mode)
+            self.assertIn("session", reason, mode)
+            self.assertTrue(report["pi"]["eligible"], mode)
+            self.assertNotIn("opencode", eligible, mode)
+            self.assertIn("pi", eligible, mode)
+
+            with (
+                patch("shutil.which", side_effect=which_pair),
+                patch.object(llm_backends, "containment_available", lambda: True),
+                patch.object(
+                    llm_backends,
+                    "containment_preflight",
+                    lambda backend, mode="text-only", target_dir=None: None,
+                ),
+                patch.object(llm_backends, "daemon_listening", lambda b: False),
+            ):
+                clear_report = llm_backends.eligibility_report(mode=mode)
+                clear_eligible = llm_backends.eligible_backends(mode=mode)
+            self.assertTrue(clear_report["opencode"]["eligible"], mode)
+            self.assertEqual(clear_report["opencode"]["reason"], "", mode)
+            self.assertIn("opencode", clear_eligible, mode)
+
+        # Precedence: missing install, unavailable containment, and failed bind
+        # preflight all report their earlier reason without probing the daemon.
+        daemon_calls: list[str] = []
+
+        def record_daemon(backend: str) -> bool:
+            daemon_calls.append(backend)
+            return backend == "opencode"
+
+        with (
+            patch("shutil.which", return_value=None),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(llm_backends, "daemon_listening", side_effect=record_daemon),
+        ):
+            missing = llm_backends.eligibility_report()
+        self.assertFalse(missing["opencode"]["eligible"])
+        self.assertEqual(missing["opencode"]["reason"], "not installed")
+        self.assertNotIn("opencode", daemon_calls)
+
+        daemon_calls.clear()
+        with (
+            patch("shutil.which", side_effect=which_pair),
+            patch.object(llm_backends, "containment_available", lambda: False),
+            patch.object(
+                llm_backends,
+                "containment_preflight",
+                lambda backend, mode="text-only", target_dir=None: None,
+            ),
+            patch.object(llm_backends, "daemon_listening", side_effect=record_daemon),
+        ):
+            uncontainable = llm_backends.eligibility_report()
+        self.assertFalse(uncontainable["opencode"]["eligible"])
+        self.assertIn("containment", str(uncontainable["opencode"]["reason"]))
+        self.assertNotIn("opencode", daemon_calls)
+
+        daemon_calls.clear()
+        with (
+            patch("shutil.which", side_effect=which_pair),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(
+                llm_backends,
+                "containment_preflight",
+                lambda backend, mode="text-only", target_dir=None: (
+                    "bind failed" if backend == "opencode" else None
+                ),
+            ),
+            patch.object(llm_backends, "daemon_listening", side_effect=record_daemon),
+        ):
+            bind_err = llm_backends.eligibility_report()
+        self.assertFalse(bind_err["opencode"]["eligible"])
+        self.assertIn("bind failed", str(bind_err["opencode"]["reason"]))
+        self.assertNotIn("opencode", daemon_calls)
 
 
 class ContainmentPreflightTests(unittest.TestCase):

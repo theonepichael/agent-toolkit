@@ -341,6 +341,11 @@ def _cached_containment_preflight(
 # i.e. the kernel picks an ephemeral port, so any hardcoded port number would
 # be wrong nearly always and would report "no daemon" while one is running.
 _DAEMON_BACKENDS: frozenset[str] = frozenset({"opencode"})
+_DAEMON_LISTENING_REASON: str = (
+    "a vendor daemon is already listening, which can hold session state "
+    "that neither the isolation flags nor the $HOME sandbox can reach — "
+    "refusing the `session` clause. Stop it and retry."
+)
 
 
 def daemon_listening(backend: str) -> bool:
@@ -432,12 +437,7 @@ def build_isolated_command(
         )
 
     if daemon_listening(backend):
-        raise IsolationError(
-            f"{backend}: a vendor daemon is already listening, which can hold "
-            "session state that neither the isolation flags nor the $HOME "
-            "sandbox can reach — refusing the `session` clause. Stop it and "
-            "retry."
-        )
+        raise IsolationError(f"{backend}: {_DAEMON_LISTENING_REASON}")
 
     effective = _effective_spec(spec, mode)
     contained = [c for c in ISOLATION_CLAUSES if effective[c] is OS_CONTAINED]
@@ -1252,7 +1252,9 @@ def eligibility_report(
     checks the per-mode reach override too — a backend whose read tools come
     back on in grounded mode can be containment-dependent there while staying
     eligible for text-only. When supplied, ``target_dir`` is preflighted as a
-    read-only bind source for grounded dispatch.
+    read-only bind source for grounded dispatch. Installed backends that pass
+    containment are also checked for an active vendor daemon
+    (:func:`daemon_listening`) and backend-specific credential constraints.
     """
     can_contain = containment_available()
     report: dict[str, dict[str, object]] = {}
@@ -1286,6 +1288,8 @@ def eligibility_report(
                 reason = ""
         else:
             reason = ""
+        if not reason and daemon_listening(name):
+            reason = _DAEMON_LISTENING_REASON
         # codex can be contract-eligible yet unbuildable: the keyring
         # credential store is not preserved by the shadow home (both modes),
         # and, grounded-only, an auth.json containment cannot expose (under

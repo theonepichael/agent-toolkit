@@ -156,6 +156,7 @@ class TimingTests(unittest.TestCase):
                 "containment_preflight",
                 lambda backend, mode="text-only", target_dir=None: None,
             ),
+            patch.object(llm_backends, "daemon_listening", lambda b: False),
             patch.object(llm_backends.subprocess, "Popen", return_value=proc),
             patch.object(llm_backends.select, "select", fake_select),
             patch.object(llm_backends.os, "read", fake_read),

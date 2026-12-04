@@ -534,6 +534,7 @@ def test_grounded_eligibility_refuses_codex_home_containment_cannot_expose(
         "containment_preflight",
         lambda backend, mode="text-only", target_dir=None: None,
     )
+    monkeypatch.setattr(llm_backends, "daemon_listening", lambda b: False)
     monkeypatch.setattr(llm_backends.shutil, "which", lambda name: f"/usr/bin/{name}")
     home = tmp_path / "home"
     codex_home = home / "Codex Home"
@@ -570,6 +571,7 @@ def test_codex_keyring_credential_store_is_refused_and_ineligible(
         "containment_preflight",
         lambda backend, mode="text-only", target_dir=None: None,
     )
+    monkeypatch.setattr(llm_backends, "daemon_listening", lambda b: False)
     with pytest.raises(llm_backends.IsolationError) as excinfo:
         llm_backends.build_isolated_command("codex", "p", model=None, mode="text-only")
     assert "keyring" in str(excinfo.value)
