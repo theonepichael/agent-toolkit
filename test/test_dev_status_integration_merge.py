@@ -322,3 +322,293 @@ def test_integration_merge_fails_on_concurrent_ref_move(
 
     captured = capsys.readouterr()
     assert "error updating branch 'release-1'" in captured.err
+
+
+# ── fail-closed prechecks ─────────────────────────────────────────────────────
+#
+# Each precheck in cmd_integration_merge that can fail or time out must end the
+# command instead of falling through with whatever a dead git happens to look
+# like. One case per call site, driven by a fake git at the shared runner seam
+# (no real failure, no sleeping).
+
+
+def _run_with_failing_git(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    failing_argv: list[str],
+    mode: str,
+    failing_cwd: Path | None = None,
+    match_tmp_worktree: bool = False,
+) -> tuple[list[tuple[list[str], Path | None]], list[int]]:
+    """Run ``integration-merge`` with exactly one git call injected to fail.
+
+    ``mode`` is ``"error"`` (git exits 128 with stderr), ``"timeout"`` (the
+    runner gives up and returns ``None``), ``"empty"`` (exit 0 but a blank line
+    on stdout) or ``"silent"`` (exit 128, an OID on stdout, nothing on stderr).
+    The injection fires on exact argv equality plus a cwd match: ``failing_cwd``
+    when given, or — with ``match_tmp_worktree`` — the temporary worktree the
+    run itself created, captured from its ``worktree add`` call. Returns the
+    recorded ``(argv, cwd)`` calls and a one-element injection counter, so a
+    test can prove its injection actually fired instead of passing on a merge
+    that simply succeeded.
+    """
+    calls: list[tuple[list[str], Path | None]] = []
+    injected: list[int] = []
+    temp_worktrees: list[Path] = []
+    real_run_git = cli_common.run_git
+
+    def fake_run_git(args, *, cwd=None, timeout=None, text=True):
+        argv = [str(a) for a in args]
+        cwd_path = Path(cwd) if cwd is not None else None
+        calls.append((argv, cwd_path))
+        if argv[0:2] == ["worktree", "add"] and "--detach" in argv:
+            temp_worktrees.append(Path(argv[argv.index("--detach") + 1]))
+        if match_tmp_worktree:
+            cwd_matches = bool(temp_worktrees) and cwd_path == temp_worktrees[0]
+        else:
+            cwd_matches = failing_cwd is None or cwd_path == failing_cwd
+        if argv == failing_argv and cwd_matches:
+            injected.append(1)
+            if mode == "timeout":
+                return None
+            if mode == "empty":
+                return subprocess.CompletedProcess(
+                    ["git", *argv], 0, stdout=" \n", stderr=""
+                )
+            if mode == "silent":
+                # Non-zero with a well-formed OID and nothing on stderr: the
+                # status must be what fails it, and the message must say so
+                # rather than reporting "printed nothing".
+                return subprocess.CompletedProcess(
+                    ["git", *argv],
+                    128,
+                    stdout="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n",
+                    stderr="",
+                )
+            # A stale but well-formed OID on stdout, so the status check is
+            # exercised on its own: a regression that ignored the return code
+            # would hand this ref to update-ref and fail the assertion.
+            return subprocess.CompletedProcess(
+                ["git", *argv],
+                128,
+                stdout="deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n",
+                stderr="simulated git failure",
+            )
+        return real_run_git(
+            args,
+            cwd=cwd,
+            timeout=(
+                timeout
+                if timeout is not None
+                else cli_common.GIT_DEFAULT_TIMEOUT_SECONDS
+            ),
+            text=text,
+        )
+
+    monkeypatch.setattr(cli_common, "run_git", fake_run_git)
+    return calls, injected
+
+
+def _ref_or_none(repo: Path, ref: str) -> str | None:
+    """Resolve ``ref`` without raising, unlike the module's ``_git`` helper."""
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", ref],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _repo_with_feature(tmp_path: Path) -> Path:
+    """A repo whose ``atk-x`` branch carries one commit ``release-1`` lacks."""
+    repo = _init_repo(tmp_path / "repo")
+    _git("branch", "release-1", cwd=repo)
+    _git("branch", "atk-x", "release-1", cwd=repo)
+    feat_wt = tmp_path / "feat-wt"
+    _git("worktree", "add", "-q", str(feat_wt), "atk-x", cwd=repo)
+    (feat_wt / "feat.txt").write_text("feature work\n")
+    _git("add", "feat.txt", cwd=feat_wt)
+    _git("commit", "-q", "-m", "feat: work", cwd=feat_wt)
+    _git("worktree", "remove", str(feat_wt), cwd=repo)
+    return repo
+
+
+def _repo_with_remote_only_branch(tmp_path: Path, remote_branch: str) -> tuple[Path, Path]:
+    """A clone where ``remote_branch`` exists only as ``origin/<branch>``."""
+    bare = tmp_path / "origin.git"
+    _git("init", "--bare", str(bare), cwd=tmp_path)
+    repo = _init_repo(tmp_path / "local")
+    _git("remote", "add", "origin", str(bare), cwd=repo)
+    _git("branch", "release-1", cwd=repo)
+    _git("branch", "atk-x", cwd=repo)
+    for name in ("main", "release-1", "atk-x"):
+        _git("push", "origin", f"refs/heads/{name}:refs/heads/{name}", cwd=repo)
+    _git("fetch", "origin", cwd=repo)
+    # Both tracking refs, not just the one whose local branch goes away: each
+    # case depends on the *other* ref resolving too.
+    for name in ("release-1", "atk-x"):
+        assert _ref_or_none(repo, f"refs/remotes/origin/{name}") is not None
+    assert _ref_or_none(repo, f"refs/remotes/origin/{remote_branch}") is not None
+    _git("branch", "-D", remote_branch, cwd=repo)
+    assert _ref_or_none(repo, f"refs/heads/{remote_branch}") is None
+    return repo, bare
+
+
+def _assert_fails_closed(
+    exc_info: pytest.ExceptionInfo[SystemExit],
+    calls: list[tuple[list[str], Path | None]],
+    injected: list[int],
+    capsys: pytest.CaptureFixture,
+    *,
+    token: str,
+) -> str:
+    assert injected == [1], "the injected git failure never fired"
+    assert exc_info.value.code == 1
+    err = capsys.readouterr().err
+    assert token in err, f"expected {token!r} to name the failed git command in: {err}"
+    assert all(argv[0] != "update-ref" for argv, _cwd in calls), "update-ref ran"
+    return err
+
+
+@pytest.mark.parametrize("mode", ["error", "timeout"])
+def test_integration_merge_fails_closed_when_source_branch_creation_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    mode: str,
+) -> None:
+    repo, _bare = _repo_with_remote_only_branch(tmp_path, "atk-x")
+    _create_item("atk-x", "release-1", repo / "f.txt", monkeypatch)
+    remote_before = _ref_or_none(repo, "refs/remotes/origin/atk-x")
+    target_before = _ref_or_none(repo, "refs/heads/release-1")
+
+    calls, injected = _run_with_failing_git(
+        monkeypatch,
+        failing_argv=["branch", "atk-x", "origin/atk-x"],
+        mode=mode,
+        failing_cwd=repo,
+    )
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+
+    _assert_fails_closed(exc, calls, injected, capsys, token="git branch atk-x origin/atk-x")
+    assert _ref_or_none(repo, "refs/heads/atk-x") is None
+    assert _ref_or_none(repo, "refs/remotes/origin/atk-x") == remote_before
+    assert _ref_or_none(repo, "refs/heads/release-1") == target_before
+
+
+@pytest.mark.parametrize("mode", ["error", "timeout"])
+def test_integration_merge_fails_closed_when_target_branch_creation_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    mode: str,
+) -> None:
+    repo, _bare = _repo_with_remote_only_branch(tmp_path, "release-1")
+    _create_item("atk-x", "release-1", repo / "f.txt", monkeypatch)
+    remote_before = _ref_or_none(repo, "refs/remotes/origin/release-1")
+
+    calls, injected = _run_with_failing_git(
+        monkeypatch,
+        failing_argv=["branch", "release-1", "origin/release-1"],
+        mode=mode,
+        failing_cwd=repo,
+    )
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+
+    _assert_fails_closed(exc, calls, injected, capsys, token="git branch release-1 origin/release-1")
+    assert _ref_or_none(repo, "refs/heads/release-1") is None
+    assert _ref_or_none(repo, "refs/remotes/origin/release-1") == remote_before
+
+
+@pytest.mark.parametrize("mode", ["error", "timeout"])
+def test_integration_merge_fails_closed_when_worktree_list_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    mode: str,
+) -> None:
+    repo = _repo_with_feature(tmp_path)
+    target_before = _git("rev-parse", "refs/heads/release-1", cwd=repo)
+    _create_item("atk-x", "release-1", repo / "f.txt", monkeypatch)
+
+    calls, injected = _run_with_failing_git(
+        monkeypatch,
+        failing_argv=["worktree", "list", "--porcelain"],
+        mode=mode,
+        failing_cwd=repo,
+    )
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+
+    _assert_fails_closed(
+        exc, calls, injected, capsys, token="git worktree list --porcelain"
+    )
+    assert _git("rev-parse", "refs/heads/release-1", cwd=repo) == target_before
+
+
+@pytest.mark.parametrize("mode", ["error", "timeout"])
+def test_integration_merge_fails_closed_when_merge_base_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    mode: str,
+) -> None:
+    repo = _repo_with_feature(tmp_path)
+    target_before = _git("rev-parse", "refs/heads/release-1", cwd=repo)
+    _create_item("atk-x", "release-1", repo / "f.txt", monkeypatch)
+
+    calls, injected = _run_with_failing_git(
+        monkeypatch,
+        failing_argv=["merge-base", "--is-ancestor", "atk-x", "release-1"],
+        mode=mode,
+        failing_cwd=repo,
+    )
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+
+    _assert_fails_closed(
+        exc, calls, injected, capsys, token="git merge-base --is-ancestor"
+    )
+    assert _git("rev-parse", "refs/heads/release-1", cwd=repo) == target_before
+
+
+@pytest.mark.parametrize("mode", ["error", "timeout", "empty", "silent"])
+def test_integration_merge_fails_closed_when_merged_head_is_unknown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    mode: str,
+) -> None:
+    repo = _repo_with_feature(tmp_path)
+    target_before = _git("rev-parse", "refs/heads/release-1", cwd=repo)
+    _create_item("atk-x", "release-1", repo / "f.txt", monkeypatch)
+
+    calls, injected = _run_with_failing_git(
+        monkeypatch,
+        failing_argv=["rev-parse", "HEAD"],
+        mode=mode,
+        match_tmp_worktree=True,
+    )
+    with pytest.raises(SystemExit) as exc:
+        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+
+    err = _assert_fails_closed(
+        exc, calls, injected, capsys, token="git rev-parse HEAD"
+    )
+    if mode == "silent":
+        assert "exited 128" in err
+        assert "printed nothing" not in err
+    assert _git("rev-parse", "refs/heads/release-1", cwd=repo) == target_before
+
+    # The only such call is the one inside the temporary merge worktree, and
+    # exiting there must still leave the worktree cleaned up.
+    injected_cwds = [cwd for argv, cwd in calls if argv == ["rev-parse", "HEAD"]]
+    assert len(injected_cwds) == 1
+    tmp_cwd = injected_cwds[0]
+    assert tmp_cwd is not None and tmp_cwd != repo
+    assert tmp_cwd.name.startswith("merge-release-1-")
+    assert not tmp_cwd.exists()
+    assert len(_git("worktree", "list", cwd=repo).splitlines()) == 1
