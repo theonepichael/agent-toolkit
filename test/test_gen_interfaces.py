@@ -15,6 +15,7 @@ parsed with ast.parse, exactly as the generator does it.
 
 import ast
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -1599,6 +1600,112 @@ class GeneratedDocumentTests(unittest.TestCase):
             f"{gi.OUTPUT_NAME} is stale — run "
             f"`python3 {gi.SCRIPTS_DIR}/gen_interfaces.py`",
         )
+
+    @pytest.mark.allow_real_subprocess  # build_document runs git ls-files via tracked_files: read-only, executes none of the documented scripts
+    def test_shared_helpers_are_pointed_at_and_listed(self) -> None:
+        # Guards the seam that stops a new private helper being written next to
+        # a shared one that already exists: the inventory an author is sent to
+        # points at cli_common before the module table, and every public
+        # cli_common function appears there with its parameters and summary.
+        document = gi.build_document(REPO_ROOT)
+        anchor = gi.anchor("agent-scripts/cli_common.py")
+
+        section_one = document.split("## 1. Shared scripts (`agent-scripts/`)", 1)[1]
+        pointer = section_one.strip().split("\n\n", 1)[0]
+        self.assertFalse(
+            pointer.startswith("|"),
+            "the module table is the first paragraph: the pointer is missing",
+        )
+        self.assertIn(f"](#{anchor})", pointer)
+        self.assertIn("cli_common.py", pointer)
+
+        nodes = {
+            node.name: node
+            for node in ast.parse(
+                (REPO_ROOT / "agent-scripts" / "cli_common.py").read_text(
+                    encoding="utf-8"
+                )
+            ).body
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            and not node.name.startswith("_")
+            and node.name != "main"
+        }
+        rows = public_function_rows(document, "agent-scripts/cli_common.py")
+        rendered: dict[str, tuple[str, str | None]] = {}
+        for row in rows:
+            match = PUBLIC_FUNCTION_ROW_RE.match(row)
+            self.assertIsNotNone(match, f"malformed Public functions row: {row!r}")
+            signature, summary = match.group("signature"), match.group("summary")
+            name_match = FUNCTION_NAME_RE.match(signature)
+            self.assertIsNotNone(name_match, f"unparseable signature: {signature!r}")
+            name = name_match.group(1)
+            self.assertNotIn(name, rendered, f"{name} listed twice")
+            rendered[name] = (signature, summary)
+        self.assertEqual(sorted(rendered), sorted(nodes))
+
+        for name, node in nodes.items():
+            signature, summary = rendered[name]
+            self.assertEqual(
+                signature.count("("),
+                signature.count(")"),
+                f"unbalanced parentheses in {signature!r}",
+            )
+            self.assertEqual(
+                signature.startswith("async def "),
+                isinstance(node, ast.AsyncFunctionDef),
+                name,
+            )
+            parameter_list = signature[signature.index("(") : signature.rindex(")") + 1]
+            parameters = node.args.posonlyargs + node.args.args + node.args.kwonlyargs
+            for parameter in [*parameters, node.args.vararg, node.args.kwarg]:
+                if parameter is not None:
+                    self.assertIn(parameter.arg, parameter_list, name)
+            if node.returns is not None:
+                self.assertIn(f"-> {ast.unparse(node.returns)}", signature, name)
+            docstring = ast.get_docstring(node)
+            if not docstring:
+                self.assertIsNone(summary, name)
+                continue
+            first_paragraph = " ".join(docstring.strip().split("\n\n", 1)[0].split())
+            self.assertTrue(summary, f"{name} lost its docstring summary")
+            self.assertIn(" ".join(summary.split()), first_paragraph, name)
+
+    def test_agent_scripts_agents_md_sends_authors_to_the_shared_helpers(self) -> None:
+        # Wording test (test/AGENTS.md's wording-test exception): what it
+        # protects is the instruction an author acts on — check cli_common's
+        # public functions before writing a helper — not the sentence itself.
+        text = (REPO_ROOT / "agent-scripts" / "AGENTS.md").read_text(encoding="utf-8")
+        headings = [
+            line
+            for line in text.splitlines()
+            if line.startswith("## ") and "cli_common" in line
+        ]
+        self.assertTrue(headings, "agent-scripts/AGENTS.md has no cli_common section")
+        rest = text.split(headings[0], 1)[1]
+        section = rest.split("\n## ", 1)[0]
+        self.assertIn("INTERFACES.md", section)
+        self.assertIn("public functions", section.lower())
+
+
+PUBLIC_FUNCTION_ROW_RE = re.compile(r"`(?P<signature>[^`]+)`(?: — (?P<summary>.+))?")
+FUNCTION_NAME_RE = re.compile(r"(?:async def )?([A-Za-z_][A-Za-z0-9_]*)\(")
+
+
+def public_function_rows(document: str, relpath: str) -> list[str]:
+    """Return the bullet lines under one module's ``Public functions`` heading."""
+    block = document.split(f"### `{relpath}`", 1)[1]
+    block = re.split(r"^#{1,3} ", block, maxsplit=1, flags=re.MULTILINE)[0]
+    rows: list[str] = []
+    collecting = False
+    for line in block.splitlines():
+        if line.startswith("- Public functions:"):
+            collecting = True
+            continue
+        if collecting and line.startswith("  - "):
+            rows.append(line[4:])
+        elif collecting:
+            break
+    return rows
 
 
 if __name__ == "__main__":

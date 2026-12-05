@@ -31,6 +31,8 @@ House style for these interfaces is in `STYLE.md`.
 
 ## 1. Shared scripts (`agent-scripts/`)
 
+Shared primitives to check before writing a helper: [`cli_common.py`](#agentscriptsclicommonpy) — public functions with their signatures and docstring summaries.
+
 | Module | Purpose |
 | --- | --- |
 | [`adversarial_review.py`](#agentscriptsadversarialreviewpy) | adversarial_review.py — one-shot adversarial critique of a plan from a non-Claude backend. Single-round by design: the multi-round loop, plan revision, and convergence judgment all require LLM reasoning and live in prose instructions, not here. |
@@ -950,6 +952,7 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
   - `build_document(repo_root: Path) -> str` — Build the complete INTERFACES.md text for ``repo_root``.
   - `build_document_and_drift(repo_root: Path) -> tuple[str, list[DriftProblem], list[FingerprintProblem]]` — Build INTERFACES.md text alongside the doc-drift and fingerprint problems.
   - `anchor(relpath: str) -> str` — Return the GitHub heading anchor for a module section.
+  - `render_shared_helpers_pointer(modules: Sequence[ModuleInterface]) -> str | None` — Render the one-line pointer to the shared-helpers module, if it is here.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
 - Subcommand handlers: `cmd_function_name`
 - Tested by: `test/test_dev_status_tool_action_coverage.py`, `test/test_gen_interfaces.py`, `test/test_harness_spec.py`

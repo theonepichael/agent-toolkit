@@ -216,7 +216,12 @@ class CapabilityFixtureTests(unittest.TestCase):
             step5 = " ".join(
                 rendered[path].split("## 5. Spec or plan", 1)[1].split("### ", 1)[0].split()
             )
-            for marker in ("**Root cause:**", "list the analogous functions"):
+            for marker in (
+                "**Root cause:**",
+                "list the analogous functions",
+                "grep `agent-scripts/`",
+                "the `cli_common` helpers first",
+            ):
                 self.assertIn(marker, step5, path)
                 self.assertLess(step5.index(marker), step5.index("topic slug"), path)
 

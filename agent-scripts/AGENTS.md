@@ -15,9 +15,10 @@ runtime.
 
 ## The docstrings are source, not commentary
 
-`INTERFACES.md` is **generated** from each script's module docstring and its
-argparse definitions. When an interface changes, fix the docstring and the
-argparse definition — never `INTERFACES.md` itself — then regenerate:
+`INTERFACES.md` is **generated** from each script's module docstring, its
+argparse definitions, and its public function signatures. When an interface
+changes, fix the docstring and the argparse definition — never
+`INTERFACES.md` itself — then regenerate:
 
 ```sh
 python3 agent-scripts/gen_interfaces.py           # rewrite
@@ -34,6 +35,17 @@ while its behaviour changes underneath, and every doc naming it still
 passes. After changing a script's behaviour, re-read the skill docs that
 name it — `claude/commands/`, `opencode/skills/`, `copilot/skills/`,
 `agy/skills/`, `pi/prompts/` — and fix the wording before committing.
+
+## Check `cli_common` before writing a helper
+
+Shared primitives live in `cli_common.py`: temp-file + rename, a git
+runner, a JSONL append, state-dir and timing helpers. Every new private
+copy of one of those started out as a search somebody skipped. `INTERFACES.md`
+lists `cli_common`'s public functions — name, signature, first sentence of
+the docstring — under `Public functions` in its own entry, generated from
+the source by the section above. Read that list before writing your own. If
+the primitive you need is not there — a store lock, a store operation, or
+anything else — grep the other shared modules before concluding none fits.
 
 ## Every production script needs a `links.toml` entry
 

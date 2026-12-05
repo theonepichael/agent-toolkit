@@ -101,7 +101,10 @@ and, if the spec chooses something larger, what the smaller fix fails to
 do. For a feature, give only the second line, as the simplest approach.
 Before designing new code, list the analogous functions or modules found in
 the repo, what is reused, and a one-line reason for anything rebuilt (a
-disclosure, not a mandate).
+disclosure, not a mandate). When the new code is a helper, grep
+`agent-scripts/` for the primitive about to be used (`os.replace`,
+`mkstemp`, a git subprocess, `fcntl.flock`) and name the shared helper it
+reuses — the `cli_common` helpers first — or why none fits.
 
 Delegate to the `spec` skill (Skill tool) with the item's context/next_steps
 as the task and the item's slug as its topic slug, so it saves

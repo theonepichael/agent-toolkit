@@ -89,6 +89,10 @@ ROOT_ENTRYPOINTS = (
 )
 OUTPUT_NAME = "INTERFACES.md"
 
+# The module an author is pointed at when they are about to write a helper:
+# see render_shared_helpers_pointer.
+SHARED_HELPERS_MODULE = "cli_common.py"
+
 # A thin launcher names its implementation module with this module-level
 # assignment; see :func:`resolve_script_source`.
 _IMPL_MODULE_RE = re.compile(
@@ -1955,6 +1959,9 @@ def build_document_and_drift(
     preamble = harness_spec.apply_toolkit_path_tokens(PREAMBLE)
     lines = [f"# {OUTPUT_NAME}", "", preamble, "", "---", ""]
     lines += ["## 1. Shared scripts (`agent-scripts/`)", ""]
+    pointer = render_shared_helpers_pointer(modules)
+    if pointer is not None:
+        lines += [pointer, ""]
     lines += ["| Module | Purpose |", "| --- | --- |"]
     for module in modules:
         name = Path(module.relpath).name
@@ -1999,6 +2006,28 @@ def build_document_and_drift(
 def anchor(relpath: str) -> str:
     """Return the GitHub heading anchor for a module section."""
     return re.sub(r"[^a-z0-9]+", "", relpath.lower().replace("/", "").replace(".", ""))
+
+
+def render_shared_helpers_pointer(modules: Sequence[ModuleInterface]) -> str | None:
+    """Render the one-line pointer to the shared-helpers module, if it is here.
+
+    Sits at the top of the shared-scripts section so an author opening the
+    inventory to check for an existing helper meets ``cli_common`` before the
+    module table, instead of scanning a list of every script. Built from the
+    parsed module list rather than a hand-typed link, so the anchor cannot
+    dangle. Returns ``None`` when the module is absent from this tree (a
+    partial checkout, or a rename): the document then says nothing about it
+    rather than claiming it disappeared.
+    """
+    for module in modules:
+        if Path(module.relpath).name == SHARED_HELPERS_MODULE:
+            return (
+                "Shared primitives to check before writing a helper: "
+                f"[`{SHARED_HELPERS_MODULE}`](#{anchor(module.relpath)}) — "
+                "public functions with their signatures and docstring "
+                "summaries."
+            )
+    return None
 
 
 # ── cli ──────────────────────────────────────────────────────────────────────
