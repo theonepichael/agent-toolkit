@@ -114,6 +114,7 @@ class TestWorkerRunMetrics(unittest.TestCase):
         ts: str,
         model: str | None = None,
         worker_session: str | None = None,
+        worker_harness: str | None = None,
         kind: str = "worker",
     ) -> dict[str, object]:
         rec: dict[str, object] = {"kind": kind, "slug": slug, "ts": ts}
@@ -121,6 +122,8 @@ class TestWorkerRunMetrics(unittest.TestCase):
             rec["model"] = model
         if worker_session is not None:
             rec["worker_session"] = worker_session
+        if worker_harness is not None:
+            rec["worker_harness"] = worker_harness
         return rec
 
     def _run(self, argv: list[str]) -> str:
@@ -162,7 +165,12 @@ class TestWorkerRunMetrics(unittest.TestCase):
             }
         }
         launches = [
-            self._launch("slug-a", ts="2026-01-01T00:00:00Z", worker_session=session)
+            self._launch(
+                "slug-a",
+                ts="2026-01-01T00:00:00Z",
+                worker_session=session,
+                worker_harness="pi",
+            )
         ]
         # patch the session reader to a fake, read-only-free measurement
         original = worker_run_metrics._pi_session_info
@@ -331,6 +339,80 @@ class TestWorkerRunMetrics(unittest.TestCase):
         self.assertEqual(rows[0]["unjoined"], 1)
         self.assertEqual(rows[0]["spend_per_landed"]["unit"], "unmeasured")
 
+    @pytest.mark.regression(
+        "copilot-worker-harness-ledger-priority",
+        "AssertionError: 'agy' != 'copilot'",
+    )
+    def test_copilot_uuid_uses_ledger_harness_and_native_unmeasured_unit(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174000"
+        launches = [
+            {
+                "kind": "worker",
+                "slug": "copilot-run",
+                "ts": "2026-01-01T00:00:00Z",
+                "worker_session": session_id,
+                "worker_harness": "copilot",
+            }
+        ]
+        items = {
+            "copilot-run": {
+                "id": "copilot-run",
+                "status": "done",
+                "completed_at": "2026-01-01T00:10:00Z",
+            }
+        }
+
+        rows = worker_run_metrics.compute_report(launches, items, {})
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["harness"], "copilot")
+        self.assertEqual(row["first_write"]["spend_unit"], "AIC")
+        self.assertFalse(row["first_write"]["spend_complete"])
+        self.assertEqual(row["spend_per_landed"]["unit"], "AIC")
+        self.assertIsNone(row["spend_per_landed"]["value"])
+
+    @pytest.mark.regression(
+        "unjoined-declared-launch-spend-incomplete",
+        "AssertionError: True is not false",
+    )
+    def test_missing_session_id_marks_declared_harness_spend_incomplete(self) -> None:
+        session = "/sandbox/.pi/agent/sessions/recorded.jsonl"
+        items = {
+            "slug-unjoined": {
+                "id": "slug-unjoined",
+                "status": "done",
+                "completed_at": "2026-01-01T00:20:00Z",
+            }
+        }
+        launches = [
+            self._launch(
+                "slug-unjoined",
+                ts="2026-01-01T00:00:00Z",
+                model="m",
+                worker_session=session,
+                worker_harness="pi",
+            ),
+            self._launch(
+                "slug-unjoined",
+                ts="2026-01-01T00:10:00Z",
+                model="m",
+                worker_harness="pi",
+            ),
+        ]
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: worker_run_metrics.SessionInfo(
+            "pi", "m", None, 0.1, True, 1.0, True, True
+        )
+        try:
+            rows = worker_run_metrics.compute_report(launches, items, {})
+        finally:
+            worker_run_metrics._pi_session_info = original
+
+        row = next(r for r in rows if r["harness"] == "pi")
+        self.assertFalse(row["spend_per_landed"]["complete"])
+        self.assertFalse(row["first_write"]["spend_complete"])
+
     def test_slug_absent_from_items_is_unjoined(self) -> None:
         session = "/sandbox/.pi/agent/sessions/x/abc.jsonl"
         original = worker_run_metrics._pi_session_info
@@ -487,6 +569,7 @@ class TestWorkerRunMetrics(unittest.TestCase):
                     "slug": "slug-agy",
                     "ts": "2026-01-01T00:00:00Z",
                     "worker_session": conv,
+                    "worker_harness": "agy",
                 }
             )
             + "\n",
@@ -517,7 +600,12 @@ class TestWorkerRunMetrics(unittest.TestCase):
         items = {"slug-alias": {"id": "slug-alias", "status": "done", "completed_at": "2026-01-01T00:10:00Z"}}
         launches = [
             self._launch("slug-alias", ts="2026-01-01T00:00:00Z", worker_session=conv),
-            self._launch("slug-alias", ts="2026-01-01T00:01:00Z", worker_session=str(db_path)),
+            self._launch(
+                "slug-alias",
+                ts="2026-01-01T00:01:00Z",
+                worker_session=str(db_path),
+                worker_harness="agy",
+            ),
         ]
         rows = worker_run_metrics.compute_report(launches, items, {})
         self.assertEqual(len(rows), 1)

@@ -62,12 +62,12 @@ _AGY_UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
 
-# Native spend unit per worker harness. Copilot's AIC is reserved but not yet
-# reachable: copilot workers are not recorded with a session id, so they
-# surface as an unknown harness with no assignable unit.
+# Native spend unit per worker harness. Copilot's AIC is not measurable here
+# because this report has no Copilot session reader yet.
 _SPEND_UNITS: dict[str, str] = {
     "pi": "USD",
     "agy": "calls",
+    "copilot": "AIC",
 }
 
 
@@ -99,30 +99,41 @@ class SessionInfo:
     readable: bool
 
 
-def _classify_session(worker_session: object) -> tuple[str, str | None, str | None]:
-    """Resolve ``(harness, canonical_session_id, agy_db_path)`` from a ``worker_session``.
+def _classify_session(
+    worker_session: object, worker_harness: object = None
+) -> tuple[str, str | None, str | None]:
+    """Resolve ``(harness, canonical_session_id, agy_db_path)`` for a launch.
 
     pi sessions are recorded as their JSONL path; agy sessions as a
     conversation UUID or a ``.db`` path. One agy conversation recorded once as
     a UUID and once as a ``.db`` path resolves to the same canonical id. The
     ``agy_db_path`` is the exact database file to open (the supplied ``.db``
     path, or the default conversations dir for a bare UUID) -- never re-derived
-    by appending ``.db`` to a path. Anything else is an unknown harness with no
-    joinable session.
+    by appending ``.db`` to a path. A declared harness takes precedence over
+    guessing from session shape; absent one, the shape handles legacy rows.
     """
-    if not isinstance(worker_session, str) or not worker_session.strip():
-        return "unknown", None, None
-    value = worker_session.strip()
-    if value.endswith(".jsonl") and value.startswith("/"):
-        return "pi", value, None
-    if value.endswith(".db"):
+    value = worker_session.strip() if isinstance(worker_session, str) else ""
+    declared = (
+        worker_harness.strip()
+        if isinstance(worker_harness, str) and worker_harness.strip()
+        else None
+    )
+    if not value:
+        inferred = ("unknown", None, None)
+    elif value.endswith(".jsonl") and value.startswith("/"):
+        inferred = ("pi", value, None)
+    elif value.endswith(".db"):
         stem = Path(value).stem
         canonical = stem if _AGY_UUID_RE.match(stem) else value
-        return "agy", canonical, value
-    if _AGY_UUID_RE.match(value):
+        inferred = ("agy", canonical, value)
+    elif _AGY_UUID_RE.match(value):
         db = analyze_sessions._agy_conversations_dir() / f"{value}.db"
-        return "agy", value, str(db)
-    return "unknown", None, None
+        inferred = ("agy", value, str(db))
+    else:
+        inferred = ("unknown", None, None)
+    if declared is None or declared == inferred[0]:
+        return inferred
+    return declared, None, None
 
 
 def _read_jsonl(path: Path) -> list[dict[str, object]]:
@@ -393,7 +404,9 @@ def parse_launches(launch_records: list[dict[str, object]]) -> list[Launch]:
         model = rec.get("model")
         launch_model = model if isinstance(model, str) and model.strip() else None
         pane = rec.get("pane")
-        harness, session_id, agy_db = _classify_session(rec.get("worker_session"))
+        harness, session_id, agy_db = _classify_session(
+            rec.get("worker_session"), rec.get("worker_harness")
+        )
         _, ts = analyze_sessions.normalize_timestamp(rec.get("ts"))
         launches.append(
             Launch(
@@ -498,8 +511,11 @@ def compute_report(
             launch.session_id is not None and session_info[launch.session_id].readable
         )
         item_ok = launch.slug is not None and launch.slug in items
+        row = row_for(*key)
+        if not joined:
+            row.first_write_spend_complete = False
         if not joined or not item_ok:
-            row_for(*key).unjoined += 1
+            row.unjoined += 1
 
     for key, slugs in launched_slugs.items():
         row_for(*key).launched = len(slugs)
@@ -537,6 +553,19 @@ def compute_report(
                     )
                 else:
                     item_account[key][own.slug].append((None, False))
+
+    for launch in launches:
+        if launch.session_id is not None or launch.slug is None:
+            continue
+        landed = landing_launch.get(launch.slug)
+        if (
+            landed is not None
+            and landed.harness == launch.harness
+            and launch_model_key(landed) == launch_model_key(launch)
+            and (launch.ts is None or landed.ts is None or launch.ts <= landed.ts)
+        ):
+            key = (launch.harness, launch_model_key(launch))
+            item_account[key][launch.slug].append((None, False))
 
     # landed credit.
     for slug, landed in landing_launch.items():
