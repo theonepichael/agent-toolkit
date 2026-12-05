@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
@@ -946,6 +947,12 @@ class HerdrEmptyStdoutTests(unittest.TestCase):
 
 
 class HandoffTests(unittest.TestCase):
+    def setUp(self) -> None:
+        path = herdr_queue_runner.launch_log_file()
+        if path.exists():
+            path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
     def run_main(self, argv: list[str]) -> tuple[int, str, str]:
         sys.argv = ["herdr_queue_runner.py", *argv]
         out, err = io.StringIO(), io.StringIO()
@@ -956,12 +963,83 @@ class HandoffTests(unittest.TestCase):
             return int(e.code or 0), out.getvalue(), err.getvalue()
         return 0, out.getvalue(), err.getvalue()
 
-    def test_handoff_rejects_non_pi_kind(self) -> None:
+    def test_handoff_rejects_codex_kind(self) -> None:
         code, _, err = self.run_main(
-            ["launch", "--slug", "atk-example", "--kind", "copilot", "--handoff"]
+            ["launch", "--slug", "atk-example", "--kind", "codex", "--handoff"]
         )
         self.assertEqual(code, 2)
-        self.assertIn("pi-only", err)
+        self.assertIn("pi, agy or copilot only", err)
+        self.assertIn("codex", err)
+
+    def test_handoff_accepts_copilot_kind(self) -> None:
+        """The ledger record this launch writes is what `handoff` reads back.
+
+        The writer→reader link is asserted against the real writer, so a
+        fixture cannot invent a record shape production never produces.
+        """
+        fake = AnswerFakeHerdr([], [])
+
+        def fake_launch(argv: list[str]) -> dict[str, object]:
+            if argv[0] == "tab" and argv[1] == "create":
+                fake.calls.append(list(argv))
+                return {
+                    "result": {
+                        "root_pane": {"pane_id": "w:pN"},
+                        "tab": {"tab_id": "w:tN"},
+                    }
+                }
+            if argv[0] == "agent" and argv[1] == "start":
+                fake.calls.append(list(argv))
+                return {"result": {}}
+            if argv[0] == "agent" and argv[1] == "prompt":
+                fake.calls.append(list(argv))
+                return {"result": {}}
+            if argv[0] == "pane" and argv[1] == "read":
+                prompts = [
+                    c[3] for c in fake.calls if c[0] == "agent" and c[1] == "prompt"
+                ]
+                return {"result": {"text": "\n".join(prompts)}}
+            return {"result": {}}
+
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake_launch),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, out, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-ex",
+                    "--cwd",
+                    "/tmp",
+                    "--handoff",
+                    "--kind",
+                    "copilot",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        create = next(c for c in fake.calls if c[0] == "tab" and c[1] == "create")
+        self.assertTrue(
+            any(arg.startswith("PI_WORKER_CAPTURE_FILE=") for arg in create)
+        )
+        start = next(c for c in fake.calls if c[0] == "agent" and c[1] == "start")
+        self.assertIn("--session-id", start)
+        session_id = start[start.index("--session-id") + 1]
+        # A real generated id, not merely the same wrong value in both places.
+        parsed = UUID(session_id)
+        self.assertEqual(parsed.version, 4, session_id)
+        self.assertEqual(str(parsed), session_id, session_id)
+        prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
+        self.assertEqual(prompt[3], "/backlog-item --auto atk-ex --handoff")
+        records = [
+            json.loads(line)
+            for line in herdr_queue_runner.launch_log_file().read_text().splitlines()
+            if line.strip()
+        ]
+        self.assertEqual(records[-1]["kind"], "worker")
+        self.assertEqual(records[-1]["worker_harness"], "copilot")
+        self.assertEqual(records[-1]["worker_session"], session_id)
 
     def test_handoff_prompt_and_env(self) -> None:
         fake = AnswerFakeHerdr([], [])
@@ -1302,6 +1380,221 @@ class HandoffSubcommandTests(unittest.TestCase):
         self.assertIn("pane", json.loads(out)["reason"])
         self.assertFalse([c for c in fake.calls if c[0] == "pane"])
 
+
+COPILOT_SESSION_ID = "11111111-2222-4333-8444-555555555555"
+
+
+def _handoff_line(*, slug: str = "atk-example", commit: str = "abc123") -> str:
+    return (
+        f"FOREMAN-HANDOFF slug={slug} branch={slug} commit={commit} "
+        "worktree=/tmp/wt untracked=0"
+    )
+
+
+class CopilotHandoffTests(unittest.TestCase):
+    """`handoff` reads a Copilot worker's line from its per-session transcript.
+
+    Copilot records `{"type": "assistant.message", "data": {"content": ...}}`
+    into `~/.copilot/session-state/<session-id>/events.jsonl`, and the launch
+    assigns that id; the pane stays the fallback. Tests run under the sandbox
+    HOME, and the ledger is written as JSON lines directly here: this class
+    covers the *reader*, while `HandoffTests` asserts the shape the real writer
+    produces.
+    """
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        path = herdr_queue_runner.launch_log_file()
+        if path.exists():
+            path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
+    def events_file(self, *records: dict[str, object]) -> Path:
+        # The real location Copilot writes, resolved independently of the
+        # module's own helper so a wrong helper path cannot make this pass.
+        path = (
+            Path.home()
+            / ".copilot"
+            / "session-state"
+            / COPILOT_SESSION_ID
+            / "events.jsonl"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+        )
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        return path
+
+    def append_ledger(
+        self,
+        *,
+        slug: str | None = "atk-example",
+        session: str | None = COPILOT_SESSION_ID,
+        harness: str | None = "copilot",
+        pane: str = "w:p1",
+    ) -> None:
+        record: dict[str, object] = {
+            "ts": "2026-12-05T00:00:00+00:00",
+            "kind": "worker",
+            "slug": slug,
+            "agent": "atk-w1",
+            "pane": pane,
+            "tab": "w:t1",
+            "worker_session": session,
+        }
+        if harness is not None:
+            record["worker_harness"] = harness
+        path = herdr_queue_runner.launch_log_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+
+    def run_handoff(self, fake: Callable) -> tuple[int, str, str]:
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "handoff",
+                "atk-w1",
+                "--expect-pane",
+                "w:p1",
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as e:
+                return int(e.code or 0), out.getvalue(), err.getvalue()
+            return 0, out.getvalue(), err.getvalue()
+
+    def test_reads_the_line_from_the_copilot_transcript(self) -> None:
+        self.events_file(
+            {"type": "session.start", "data": {"sessionId": COPILOT_SESSION_ID}},
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}},
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text="Jump to latest message")
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_ignores_a_user_message_echo_after_the_real_line(self) -> None:
+        decoy = _handoff_line(commit="deadb")
+        self.events_file(
+            {"type": "user.message", "data": {"content": HANDOFF_TEMPLATE_LINE}},
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}},
+            # Later, and shaped like the real thing: only the record-type
+            # filter keeps this from winning.
+            {"type": "user.message", "data": {"content": decoy}},
+            {
+                "type": "tool.execution_start",
+                "data": {"arguments": {"command": decoy}},
+            },
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_last_assistant_marker_wins(self) -> None:
+        later = _handoff_line(commit="def456")
+        self.events_file(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}},
+            {"type": "assistant.message", "data": {"content": f"done\n{later}"}},
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": later, "source": "session"})
+
+    def test_falls_back_to_the_pane_then_to_needs_manual(self) -> None:
+        """Each half is the other's positive control, so all three run here.
+
+        This is not a regression test (the fallback halves cannot fail before
+        the change): its first step proves the transcript path works, which is
+        what makes the later steps mean "fell back" rather than "never read".
+        """
+        self.events_file(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}}
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+        self.events_file(
+            {"type": "assistant.message", "data": {"content": "still working"}}
+        )
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=f"\n{HANDOFF_LINE}\n")
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "pane"})
+
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text="quiet"))
+        self.assertEqual(code, 3, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "needs_manual")
+        self.assertIn("session record", payload["reason"])
+
+    def test_ignores_a_previous_launch_on_a_reused_pane(self) -> None:
+        """The Copilot branch reads only the pane's newest ledger row.
+
+        Step 1 is the positive control (that row is the Copilot launch, so its
+        transcript answers); step 2 makes a pi row the newest one, and the
+        older Copilot transcript must not answer for it.
+        """
+        self.events_file(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}}
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+        self.append_ledger(session=None, harness="pi")
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 3, err)
+        self.assertEqual(json.loads(out)["result"], "needs_manual")
+
+    def test_row_written_before_the_harness_field_still_resolves(self) -> None:
+        self.events_file(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}}
+        )
+        self.append_ledger(harness=None)
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+
+class CopilotEventsFileTests(unittest.TestCase):
+    """A ledger session value must stay inside the Copilot sessions root."""
+
+    def test_rejects_a_value_that_is_not_a_bare_session_id(self) -> None:
+        for value in (None, "", "  ", ".", "..", "../escape", "/etc/passwd", "a/b"):
+            self.assertIsNone(
+                herdr_queue_runner.copilot_events_file(value), repr(value)
+            )
+
+    def test_resolves_a_real_session_id(self) -> None:
+        path = (
+            Path.home()
+            / ".copilot"
+            / "session-state"
+            / COPILOT_SESSION_ID
+            / "events.jsonl"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("", encoding="utf-8")
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        self.assertEqual(
+            herdr_queue_runner.copilot_events_file(COPILOT_SESSION_ID), path
+        )
 
 class CloseFakeHerdr:
     """Fake herdr for `close`: scripted `agent get` / `tab get` reads (the last

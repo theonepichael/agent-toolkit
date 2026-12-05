@@ -58,14 +58,15 @@ ledger the first time it observes the worker's session (keyed by pane, never
 the truncated agent name; see ``_record_worker_session``), so the foreman no
 longer copies agent-to-session links by hand.
 
-``handoff`` answers "what did this worker hand off?" from the worker's pi
-session log rather than the pane alone: a pane whose view is not at its latest
-output (herdr's "Jump to latest message") hides the ``FOREMAN-HANDOFF`` line
-entirely, while the session JSONL has it. ``answer`` uses the same log to tell
-an unanswered ``question`` call (exit 6, ``picker_not_in_view``) apart from a
-worker that is simply not showing a picker (exit 3). Both resolve the session
-file from the live agent metadata first and the launch ledger second, and both
-treat ``--expect-pane`` as an identity check, not a lookup.
+``handoff`` answers "what did this worker hand off?" from the worker's own
+session record rather than the pane alone — pi's session JSONL, or Copilot's
+per-session ``events.jsonl`` for the session id the launch assigned — because
+a pane whose view is not at its latest output (herdr's "Jump to latest
+message") hides the ``FOREMAN-HANDOFF`` line entirely. ``answer`` uses the pi
+log to tell an unanswered ``question`` call (exit 6, ``picker_not_in_view``)
+apart from a worker that is simply not showing a picker (exit 3). Both resolve
+the session from the live agent metadata first and the launch ledger second,
+and both treat ``--expect-pane`` as an identity check, not a lookup.
 
 For a ``launch --slug`` with no ``--cwd``, the worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
@@ -199,14 +200,18 @@ def _append_launch_record(
     pane: str,
     tab: str,
     worker_session: str | None = None,
+    worker_harness: str | None = None,
 ) -> None:
     """Append one record to the launch ledger; never raises.
 
-    Identifiers and timestamps only — never prompt or message content. The
-    append is telemetry: it runs under the migration scope and is skipped,
-    not failed, when that scope refuses (same contract as guard_rails' audit
-    log), and any other error is noted on stderr and dropped. The launch
-    itself is never affected either way.
+    Identifiers and timestamps only — never prompt or message content. ``kind``
+    is the record category (``"worker"``), which ``worker_run_metrics`` filters
+    on; ``worker_harness`` is the launched agent's harness (``pi``, ``copilot``,
+    …), so a reader can tell whose session ``worker_session`` names. The append
+    is telemetry: it runs under the migration scope and is skipped, not failed,
+    when that scope refuses (same contract as guard_rails' audit log), and any
+    other error is noted on stderr and dropped. The launch itself is never
+    affected either way.
     """
     launcher_harness, launcher_session = _launch_identity()
     record: dict[str, object] = {
@@ -220,6 +225,7 @@ def _append_launch_record(
         "slug": slug,
         "model": model,
         "worker_session": worker_session,
+        "worker_harness": worker_harness,
     }
     try:
         with migration_lock.shared("launch-log", quiet=True), _launch_log_lock():
@@ -1902,7 +1908,9 @@ def cmd_watch(args: argparse.Namespace) -> None:
 #
 # Both `handoff` and `answer` need the worker's pi session file for facts the
 # pane's visible snapshot can hide. Resolution and parsing live here so the two
-# subcommands cannot drift apart.
+# subcommands cannot drift apart. `handoff` additionally reads a Copilot
+# worker's per-session `events.jsonl`, whose session id is not a pi session
+# file, so only that path consults the ledger.
 
 HANDOFF_LINE_PREFIX = "FOREMAN-HANDOFF slug="
 """The exact prefix a worker's landing handoff line starts with."""
@@ -1914,6 +1922,30 @@ def _readable_file(raw: str) -> Path | None:
         return None
     path = Path(raw)
     return path if path.is_file() else None
+
+
+def _ledger_record(pane: str) -> dict[str, object] | None:
+    """The newest well-formed launch record for ``pane``; else None.
+
+    Read-only, and deliberately the newest row *for the pane* rather than the
+    newest row carrying a ``worker_session``: a reused pane must never answer
+    with an earlier launch's transcript. ``_update_launch_record_session``
+    stays the only writer of ``worker_session``.
+    """
+    try:
+        text = launch_log_file().read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in reversed(text.splitlines()):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(record, dict) and record.get("pane") == pane:
+            return record
+    return None
 
 
 def _ledger_session_file(pane: str) -> Path | None:
@@ -1949,6 +1981,83 @@ def worker_session_file(info: dict[str, str], pane: str) -> Path | None:
     if live is not None:
         return live
     return _ledger_session_file(pane)
+
+
+def copilot_session_dir() -> Path:
+    """Where Copilot's CLI keeps one directory per session."""
+    return Path.home() / ".copilot" / "session-state"
+
+
+def copilot_events_file(session_id: str | None) -> Path | None:
+    """Copilot's own event log for ``session_id``; else None.
+
+    ``session_id`` must be a bare session id: a path, ``.``/``..`` or a blank
+    value cannot name a session directory, and joining one would resolve
+    outside the sessions root.
+    """
+    if not isinstance(session_id, str):
+        return None
+    ident = session_id.strip()
+    if not ident or ident in (".", "..") or "/" in ident or "\\" in ident:
+        return None
+    return _readable_file(str(copilot_session_dir() / ident / "events.jsonl"))
+
+
+def _copilot_handoff_line(path: Path) -> str | None:
+    """The worker's last handoff line from its Copilot event log; else None.
+
+    ``assistant.message`` records only: a ``user.message`` (the worker's own
+    prompt, which carries a real-looking line), tool-call arguments, session
+    records and thinking text all carry the marker's shape and must never be
+    read as a handoff. A read that fails part-way returns None rather than an
+    earlier, complete-looking line.
+    """
+    found: str | None = None
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                stripped = raw.strip()
+                if not stripped:
+                    continue
+                try:
+                    record = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("type") != "assistant.message":
+                    continue
+                data = record.get("data")
+                if not isinstance(data, dict):
+                    continue
+                text = data.get("content")
+                if not isinstance(text, str):
+                    continue
+                line = _last_handoff_line(text)
+                if line is not None:
+                    found = line
+    except OSError:
+        return None
+    return found
+
+
+def _copilot_record_events_file(
+    record: dict[str, object] | None,
+) -> Path | None:
+    """The Copilot event log a ledger ``record`` names; else None.
+
+    A record that states its harness is trusted on it; a row written before
+    ``worker_harness`` existed falls back to the fact that only Copilot's
+    session ids name an ``events.jsonl`` (a pi session is a path, an agy
+    session a conversation id).
+    """
+    if record is None:
+        return None
+    harness = record.get("worker_harness")
+    if isinstance(harness, str) and harness and harness != "copilot":
+        return None
+    session = record.get("worker_session")
+    return copilot_events_file(session if isinstance(session, str) else None)
 
 
 def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
@@ -2419,10 +2528,11 @@ def cmd_answer(args: argparse.Namespace) -> None:
 
 
 def cmd_handoff(args: argparse.Namespace) -> None:
-    """Print a worker's last FOREMAN-HANDOFF line from its pi session, else its pane.
+    """Print a worker's last FOREMAN-HANDOFF line from its own session record.
 
-    Exit 0 with the line, 2 on a herdr-level refusal, 3 with ``needs_manual``
-    when neither the session log nor the visible pane has one.
+    pi reads its session log, Copilot reads its per-session ``events.jsonl``;
+    the visible pane is the fallback. Exit 0 with the line, 2 on a herdr-level
+    refusal, 3 with ``needs_manual`` when nothing carries one.
     """
     try:
         _run_handoff(args)
@@ -2452,15 +2562,28 @@ def _run_handoff(args: argparse.Namespace) -> None:
             print(json.dumps({"line": line, "source": "session"}))
             return
 
+    # Copilot keeps its handoff in its own per-session event log, named by the
+    # session id the launch assigned. `worker_session_file` returns None for
+    # such a row (a bare id is not a pi session file), so this is the first
+    # place its transcript is looked for; one ledger read, newest row for the
+    # pane, so a reused pane cannot answer from an earlier Copilot launch.
+    events = _copilot_record_events_file(_ledger_record(pane))
+    if events is not None:
+        line = _copilot_handoff_line(events)
+        if line is not None:
+            print(json.dumps({"line": line, "source": "session"}))
+            return
+
     line = _last_handoff_line(read_pane_text(pane, source="visible"))
     if line is not None:
         print(json.dumps({"line": line, "source": "pane"}))
         return
 
+    found = session is not None or events is not None
     reason = (
-        "no handoff line in the worker's session log or its visible pane"
-        if session is not None
-        else "no worker session log, and no handoff line in the visible pane"
+        "no handoff line in the worker's session record or its visible pane"
+        if found
+        else "no worker session record, and no handoff line in the visible pane"
     )
     _answer_outcome(3, "needs_manual", "none", reason)
 
@@ -2820,6 +2943,7 @@ def spawn_in_new_tab(
                 pane=pane,
                 tab=tab,
                 worker_session=session_id,
+                worker_harness=kind,
             )
         return summary
     raise AssertionError("unreachable: loop always returns or raises")
@@ -3167,7 +3291,8 @@ def main() -> None:
         "--handoff",
         action="store_true",
         help="worker stops after its commit gate and prints the FOREMAN-HANDOFF "
-        "line, leaving the landing to the foreman (--slug --kind pi|agy only)",
+        "line, leaving the landing to the foreman (--slug --kind pi|copilot|agy "
+        "only)",
     )
     launch.set_defaults(func=cmd_launch)
 
@@ -3313,7 +3438,8 @@ def main() -> None:
 
     handoff = sub.add_parser(
         "handoff",
-        help="print a worker's last FOREMAN-HANDOFF line (its pi session, else its pane)",
+        help="print a worker's last FOREMAN-HANDOFF line (its pi session, or "
+        "copilot's events.jsonl, else its pane)",
     )
     handoff.add_argument("agent", help="the worker's herdr agent name")
     handoff.add_argument(
@@ -3360,9 +3486,10 @@ def main() -> None:
     if args.command == "launch":
         if args.kind in ("agy", "codex") and args.cwd is not None:
             parser.error(f"--kind {args.kind} resolves the worktree; omit --cwd")
-        if args.handoff and args.kind not in ("pi", "agy"):
+        if args.handoff and args.kind not in ("pi", "agy", "copilot"):
             parser.error(
-                "--handoff is pi-only (or agy); other kinds do not run the FOREMAN-HANDOFF path"
+                f"--handoff is pi, agy or copilot only; {args.kind} does not run "
+                "the FOREMAN-HANDOFF path"
             )
     if args.command == "answer":
         selectors = (

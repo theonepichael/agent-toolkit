@@ -1387,7 +1387,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--model` — model passed through to harness after a bare --
     - `--cwd` — working directory for pi/copilot (--slug launches default to the item's repository main checkout)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
-    - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|agy only)
+    - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
   - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
@@ -1417,7 +1417,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--other` — select the free-text escape option
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds to wait for the highlight/editor to settle (default 5) (default: 5.0)
-  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line (its pi session, else its pane)
+  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line (its pi session, or copilot's events.jsonl, else its pane)
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
   - `close <agent> --expect-pane <EXPECT_PANE> [--force]` — close a finished worker's tab (its item closed: done or obe; the agent idle or done)
@@ -1456,6 +1456,8 @@ Launch supported agents in herdr tabs to work backlog items.
   - `parse_agent_status(listing: dict[str, object], name: str) -> str | None` — Agent status for ``name`` out of a `herdr agent list` envelope; None if absent.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
   - `worker_session_file(info: dict[str, str], pane: str) -> Path | None` — The worker's pi session file, from live agent metadata then the ledger.
+  - `copilot_session_dir() -> Path` — Where Copilot's CLI keeps one directory per session.
+  - `copilot_events_file(session_id: str | None) -> Path | None` — Copilot's own event log for ``session_id``; else None.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.
   - `build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]` — `herdr pane send-keys` argv, one key per trailing element.
   - `build_pane_send_text_argv(pane: str, text: str) -> list[str]` — `herdr pane send-text` argv.
@@ -2206,7 +2208,7 @@ the workflow's template plus its generator's capability/parameter tables.
 - **`/draft-voice`** — Apply the user's own voice and formatting rules when drafting an outgoing informal peer message on their behalf — a Teams reply, a Slack-style ping, a PR comment to a teammate. Use when asked to 'draft a reply', 'write a Teams message', 'draft a Slack message to my teammate', 'write a PR comment', 'respond to this PR comment', 'draft a message to my coworker', or similar. Do not use for formal drafts (email to a director, a written PR description, a public README) — ask before applying these rules there.
   - Source: `claude/commands/draft-voice.md` (hand-authored)
   - Installed at: `~/.claude/commands/draft-voice.md` (claude)
-- **`/foreman`** — Schedule single-item pi or agy workers in herdr tabs, review their work, send it back via the answer tool, and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
+- **`/foreman`** — Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy and copilot ask in plain text), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
   - Generated from: `templates/foreman.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/foreman.md` (claude)
@@ -2811,6 +2813,7 @@ named doc, not regenerating this file.
 | --- | --- |
 | `agy/skills/backlog-item/SKILL.md` | OK |
 | `claude/commands/foreman.md` | OK |
+| `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
 

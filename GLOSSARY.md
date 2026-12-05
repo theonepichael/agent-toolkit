@@ -71,8 +71,8 @@ Three distinct senses share this word — know which one a given doc means:
 
 Three distinct steps carry this name:
 
-- **Foreman handoff** — `herdr_queue_runner.py launch --handoff` (pi or agy,
-  single `--slug` only): the worker stops after its commit gate and prints a
+- **Foreman handoff** — `herdr_queue_runner.py launch --handoff` (pi, agy or
+  copilot, single `--slug` only): the worker stops after its commit gate and prints a
   `FOREMAN-HANDOFF slug=... branch=... commit=... worktree=... untracked=...`
   line, and
   the foreman session does the merge, push and close.

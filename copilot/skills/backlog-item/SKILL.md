@@ -371,7 +371,25 @@ queue.
 **End of run.** When the queue is exhausted (or the single item completes),
 show a dashboard-style summary of every item processed — done, skipped
 (with reason), or failed after retries — then walk the accumulated digest:
-then walk the accumulated digest in one pass, asking in plain text for each
-queued item exactly as its originating shared-instructions protocol
-specifies (a backlog `add`, a `pending add`, an `out-of-scope add`),
-stating a recommendation first and confirming or declining each in turn.
+first check whether `PI_WORKER_CAPTURE_FILE` is set — this session was launched
+as a foreman worker (`herdr_queue_runner.py launch --kind copilot --handoff`
+sets that variable), so a plain-text ask never reaches anyone. If it is set,
+write every queued entry to that file — creating its parent directory if it is
+missing — as
+`{"offers": [{"kind": "backlog", "id": "<slug>", "summary": "<one line>"}]}`,
+`kind` spelled out per entry (`backlog` for a backlog `add`, `pending` for a
+pending-item `add`, `out-of-scope` for a rejected concept), `id` the item slug
+(or the concept slug for a rejected concept), and `summary` the one-line offer
+text with its verdict; write no file when nothing was queued, since an absent
+file already means "nothing to offer". If the write fails, say so explicitly
+in your final summary so the lost offers are visible instead of silent. Do
+this as the run ends: the paths that reach this block are the early exits (a
+skipped item, a failing baseline, an exhausted retry), and the
+`FOREMAN-HANDOFF` marker is printed from inside `land`'s handoff step, not
+here. Do not also ask the entries in plain text, and re-check every queued
+entry against the file before reporting the run finished. With
+`PI_WORKER_CAPTURE_FILE` unset, walk the digest in one pass instead, asking in
+plain conversational text for each queued item exactly as its originating
+shared-instructions protocol specifies (a backlog `add`, a `pending add`, an
+`out-of-scope add`), stating a recommendation first, then stopping and waiting
+for an actual reply before each next entry.

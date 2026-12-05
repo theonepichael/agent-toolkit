@@ -863,10 +863,11 @@ class DigestCaptureBeforeMarkerTests(unittest.TestCase):
     The capture file is the only path an offer reaches the foreman by, and the
     `FOREMAN-HANDOFF` marker ends the session — so a write ordered after it is
     lost. Presence of the variable name is not the contract; the ordering is,
-    which is why these compare indexes. Covered for both harnesses that can
-    run `--handoff` at all (`launch --handoff` refuses the rest) and for every
-    copy that renders the shared templates, since the rule is harmless prose
-    where the marker is never printed.
+    which is why these compare indexes. Covered for every harness that can
+    run `--handoff` at all — pi (both surfaces), agy and copilot; `launch
+    --handoff` refuses the rest — and for every copy that renders the shared
+    templates, since the rule is harmless prose where the marker is never
+    printed.
     """
 
     def test_handoff_section_orders_capture_before_marker(self) -> None:
@@ -958,7 +959,7 @@ class DigestCaptureBeforeMarkerTests(unittest.TestCase):
         # `land`, so its capture branch cannot be satisfied by the --handoff
         # section's paragraph: the slice starts at the end-of-run text.
         rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
-        for harness in ("pi", "pi-prompt", "agy"):
+        for harness in ("pi", "pi-prompt", "agy", "copilot"):
             path = gs.output_path_for("backlog-item", harness)
             text = " ".join(rendered[path].split())
             end_of_run = text.split("**End of run.**", 1)[1]
@@ -980,7 +981,7 @@ class DigestCaptureBeforeMarkerTests(unittest.TestCase):
             )
             # A partial write must not pass as a finished run.
             self.assertIn("re-check every queued entry", end_of_run, path)
-            if harness == "agy":
+            if harness in ("agy", "copilot"):
                 self.assertIn("If the write fails", end_of_run, path)
 
 
@@ -989,7 +990,7 @@ class ForemanSendBackTests(unittest.TestCase):
 
     A worker blocked on a picker takes `answer`; a finished or idle worker has
     no picker, so `answer` cannot reach it and `herdr agent prompt` must be
-    documented for that case (agy workers always land there).
+    documented for that case (agy and Copilot workers always land there).
     """
 
     def test_blocked_and_finished_send_back_paths_in_every_foreman_output(
@@ -1006,6 +1007,56 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn("herdr_queue_runner.py answer <agent>", text, path)
             self.assertIn("**Finished or idle worker**", text, path)
             self.assertIn('herdr agent prompt <agent> "', text, path)
+        self.assertGreater(seen, 0)
+
+    def test_copilot_worker_guidance_in_every_foreman_output(self) -> None:
+        """A Copilot worker is launched and landed like pi/agy, asked in text.
+
+        `launch --handoff` accepts the kind, so the launch line, the
+        commit-gate approval path and the `handoff` source must all name it —
+        and the description must still carry its `Use when` trigger sentence.
+        """
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen = 0
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "foreman":
+                continue
+            seen += 1
+            text = " ".join(rendered[path].split())
+            self.assertIn("--kind {pi,agy,copilot}", text, path)
+            self.assertIn("events.jsonl", text, path)
+            self.assertIn("including AgY and Copilot workers", text, path)
+            # Slice the Copilot section: it must send the commit gate through a
+            # prompt. Swapping in `answer --index 1` for the approval keeps the
+            # surrounding prose intact, so only a section-scoped assertion that
+            # also pins the prohibition catches it.
+            section = text.split("### Known limitations: Copilot workers", 1)[1]
+            copilot = section.split("## 2.", 1)[0]
+            self.assertIn("herdr agent prompt <agent>", copilot, path)
+            self.assertIn("`answer --index 1` does not apply", copilot, path)
+            self.assertIn("AI Credits", copilot, path)
+            # The review comes before either transport and is no longer scoped
+            # to a picker worker, so a plain-text approval is reviewed like a
+            # picker one.
+            gate = text.split("### Commit-gate review", 1)[1]
+            self.assertNotIn("blocks on its commit picker", gate, path)
+            self.assertIn("First review", gate, path)
+            self.assertLess(
+                gate.index("git diff --cached"),
+                gate.index("--index 1"),
+                path,
+            )
+            self.assertIn("AgY and Copilot have no commit picker", gate, path)
+            self.assertIn("herdr agent prompt <agent>", gate, path)
+            # Step 6, not the limitations section, is where `handoff`'s sources
+            # are stated to the operator.
+            landing = text.split("## 6. Landing", 1)[1].split("## 7.", 1)[0]
+            self.assertIn("events.jsonl", landing, path)
+            # The model-invoke surface, still present after the edit: opening
+            # words and the tail of its trigger list.
+            self.assertIn("Use when the user wants backlog items", text, path)
+            self.assertIn("pi, agy or copilot workers", text, path)
+            self.assertIn("'delegate to a worker'", text, path)
         self.assertGreater(seen, 0)
 
 
