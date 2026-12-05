@@ -2209,8 +2209,10 @@ class ParserDefaultsTests(unittest.TestCase):
 
     def test_required_flags_still_refuse_an_incomplete_invocation(self) -> None:
         parser = adversarial_review.build_parser()
+        # ``panel`` alone is a complete invocation now: without --backends it
+        # seats one panelist per distinct model family, so the plan argument
+        # (and the family roster behind it) is all it needs.
         for argv in (
-            ["panel", "plan.md"],
             ["panel-worker", "--backend", "pi"],
             ["panel-worker", "--prompt-file", "/tmp/p"],
         ):

@@ -201,11 +201,14 @@ class PiToolParameterWordingTests(unittest.TestCase):
         "--author-model",
     )
     # Mentions that stay literal on purpose: the quoted script error text Pi
-    # receives verbatim through the tool, and a sentence about the flag's
-    # own history.
+    # receives verbatim through the tool, a sentence about a flag's own
+    # history, and the CLI-only `panel` subcommand, which the tool cannot
+    # invoke at all — its flags are named as shell-only steps.
     LITERAL_ALLOWLIST = (
         "the `--model-index` hard-error ship",
         "with `--allow-extra-round` themselves, from a shell outside Pi",
+        "the `--author-model` flag on a command line outside Pi (the "
+        "`adversarial_review` tool has no `panel` action)",
     )
 
     def flat(self, relpath: str) -> str:

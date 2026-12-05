@@ -22,18 +22,27 @@ It is single-round: one call, one critique. The multi-round loop and plan
 revision are your job, not the script's. By default, reviews are grounded in
 the target codebase (`dir` or current working directory) with read-only tools
 enabled; use `textOnly = true` to opt out. A fourth subcommand, `panel`, runs a
-multi-model panel discussion — one brief to N chosen backends in parallel
-(round 1), then one anonymised cross-round in which the panelists other than
-the synthesizer cross-examine one another's round-1 positions and, once that
-round has finished, a designated backend synthesizes an agreed/disputed/open
-summary from those round-1 positions plus whatever replies arrived, every reply
-appended to a transcript file as it lands. Before round 1 it checks each
-panelist's configured model against that backend's own catalogue (a stale id is
-reported up front as that backend's round-1 failure, and a backend with no
-catalogue is reported as unverifiable rather than assumed good), and it inlines
-files the brief cites under the grill data root, since backend sandboxes cannot
-read them (CLI-only: the native tool has no `panel` action) — a separate
-workflow from this single-round critique loop.
+multi-model panel discussion — one brief to N panelists in parallel (round 1),
+where a panelist is a (backend, model) slot rather than a backend, so omitting
+the backend list gives one panelist per distinct model family over the eligible
+backends' pools — a machine with only one backend installed but several
+families in its pool runs a real panel instead of stopping at "needs 2 distinct
+backends" — while running `adversarial_review.py panel` with its backends list
+from a shell outside Pi seats one panelist per named backend, exactly as
+before. Then one anonymised cross-round in which the panelists other than the
+synthesizer cross-examine one another's round-1 positions and, once that round
+has finished, a designated panelist synthesizes an agreed/disputed/open summary
+from those round-1 positions plus whatever replies arrived, every reply
+appended to a transcript file as it lands. Exclusion uses the `--author-model`
+flag on a command line outside Pi (the `adversarial_review` tool has no `panel`
+action), which drops the author's own model family from the roster either way,
+and fewer than 2 distinct families is an error naming the families found.
+Before round 1 it checks each panelist's own model against that backend's own
+catalogue (a stale id is reported up front as that panelist's round-1 failure,
+and a backend with no catalogue is reported as unverifiable rather than assumed
+good), and it inlines files the brief cites under the grill data root, since
+backend sandboxes cannot read them (CLI-only: the native tool has no `panel`
+action) — a separate workflow from this single-round critique loop.
 
 Call the `adversarial_review` tool. Action `detect` with `mode` `grounded`
 lists which backends can run a grounded review as JSON (plain `detect` reports

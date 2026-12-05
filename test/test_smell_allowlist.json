@@ -1023,6 +1023,14 @@
     {
       "fingerprint": "pi — round 2 (synthesis): prompt exceeds payload limit with round-2 replies; 1 of 2 replies omitted (Reviewer B); summary built from 1 of 2 replies plus round-1 positions",
       "reason": "Wording contract: pins the shared elision notice byte-for-byte to the pre-refactor round-2 failure line, which the older fragment assertions could not catch."
+    },
+    {
+      "fingerprint": "after excluding the author's family 'claude'",
+      "reason": "Wording contract: the distinct-family error must say which family was excluded from the roster, so the test pins that phrase and the resolved family name."
+    },
+    {
+      "fingerprint": "--backends needs at least 2 distinct backends",
+      "reason": "Wording contract: pins the explicit-roster guard's own message, so a test cannot pass on the old parser-level 'at least 2 distinct backends' error instead of reaching the new check."
     }
   ],
   "agent-scripts/dev_status_mutation.py": [

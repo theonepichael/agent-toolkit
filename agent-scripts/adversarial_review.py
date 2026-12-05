@@ -43,7 +43,7 @@ Subcommands
            token, which narrows the distinct families rotation can serve
   panel <plan-file-or-text>
            multi-model panel discussion: round 1 sends the brief to N chosen
-           backends in parallel, round 2 (the single cross-round) gives each
+           panelists in parallel, round 2 (the single cross-round) gives each
            survivor but the synthesizer the others' round-1 answers anonymised
            (Reviewer A/B/…) to cross-examine, and once that round has finished
            the first survivor synthesizes a final Agreed/Disputed/Open summary
@@ -61,10 +61,23 @@ Subcommands
            Every
            reply is appended to the --transcript file as it lands (path printed
            at start). Fewer than 2
-           successful backends is an error, never a silent single-model review.
+           successful panelists is an error, never a silent single-model review.
+           A panelist is a (backend, pool model) slot, not a backend: with
+           --backends the roster is the named backends as given (each on its
+           own backend's configured model, exactly as before), and without it
+           one slot per distinct model family over every eligible backend's
+           pools — so a machine with one backend installed but several model
+           families in its pool runs a real panel instead of dying on "needs
+           2 distinct backends". Families come from the same guess and
+           ADVERSARIAL_REVIEW_FAMILY_ALIASES that --author-model resolves with;
+           fewer than 2 distinct families after --author-model exclusion is an
+           error naming the families found. --author-model drops every slot of
+           the author's family from either roster, exactly as it does for
+           --review.
            Before round 1, a configured-model preflight checks each panelist's
-           model (ADVERSARIAL_REVIEW_<BACKEND>_MODEL, or the pool's first entry for
-           the backends whose runner consults one, or agy's built-in default)
+           own model (its pool entry when the roster pinned one, else
+           ADVERSARIAL_REVIEW_<BACKEND>_MODEL, the pool's first entry for the
+           backends whose runner consults one, or agy's built-in default)
            against that backend's own model catalogue — `agy models`,
            `pi --list-models`, `opencode models` —
            reporting an absent id up front as that backend's round-1 failure
@@ -2735,8 +2748,9 @@ def _run_backend_once(
     dispatch plus the empty-output rejection. ``review_plan``'s serial
     candidate loop and the ``panel`` subcommand's parallel rounds both call
     this, so the panel reuses the existing runner path rather than adding a
-    second one. ``model_index`` is preserved (``review_plan`` passes the pool
-    index; the panel always passes ``None``).
+    second one. ``model_index`` is preserved: ``review_plan`` passes the index
+    its rotation chose, and the panel passes its slot's index (``None`` for a
+    slot that left the model to the runner).
 
     Raises:
         llm_backends.BackendError: on empty output, or any backend failure the
@@ -3669,6 +3683,116 @@ def _panel_letter(index: int) -> str:
     return chr(ord("A") + index)
 
 
+PanelSlot = tuple[str, int | None]
+"""One panelist's dispatch target: ``(backend, model_index)``.
+
+A panelist is a *slot*, not a backend, so one backend's pool can seat several
+panelists — the only shape that gives a single-backend machine a multi-family
+panel. ``model_index`` is the pool index :func:`_attempts_for` named, or
+``None`` when the roster left the model to the runner (an explicit
+``--backends`` roster, which keeps its pre-slot meaning: that backend's
+configured model, pool[0] or its single-model override).
+"""
+
+
+def _panel_slots(
+    backends: Sequence[str],
+    author_family: str | None,
+    aliases: Mapping[str, str],
+    *,
+    one_per_backend: bool,
+) -> list[PanelSlot]:
+    """Build a panel roster from ``backends``, dropping the author's family.
+
+    ``one_per_backend`` is the explicit ``--backends`` roster: one slot per
+    named backend, on whatever model its runner would pick, which is what that
+    flag has always meant — its models are still filtered, so a backend whose
+    every configured model resolves to the author's family is dropped, while a
+    pool holding one non-author family keeps the backend (the runner's
+    attempt loop walks past the excluded entries, as ``review`` does).
+
+    Otherwise the roster is one slot per distinct model family, in backend
+    priority order then pool index, which is the whole point of seeding a
+    panel from slots: several pool entries of one backend can each seat a
+    reviewer when their families differ. A slot whose model resolves to no
+    family is its own family, the same rule :func:`slot_rotation_order`
+    applies, so such a slot still seats one panelist rather than vanishing —
+    keyed by ``(backend, model)`` and not by index, so a pool that lists the
+    same id twice seats one panelist rather than two seats of one model.
+
+    Reuses :func:`_attempts_for` for the slot list and :func:`_drop_author_family`
+    for the exclusion, so the roster can never name a model or a family
+    decision those two disagree with.
+    """
+    slots: list[PanelSlot] = []
+    seen_families: set[object] = set()
+    for backend in backends:
+        kept, _dropped = _drop_author_family(
+            _attempts_for(backend, None), author_family, aliases
+        )
+        if not kept:
+            continue
+        if one_per_backend:
+            # "Whatever this backend's runner would pick" — unless exclusion
+            # moved that off pool[0], in which case the slot pins the first
+            # kept model: an unpinned slot resolves pool[0] again and would
+            # dispatch exactly the family that was just dropped.
+            index = kept[0][0]
+            slots.append((backend, index or None))
+            continue
+        for index, model in kept:
+            family = _family_of(model, aliases)
+            key: object = family if family is not None else (backend, model)
+            if key in seen_families:
+                continue
+            seen_families.add(key)
+            slots.append((backend, index))
+    return slots
+
+
+def _panel_slot_labels(slots: Sequence[PanelSlot]) -> dict[PanelSlot, str]:
+    """Name each slot for messages: the backend, qualified when it repeats.
+
+    A backend seating one panelist is named plainly, so every failure line and
+    transcript heading keeps the shape it had when a panelist was a backend. A
+    backend seating several is qualified with the slot's model, because two
+    lines that both said ``copilot`` would be indistinguishable.
+    """
+    counts: dict[str, int] = {}
+    for backend, _index in slots:
+        counts[backend] = counts.get(backend, 0) + 1
+    labels: dict[PanelSlot, str] = {}
+    for slot in slots:
+        backend, index = slot
+        if counts[backend] == 1:
+            labels[slot] = backend
+            continue
+        model = _resolved_model(backend, index) or "default model"
+        labels[slot] = f"{backend} ({model})"
+    return labels
+
+
+def _panel_families(
+    slots: Sequence[PanelSlot], aliases: Mapping[str, str]
+) -> list[str]:
+    """The distinct resolved families in ``slots``, in roster order, labelled.
+
+    A slot with no resolvable family is reported by name instead of being
+    silently folded into another family, so the "needs 2 distinct families"
+    error can never claim a family the caller cannot see.
+    """
+    found: list[str] = []
+    for backend, index in slots:
+        model = _resolved_model(backend, index)
+        family = _family_of(model, aliases)
+        label = (
+            f"{family} ({backend})" if family is not None else f"{backend} (no family)"
+        )
+        if label not in found:
+            found.append(label)
+    return found
+
+
 def _panel_round1_prompt(
     brief: str, focus_hints: str | None, *, grounded: bool, n: int
 ) -> str:
@@ -3862,7 +3986,7 @@ class PanelError(ReviewError):
 
 
 def _spawn_worker(
-    backend: str,
+    slot: PanelSlot,
     prompt: str,
     *,
     text_only: bool,
@@ -3871,11 +3995,15 @@ def _spawn_worker(
 ) -> subprocess.Popen[str]:
     """Write ``prompt`` to a temp file and spawn a ``panel-worker`` child.
 
-    Each backend call runs as its own child process re-invoking this script's
+    Each slot's call runs as its own child process re-invoking this script's
     ``panel-worker`` subcommand, so llm_backends' single-threaded process
     tracking is never shared across concurrent calls. The child is started in
     its own session (process group) so the panel can kill it on interrupt.
+    ``--model-index`` is passed only when the slot pins one: an unpinned roster
+    slot must keep the runner's own configured-model resolution, which is what
+    ``panel-worker`` does with no index.
     """
+    backend, model_index = slot
     with tempfile.NamedTemporaryFile(
         mode="w", suffix=".md", dir=prompt_dir, delete=False, encoding="utf-8"
     ) as handle:
@@ -3890,6 +4018,8 @@ def _spawn_worker(
         "--prompt-file",
         str(prompt_file),
     ]
+    if model_index is not None:
+        cmd.extend(["--model-index", str(model_index)])
     if text_only:
         cmd.append("--text-only")
     if target_dir is not None:
@@ -4075,8 +4205,17 @@ def _model_in_catalogue(
     return bool(wanted & {entry.strip().casefold() for entry in catalogue})
 
 
-def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
-    """Return ``(backend, reason)`` for each positively rejected configured model.
+def _preflight_model_failures(
+    slots: Sequence[PanelSlot], labels: Mapping[PanelSlot, str]
+) -> list[tuple[PanelSlot, str]]:
+    """Return ``(slot, reason)`` for each positively rejected panelist model.
+
+    Each slot is checked on its *own* model, not on the backend's default: a
+    family-selected panelist is a specific pool entry, so checking
+    :func:`_resolved_model`'s unpinned answer would verify a model that
+    panelist never dispatches. ``labels`` supplies the message name, so the
+    stderr line and the returned failure line read identically. A backend's
+    catalogue is listed once however many slots it seats.
 
     Every verdict — rejected or unverifiable — is printed to stderr the moment
     it is reached, so a slow listing later in the roster cannot hold back a
@@ -4086,15 +4225,20 @@ def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
     a stale id from a timeout, a rate limit or an auth hiccup — failing a
     panel closed on those would drop healthy backends.
     """
-    rejected: list[tuple[str, str]] = []
-    for backend in backends:
-        model = _resolved_model(backend, None)
+    catalogues: dict[str, set[str] | None] = {}
+    rejected: list[tuple[PanelSlot, str]] = []
+    for slot in slots:
+        backend, index = slot
+        model = _resolved_model(backend, index)
         if not model:
             continue  # nothing configured to name, so nothing to check
-        catalogue = _available_models(backend)
+        label = labels[slot]
+        if backend not in catalogues:
+            catalogues[backend] = _available_models(backend)
+        catalogue = catalogues[backend]
         if catalogue is None:
             print(
-                f"[adversarial_review] {backend}: configured model {model!r} cannot "
+                f"[adversarial_review] {label}: configured model {model!r} cannot "
                 f"be verified (no model catalogue is published, or it could not "
                 f"be read) — run the probe action with backend={backend} to "
                 f"check it",
@@ -4103,16 +4247,17 @@ def _preflight_model_failures(backends: Sequence[str]) -> list[tuple[str, str]]:
             continue
         if _model_in_catalogue(model, catalogue, thinking_suffix=backend == "pi"):
             continue
-        single_var = _POOL_ENV_VARS[backend][1]
+        pool_var, single_var = _POOL_ENV_VARS[backend]
+        pin_var = pool_var if index is not None else single_var
         reason = (
             f"configured model {model!r} is not in {backend}'s currently "
-            f"available models — pin a current id with {single_var}"
+            f"available models — pin a current id with {pin_var}"
         )
         print(
-            f"[adversarial_review] {backend} — round 1 (position): {reason}",
+            f"[adversarial_review] {label} — round 1 (position): {reason}",
             file=sys.stderr,
         )
-        rejected.append((backend, reason))
+        rejected.append((slot, reason))
     return rejected
 
 
@@ -4313,27 +4458,41 @@ def _inline_brief(
 
 def run_panel(
     plan_text: str,
-    backends: list[str],
+    backends: Sequence[str] | None,
     *,
     focus_hints: str | None,
     transcript_path: Path,
     target_dir: Path,
     text_only: bool,
+    author_model: str | None = None,
 ) -> tuple[str, list[str]]:
     """Run the panel and return ``(summary_text, failure_lines)``.
 
-    Round 1 runs every backend in parallel on the same brief; round 2 (the
+    A panelist is a :data:`PanelSlot` — ``(backend, model_index)`` — not a
+    backend, so one backend's pool can seat several reviewers. ``backends``
+    of ``None`` means "choose the roster by family": one slot per distinct
+    model family over the eligible backends' pools (:func:`_panel_slots`),
+    which is what lets a single-backend machine with a multi-family pool run a
+    panel at all. A named ``backends`` list keeps that flag's meaning — one
+    panelist per backend, on the model its runner would pick — and only its
+    ineligible backends are dropped. ``author_model`` resolves to a family
+    dropped from either roster, exactly as ``review``'s flag does: from the
+    family roster as a whole, and from a named list per backend (a backend
+    whose every configured model is the author's family is dropped, the same
+    rule ``review``'s candidate filter applies).
+
+    Round 1 runs every panelist in parallel on the same brief; round 2 (the
     single cross-round) gives each survivor but the synthesizer the others'
     round-1 answers anonymised to cross-examine, and then, once that round has
     finished, the first survivor (the synthesizer) produces the final
     Agreed/Disputed/Open summary from the round-1 positions plus whatever
     replies arrived. Every reply is appended to ``transcript_path`` as it
     lands — including the synthesis, which therefore always lands last. ``failure_lines`` holds the
-    deterministic "backend — round N (role): reason" records.
+    deterministic "panelist — round N (role): reason" records.
 
     Before anything is spawned, a configured-model preflight
-    (:func:`_preflight_model_failures`) records a backend whose configured
-    model is absent from its own catalogue as a round-1 failure and reports an
+    (:func:`_preflight_model_failures`) records a panelist whose model is
+    absent from its own backend's catalogue as a round-1 failure and reports an
     unenumerable catalogue as a notice, without changing the roster or the
     Reviewer letters. Files the brief cites under the grill root are inlined
     into the round-1 prompt only (:func:`_inline_brief`), so round 2 — and its
@@ -4351,7 +4510,8 @@ def run_panel(
     some other eviction order would have kept does not.
 
     Raises :class:`PanelError` on a fatal panel shape — fewer than 2 usable
-    backends, or the synthesizer produced nothing — never a silent
+    panelists (or, for a family-chosen roster, fewer than 2 distinct model
+    families), or the synthesizer produced nothing — never a silent
     single-model review.
     """
     mode = "text-only" if text_only else "grounded"
@@ -4359,43 +4519,108 @@ def run_panel(
     report = llm_backends.eligibility_report(
         mode=mode, target_dir=target_dir if mode == "grounded" else None
     )
-    eligible: list[str] = []
     failures: list[str] = []
-    for b in backends:
-        entry = report.get(b, {})
-        if entry.get("present") and entry.get("eligible"):
-            eligible.append(b)
+
+    def _usable(backend: str) -> bool:
+        entry = report.get(backend, {})
+        return bool(entry.get("present") and entry.get("eligible"))
+
+    try:
+        aliases = _family_aliases()
+    except ReviewError as exc:
+        raise PanelError(str(exc)) from exc
+    author_family = _family_of(author_model, aliases)
+
+    if backends is None:
+        # Family-chosen roster: the caller named no backends, so a backend that
+        # is not installed is not a "failure" to report — it simply offers no
+        # families. Only the distinct-family floor can fail this path.
+        candidates = [b for b in BACKEND_PRIORITY if _usable(b)]
+        chosen = _panel_slots(candidates, author_family, aliases, one_per_backend=False)
+        if len(chosen) < 2:
+            found = _panel_families(chosen, aliases)
+            excluded = (
+                f" after excluding the author's family {author_family!r}"
+                if author_family is not None
+                else ""
+            )
+            raise PanelError(
+                "panel needs at least 2 distinct model families"
+                f"{excluded} — found: "
+                + (", ".join(found) if found else "none")
+                + "; configure a multi-family pool (one or more of "
+                + ", ".join(
+                    _POOL_ENV_VARS[b][0]
+                    for b in BACKEND_PRIORITY
+                    if b in _POOL_ENV_VARS
+                )
+                + f") or correct the family guess with {FAMILY_ALIASES_ENV}"
+            )
+        slots = chosen
+    else:
+        # The caller named the panelists, and that meaning is unchanged: one
+        # panelist per named backend, on the model its runner would pick.
+        # --author-model means here exactly what it means in `review`, though,
+        # so a backend whose every configured model resolves to the author's
+        # family is dropped rather than seated against the flag.
+        named = list(backends)
+        kept = _panel_slots(named, author_family, aliases, one_per_backend=True)
+        if len(kept) < 2:
+            dropped = [
+                backend
+                for backend in dict.fromkeys(named)
+                if backend not in {slot[0] for slot in kept}
+            ]
+            reason = (
+                f" --author-model excluded {', '.join(dropped)} (family "
+                f"{author_family!r})"
+                if dropped
+                else ""
+            )
+            raise PanelError(
+                "panel needs at least 2 panelists — " + (reason or "no panelists left")
+            )
+        slots = kept
+    labels = _panel_slot_labels(slots)
+
+    eligible: list[PanelSlot] = []
+    for slot in slots:
+        if _usable(slot[0]):
+            eligible.append(slot)
         else:
+            entry = report.get(slot[0], {})
             failures.append(
-                f"{b} — round 1 (position): not eligible — "
+                f"{labels[slot]} — round 1 (position): not eligible — "
                 f"{entry.get('reason', 'unknown')}"
             )
     if len(eligible) < 2:
         raise PanelError(
-            "panel needs at least 2 usable backends — " + "; ".join(failures)
+            "panel needs at least 2 usable panelists — " + "; ".join(failures)
         )
 
     brief, _bytes_saved = sanitize_plan_text(plan_text)
-    letters = {b: _panel_letter(i) for i, b in enumerate(eligible)}
+    letters = {slot: _panel_letter(i) for i, slot in enumerate(eligible)}
 
-    # Preflight before anything is spawned: a backend whose configured model is
-    # not in its own catalogue is a round-1 failure, exactly as if it had failed
+    # Preflight before anything is spawned: a panelist whose model is not in its
+    # own backend's catalogue is a round-1 failure, exactly as if it had failed
     # during the round — the roster, the letters and the transcript shape stay
     # what the eligibility gate produced.
-    rejected = _preflight_model_failures(eligible)
+    rejected = _preflight_model_failures(eligible, labels)
     rejected_reasons = dict(rejected)
-    for backend, reason in rejected:
-        failures.append(f"{backend} — round 1 (position): {reason}")
+    for slot, reason in rejected:
+        failures.append(f"{labels[slot]} — round 1 (position): {reason}")
 
-    spawnable = [b for b in eligible if b not in rejected_reasons]
+    spawnable = [slot for slot in eligible if slot not in rejected_reasons]
     base_prompt = _panel_round1_prompt(
         brief, focus_hints, grounded=(mode == "grounded"), n=len(eligible)
     )
-    # Budget the inlined artifacts against the smallest spawnable backend's
-    # limit, so citing a file can never knock that backend out of the round.
+    # Budget the inlined artifacts against the smallest spawnable panelist's
+    # limit, so citing a file can never knock that panelist out of the round.
     # One byte is reserved for the newline joining the section to the brief.
     inline_budget = (
-        min(_prompt_limit(b) for b in spawnable) - len(base_prompt.encode("utf-8")) - 1
+        min(_prompt_limit(slot[0]) for slot in spawnable)
+        - len(base_prompt.encode("utf-8"))
+        - 1
         if spawnable
         else 0
     )
@@ -4424,56 +4649,56 @@ def run_panel(
         _append_transcript(
             stream,
             "# Panel transcript\n\nPanelists: "
-            + ", ".join(f"{letters[b]} = {b}" for b in eligible)
+            + ", ".join(f"{letters[slot]} = {labels[slot]}" for slot in eligible)
             + "\n",
         )
         _append_transcript(stream, "## Round 1: independent positions\n")
 
-        round1: dict[str, str] = {}
+        round1: dict[PanelSlot, str] = {}
         pending: dict = {}
-        ready: list[str] = []
-        for b in eligible:
-            reason = rejected_reasons.get(b)
-            if reason is None and not _prompt_fits(b, round1_prompt):
+        ready: list[PanelSlot] = []
+        for slot in eligible:
+            reason = rejected_reasons.get(slot)
+            if reason is None and not _prompt_fits(slot[0], round1_prompt):
                 reason = "prompt exceeds payload limit"
-                failures.append(f"{b} — round 1 (position): {reason}")
+                failures.append(f"{labels[slot]} — round 1 (position): {reason}")
             if reason is not None:
                 _append_transcript(
-                    stream, f"### Panelist {letters[b]}\n\n[failed] {reason}\n"
+                    stream, f"### Panelist {letters[slot]}\n\n[failed] {reason}\n"
                 )
                 continue
-            ready.append(b)
+            ready.append(slot)
         if len(ready) < 2:
             raise PanelError(
-                "fewer than 2 backends can run round 1 — " + "; ".join(failures)
+                "fewer than 2 panelists can run round 1 — " + "; ".join(failures)
             )
-        for b in ready:
+        for slot in ready:
             proc = _spawn_worker(
-                b,
+                slot,
                 round1_prompt,
                 text_only=text_only,
                 target_dir=target_dir,
                 prompt_dir=prompt_dir,
             )
             children.append(proc)
-            pending[proc] = (b, "position")
-        for proc, (b, role), out, err in _collect_children(pending):
+            pending[proc] = (slot, "position")
+        for proc, (slot, role), out, err in _collect_children(pending):
             if proc.returncode == 0 and out.strip():
-                round1[b] = out.strip()
+                round1[slot] = out.strip()
                 _append_transcript(
-                    stream, f"### Panelist {letters[b]}\n\n{out.strip()}\n"
+                    stream, f"### Panelist {letters[slot]}\n\n{out.strip()}\n"
                 )
             else:
                 reason = err.strip() or f"exited {proc.returncode} with no output"
-                failures.append(f"{b} — round 1 ({role}): {reason}")
+                failures.append(f"{labels[slot]} — round 1 ({role}): {reason}")
                 _append_transcript(
-                    stream, f"### Panelist {letters[b]}\n\n[failed] {reason}\n"
+                    stream, f"### Panelist {letters[slot]}\n\n[failed] {reason}\n"
                 )
 
-        survivors = [b for b in eligible if b in round1]
+        survivors = [slot for slot in eligible if slot in round1]
         if len(survivors) < 2:
             raise PanelError(
-                "fewer than 2 backends produced a round-1 position — "
+                "fewer than 2 panelists produced a round-1 position — "
                 + "; ".join(failures)
             )
 
@@ -4489,7 +4714,7 @@ def run_panel(
         # and only fail when no permitted drop does.
         pinned_letter = letters[synthesizer]
         evictable_positions = [
-            letters[b] for b in survivors if letters[b] != pinned_letter
+            letters[slot] for slot in survivors if letters[slot] != pinned_letter
         ]
 
         def _render_round1(dropped: list[str]) -> str:
@@ -4500,20 +4725,21 @@ def run_panel(
             )
 
         round1_only_prompt, round1_dropped = _fit_with_elision(
-            synthesizer,
+            synthesizer[0],
             _render_round1,
             evictable_positions,
             max_drop=len(survivors) - 2,
         )
         if round1_only_prompt is None:
             failures.append(
-                f"{synthesizer} — round 2 (synthesis): prompt exceeds payload limit"
+                f"{labels[synthesizer]} — round 2 (synthesis): prompt exceeds "
+                "payload limit"
             )
             raise PanelError("synthesizer prompt exceeds payload limit")
         if round1_dropped:
             failures.append(
                 _elision_notice(
-                    synthesizer,
+                    labels[synthesizer],
                     "round-1 positions",
                     "positions",
                     round1_dropped,
@@ -4527,55 +4753,59 @@ def run_panel(
 
         # Phase 1: cross-examination, every panelist but the synthesizer, in
         # parallel.
-        cross_tasks: list[tuple[str, str]] = []
-        for b in cross:
+        cross_tasks: list[tuple[PanelSlot, str]] = []
+        for slot in cross:
             own = (
-                f"### Your round-1 position (Reviewer {letters[b]})\n\n"
-                f"{_redact_backend_identity(round1[b])}\n"
+                f"### Your round-1 position (Reviewer {letters[slot]})\n\n"
+                f"{_redact_backend_identity(round1[slot])}\n"
             )
             others = _answers_block(
-                {letters[x]: round1[x] for x in survivors}, exclude=letters[b]
+                {letters[x]: round1[x] for x in survivors}, exclude=letters[slot]
             )
-            prompt = _panel_cross_prompt(brief, own, others, f"Reviewer {letters[b]}")
-            if not _prompt_fits(b, prompt):
+            prompt = _panel_cross_prompt(
+                brief, own, others, f"Reviewer {letters[slot]}"
+            )
+            if not _prompt_fits(slot[0], prompt):
                 failures.append(
-                    f"{b} — round 2 (cross-examination): prompt exceeds payload limit"
+                    f"{labels[slot]} — round 2 (cross-examination): prompt exceeds "
+                    "payload limit"
                 )
                 continue
-            cross_tasks.append((b, prompt))
+            cross_tasks.append((slot, prompt))
 
-        round2_replies: dict[str, str] = {}
+        round2_replies: dict[PanelSlot, str] = {}
         pending = {}
-        for b, prompt in cross_tasks:
+        for slot, prompt in cross_tasks:
             proc = _spawn_worker(
-                b,
+                slot,
                 prompt,
                 text_only=True,
                 target_dir=target_dir,
                 prompt_dir=prompt_dir,
             )
             children.append(proc)
-            pending[proc] = (b, "cross-examination")
-        for proc, (b, role), out, err in _collect_children(pending):
+            pending[proc] = (slot, "cross-examination")
+        for proc, (slot, role), out, err in _collect_children(pending):
             if proc.returncode == 0 and out.strip():
-                round2_replies[b] = out.strip()
+                round2_replies[slot] = out.strip()
                 _append_transcript(
-                    stream, f"### Panelist {letters[b]}, round 2\n\n{out.strip()}\n"
+                    stream,
+                    f"### Panelist {letters[slot]}, round 2\n\n{out.strip()}\n",
                 )
             else:
                 reason = err.strip() or f"exited {proc.returncode} with no output"
-                failures.append(f"{b} — round 2 ({role}): {reason}")
+                failures.append(f"{labels[slot]} — round 2 ({role}): {reason}")
                 _append_transcript(
                     stream,
-                    f"### Panelist {letters[b]}, round 2\n\n[failed] {reason}\n",
+                    f"### Panelist {letters[slot]}, round 2\n\n[failed] {reason}\n",
                 )
 
         # Phase 2: synthesis, now that every cross-examination reply has landed.
         # Iterate ``cross`` rather than the reply dict: replies arrive in
         # completion order, and the prompt must read in Reviewer order.
-        present = [b for b in cross if b in round2_replies]
+        present = [slot for slot in cross if slot in round2_replies]
         total = len(present)
-        present_letters = [letters[b] for b in present]
+        present_letters = [letters[slot] for slot in present]
 
         def _replies_section(dropped: list[str]) -> str:
             """Render the round-2 section, naming the replies it leaves out."""
@@ -4593,14 +4823,17 @@ def run_panel(
             # ``dropped`` is always a prefix of ``present`` (the fit helper only
             # ever evicts evictable[:n]), so slicing keeps Reviewer order.
             block = _answers_block(
-                {letters[b]: round2_replies[b] for b in present[len(dropped) :]},
+                {
+                    letters[slot]: round2_replies[slot]
+                    for slot in present[len(dropped) :]
+                },
                 heading_suffix=", round 2",
             )
             return f"## Round 2: cross-examination\n\n{marker}{block}"
 
         def _overflow_notice(dropped_letters: list[str], summary_source: str) -> str:
             return _elision_notice(
-                synthesizer,
+                labels[synthesizer],
                 "round-2 replies",
                 "replies",
                 dropped_letters,
@@ -4613,7 +4846,7 @@ def run_panel(
         # round-1-only prompt is already known to fit, so a panel that can still
         # be summarised is never failed over this.
         syn_prompt, dropped_replies = _fit_with_elision(
-            synthesizer,
+            synthesizer[0],
             lambda dropped: _panel_summary_prompt(
                 brief,
                 round1_block,
@@ -4654,17 +4887,19 @@ def run_panel(
         )
         children.append(proc)
         pending[proc] = (synthesizer, "synthesis")
-        for proc, (b, role), out, err in _collect_children(pending):
+        for proc, (slot, role), out, err in _collect_children(pending):
             if proc.returncode == 0 and out.strip():
                 summary = out.strip()
                 _append_transcript(stream, f"### Final summary\n\n{out.strip()}\n")
             else:
                 reason = err.strip() or f"exited {proc.returncode} with no output"
-                failures.append(f"{b} — round 2 ({role}): {reason}")
+                failures.append(f"{labels[slot]} — round 2 ({role}): {reason}")
                 _append_transcript(stream, f"### Final summary\n\n[failed] {reason}\n")
 
         if summary is None:
-            failures.append(f"{synthesizer} — round 2 (synthesis): no summary produced")
+            failures.append(
+                f"{labels[synthesizer]} — round 2 (synthesis): no summary produced"
+            )
             raise PanelError("no synthesis produced")
 
         if failures:
@@ -4712,8 +4947,17 @@ def cmd_panel(args: argparse.Namespace) -> None:
             f"--backends: unknown backend {', '.join(unknown)} "
             f"(known: {', '.join(BACKEND_PRIORITY)})"
         )
-    if len(unique) < 2:
-        die("panel needs at least 2 distinct backends (--backends codex,agy ...)")
+    # An explicit --backends list keeps its pre-slot meaning: those backends,
+    # each on its own configured model, one panelist each. Only the default
+    # (no --backends) roster is chosen by family, so the distinct-family floor
+    # is checked where that choice is made — inside run_panel, against the
+    # eligible backends and after the author-family drop.
+    if unique and len(unique) < 2:
+        die(
+            "--backends needs at least 2 distinct backends; omit it entirely to "
+            "seat one panelist per distinct model family instead"
+        )
+    roster: list[str] | None = unique or None
     plan_text = resolve_plan_text(plan_arg)
     focus_hints = None
     if getattr(args, "focus_file", None):
@@ -4737,11 +4981,12 @@ def cmd_panel(args: argparse.Namespace) -> None:
     try:
         summary, failures = run_panel(
             plan_text,
-            unique,
+            roster,
             focus_hints=focus_hints,
             transcript_path=transcript_path,
             target_dir=target_dir,
             text_only=getattr(args, "text_only", False),
+            author_model=getattr(args, "author_model", None),
         )
     except PanelError as exc:
         die(str(exc))
@@ -4759,7 +5004,7 @@ def cmd_panel(args: argparse.Namespace) -> None:
 def cmd_panel_worker(args: argparse.Namespace) -> None:
     """Internal: run one backend on one prompt; print the answer, exit 0/1.
 
-    Spawned by :func:`run_panel` so each backend call runs in its own process
+    Spawned by :func:`run_panel` so each slot's call runs in its own process
     (the same single-threaded runner every ``review`` call uses). Not for
     direct human use. Prints only the backend's answer on stdout, so the parent
     reads it verbatim; failures go to stderr and exit 1.
@@ -4771,7 +5016,7 @@ def cmd_panel_worker(args: argparse.Namespace) -> None:
         answer = _run_backend_once(
             args.backend,
             prompt,
-            model_index=None,
+            model_index=getattr(args, "model_index", None),
             mode=mode,
             target_dir=target_dir,
         )
@@ -4994,10 +5239,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--backends",
         type=_backend_list_arg,
-        required=True,
+        required=False,
+        default=None,
         metavar="NAME[,NAME...]",
-        help="the panelists (comma-separated, at least 2 distinct), each a "
-        "backend name in " + ", ".join(BACKEND_PRIORITY),
+        help="the panelists as backends (comma-separated, at least 2 "
+        "distinct), each a known backend name (run the `detect` action to "
+        "see which are installed). Omitted: one panelist per distinct model "
+        "family over every eligible backend's model pool, which is what a "
+        "single-backend machine with a multi-family pool needs to run a "
+        "panel at all",
+    )
+    p.add_argument(
+        "--author-model",
+        default=None,
+        metavar="ID",
+        help="the model id of the session asking for the panel: every "
+        "panelist whose model resolves to that id's family is dropped from "
+        "the roster, so no reviewer is the author's own model family (set "
+        "ADVERSARIAL_REVIEW_FAMILY_ALIASES where the family guess needs "
+        "correcting). Omitted: nothing is excluded. Applied to an explicit "
+        "--backends roster too, which otherwise keeps its meaning (one "
+        "panelist per named backend)",
     )
     p.add_argument(
         "--transcript",
@@ -5046,6 +5308,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--backend", required=True, metavar="NAME")
     p.add_argument("--prompt-file", required=True, metavar="PATH")
+    p.add_argument(
+        "--model-index",
+        type=_non_negative_int,
+        default=None,
+        metavar="N",
+        help="pool index this panelist pins, as the parent's slot named it"
+        " (omitted: the runner's own configured-model resolution)",
+    )
     p.add_argument("--dir", type=Path, default=None)
     p.add_argument("--text-only", action="store_true", default=False)
 

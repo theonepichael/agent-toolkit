@@ -925,6 +925,25 @@ def substitutions(params: HarnessParams) -> dict[str, str]:
         "PROBE_BACKEND_REF": (
             "the `backend` parameter" if is_native_tool(params) else "`--backend`"
         ),
+        # Same split as EXTRA_ROUND_REF: the panel is CLI-only (the native tool
+        # has no `panel` action), so Pi points at the flag on a command line
+        # outside Pi rather than at a tool parameter that does not exist.
+        "PANEL_AUTHOR_REF": (
+            "the `--author-model` flag on a command line outside Pi (the "
+            "`adversarial_review` tool has no `panel` action)"
+            if is_native_tool(params)
+            else "`--author-model` (as for `review`)"
+        ),
+        # The panel's backend list is a flag the tool has no parameter for at
+        # all, so Pi names it as a command-line step rather than a script flag
+        # (`--backends` would also defeat the wording test's `--backend`
+        # check, which matches on substring).
+        "PANEL_BACKENDS_REF": (
+            "running `adversarial_review.py panel` with its backends list "
+            "from a shell outside Pi"
+            if is_native_tool(params)
+            else "`--backends`"
+        ),
         # Same io_entrypoint split: the tool has no parameter for
         # --allow-extra-round, and the script is off Pi's bash allowlist, so
         # Pi points the user at a shell outside Pi instead.

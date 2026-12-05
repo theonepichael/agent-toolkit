@@ -120,18 +120,20 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--prompt-only` — print the prompt this review would send and exit, calling no backend and spending no round (for a caller's own reviewer) (default: False)
     - `--run-id` — stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the model family that served least recently (then the backend, then the pool entry) and demotes one that failed earlier in the run. The adversarial-review skill passes one for the whole loop.
     - `--allow-extra-round` — permit review calls beyond the per-run cap (for a user who deliberately wants another round); an extra round still records which slot served and which failed, so rotation continues (default: False)
-  - `panel [<plan-file-or-text>] --backends NAME[,NAME...] [--transcript PATH] [--dir <DIR>] [--text-only] [--focus-file <FOCUS_FILE>] [--run-id ID] [--allow-extra-round]` — run a multi-model panel discussion (round 1 parallel, one cross-round, synthesis)
+  - `panel [<plan-file-or-text>] [--backends NAME[,NAME...]] [--author-model ID] [--transcript PATH] [--dir <DIR>] [--text-only] [--focus-file <FOCUS_FILE>] [--run-id ID] [--allow-extra-round]` — run a multi-model panel discussion (round 1 parallel, one cross-round, synthesis)
     - `plan` (nargs: ?)
-    - `--backends` (required)
+    - `--backends` — the panelists as backends (comma-separated, at least 2 distinct), each a known backend name (run the `detect` action to see which are installed). Omitted: one panelist per distinct model family over every eligible backend's model pool, which is what a single-backend machine with a multi-family pool needs to run a panel at all
+    - `--author-model` — the model id of the session asking for the panel: every panelist whose model resolves to that id's family is dropped from the roster, so no reviewer is the author's own model family (set ADVERSARIAL_REVIEW_FAMILY_ALIASES where the family guess needs correcting). Omitted: nothing is excluded. Applied to an explicit --backends roster too, which otherwise keeps its meaning (one panelist per named backend)
     - `--transcript` — transcript file (append-only, never truncated); default a unique timestamped file under the data dir. Printed at start.
     - `--dir` — root directory of the codebase to inspect in the grounded round 1 (defaults to current working directory)
     - `--text-only` — disable codebase exploration for round 1 (round 2 is always text-only) (default: False)
     - `--focus-file` — path to a file of plan-specific risk hints, appended to the round-1 brief
     - `--run-id` — stable id for the per-run round cap (one panel consumes one round, keyed by --run-id or the plan-file path)
     - `--allow-extra-round` — permit panel runs beyond the per-run cap (default: False)
-  - `panel-worker --backend NAME --prompt-file PATH [--dir <DIR>] [--text-only]`
+  - `panel-worker --backend NAME --prompt-file PATH [--model-index N] [--dir <DIR>] [--text-only]`
     - `--backend` (required)
     - `--prompt-file` (required)
+    - `--model-index` — pool index this panelist pins, as the parent's slot named it (omitted: the runner's own configured-model resolution)
     - `--text-only` (default: False)
   - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
   - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
@@ -171,7 +173,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
   - `rotation_order(candidates: list[str], history: Sequence[str], failed: Sequence[str] = ()) -> list[str]` — Order ``candidates`` so the next round tries the healthiest backend first.
   - `slot_rotation_order(slots: Sequence[tuple[str, str | None]], served: Sequence[tuple[str, str | None]] = (), failed: Sequence[tuple[str, str | None]] = (), failed_backends: Sequence[str] = (), aliases: Mapping[str, str] | None = None) -> list[tuple[str, str | None]]` — Order ``(backend, model)`` slots for the next round of one run.
   - `review_plan(request: ReviewRequest, *, verbose: bool = False, quiet: bool = False) -> ReviewResult` — Run one adversarial review of ``request.plan_text`` and return the result.
-  - `run_panel(plan_text: str, backends: list[str], *, focus_hints: str | None, transcript_path: Path, target_dir: Path, text_only: bool) -> tuple[str, list[str]]` — Run the panel and return ``(summary_text, failure_lines)``.
+  - `run_panel(plan_text: str, backends: Sequence[str] | None, *, focus_hints: str | None, transcript_path: Path, target_dir: Path, text_only: bool, author_model: str | None = None) -> tuple[str, list[str]]` — Run the panel and return ``(summary_text, failure_lines)``.
   - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
   - `critique_notes_path(artifact: Path) -> Path` — Return the ``<artifact without suffix>-critique-notes.md`` companion.
   - `artifact_digest(artifact: Path) -> str` — Return the SHA-256 hex digest of the artifact's raw bytes.

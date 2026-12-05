@@ -14,6 +14,22 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`adversarial_review.py panel` seats panelists by model family:** a
+  panelist is now a `(backend, model)` slot, not a whole backend. `--backends`
+  keeps its meaning (one panelist per named backend, at least 2 distinct), and
+  omitting it seats one panelist per distinct model family over every eligible
+  backend's model pool — so a Copilot-only machine whose pool holds several
+  families runs a real panel instead of dying on "panel needs at least 2
+  distinct backends". Families are the same `_family_token` guess plus
+  `ADVERSARIAL_REVIEW_FAMILY_ALIASES` resolution that slot rotation and
+  `review --author-model` use, and the roster is built from the same
+  `_attempts_for` slot list. `panel` also gained `--author-model`: the author's
+  family is dropped from either roster, and fewer than 2 distinct families
+  after that is an error naming the families found. Failure lines and the
+  transcript name a repeated backend as `backend (model)`, and `panel-worker`
+  gained the internal `--model-index` its parent passes to pin a pool entry;
+  `review`'s rotation and exclusion are untouched.
+
 - **`adversarial_review.py` slot rotation:** rounds of one keyed review now
   rotate over `(backend, model)` slots, not whole backends. The next round
   sorts failed slots last (a failed pool model stays demoted for the rest of

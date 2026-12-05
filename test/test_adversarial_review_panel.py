@@ -16,6 +16,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
@@ -114,6 +115,10 @@ def _run_panel(
     collect=None,
     transcript_path=None,
     spawned=None,
+    spawned_slots=None,
+    choose_roster=False,
+    eligible=None,
+    author_model=None,
 ) -> tuple[str, list[str], str, list[tuple[str, str]]]:
     """Run run_panel with mocked workers.
 
@@ -123,13 +128,19 @@ def _run_panel(
     ``(summary, failures, transcript_text, spawned)`` where ``spawned`` is the
     list of ``(backend, prompt)`` in spawn order.
 
+    ``backends`` is the explicit roster (``--backends``), and
+    ``choose_roster=True`` instead hands :func:`run_panel` ``None`` so it seats
+    one panelist per distinct model family. ``eligible`` replaces the
+    all-eligible report, and ``author_model`` is forwarded as the author's own
+    model id.
+
     Three optional seams keep tests that need to observe the run out of the
     temp-dir/patch setup: ``collect`` replaces the canned collect fake (same
     yield shape as ``_collect_children``); ``transcript_path`` writes the
     transcript at a caller-named path instead of a throwaway temp dir; and
-    ``spawned`` is a caller-owned list to record spawns into, so the log
-    survives a ``PanelError``. On that error path the helper reads the
-    transcript before re-raising and attaches it as ``exc.transcript_text``,
+    ``spawned``/``spawned_slots`` are caller-owned lists to record spawns into,
+    so the log survives a ``PanelError``. On that error path the helper reads
+    the transcript before re-raising and attaches it as ``exc.transcript_text``,
     so the transcript is available even when the run aborts.
     """
     round1 = round1 or {}
@@ -137,28 +148,34 @@ def _run_panel(
     round2 = round2 or {}
     round2_fail = round2_fail or {}
     spawned = [] if spawned is None else spawned
+    roster = None if choose_roster else list(backends)
 
-    def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+    def fake_spawn(slot, prompt, *, text_only, target_dir, prompt_dir):
         if spawn_hook is not None:
             spawn_hook()
-        spawned.append((backend, prompt))
+        spawned.append((slot[0], prompt))
+        if spawned_slots is not None:
+            spawned_slots.append(slot)
         return _FakeProc(0)
 
     def fake_collect(pending):
-        for proc, (backend, role) in list(pending.items()):
+        for proc, (slot, role) in list(pending.items()):
+            # The canned answers are keyed by backend name: a hand-built
+            # multi-slot roster would need its own `collect`.
+            backend = slot[0]
             if role == "position":
                 if backend in round1_fail:
                     proc.returncode = 1
-                    yield proc, (backend, role), "", round1_fail[backend]
+                    yield proc, (slot, role), "", round1_fail[backend]
                 else:
-                    yield proc, (backend, role), round1[backend], ""
+                    yield proc, (slot, role), round1[backend], ""
             else:
                 fail = round2_fail.get(backend, {})
                 if role in fail:
                     proc.returncode = 1
-                    yield proc, (backend, role), "", fail[role]
+                    yield proc, (slot, role), "", fail[role]
                 else:
-                    yield proc, (backend, role), round2[backend][role], ""
+                    yield proc, (slot, role), round2[backend][role], ""
 
     with contextlib.ExitStack() as stack:
         if transcript_path is None:
@@ -169,7 +186,9 @@ def _run_panel(
         stack.enter_context(patch.dict(os.environ, env or {}))
         stack.enter_context(
             patch.object(
-                llm_backends, "eligibility_report", side_effect=_eligible_report
+                llm_backends,
+                "eligibility_report",
+                side_effect=_eligible_report if eligible is None else eligible,
             )
         )
         if available is not None:
@@ -193,11 +212,12 @@ def _run_panel(
         try:
             summary, failures = adversarial_review.run_panel(
                 plan_text,
-                list(backends),
+                roster,
                 focus_hints=None,
                 transcript_path=transcript,
                 target_dir=Path.cwd(),
                 text_only=True,
+                author_model=author_model,
             )
         except adversarial_review.PanelError as exc:
             # Tolerant read: a transcript that was never written must not
@@ -294,12 +314,12 @@ class PanelOrchestrationTests(_PanelTestCase):
         order: list[tuple] = []
 
         def collect(pending):
-            roles = {role for _proc, (_backend, role) in pending.items()}
-            for proc, (backend, role) in list(pending.items()):
+            roles = {role for _proc, (_slot, role) in pending.items()}
+            for proc, (slot, role) in list(pending.items()):
                 if role == "position":
-                    yield proc, (backend, role), "pos", ""
+                    yield proc, (slot, role), "pos", ""
                 else:
-                    yield proc, (backend, role), "reply", ""
+                    yield proc, (slot, role), "reply", ""
             # Appended after the last yield, so it can only land once every
             # cross-exam reply has been handed back to the panel.
             if "cross-examination" in roles:
@@ -339,16 +359,18 @@ class PanelOrchestrationTests(_PanelTestCase):
 
         def reverse_collect(pending):
             replies = [
-                b for _p, (b, role) in pending.items() if role == "cross-examination"
+                slot[0]
+                for _p, (slot, role) in pending.items()
+                if role == "cross-examination"
             ]
             if replies:
                 batches.append(replies)
-            for proc, (backend, role) in reversed(list(pending.items())):
+            for proc, (slot, role) in reversed(list(pending.items())):
                 if role == "position":
                     text = "position text"
                 else:
-                    text = "REPLY-FROM-" + ("B" if backend == "agy" else "C")
-                yield proc, (backend, role), text, ""
+                    text = "REPLY-FROM-" + ("B" if slot[0] == "agy" else "C")
+                yield proc, (slot, role), text, ""
 
         _, _, _, spawned = _run_panel(
             backends=("codex", "agy", "pi"),
@@ -409,17 +431,17 @@ class PanelOrchestrationTests(_PanelTestCase):
     def test_round1_spawns_all_before_collecting(self) -> None:
         order = []
 
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            order.append(("spawn", backend))
+        def fake_spawn(slot, prompt, *, text_only, target_dir, prompt_dir):
+            order.append(("spawn", slot[0]))
             return _FakeProc(0)
 
         def fake_collect(pending):
             order.append(("collect", len(pending)))
-            for proc, (backend, role) in list(pending.items()):
+            for proc, (slot, role) in list(pending.items()):
                 if role == "position":
-                    yield proc, (backend, role), "pos", ""
+                    yield proc, (slot, role), "pos", ""
                 else:
-                    yield proc, (backend, role), "x", ""
+                    yield proc, (slot, role), "x", ""
 
         with tempfile.TemporaryDirectory() as d:
             transcript = Path(d) / "t.md"
@@ -496,11 +518,11 @@ class PanelOrchestrationTests(_PanelTestCase):
         spawned: list[tuple[str, str]] = []
 
         def collect(pending):
-            for proc, (backend, role) in list(pending.items()):
+            for proc, (slot, role) in list(pending.items()):
                 if role == "position":
-                    yield proc, (backend, role), "p" * 15000, ""
+                    yield proc, (slot, role), "p" * 15000, ""
                 else:
-                    yield proc, (backend, role), "reply", ""
+                    yield proc, (slot, role), "reply", ""
 
         with self.assertRaises(adversarial_review.PanelError):
             _run_panel(
@@ -1098,8 +1120,8 @@ class PanelOrchestrationTests(_PanelTestCase):
     def test_elision_follows_reviewer_order_not_completion_order(self) -> None:
         """Arrival order neither chooses nor orders what the prompt keeps."""
 
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
-            spawned.append((backend, prompt))
+        def fake_spawn(slot, prompt, *, text_only, target_dir, prompt_dir):
+            spawned.append((slot[0], prompt))
             return _FakeProc(0)
 
         replies = {
@@ -1109,14 +1131,14 @@ class PanelOrchestrationTests(_PanelTestCase):
         }
 
         def reverse_collect(pending):
-            for proc, (backend, role) in reversed(list(pending.items())):
+            for proc, (slot, role) in reversed(list(pending.items())):
                 if role == "position":
                     text = "position text"
                 elif role == "synthesis":
                     text = "summary"
                 else:
-                    text = replies[backend]
-                yield proc, (backend, role), text, ""
+                    text = replies[slot[0]]
+                yield proc, (slot, role), text, ""
 
         spawned: list[tuple[str, str]] = []
         with tempfile.TemporaryDirectory() as d:
@@ -1177,14 +1199,14 @@ class PanelOrchestrationTests(_PanelTestCase):
 
     def test_synthesis_failure_is_recorded_as_the_final_summary(self) -> None:
         def collect(pending):
-            for proc, (backend, role) in list(pending.items()):
+            for proc, (slot, role) in list(pending.items()):
                 if role == "position":
-                    yield proc, (backend, role), "pos", ""
+                    yield proc, (slot, role), "pos", ""
                 elif role == "synthesis":
                     proc.returncode = 1
-                    yield proc, (backend, role), "", "synthesis boom"
+                    yield proc, (slot, role), "", "synthesis boom"
                 else:
-                    yield proc, (backend, role), "reply", ""
+                    yield proc, (slot, role), "reply", ""
 
         with tempfile.TemporaryDirectory() as d:
             # A caller-named path proves the transcript_path override: the run
@@ -1242,7 +1264,7 @@ class PanelOrchestrationTests(_PanelTestCase):
         running.pid = 1234
         running.poll.return_value = None  # still running
 
-        def fake_spawn(backend, prompt, *, text_only, target_dir, prompt_dir):
+        def fake_spawn(slot, prompt, *, text_only, target_dir, prompt_dir):
             if count["n"] >= 1:
                 raise OSError("spawn exhausted")
             count["n"] += 1
@@ -1300,6 +1322,256 @@ class CmdPanelValidationTests(_PanelTestCase):
         args = self._cmd(["--backends", "codex,agy"])
         with self.assertRaises(SystemExit):
             adversarial_review.cmd_panel(args)
+
+    def test_backends_is_optional_for_a_family_roster(self) -> None:
+        # No --backends: the roster is chosen by family inside run_panel, so
+        # parsing must not demand the flag (that requirement was the whole
+        # reason a Copilot-only machine could not run a panel).
+        args = self._cmd(["plan.md"])
+        self.assertIsNone(args.backends)
+
+    def test_single_backend_still_needs_two(self) -> None:
+        args = self._cmd(["--backends", "copilot", "plan.md"])
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), self.assertRaises(SystemExit):
+            adversarial_review.cmd_panel(args)
+        # The new guard's own wording, not the old "panel needs at least 2
+        # distinct backends (...)" message the parser used to earn from
+        # `required=True` plus this check.
+        self.assertIn(
+            "--backends needs at least 2 distinct backends", stderr.getvalue()
+        )
+
+
+# A pool of three distinct families on one backend: the work machine's shape.
+_COPILOT_POOL = ("gpt-5", "gemini-3-pro", "claude-sonnet-4.5")
+
+
+def _copilot_only(mode=None, target_dir=None):
+    """Eligibility with copilot the only installed backend."""
+    return {
+        backend: {
+            "present": backend == "copilot",
+            "eligible": backend == "copilot",
+            "reason": None if backend == "copilot" else "not installed",
+        }
+        for backend in llm_backends.BACKEND_PRIORITY
+    }
+
+
+def _copilot_catalogue(pool=_COPILOT_POOL):
+    """A catalogue that really lists every entry of ``pool``."""
+
+    def available(backend, *, run_command=None):
+        return set(pool) if backend == "copilot" else None
+
+    return available
+
+
+class FamilyRosterTests(_PanelTestCase):
+    """Panelists are (backend, model) slots chosen by model family."""
+
+    def _panel(self, *, author_model=None, env=None, pool=_COPILOT_POOL, **kwargs):
+        spawned_slots: list[tuple[str, int | None]] = []
+        env_vars = {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": ",".join(pool)}
+        env_vars.update(env or {})
+        summary, failures, text, spawned = _run_panel(
+            backends=(),
+            choose_roster=True,
+            eligible=_copilot_only,
+            available=_copilot_catalogue(pool),
+            env=env_vars,
+            author_model=author_model,
+            spawned_slots=spawned_slots,
+            round1={"copilot": "a position"},
+            round2={
+                "copilot": {
+                    "cross-examination": "a cross-examination reply",
+                    "synthesis": "the summary",
+                }
+            },
+            **kwargs,
+        )
+        return summary, failures, text, spawned, spawned_slots
+
+    def test_one_backend_pool_of_three_families_seats_three_panelists(self) -> None:
+        summary, failures, text, _spawned, spawned_slots = self._panel()
+        self.assertEqual(summary, "the summary")
+        self.assertEqual(failures, [])
+        # Three round-1 spawns, then two cross-examinations and one synthesis:
+        # one panelist per family, all from the same backend's pool.
+        self.assertEqual(len(spawned_slots), 6)
+        self.assertEqual(
+            set(spawned_slots[:3]),
+            {("copilot", 0), ("copilot", 1), ("copilot", 2)},
+        )
+        # Round 2 must dispatch the *other* two panelists, not re-run pool[0]:
+        # cross-examination is survivors[1:] and synthesis is survivors[0], so
+        # a slot index leaking back to the roster head shows up here.
+        self.assertEqual(spawned_slots[3:5], [("copilot", 1), ("copilot", 2)])
+        self.assertEqual(spawned_slots[5], ("copilot", 0))
+        self.assertIn("A = copilot (gpt-5)", text)
+        self.assertIn("B = copilot (gemini-3-pro)", text)
+        self.assertIn("C = copilot (claude-sonnet-4.5)", text)
+
+    def test_author_family_is_absent_from_the_roster(self) -> None:
+        _summary, _failures, _text, _spawned, spawned_slots = self._panel(
+            author_model="claude-sonnet-4.5"
+        )
+        # The claude slot is dropped, so the two remaining families seat the
+        # panel and no dispatch ever targets pool index 2.
+        self.assertEqual(set(spawned_slots), {("copilot", 0), ("copilot", 1)})
+
+    def test_a_pool_entry_listed_twice_seats_one_panelist(self) -> None:
+        # Neither id resolves to a family, so each is its own family — but the
+        # *same* model twice is one model, never two seats of it.
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            self._panel(pool=("123-model", "123-model"))
+        self.assertIn("found: copilot (no family)", str(caught.exception))
+
+    def test_two_distinct_opaque_ids_still_seat_two_panelists(self) -> None:
+        summary, failures, _text, _spawned, spawned_slots = self._panel(
+            pool=("123-model", "456-model")
+        )
+        self.assertEqual(summary, "the summary")
+        self.assertEqual(failures, [])
+        self.assertEqual(set(spawned_slots[:2]), {("copilot", 0), ("copilot", 1)})
+
+    def test_fewer_than_two_families_names_the_families_found(self) -> None:
+        # Two models, one family (`o3` aliased to gpt): no panel is possible.
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            self._panel(
+                pool=("gpt-5", "o3"),
+                env={"ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt"},
+            )
+        message = str(caught.exception)
+        self.assertIn("2 distinct model families", message)
+        self.assertIn("found: gpt (copilot)", message)
+        self.assertNotIn("gemini", message)
+
+    def test_author_exclusion_can_leave_too_few_families(self) -> None:
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            self._panel(
+                pool=("claude-sonnet-4.5", "gpt-5"),
+                author_model="claude-sonnet-4.5",
+            )
+        message = str(caught.exception)
+        self.assertIn("after excluding the author's family 'claude'", message)
+        self.assertIn("found: gpt (copilot)", message)
+
+
+class ExplicitRosterExclusionTests(_PanelTestCase):
+    """--author-model means the same thing on a named roster as in `review`."""
+
+    def test_named_backend_of_the_author_family_is_dropped(self) -> None:
+        spawned_slots: list[tuple[str, int | None]] = []
+        summary, failures, _text, spawned = _run_panel(
+            backends=("codex", "copilot", "agy"),
+            author_model="gpt-5",
+            env={"ADVERSARIAL_REVIEW_CODEX_MODEL": "gpt-5"},
+            spawned_slots=spawned_slots,
+            round1={"copilot": "c", "agy": "a"},
+            round2={
+                "copilot": {"synthesis": "the summary", "cross-examination": "x"},
+                "agy": {"cross-examination": "y"},
+            },
+        )
+        self.assertEqual(summary, "the summary")
+        self.assertEqual(failures, [])
+        # codex's only configured model is the author's family, so it never
+        # dispatches; the roster is still one panelist per named backend.
+        self.assertNotIn("codex", [backend for backend, _ in spawned])
+        self.assertEqual(
+            set(spawned_slots[:2]), {("copilot", None), ("agy", None)}
+        )
+
+    def test_exclusion_can_leave_a_named_roster_too_small(self) -> None:
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            _run_panel(
+                backends=("codex", "agy"),
+                author_model="gpt-5",
+                env={"ADVERSARIAL_REVIEW_CODEX_MODEL": "gpt-5"},
+            )
+        message = str(caught.exception)
+        self.assertIn("panel needs at least 2 panelists", message)
+        self.assertIn("--author-model excluded codex", message)
+        self.assertIn("family 'gpt'", message)
+
+    def test_named_slot_pins_past_an_excluded_pool_entry(self) -> None:
+        spawned_slots: list[tuple[str, int | None]] = []
+        _summary, failures, _text, _spawned = _run_panel(
+            backends=("copilot", "agy"),
+            author_model="gpt-5",
+            env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro"},
+            available=_copilot_catalogue(("gpt-5", "gemini-3-pro")),
+            spawned_slots=spawned_slots,
+            round1={"copilot": "c", "agy": "a"},
+            round2={
+                "copilot": {"synthesis": "the summary", "cross-examination": "x"},
+                "agy": {"cross-examination": "y"},
+            },
+        )
+        self.assertEqual(failures, [])
+        # Unpinned would resolve pool[0] — the very family just excluded — so
+        # the slot pins the first kept entry instead.
+        self.assertEqual(spawned_slots[0], ("copilot", 1))
+
+
+class PanelSlotDispatchTests(_PanelTestCase):
+    """A slot's pool index reaches the child process, an unpinned one never does."""
+
+    def _spawn_argv(self, slot) -> list[str]:
+        recorded: list[list[str]] = []
+
+        def fake_popen(cmd, **kwargs):
+            recorded.append(list(cmd))
+            return Mock()
+
+        with (
+            tempfile.TemporaryDirectory() as d,
+            patch.object(adversarial_review.subprocess, "Popen", side_effect=fake_popen),
+        ):
+            adversarial_review._spawn_worker(
+                slot,
+                "a prompt",
+                text_only=True,
+                target_dir=Path(d),
+                prompt_dir=Path(d),
+            )
+        return recorded[0]
+
+    def test_pinned_slot_passes_its_model_index(self) -> None:
+        argv = self._spawn_argv(("copilot", 2))
+        self.assertIn("--model-index", argv)
+        self.assertEqual(argv[argv.index("--model-index") + 1], "2")
+
+    def test_unpinned_slot_omits_the_flag(self) -> None:
+        self.assertNotIn("--model-index", self._spawn_argv(("copilot", None)))
+
+    def test_panel_worker_dispatches_the_pinned_index(self) -> None:
+        parser = adversarial_review.build_parser()
+        args = parser.parse_args(
+            [
+                "panel-worker",
+                "--backend",
+                "copilot",
+                "--prompt-file",
+                "ignored.md",
+                "--model-index",
+                "1",
+            ]
+        )
+        with (
+            patch.object(
+                adversarial_review.Path, "read_text", return_value="a prompt"
+            ),
+            patch.object(
+                adversarial_review, "_run_backend_once", return_value="an answer"
+            ) as once,
+            patch.object(sys, "stdout", io.StringIO()),
+        ):
+            adversarial_review.cmd_panel_worker(args)
+        self.assertEqual(once.call_args.kwargs["model_index"], 1)
 
 
 @contextlib.contextmanager
