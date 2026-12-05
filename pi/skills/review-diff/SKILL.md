@@ -40,9 +40,10 @@ Never invoke `adversarial_review.py` via bash — all review calls go through th
 native `adversarial_review` tool.
 
 The reviewer is the label it prints (`Adversarial review via <label>:`). Rounds
-sharing a runId rotate across backends: round 2 prefers a different
-backend (model family) than round 1, and an excluded backend never
-rotates in.
+sharing a runId rotate across backends and their model pools: round 2
+prefers a different model family than round 1 — another backend where the
+machine has one, another pool entry where it does not — and an excluded
+backend never rotates in.
 
 Read its output straight from the tool result.
 

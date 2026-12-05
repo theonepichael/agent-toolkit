@@ -14,6 +14,25 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`adversarial_review.py` slot rotation:** rounds of one keyed review now
+  rotate over `(backend, model)` slots, not whole backends. The next round
+  sorts failed slots last (a failed pool model stays demoted for the rest of
+  the run, not just the process), then prefers the least recently served model
+  family — `_family_token` plus `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, the same
+  resolution `--author-model` uses — then the least recently served backend,
+  then the least recently served slot. A single-backend machine whose pool
+  holds several families now gets a different family per round instead of
+  `pool[0]` every time; with one family per backend the order is unchanged.
+  Run state gained `served_slots`/`failed_slots` as `[backend, model]` pairs
+  beside the existing `served`/`failed` backend lists, which keep their
+  meaning so a pre-slot state file still loads (with an empty slot history, so
+  its rotation restarts from the top of the priority order). `--backend` and
+  `--model-index` still turn rotation off. A rotating review now parses
+  `ADVERSARIAL_REVIEW_FAMILY_ALIASES` even without `--author-model`, because
+  family order drives its selection: an unusable mapping is the same
+  configuration error it already was for `--author-model`, never silently
+  ignored.
+
 - **`adversarial_review.py review --author-model`:** the reviewer is now kept
   off the *author's model family* instead of the author's harness. Pass
   `--author-model <own model id>` and every candidate whose model resolves to

@@ -19,8 +19,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Every copy must carry all of these markers. Keep in sync with
 # claude/commands/adversarial-review.md (the canonical copy).
 REQUIRED_MARKERS = (
-    # rounds sharing a run id rotate across backends (model families)
-    "Rounds rotate across backends on their own",
+    # rounds sharing a run id rotate across backends and their model pools
+    "Rounds rotate across backends and their model pools on their own",
     # naming a backend or pinning a pool index opts out of that rotation
     "either one turns rotation off",
     # pools must not share a model family, checked by probe

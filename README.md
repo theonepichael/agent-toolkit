@@ -207,28 +207,28 @@ models, these are the contract:
 | Variable | Purpose | Unset behavior |
 | :--- | :--- | :--- |
 | `ADVERSARIAL_REVIEW_AGY_MODEL` | Force the agy backend's model | Built-in default (`Gemini 3.8 Flash (High)`) |
-| `ADVERSARIAL_REVIEW_AGY_MODEL_POOL` | Comma-separated agy model pool. A review without `--model-index` uses the single override when set, else starts at the pool's first entry and pool-skips forward; `--model-index` selects one entry (a pool-skip can still advance past it) | agy falls back to the single override or its built-in default |
+| `ADVERSARIAL_REVIEW_AGY_MODEL_POOL` | Comma-separated agy model pool. A review without `--model-index` uses the single override when set, else takes its model from the pool — index order for an unkeyed or `--backend`-pinned call, least-recently-served model family for a rotating keyed one — and pool-skips forward; `--model-index` selects one entry (a pool-skip can still advance past it) | agy falls back to the single override or its built-in default |
 | `ADVERSARIAL_REVIEW_PI_MODEL` / `_PI_MODEL_POOL` | Same contract for the pi backend | pi's configured default model |
 | `ADVERSARIAL_REVIEW_OPENCODE_MODEL` / `_OPENCODE_MODEL_POOL` | Same contract for the opencode backend | opencode's live config |
 | `ADVERSARIAL_REVIEW_COPILOT_MODEL` / `_COPILOT_MODEL_POOL` | Same contract for the copilot backend | copilot's implicit default routing |
 | `ADVERSARIAL_REVIEW_CODEX_MODEL` / `_CODEX_MODEL_POOL` | Same contract for the codex backend | Codex CLI's own default model |
-| `ADVERSARIAL_REVIEW_FAMILY_ALIASES` | `token=family,...` corrections to the model-family guess (the leading letters of a model id, after any provider prefix and its slash). It decides both `--author-model` exclusion and `probe`'s reported families. A provider-prefixed id like `anthropic.claude-sonnet` resolves to `anthropic`, so map it (`anthropic=claude`) | The heuristic's own answer; a repeated key keeps its last value |
+| `ADVERSARIAL_REVIEW_FAMILY_ALIASES` | `token=family,...` corrections to the model-family guess (the leading letters of a model id, after any provider prefix and its slash). It decides `--author-model` exclusion, the family order a rotating review picks by, and `probe`'s reported families. A provider-prefixed id like `anthropic.claude-sonnet` resolves to `anthropic`, so map it (`anthropic=claude`) | The heuristic's own answer; a repeated key keeps its last value |
 | `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower |
 
 Three things worth knowing before you copy someone else's pool values:
 
-- **Keep the pools in different model families.** A multi-round critique
-  rotates across *backends*, each round preferring the one that served least
-  recently and ordering last any backend that failed earlier in the run, and
-  treats each backend as one model family. `--author-model <own model id>`
-  additionally drops every candidate of the author's family, which is the
-  guarantee review-diff relies on (pools alone cannot give it). Two backends whose
-  pools share a family (e.g. a `kimi-…` model in both the Pi and opencode
-  pools) can therefore hand two rounds to the same family. `adversarial_review.py
-  probe` warns on stderr when two backends' models share a family token
-  (the leading letters of the model id, after any provider prefix). It cannot see a
-  backend left at an unknown vendor default, so set a pool or a single
-  override for each backend you use.
+- **Give the pools distinct model families.** A multi-round critique rotates
+  across *(backend, model)* slots: each round prefers the model family that
+  served least recently, then the backend that served least recently, then the
+  slot that served least recently, and orders last any slot that failed earlier
+  in the run. A pool holding several families is therefore what lets a
+  single-backend machine rotate at all. `--author-model <own model id>` also
+  drops every candidate of the author's family, which is the guarantee
+  review-diff relies on (pools alone cannot give it), so keep the pools off the
+  family you review with. `adversarial_review.py probe` warns on stderr when two
+  backends' models share a family token (the leading letters of the model id,
+  after any provider prefix). It cannot see a backend left at an unknown vendor
+  default, so set a pool or a single override for each backend you use.
 
 - **Copilot's `--model` flag requires a GitHub Copilot Pro or Enterprise
   plan.** On a free tier, every pooled model id is rejected with `Model X

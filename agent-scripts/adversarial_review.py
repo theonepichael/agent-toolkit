@@ -40,7 +40,7 @@ Subcommands
            outdated binary cannot pass for a model outage.
            Also warns on stderr (not the JSON, not the exit code; suppressed
            by --quiet) when two backends' configured models share a family
-           token, which would make backend rotation repeat a family
+           token, which narrows the distinct families rotation can serve
   panel <plan-file-or-text>
            multi-model panel discussion: round 1 sends the brief to N chosen
            backends in parallel, round 2 (the single cross-round) gives each
@@ -169,16 +169,20 @@ Env vars
   ADVERSARIAL_REVIEW_CODEX_MODEL        force the Codex CLI model (default: unset)
   ADVERSARIAL_REVIEW_CODEX_MODEL_POOL   comma-separated Codex model pool
                                     (default: unset). An unindexed review
-                                    starts at its first entry and pool-skips
-                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_CODEX_MODEL, if
+                                    starts at its first entry — or, on a
+                                    rotating keyed review, at the
+                                    least-recently-served family — and
+                                    pool-skips forward; --model-index picks one. ADVERSARIAL_REVIEW_CODEX_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
   ADVERSARIAL_REVIEW_AGY_MODEL          force the agy model (default "Gemini 3.8 Flash (High)")
   ADVERSARIAL_REVIEW_AGY_MODEL_POOL     comma-separated agy model pool
                                     (default: unset). An unindexed review
-                                    starts at its first entry and pool-skips
-                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_AGY_MODEL, if
+                                    starts at its first entry — or, on a
+                                    rotating keyed review, at the
+                                    least-recently-served family — and
+                                    pool-skips forward; --model-index picks one. ADVERSARIAL_REVIEW_AGY_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
@@ -186,8 +190,10 @@ Env vars
                                     configured default model)
   ADVERSARIAL_REVIEW_PI_MODEL_POOL      comma-separated Pi model pool
                                     (default: unset). An unindexed review
-                                    starts at its first entry and pool-skips
-                                    forward; --model-index picks one. ADVERSARIAL_REVIEW_PI_MODEL, if
+                                    starts at its first entry — or, on a
+                                    rotating keyed review, at the
+                                    least-recently-served family — and
+                                    pool-skips forward; --model-index picks one. ADVERSARIAL_REVIEW_PI_MODEL, if
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
@@ -195,8 +201,10 @@ Env vars
   ADVERSARIAL_REVIEW_OPENCODE_MODEL     force the opencode adversary-agent model (default: live config)
   ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL  comma-separated opencode model pool
                                       (default: unset). An unindexed review
-                                      starts at its first entry and pool-skips
-                                      forward; --model-index picks one. ADVERSARIAL_REVIEW_OPENCODE_MODEL,
+                                      starts at its first entry — or, on a
+                                      rotating keyed review, at the
+                                      least-recently-served family — and
+                                      pool-skips forward; --model-index picks one. ADVERSARIAL_REVIEW_OPENCODE_MODEL,
                                       if set without --model-index, wins
                                       outright over the pool; an explicit
                                       --model-index selects the pool
@@ -212,8 +220,9 @@ Env vars
   ADVERSARIAL_REVIEW_FAMILY_ALIASES    token=family,... corrections for the
                                     model-family guess (default: unset). The guess
                                     is the leading letters of a model id after any
-                                    provider/ prefix, and it decides BOTH
-                                    --author-model exclusion and probe's reported
+                                    provider/ prefix, and it decides
+                                    --author-model exclusion, rotation's
+                                    family order, and probe's reported
                                     families. A provider-prefixed id such as
                                     anthropic.claude-sonnet resolves to anthropic,
                                     so it needs anthropic=claude here. Both sides
@@ -253,22 +262,29 @@ caller named the model, so there is no silent replacement.
 
 Backend rotation: a keyed review (--run-id, or the plan-file path) with
   neither --backend nor --model-index rotates priority-order selection
-  across backends. The run's state file records which backend served and
-  which failed each round (cleared with the run when a plan-path key
-  expires): the next round sorts failed backends last, then
-  least-recently-served first, never-served first with priority order
-  breaking ties. Only a real dispatch counts as a failure — a timeout, an
-  error, an empty or tool-use answer — so a payload-size rule-out, an
+  across (backend, model) slots. The run's state file records which slot
+  served and which slots failed each round (cleared with the run when a
+  plan-path key expires): the next round sorts failed slots last, then
+  least-recently-served model family first, then least-recently-served
+  backend, then least-recently-served slot, with priority order and pool
+  index breaking ties. Families come from the same _family_token guess plus
+  ADVERSARIAL_REVIEW_FAMILY_ALIASES that --author-model resolves with, so a
+  pool holding several families gives a single-backend machine something to
+  rotate over instead of re-hitting pool[0]; with one family per backend
+  (the at-home pools) the order is exactly the backend rotation this
+  replaces. Only a real dispatch counts as a failure — a timeout, an error,
+  an empty or tool-use answer — so a payload-size rule-out, an
   all-quarantined pool, or a missing install is re-checked cheaply instead
   of demoted. A failed preferred backend still skips forward through the
   normal fallback with a stderr notice naming what it was passed over for
   (suppressed by --quiet), and the policy is the pure function
-  rotation_order().
+  slot_rotation_order(); rotation_order() is its one-slot-per-backend view.
 
 Files written: <data-dir>/adversarial-review-runs/<sha256>.json — a per-run
   critique counter used to enforce the round cap (see Round-cap enforcement
-  below), plus the ``served`` and ``failed`` backend histories that drive
-  backend rotation.
+  below), plus the ``served``/``failed`` backend histories and the
+  ``served_slots``/``failed_slots`` (backend, model) histories that drive
+  slot rotation.
 
 Round-cap enforcement (added 2026-09-24, after a worker ignored the documented cap and ran 31 critique rounds on one spec): ``review`` refuses
   once a run has already had ``MAX_ROUNDS`` critiques. The counter is keyed by
@@ -375,11 +391,16 @@ class ReviewRequest:
     :func:`review_plan`, so both entrances share one contract.
 
     ``rotation_history`` (backends that served this run's earlier rounds,
-    oldest first) turns on backend rotation for priority-order selection:
-    candidates are reordered by :func:`rotation_order`. ``None`` means no
-    rotation; it is ignored when ``backend`` is set and is an error together
-    with ``model_index`` (an index pins the selection). ``rotation_failed`` is
-    the demotion history used beside it, and is ignored without it.
+    oldest first) turns on slot rotation for priority-order selection:
+    candidates are reordered by :func:`slot_rotation_order`, and so is each
+    candidate's own attempt list. ``None`` means no rotation; it is ignored
+    when ``backend`` is set and is an error together with ``model_index`` (an
+    index pins the selection). ``rotation_failed`` is the demotion history used
+    beside it, and is ignored without it. ``rotation_served_slots`` and
+    ``rotation_failed_slots`` are the ``(backend, model)`` histories the slot
+    ordering orders by, exactly as the run state holds them: a pre-slot state
+    file loads with both empty, so its first new round starts at the top of the
+    priority order before any slot history exists.
 
     ``author_model`` is the *author's* own model id — the model the session
     asking for this review is running as. Its resolved family is excluded from
@@ -399,6 +420,8 @@ class ReviewRequest:
     spec_text: str | None = None
     rotation_history: tuple[str, ...] | None = None
     rotation_failed: tuple[str, ...] = ()
+    rotation_served_slots: tuple[tuple[str, str | None], ...] = ()
+    rotation_failed_slots: tuple[tuple[str, str | None], ...] = ()
     author_model: str | None = None
 
 
@@ -411,8 +434,12 @@ class ReviewResult:
     ``notices`` holds the stderr-bound diagnostic lines in emission order;
     the CLI layer prints them, the facade never does. ``backend`` is the bare
     name of the backend that served (what rotation history records);
-    :func:`review_plan` always sets it. ``failed_backends`` names the candidates
-    this round dispatched and moved past, in pass-over order.
+    :func:`review_plan` always sets it. ``served_slot`` is the ``(backend,
+    model)`` pair that served, which slot rotation records; ``model`` is
+    ``None`` when the backend ran on its own default. ``failed_backends`` names
+    the candidates this round dispatched and moved past, in pass-over order,
+    and ``failed_slots`` the individual pool models that failed or were
+    skipped (a payload-size rule-out demotes neither).
     """
 
     backend_label: str
@@ -421,6 +448,8 @@ class ReviewResult:
     notices: tuple[str, ...] = ()
     backend: str | None = None
     failed_backends: tuple[str, ...] = ()
+    served_slot: tuple[str, str | None] | None = None
+    failed_slots: tuple[tuple[str, str | None], ...] = ()
 
 
 class ReviewError(Exception):
@@ -550,6 +579,7 @@ class AllBackendsFailedError(BackendError):
         prompt_bytes: int = 0,
         notices: tuple[str, ...] = (),
         failed_backends: tuple[str, ...] = (),
+        failed_slots: tuple[tuple[str, str | None], ...] = (),
     ) -> None:
         super().__init__(message)
         self.failures = tuple(failures)
@@ -558,6 +588,7 @@ class AllBackendsFailedError(BackendError):
         self.prompt_bytes = prompt_bytes
         self.notices = tuple(notices)
         self.failed_backends = tuple(failed_backends)
+        self.failed_slots = tuple(failed_slots)
 
 
 _MAX_BACKEND_TIMEOUT_SECONDS = 600  # hard ceiling on every timeout, default or
@@ -1004,7 +1035,8 @@ def _pool_choice_notice(backend: str, model_index: int | None) -> str | None:
     safety net against a caller forgetting --model-index: callers only surface
     it under verbose mode, so a non-verbose automated caller never sees it.
     Automated multi-round callers no longer pass --model-index at all: they
-    rotate across backends by run key (see :func:`rotation_order`).
+    rotate across (backend, model) slots by run key (see
+    :func:`slot_rotation_order`).
     """
     if backend not in _POOL_ENV_VARS:
         return None
@@ -1501,18 +1533,22 @@ def _run_state_path(key: str) -> Path:
 
 @dataclass(frozen=True)
 class _RotationState:
-    """One run's rotation history: who served, and who failed.
+    """One run's rotation history: which slots served, and which failed.
 
-    ``served`` drives the least-recently-served ordering and keeps every
-    appearance, repeats included — a backend's *last* position is its recency.
-    ``failed`` holds the backends that produced no critique in an earlier round
-    of this same run, first-seen order and deduplicated, and demotes them behind
-    every candidate that has not failed. Both are empty for a run that recorded
-    nothing yet.
+    ``served`` and ``failed`` are the backend-name histories, unchanged: a
+    pre-slot build reading this state still sees them, and they stay the
+    backend-level demotion fact. ``served_slots``/``failed_slots`` are the
+    finer ``(backend, model)`` histories slot rotation orders by —
+    ``served_slots`` keeps every appearance, repeats included, because a
+    slot's *last* position is its recency, while ``failed_slots`` is a
+    deduplicated membership set. All four are empty for a run that recorded
+    nothing yet, and an old-format file loads with both slot lists empty.
     """
 
     served: tuple[str, ...] = ()
     failed: tuple[str, ...] = ()
+    served_slots: tuple[tuple[str, str | None], ...] = ()
+    failed_slots: tuple[tuple[str, str | None], ...] = ()
 
 
 def _load_run_state(path: Path, key: str) -> dict[str, object]:
@@ -1528,8 +1564,20 @@ def _load_run_state(path: Path, key: str) -> dict[str, object]:
             data.setdefault("updated", 0.0)
             data["served"] = _normalize_backends(data.get("served"))
             data["failed"] = _normalize_backends(data.get("failed"))
+            data["served_slots"] = _normalize_slots(data.get("served_slots"))
+            data["failed_slots"] = _normalize_slots(data.get("failed_slots"))
+            # A pre-slot file has neither key: normalized to empty above, so
+            # it loads and then rotates off its backend history alone.
             return data
-    return {"key": key, "count": 0, "updated": 0.0, "served": [], "failed": []}
+    return {
+        "key": key,
+        "count": 0,
+        "updated": 0.0,
+        "served": [],
+        "failed": [],
+        "served_slots": [],
+        "failed_slots": [],
+    }
 
 
 def _normalize_backends(raw: object) -> list[str]:
@@ -1543,6 +1591,31 @@ def _normalize_backends(raw: object) -> list[str]:
     if not isinstance(raw, list):
         return []
     return [b for b in raw if isinstance(b, str) and b in BACKEND_PRIORITY]
+
+
+def _normalize_slots(raw: object) -> list[list[str | None]]:
+    """A slot history (``served_slots`` or ``failed_slots``) as clean pairs.
+
+    Same load-boundary contract as :func:`_normalize_backends`: anything but a
+    list is an empty history, and only a two-element list naming a known
+    backend and a string-or-null model survives. A malformed entry is dropped
+    rather than repaired — one bad pair must not stop the rest of a run's
+    history from rotating.
+    """
+    if not isinstance(raw, list):
+        return []
+    slots: list[list[str | None]] = []
+    for entry in raw:
+        if not isinstance(entry, list) or len(entry) != 2:
+            continue
+        backend, model = entry
+        if (
+            isinstance(backend, str)
+            and backend in BACKEND_PRIORITY
+            and (model is None or isinstance(model, str))
+        ):
+            slots.append([backend, model])
+    return slots
 
 
 def _save_run_state(path: Path, state: dict[str, object]) -> None:
@@ -1599,11 +1672,13 @@ def _load_state_for_key(path: Path, key: str) -> dict[str, object]:
             state["count"] = 0
             state["served"] = []
             state["failed"] = []
+            state["served_slots"] = []
+            state["failed_slots"] = []
     return state
 
 
 def _rotation_state_for(key: str) -> _RotationState:
-    """``key``'s rotation history — served and failed — oldest first.
+    """``key``'s rotation history — slots and backend names — oldest first.
 
     Read-only: never creates the runs directory, so an unkeyed or first round
     costs nothing.
@@ -1612,11 +1687,13 @@ def _rotation_state_for(key: str) -> _RotationState:
     if not path.is_file():
         return _RotationState()
     state = _load_state_for_key(path, key)
-    # The load boundary already normalized both histories for a present file and
+    # The load boundary already normalized every history for a present file and
     # `_load_run_state` zeroed them for a fresh one, so no second pass here.
     return _RotationState(
         served=tuple(state["served"]),
         failed=tuple(state["failed"]),
+        served_slots=tuple((slot[0], slot[1]) for slot in state["served_slots"]),  # type: ignore[union-attr, index]
+        failed_slots=tuple((slot[0], slot[1]) for slot in state["failed_slots"]),  # type: ignore[union-attr, index]
     )
 
 
@@ -1648,17 +1725,21 @@ def _write_round_state(
     key: str,
     *,
     backend: str | None,
+    served_slot: tuple[str, str | None] | None = None,
     count: bool,
     failed: Sequence[str],
+    failed_slots: Sequence[tuple[str, str | None]] = (),
 ) -> None:
     """Serialize one round's outcome into ``key``'s state file.
 
     The single writer behind :func:`_record_successful_review` and
-    :func:`_record_failed_round`: the round counter, the ``served`` history and
-    the ``failed`` demotion history are merged here and nowhere else. ``failed``
-    merges in first-seen order without duplicates — only membership matters to
-    the ordering rule, so a long ``--allow-extra-round`` run must not grow the
-    list forever. Creates the runs directory itself: an extra-round or
+    :func:`_record_failed_round`: the round counter, the ``served``/
+    ``served_slots`` history and the ``failed``/``failed_slots`` demotion
+    history are merged here and nowhere else. Both failure views merge in
+    first-seen order without duplicates — only membership matters to the
+    ordering rule, so a long ``--allow-extra-round`` run must not grow the
+    lists forever. ``served_slots`` keeps repeats, because recency is the last
+    appearance. Creates the runs directory itself: an extra-round or
     no-critique call never ran :func:`_refuse_if_cap_reached`.
     """
     _ensure_runs_dir()
@@ -1671,7 +1752,16 @@ def _write_round_state(
         state["updated"] = time.time()
     if backend is not None:
         state["served"] = [*state["served"], backend]
+    if served_slot is not None:
+        state["served_slots"] = [*state["served_slots"], list(served_slot)]
     state["failed"] = list(dict.fromkeys([*state["failed"], *failed]))
+    merged_slots = [
+        *(tuple(slot) for slot in state["failed_slots"]),  # type: ignore[arg-type]
+        *failed_slots,
+    ]
+    state["failed_slots"] = [
+        [backend_name, model] for backend_name, model in dict.fromkeys(merged_slots)
+    ]
     state["key"] = key
     _save_run_state(path, state)
     _prune_stale_runs(_runs_dir())
@@ -1683,48 +1773,69 @@ def _record_successful_review(
     *,
     count: bool = True,
     failed: Sequence[str] = (),
+    served_slot: tuple[str, str | None] | None = None,
+    failed_slots: Sequence[tuple[str, str | None]] = (),
 ) -> None:
     """Persist ``key``'s state after a critique was produced.
 
     Only successful reviews consume a round — a failed review (backend outage)
     does not, so a flaky backend can be retried without the override.
     ``backend``, when given, is appended to the run's ``served`` rotation
-    history (a panel passes none: it is not a rotated loop). ``failed`` is the
-    round's failed-backend history, which rides along on this same write (see
-    :func:`_record_failed_round` for the rounds that produced no critique).
-    ``count=False`` (an ``--allow-extra-round`` call) records the histories and
-    refreshes ``updated`` without consuming a round. This is not the tampered-
-    output path: that one records failures only, through
-    :func:`_record_failed_round`, because the round it just ran is meant to be
-    re-run rather than counted.
+    history (a panel passes none: it is not a rotated loop), and
+    ``served_slot`` is the ``(backend, model)`` pair slot rotation orders by.
+    ``failed``/``failed_slots`` are the round's failures, which ride along on
+    this same write (see :func:`_record_failed_round` for the rounds that
+    produced no critique). ``count=False`` (an ``--allow-extra-round`` call)
+    records the histories and refreshes ``updated`` without consuming a round.
+    This is not the tampered-output path: that one records failures only,
+    through :func:`_record_failed_round`, because the round it just ran is
+    meant to be re-run rather than counted.
     """
-    _write_round_state(key, backend=backend, count=count, failed=failed)
+    _write_round_state(
+        key,
+        backend=backend,
+        served_slot=served_slot,
+        count=count,
+        failed=failed,
+        failed_slots=failed_slots,
+    )
 
 
-def _record_failed_round(key: str, failed: Sequence[str]) -> None:
+def _record_failed_round(
+    key: str,
+    failed: Sequence[str],
+    failed_slots: Sequence[tuple[str, str | None]] = (),
+) -> None:
     """Persist demotion history after a round that produced no critique.
 
     A round in which every candidate failed spent no round and has no serving
-    backend to record — but it still learned which backends could not answer,
-    and the skill's one retry of such a round should not re-pay them. The same
-    holds for a tampered-output round, whose critique cannot be trusted and
-    whose re-run would otherwise front the same failed backends again.
+    backend to record — but it still learned which backends and which pool
+    models could not answer, and the skill's one retry of such a round should
+    not re-pay them. The same holds for a tampered-output round, whose critique
+    cannot be trusted and whose re-run would otherwise front the same failed
+    attempts again.
     """
-    _write_round_state(key, backend=None, count=False, failed=failed)
+    _write_round_state(
+        key, backend=None, count=False, failed=failed, failed_slots=failed_slots
+    )
 
 
-def _record_failures_best_effort(key: str | None, failed: Sequence[str]) -> None:
-    """Record a round's failed backends, warning (never dying) on a write error.
+def _record_failures_best_effort(
+    key: str | None,
+    failed: Sequence[str],
+    failed_slots: Sequence[tuple[str, str | None]] = (),
+) -> None:
+    """Record a round's failed backends and slots, warning (never dying) on a write error.
 
     Same contract as the critique path's own state write: a state-file failure
     must never cost the caller the round it just ran, so it is reported as a
     warning naming what was not recorded. An unkeyed review has no history to
     update and a round with no dispatch failures has nothing to say.
     """
-    if key is None or not failed:
+    if key is None or (not failed and not failed_slots):
         return
     try:
-        _record_failed_round(key, failed)
+        _record_failed_round(key, failed, failed_slots)
     except OSError as exc:
         print(
             f"[adversarial_review] warning: could not record this round's failed "
@@ -2314,12 +2425,14 @@ def _family_label_suffix(
 def _shared_family_warnings(env: Mapping[str, str] | None = None) -> list[str]:
     """One line per family token that two or more backends' models share.
 
-    Rotation treats each backend as one model family, which only holds while
-    the pools share none. Per backend, the checked set is what an unindexed
-    (rotated) review can use: its single override when set — the pool is then
-    never consulted — else its whole pool (pool-skip can fall forward to any
-    entry), else a known built-in default (only agy has one). A backend left
-    at an unknown vendor default is invisible here. Pure: reads ``env`` when
+    Selection is family-aware, so two backends offering the same family
+    narrow the distinct families a rotated run can serve — and two models of
+    one family share a blind spot whatever backend serves them. Per backend,
+    the checked set is what an unindexed (rotated) review can use: its single
+    override when set — the pool is then never consulted — else its whole pool
+    (pool-skip can fall forward to any entry), else a known built-in default
+    (only agy has one). A backend left at an unknown vendor default is
+    invisible here. Pure: reads ``env`` when
     given (tests) and ``os.environ`` otherwise. A malformed
     :data:`FAMILY_ALIASES_ENV` is reported as its own warning line rather than
     raised — this is a diagnostic, and failing a whole review over it would be
@@ -2463,10 +2576,149 @@ def rotation_order(
     outside them are ignored. Demotion is what keeps a run from re-paying a
     known-bad backend's timeout every round: history alone would still prefer
     it, because it is "never served".
+
+    The backend-name view of :func:`slot_rotation_order`: one slot
+    ``(backend, None)`` per candidate, with the backend histories read as
+    their slot equivalents. Kept as the documented entry point because it is
+    the at-home case (one model family per backend) spelled out, and it is
+    what that case must keep returning.
     """
-    failed_set = set(failed)
-    last_served = {name: pos for pos, name in enumerate(history)}
-    return sorted(candidates, key=lambda b: (b in failed_set, last_served.get(b, -1)))
+    ordered = slot_rotation_order(
+        [(b, None) for b in candidates],
+        [(b, None) for b in history],
+        [(b, None) for b in failed],
+    )
+    return [backend for backend, _model in ordered]
+
+
+def slot_rotation_order(
+    slots: Sequence[tuple[str, str | None]],
+    served: Sequence[tuple[str, str | None]] = (),
+    failed: Sequence[tuple[str, str | None]] = (),
+    failed_backends: Sequence[str] = (),
+    aliases: Mapping[str, str] | None = None,
+) -> list[tuple[str, str | None]]:
+    """Order ``(backend, model)`` slots for the next round of one run.
+
+    The rotation unit is the slot, not the backend: a pool entry is a model of
+    its own, so an unindexed keyed loop can walk a single backend's pool
+    instead of re-hitting ``pool[0]`` every round. Order:
+
+    1. Slots that failed earlier in this run last, and every slot of a
+       backend in ``failed_backends`` behind the slots of healthy backends — a
+       backend whose dispatch failed is demoted as a unit, exactly as
+       :func:`rotation_order` demotes the backend, while inside that unit the
+       slot that actually failed still goes after its untried siblings.
+    2. Then by the least recently served *family*, so the round changes model
+       family wherever the pool has another one. Families come from
+       :func:`_family_of` (``_family_token`` plus ``aliases``), never a table;
+       an unresolvable model has no family and never matches one.
+    3. Then by the least recently served backend.
+    4. Then by the least recently served slot.
+
+    Never-served is ``-1``, i.e. first, and the sort is stable, so incoming
+    order (priority order, then pool index) breaks full ties. Pure: the result
+    holds exactly ``slots``' elements and anything outside them is ignored.
+    With one model family per backend this reproduces
+    :func:`rotation_order`'s backend order.
+    """
+    failed_slots = set(failed)
+    failed_backend_set = set(failed_backends)
+    # A slot whose model has no resolvable family is its own family, keyed by
+    # the slot itself: keying it as "no family" would leave every such slot
+    # permanently never-served at the family tier, so it would repeat forever.
+    family_last: dict[object, int] = {}
+    backend_last: dict[str, int] = {}
+    slot_last: dict[tuple[str, str | None], int] = {}
+    for pos, (backend, model) in enumerate(served):
+        family = _family_of(model, aliases)
+        family_last[family if family is not None else (backend, model)] = pos
+        backend_last[backend] = pos
+        slot_last[(backend, model)] = pos
+
+    def key(slot: tuple[str, str | None]) -> tuple[bool, bool, int, int, int]:
+        backend, model = slot
+        family = _family_of(model, aliases)
+        return (
+            backend in failed_backend_set,
+            slot in failed_slots,
+            family_last.get(family if family is not None else slot, -1),
+            backend_last.get(backend, -1),
+            slot_last.get(slot, -1),
+        )
+
+    return sorted(slots, key=key)
+
+
+def _rotated_attempts(
+    candidates: Sequence[str],
+    served_slots: Sequence[tuple[str, str | None]],
+    failed_slots: Sequence[tuple[str, str | None]],
+    failed_backends: Sequence[str],
+    author_family: str | None,
+    aliases: Mapping[str, str] | None,
+) -> tuple[list[str], dict[str, list[tuple[int | None, str | None]]]]:
+    """Order candidates and their attempts by slot recency for one round.
+
+    Returns the candidate order and, per candidate, the same attempt list
+    :func:`_attempts_for` produced — reordered by
+    :func:`slot_rotation_order`, never re-derived, so the order cannot name a
+    model the runner would not select. Only slots the author's family does not
+    exclude are ranked: an excluded family was never servable, so letting its
+    recency decide a candidate's position would repeat a family that did serve.
+    The candidate's attempt list keeps the excluded entries; the dispatch loop
+    drops them and records its own reason. A candidate whose every pool model
+    is quarantined in this process is ranked as its backend's bare slot, so it
+    keeps its incoming priority position and the loop still reports that
+    reason where priority put it.
+    """
+    attempts = {backend: list(_attempts_for(backend, None)) for backend in candidates}
+    eligible = {
+        backend: _drop_author_family(attempts[backend], author_family, aliases)[0]
+        for backend in candidates
+    }
+    ranked_slots: list[tuple[str, str | None]] = []
+    excluded_only: list[str] = []
+    for backend in candidates:
+        if eligible[backend]:
+            ranked_slots.extend((backend, model) for _index, model in eligible[backend])
+        elif not attempts[backend]:
+            # Every pool model is quarantined in this process: it keeps the
+            # backend's own slot so the loop still reports that reason where
+            # priority put it (and the fallback notice still names it).
+            ranked_slots.append((backend, None))
+        else:
+            # Nothing this backend offers can serve: it ranks behind every
+            # servable candidate, so it can neither front the round nor be
+            # reported as the rotation's preference with no pass-over reason.
+            excluded_only.append(backend)
+    ranking = slot_rotation_order(
+        # Deduplicated: a pool that lists one model twice would otherwise give
+        # that slot two positions, and the last one would move a fresh run off
+        # the pool's first entry.
+        list(dict.fromkeys(ranked_slots)),
+        served_slots,
+        failed_slots,
+        failed_backends,
+        aliases,
+    )
+    positions = {slot: pos for pos, slot in enumerate(ranking)}
+    ordered_candidates = [
+        *dict.fromkeys(backend for backend, _model in ranking),
+        *excluded_only,
+    ]
+    ordered_attempts = {
+        backend: sorted(
+            attempts[backend],
+            # An excluded attempt has no rank; the loop drops it before any
+            # dispatch, so parking it after the ranked ones is enough.
+            key=lambda attempt, backend=backend: positions.get(
+                (backend, attempt[1]), len(positions)
+            ),
+        )
+        for backend in ordered_candidates
+    }
+    return ordered_candidates, ordered_attempts
 
 
 def _run_backend_once(
@@ -2538,8 +2790,10 @@ def review_plan(
     # Author-family exclusion: resolved once, here, so every later decision
     # (candidate prefilter, pin refusal, attempt filtering, label) reads the
     # same answer. A malformed alias mapping is a configuration error, so it is
-    # parsed only when a family is actually needed — with --author-model
-    # omitted, an unusable mapping cannot change a review.
+    # parsed only when a family is actually needed: --author-model always needs
+    # one, and so does a rotating review, whose order is by family recency (see
+    # the `_family_aliases()` call below). An unkeyed or pinned review never
+    # reads the mapping, so an unusable one cannot break it.
     family_aliases: dict[str, str] = {}
     author_family: str | None = None
     if request.author_model is not None:
@@ -2673,9 +2927,20 @@ def review_plan(
     # by-payload-size comparison below keeps its meaning.
     family_excluded: list[str] = []
     rotating = request.rotation_history is not None and not request.backend
+    attempts_by_backend: dict[str, list[tuple[int | None, str | None]]] = {}
     if rotating:
-        candidates = rotation_order(
-            candidates, request.rotation_history, request.rotation_failed
+        if request.author_model is None:
+            # Rotation orders by family recency, so the alias map can change
+            # its decision with no --author-model in play: parse it here too,
+            # rather than only where exclusion needs it.
+            family_aliases = _family_aliases()
+        candidates, attempts_by_backend = _rotated_attempts(
+            candidates,
+            request.rotation_served_slots,
+            request.rotation_failed_slots,
+            request.rotation_failed,
+            author_family,
+            family_aliases,
         )
     # One reason per backend the loop moves past, for the rotation fallback
     # report; `failures` also holds pool-model skips inside a backend that
@@ -2686,8 +2951,11 @@ def review_plan(
     # skipped before any subprocess ran (payload-size rule-outs, an
     # all-quarantined pool, a missing install) are deliberately absent: they
     # cost nothing to re-check, and each is a fact about this prompt or this
-    # process that a later round can outgrow.
+    # process that a later round can outgrow. `round_failed_slots` is the same
+    # fact one level finer, so a later round demotes one pool model rather
+    # than a whole backend.
     failed_backends: list[str] = []
+    round_failed_slots: list[tuple[str, str | None]] = []
 
     # A diff is code, not a plan: its context lines can look like the
     # review-debris headings sanitize_plan_text strips, so leave it whole.
@@ -2750,7 +3018,11 @@ def review_plan(
         # reviewer, and both keep their exact previous meaning. The header
         # still prints the author family, so the caller can see it.
         filter_family = author_family if request.model_index is None else None
-        attempts_all = list(_attempts_for(backend, request.model_index))
+        attempts_all = (
+            list(attempts_by_backend[backend])
+            if rotating
+            else list(_attempts_for(backend, request.model_index))
+        )
         attempts, family_dropped_models = _drop_author_family(
             attempts_all, filter_family, family_aliases
         )
@@ -2795,10 +3067,6 @@ def review_plan(
             choice_notice = _pool_choice_notice(backend, model_index)
             if verbose and choice_notice is not None:
                 notices.append(choice_notice)
-            if model_index is not None:
-                err = _validate_model_index(backend, model_index, os.environ)
-                if err:
-                    raise ModelIndexConfigError(err)
             if model_index is not None:
                 err = _validate_model_index(backend, model_index, os.environ)
                 if err:
@@ -2895,6 +3163,7 @@ def review_plan(
                     # contract holds — the caller named the model.
                     if model is not None:
                         _UNFIT_MODELS.add((backend, model))
+                    round_failed_slots.append((backend, model))
                     if request.model_index is not None:
                         pool_var, _ = _POOL_ENV_VARS[backend]
                         pool = _parse_pool(pool_var, os.environ)
@@ -2935,6 +3204,7 @@ def review_plan(
                 passed_over.append(f"{backend}: {exc}{hint}")
                 if not ruled_out:
                     failed_backends.append(backend)
+                    round_failed_slots.append((backend, model))
                 break
             # A skip parked fallback_reason for the next attempt; on success
             # that attempt consumed it (real runners) or never got it (mocks)
@@ -2953,6 +3223,8 @@ def review_plan(
                 notices=tuple(notices),
                 backend=backend,
                 failed_backends=tuple(failed_backends),
+                served_slot=(backend, model),
+                failed_slots=tuple(round_failed_slots),
             )
         else:
             # Every attempt was a pool-skip: the loop ran out without a
@@ -3010,6 +3282,7 @@ def review_plan(
         prompt_bytes=prompt_bytes,
         notices=tuple(notices),
         failed_backends=tuple(failed_backends),
+        failed_slots=tuple(round_failed_slots),
     )
 
 
@@ -3108,7 +3381,7 @@ def _trim_foreign_tail(fd: int) -> None:
 
 def cmd_review(args: argparse.Namespace) -> None:
     """Handle ``review``: get one critique from the priority-selected backend,
-    rotated per run key (see :func:`rotation_order`).
+    rotated per run key (see :func:`slot_rotation_order`).
 
     Thin argv adapter over :func:`review_plan`: resolves the plan and focus
     file, builds a :class:`ReviewRequest`, prints the facade's collected
@@ -3234,6 +3507,8 @@ def cmd_review(args: argparse.Namespace) -> None:
         spec_text=spec_text,
         rotation_history=rotation_state.served if rotation_state else None,
         rotation_failed=rotation_state.failed if rotation_state else (),
+        rotation_served_slots=(rotation_state.served_slots if rotation_state else ()),
+        rotation_failed_slots=(rotation_state.failed_slots if rotation_state else ()),
         author_model=getattr(args, "author_model", None),
     )
     if key is not None and not allow_extra:
@@ -3247,8 +3522,9 @@ def cmd_review(args: argparse.Namespace) -> None:
             print(notice, file=sys.stderr)
         # Every candidate failed, so no round is consumed and no backend is
         # recorded as serving — but the retry should not re-pay the backends
-        # that were actually dispatched and could not answer.
-        _record_failures_best_effort(key, exc.failed_backends)
+        # (or the pool models) that were actually dispatched and could not
+        # answer.
+        _record_failures_best_effort(key, exc.failed_backends, exc.failed_slots)
         die(str(exc))
     except ReviewError as exc:
         die(str(exc))
@@ -3259,7 +3535,7 @@ def cmd_review(args: argparse.Namespace) -> None:
     # otherwise front exactly the same ones again.
     tampered = _warn_if_output_tampered(output_lock)
     if key is not None and tampered:
-        _record_failures_best_effort(key, result.failed_backends)
+        _record_failures_best_effort(key, result.failed_backends, result.failed_slots)
     elif key is not None:
         try:
             _record_successful_review(
@@ -3267,6 +3543,8 @@ def cmd_review(args: argparse.Namespace) -> None:
                 result.backend,
                 count=not allow_extra,
                 failed=result.failed_backends,
+                served_slot=result.served_slot,
+                failed_slots=result.failed_slots,
             )
         except OSError as exc:
             # The critique already came back: losing it to a state-write
@@ -4694,9 +4972,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="stable id for one iterative critique session; the per-round cap is "
         "enforced by counting reviews per run-id (or per plan file when omitted), "
         "and the same key's history rotates priority-order selection so each "
-        "round prefers the backend that served least recently and demotes one "
-        "that failed earlier in the run. The "
-        "adversarial-review skill passes one for the whole loop.",
+        "round prefers the model family that served least recently (then the "
+        "backend, then the pool entry) and demotes one that failed earlier in "
+        "the run. The adversarial-review skill passes one for the whole loop.",
     )
     p.add_argument(
         "--allow-extra-round",
@@ -4704,7 +4982,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="permit review calls beyond the per-run cap (for a user who "
         "deliberately wants another round); an extra round still records "
-        "which backend served and which failed, so rotation continues",
+        "which slot served and which failed, so rotation continues",
     )
 
     p = sub.add_parser(

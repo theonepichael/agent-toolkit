@@ -5751,6 +5751,173 @@ class RotationOrderTests(unittest.TestCase):
             ),
             ["pi", "copilot", "opencode"],
         )
+
+
+class SlotRotationOrderTests(unittest.TestCase):
+    """`slot_rotation_order`: the pure (backend, model) rotation policy.
+
+    Failed slots last, then the least-recently-served family, then the
+    least-recently-served backend, then the least-recently-served slot, with
+    the incoming order breaking ties. The family is `_family_token` plus the
+    alias map, so `o3` with `o=gpt` shares gpt-5's family. Never-served is
+    ``-1`` (first), exactly as in `rotation_order`.
+    """
+
+    SLOTS = [
+        ("copilot", "gpt-5"),
+        ("copilot", "gemini-3-pro"),
+        ("copilot", "claude-sonnet-4.5"),
+        ("copilot", "o3"),
+    ]
+    ALIASES = {"o": "gpt"}
+
+    def _order(
+        self,
+        served: tuple[tuple[str, str | None], ...] = (),
+        failed: tuple[tuple[str, str | None], ...] = (),
+        failed_backends: tuple[str, ...] = (),
+        slots: list[tuple[str, str | None]] | None = None,
+    ) -> list[tuple[str, str | None]]:
+        return adversarial_review.slot_rotation_order(
+            self.SLOTS if slots is None else slots,
+            served,
+            failed,
+            failed_backends,
+            self.ALIASES,
+        )
+
+    def test_unserved_pool_keeps_its_index_order(self) -> None:
+        self.assertEqual(self._order(), self.SLOTS)
+
+    def test_least_recently_served_family_comes_first(self) -> None:
+        # gpt served at round 0; the never-served families tie and keep pool
+        # order, and o3 (gpt via the alias) is unsettled inside its family, so
+        # it goes before the gpt slot that already served.
+        self.assertEqual(
+            self._order(served=(("copilot", "gpt-5"),)),
+            [
+                ("copilot", "gemini-3-pro"),
+                ("copilot", "claude-sonnet-4.5"),
+                ("copilot", "o3"),
+                ("copilot", "gpt-5"),
+            ],
+        )
+
+    def test_alias_puts_a_lookalike_family_last_with_its_twin(self) -> None:
+        # Without `o=gpt`, o3's own token looks never-served and wins the round
+        # ahead of gemini; with it, o3 belongs to the served gpt family and
+        # gemini (never served) goes first.
+        slots = [
+            ("copilot", "gpt-5"),
+            ("copilot", "o3"),
+            ("copilot", "gemini-3-pro"),
+        ]
+        served = (("copilot", "gpt-5"),)
+        without_alias = adversarial_review.slot_rotation_order(slots, served)
+        self.assertEqual(without_alias[0], ("copilot", "o3"))
+        self.assertEqual(
+            self._order(served=served, slots=slots)[0], ("copilot", "gemini-3-pro")
+        )
+
+    def test_failed_slot_sorts_behind_every_unfailed_slot(self) -> None:
+        ordered = self._order(failed=(("copilot", "gemini-3-pro"),))
+        self.assertEqual(ordered[-1], ("copilot", "gemini-3-pro"))
+
+    def test_failed_backend_demotes_all_of_its_slots(self) -> None:
+        slots = [("codex", "gpt-a"), ("agy", "gemini-x")]
+        self.assertEqual(
+            self._order(slots=slots, failed_backends=("codex",)),
+            [("agy", "gemini-x"), ("codex", "gpt-a")],
+        )
+
+    def test_backend_recency_breaks_a_family_tie(self) -> None:
+        # Two backends sharing gpt: the one that served least recently wins,
+        # even against the incoming order.
+        slots = [("codex", "gpt-a"), ("copilot", "gpt-b")]
+        self.assertEqual(
+            self._order(
+                slots=slots,
+                served=(("copilot", "gpt-b"), ("codex", "gpt-a")),
+            ),
+            [("copilot", "gpt-b"), ("codex", "gpt-a")],
+        )
+
+    def test_unresolvable_family_still_accrues_recency(self) -> None:
+        # A model with no resolvable family must not read as "never served"
+        # forever: it would front every round from then on. agy's known default
+        # (gemini) and an unconfigured pi (model None) must alternate.
+        slots = [("agy", "Gemini 3.8 Flash (High)"), ("copilot", "3x-model")]
+        served = (("agy", "Gemini 3.8 Flash (High)"), ("copilot", "3x-model"))
+        self.assertEqual(self._order(slots=slots, served=served)[0], slots[0])
+        both = [("agy", "Gemini 3.8 Flash (High)"), ("copilot", "3x-model")]
+        self.assertEqual(
+            self._order(slots=both, served=(("copilot", "3x-model"),)), both
+        )
+
+    def test_matches_rotation_order_when_each_backend_is_one_family(self) -> None:
+        # The at-home shape this change must not disturb: one family per
+        # backend. Deriving the backend order from the slot order and
+        # comparing it with today's rotation_order is the equivalence the
+        # change is allowed to make.
+        slots = [
+            ("codex", "gpt-a"),
+            ("codex", "gpt-b"),
+            ("agy", "gemini-x"),
+            ("opencode", "glm-a"),
+            ("opencode", "glm-b"),
+        ]
+        candidates = ["codex", "agy", "opencode"]
+        # The expected orders are literals, not rotation_order's answer: that
+        # function now delegates to the slot order, so asking it here would let
+        # one shared regression move both sides together. Both are asserted
+        # against the literal instead.
+        cases = (
+            ((), (), (), ["codex", "agy", "opencode"]),
+            ((("codex", "gpt-a"),), (), (), ["agy", "opencode", "codex"]),
+            (
+                (("codex", "gpt-a"), ("agy", "gemini-x")),
+                (),
+                (),
+                ["opencode", "codex", "agy"],
+            ),
+            (
+                (("agy", "gemini-x"), ("codex", "gpt-a"), ("agy", "gemini-x")),
+                (),
+                (),
+                ["opencode", "codex", "agy"],
+            ),
+            (
+                (("codex", "gpt-b"),),
+                (("agy", "gemini-x"),),
+                ("agy",),
+                ["opencode", "codex", "agy"],
+            ),
+            ((), (("opencode", "glm-a"),), ("opencode",), ["codex", "agy", "opencode"]),
+            (
+                (("agy", "gemini-x"),),
+                (("codex", "gpt-a"),),
+                ("codex",),
+                ["opencode", "agy", "codex"],
+            ),
+        )
+        for served, failed, failed_backends, expected in cases:
+            with self.subTest(served=served, failed=failed):
+                ordered = adversarial_review.slot_rotation_order(
+                    slots, served, failed, failed_backends
+                )
+                self.assertEqual(
+                    list(dict.fromkeys(b for b, _m in ordered)), expected
+                )
+                self.assertEqual(
+                    adversarial_review.rotation_order(
+                        candidates,
+                        [b for b, _m in served],
+                        [b for b, _m in failed],
+                    ),
+                    expected,
+                )
+
+
 class BackendRotationCmdReviewTests(unittest.TestCase):
     """A shared run key rotates priority-order selection across backends.
 
@@ -5915,6 +6082,7 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(self._state()["served"], ["codex"])
         self.assertEqual(self._state()["count"], 1)
 
+
     def test_fresh_allow_extra_round_records_history_not_count(self) -> None:
         runs_dir = adversarial_review._runs_dir()
         self.assertFalse(runs_dir.exists())
@@ -6034,6 +6202,327 @@ class BackendRotationCmdReviewTests(unittest.TestCase):
         self.assertEqual(state.get("served", []), [])
 
 
+class SlotHistoryTests(unittest.TestCase):
+    """Run state carries `[backend, model]` slot histories beside the backend "
+    lists.
+
+    `served`/`failed` stay backend-name lists exactly as before, so a rollback
+    to a pre-slot build keeps working; `served_slots`/`failed_slots` are the
+    finer history slot rotation orders by. An old-format file has no slot
+    history and must load as empty rather than as a schema error.
+    """
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        test_layouts.activate_sandbox_home(Path(self.tmpdir), self.addCleanup)
+
+    def _path(self, key: str = "run:slots") -> Path:
+        adversarial_review._ensure_runs_dir()
+        return adversarial_review._run_state_path(key)
+
+    def test_old_format_file_loads_with_empty_slot_history(self) -> None:
+        path = self._path()
+        path.write_text(
+            json.dumps(
+                {"key": "run:slots", "count": 1, "served": ["codex"],
+                 "failed": ["agy"]}
+            ),
+            encoding="utf-8",
+        )
+        state = adversarial_review._load_run_state(path, "run:slots")
+        self.assertEqual(state["served"], ["codex"])
+        self.assertEqual(state["failed"], ["agy"])
+        self.assertEqual(state["served_slots"], [])
+        self.assertEqual(state["failed_slots"], [])
+
+    def test_new_format_file_keeps_the_backend_lists_for_rollback(self) -> None:
+        # Produced by this build's own writer, not a hand-written fixture: a
+        # pre-slot build reads this exact file, so its ``served``/``failed``
+        # keys must still be there and still be plain backend names.
+        adversarial_review._record_successful_review(
+            "run:slots",
+            "codex",
+            served_slot=("codex", "gpt-a"),
+            failed=["pi"],
+            failed_slots=[("pi", "kimi-a")],
+        )
+        state = adversarial_review._load_run_state(self._path(), "run:slots")
+        self.assertEqual(state["served"], ["codex"])
+        self.assertEqual(state["failed"], ["pi"])
+        self.assertEqual(state["served_slots"], [["codex", "gpt-a"]])
+        self.assertEqual(state["failed_slots"], [["pi", "kimi-a"]])
+        # The rollback contract itself: the backend lists hold backend names.
+        for name in (*state["served"], *state["failed"]):
+            self.assertIn(name, adversarial_review.BACKEND_PRIORITY)
+            self.assertIsInstance(name, str)
+
+    def test_malformed_slot_entries_are_dropped(self) -> None:
+        path = self._path()
+        path.write_text(
+            json.dumps(
+                {
+                    "key": "run:slots",
+                    "served_slots": [
+                        ["codex", "gpt-a"],
+                        ["bogus", "x"],
+                        ["agy"],
+                        ["agy", 3],
+                        {"a": 1},
+                        ["copilot", None],
+                    ],
+                    "failed_slots": "codex",
+                }
+            ),
+            encoding="utf-8",
+        )
+        state = adversarial_review._load_run_state(path, "run:slots")
+        self.assertEqual(
+            state["served_slots"], [["codex", "gpt-a"], ["copilot", None]]
+        )
+        self.assertEqual(state["failed_slots"], [])
+
+    def test_recording_writes_both_histories(self) -> None:
+        adversarial_review._record_successful_review(
+            "run:slots",
+            "codex",
+            served_slot=("codex", "gpt-a"),
+            failed_slots=[("copilot", "gemini-3-pro")],
+        )
+        state = adversarial_review._load_run_state(self._path(), "run:slots")
+        self.assertEqual(state["count"], 1)
+        self.assertEqual(state["served"], ["codex"])
+        self.assertEqual(state["served_slots"], [["codex", "gpt-a"]])
+        self.assertEqual(state["failed"], [])
+        self.assertEqual(state["failed_slots"], [["copilot", "gemini-3-pro"]])
+
+    def test_served_slots_keep_repeats_but_failed_slots_dedupe(self) -> None:
+        # Recency is the *last* appearance, so served repeats are kept; failed
+        # slots are a membership set, as the backend list is.
+        adversarial_review._record_successful_review(
+            "run:slots", "codex", served_slot=("codex", "gpt-a"),
+            failed_slots=[("agy", "gemini-x")],
+        )
+        adversarial_review._record_successful_review(
+            "run:slots", "codex", served_slot=("codex", "gpt-a"),
+            failed_slots=[("agy", "gemini-x"), ("agy", "gemini-x")],
+        )
+        state = adversarial_review._load_run_state(self._path(), "run:slots")
+        self.assertEqual(
+            state["served_slots"], [["codex", "gpt-a"], ["codex", "gpt-a"]]
+        )
+        self.assertEqual(state["failed_slots"], [["agy", "gemini-x"]])
+
+    def test_plan_key_ttl_reset_clears_slot_history(self) -> None:
+        key = "plan:/tmp/some-plan.md"
+        path = self._path(key)
+        path.write_text(
+            json.dumps(
+                {
+                    "key": key,
+                    "count": 2,
+                    "updated": 1.0,
+                    "served_slots": [["codex", "gpt-a"]],
+                    "failed_slots": [["agy", "gemini-x"]],
+                }
+            ),
+            encoding="utf-8",
+        )
+        state = adversarial_review._load_state_for_key(path, key)
+        self.assertEqual(state["served_slots"], [])
+        self.assertEqual(state["failed_slots"], [])
+
+
+class SlotRotationCmdReviewTests(unittest.TestCase):
+    """One backend, several model families: rounds walk the pool's families.
+
+    The Copilot-only work machine, where an unindexed pool was failover only:
+    every keyed round used to start at pool[0], so the whole loop re-hit one
+    model. Slot rotation orders the pool by family recency instead, and a
+    failed slot is demoted for the rest of the run.
+    """
+
+    POOL_MODELS = ["gpt-5", "gemini-3-pro", "claude-sonnet-4.5", "o3"]
+    ENV = {
+        "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": ",".join(POOL_MODELS),
+        "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt",
+    }
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir)
+        test_layouts.activate_sandbox_home(Path(self.tmpdir), self.addCleanup)
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
+        self.addCleanup(setattr, llm_backends, "_pending_fallback_reason", None)
+        self.attempts: list[str] = []
+        self.broken: set[str] = set()
+        self.plan = Path(self.tmpdir) / "plan.md"
+        self.plan.write_text("my plan")
+
+    def _models(self) -> list[str]:
+        return [
+            m.strip()
+            for m in os.environ["ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL"].split(",")
+        ]
+
+    def _runner(
+        self, prompt: str, model_index: int | None = None, **kw: object
+    ) -> str:
+        models = self._models()
+        model = models[model_index] if model_index is not None else None
+        self.attempts.append(model or "default")
+        if model in self.broken:
+            raise llm_backends.BackendToolUseError("used tools instead of text")
+        return f"{model} critique"
+
+    def _run(
+        self,
+        *,
+        env: dict[str, str] | None = None,
+        author_model: str | None = "claude-sonnet-4.5",
+        runner: Callable[..., str] | None = None,
+        expect_die: bool = False,
+        **kw: object,
+    ) -> tuple[str, str]:
+        kw.setdefault("plan", str(self.plan))
+        kw.setdefault("run_id", "copilot-only")
+        kw.setdefault("author_model", author_model)
+        args = ns(**kw)
+        out, err = io.StringIO(), io.StringIO()
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, env or self.ENV))
+            stack.enter_context(
+                patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}")
+            )
+            stack.enter_context(
+                patch.object(
+                    adversarial_review, "available_backends", return_value=["copilot"]
+                )
+            )
+            stack.enter_context(
+                patch.object(llm_backends, "eligibility_report", return_value={})
+            )
+            stack.enter_context(
+                patch.object(
+                    adversarial_review,
+                    "BACKEND_RUNNERS",
+                    {"copilot": runner or self._runner},
+                )
+            )
+            stack.enter_context(patch("sys.stdout", out))
+            stack.enter_context(patch("sys.stderr", err))
+            if expect_die:
+                with self.assertRaises(SystemExit):
+                    adversarial_review.cmd_review(args)
+            else:
+                adversarial_review.cmd_review(args)
+        return out.getvalue(), err.getvalue()
+
+    def _state(self) -> dict[str, object]:
+        path = adversarial_review._run_state_path("run:copilot-only")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def test_three_rounds_walk_pool_families(self) -> None:
+        labels = [self._run()[0].splitlines()[0] for _ in range(3)]
+        self.assertEqual(self.attempts, ["gpt-5", "gemini-3-pro", "o3"])
+        for model, label in zip(self.attempts, labels, strict=True):
+            self.assertIn(model, label)
+            self.assertIn("author family claude", label)
+        # The same run's state carries the slot history, not just the backend.
+        self.assertEqual(
+            self._state()["served_slots"],
+            [
+                ["copilot", "gpt-5"],
+                ["copilot", "gemini-3-pro"],
+                ["copilot", "o3"],
+            ],
+        )
+
+    def test_backend_pin_keeps_the_pool_head_every_round(self) -> None:
+        for _ in range(2):
+            self._run(backend="copilot")
+        self.assertEqual(self.attempts, ["gpt-5", "gpt-5"])
+
+    def test_model_index_pin_keeps_its_slot_every_round(self) -> None:
+        for _ in range(2):
+            self._run(model_index=3)
+        self.assertEqual(self.attempts, ["o3", "o3"])
+
+    def test_failed_slot_persists_across_invocations(self) -> None:
+        # Round 1: m-a answers with a tool-use transcript (a pool skip), so
+        # m-b serves. A later invocation is a fresh process, so the
+        # in-process quarantine is gone — only the persisted failed slot can
+        # keep m-a from fronting round 2.
+        env = {
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "m-a,m-b",
+            "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "",
+        }
+        self.broken = {"m-a"}
+        self._run(env=env, author_model=None)
+        self.assertEqual(self.attempts, ["m-a", "m-b"])
+        self.assertEqual(self._state()["failed_slots"], [["copilot", "m-a"]])
+        self.assertEqual(self._state()["failed"], [])
+        adversarial_review._UNFIT_MODELS.clear()
+        self.attempts.clear()
+        self._run(env=env, author_model=None)
+        self.assertEqual(self.attempts, ["m-b"])
+
+    def test_failed_slot_from_a_failed_round_persists(self) -> None:
+        # A hard dispatch failure spends no round, and the round it failed is
+        # re-run later: the slot that failed must not front that re-run.
+        env = {
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "m-a,m-b",
+            "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "",
+        }
+
+        def timeout(prompt: str, model_index: int | None = None, **kw: object) -> str:
+            models = self._models()
+            model = models[model_index] if model_index is not None else None
+            self.attempts.append(model or "default")
+            raise llm_backends.BackendError("timed out")
+
+        self._run(env=env, author_model=None, runner=timeout, expect_die=True)
+        self.assertEqual(self.attempts, ["m-a"])
+        self.assertEqual(self._state()["failed_slots"], [["copilot", "m-a"]])
+        self.assertEqual(self._state()["failed"], ["copilot"])
+        self.attempts.clear()
+        self.broken = set()
+        self._run(env=env, author_model=None)
+        self.assertEqual(self.attempts, ["m-b"])
+
+    def test_tampered_round_still_records_its_failed_slots(self) -> None:
+        # A pool-skip records no failed *backend*, but the slot must still be
+        # persisted: the re-run the tamper warning asks for would front it
+        # again. The round itself stays uncounted and unserved.
+        env = {
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "m-a,m-b",
+            "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "",
+        }
+        self.broken = {"m-a"}
+        with patch.object(
+            adversarial_review, "_warn_if_output_tampered", return_value=True
+        ):
+            self._run(env=env, author_model=None)
+        state = self._state()
+        self.assertEqual(state["served"], [])
+        self.assertEqual(state["count"], 0)
+        self.assertEqual(state["failed_slots"], [["copilot", "m-a"]])
+
+    def test_old_format_state_starts_at_the_pool_head(self) -> None:
+        # Pre-slot state has no slot history; a backend that served starts
+        # again from its pool head, exactly as before this change.
+        adversarial_review._ensure_runs_dir()
+        path = adversarial_review._run_state_path("run:copilot-only")
+        path.write_text(
+            json.dumps({"key": "run:copilot-only", "count": 1, "updated": 0.0,
+                        "served": ["copilot"]}),
+            encoding="utf-8",
+        )
+        self._run()
+        self.assertEqual(self.attempts, ["gpt-5"])
+
+
+
 class BackendRotationFacadeTests(unittest.TestCase):
     """review_plan's side of rotation: ordering, reasons, and the opt-outs."""
 
@@ -6075,8 +6564,188 @@ class BackendRotationFacadeTests(unittest.TestCase):
             },
             {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-x", "ADVERSARIAL_REVIEW_CODEX_MODEL": "g"},
             rotation_history=("codex",),
+            rotation_served_slots=(("codex", "g"),),
         )
         self.assertEqual(result.backend, "agy")
+
+    def test_slot_history_reorders_a_single_backends_pool(self) -> None:
+        result = self._review(
+            {"copilot": lambda p, model_index=None: "copilot c"},
+            {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-a,gpt-b"},
+            rotation_history=(),
+            rotation_served_slots=(("copilot", "gpt-a"),),
+        )
+        self.assertEqual(result.backend, "copilot")
+        self.assertEqual(result.served_slot, ("copilot", "gpt-b"))
+
+    def test_duplicate_pool_model_keeps_the_pool_order(self) -> None:
+        calls: list[int | None] = []
+
+        def runner(prompt: str, model_index: int | None = None) -> str:
+            calls.append(model_index)
+            return "copilot c"
+
+        self._review(
+            {"copilot": runner},
+            {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-a,gemini-x,gpt-a"},
+            rotation_history=(),
+        )
+        # A repeated pool entry must not reorder a fresh run's pool: with no
+        # history the index order is the order, so the first entry is tried.
+        self.assertEqual(calls, [0])
+
+    def test_excluded_slot_does_not_leak_its_family_into_rotation(self) -> None:
+        calls: list[tuple[str, int | None]] = []
+
+        def copilot(prompt: str, model_index: int | None = None) -> str:
+            calls.append(("copilot", model_index))
+            return "copilot c"
+
+        def pi(prompt: str, model_index: int | None = None) -> str:
+            calls.append(("pi", model_index))
+            return "pi c"
+
+        # The author's own (excluded) family is never servable, so its recency
+        # must not decide which backend ranks first: gemini is the least
+        # recently served *eligible* family, and pi is the slot offering it.
+        result = self._review(
+            {"copilot": copilot, "pi": pi},
+            {
+                "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5,gpt-5",
+                "ADVERSARIAL_REVIEW_PI_MODEL": "gemini-3-pro",
+            },
+            rotation_history=(),
+            rotation_served_slots=(("pi", "gemini-3-pro"), ("copilot", "gpt-5")),
+            author_model="claude-opus",
+        )
+        self.assertEqual(calls, [("pi", None)])
+        self.assertEqual(result.backend, "pi")
+
+    def test_excluded_backend_never_fronts_the_round(self) -> None:
+        calls: list[str] = []
+
+        def agy(prompt: str, model_index: int | None = None) -> str:
+            calls.append("agy")
+            return "agy c"
+
+        def codex(prompt: str, model_index: int | None = None) -> str:
+            calls.append("codex")
+            return "codex c"
+
+        # Every codex slot is the author's family, so it cannot serve: it must
+        # not rank first and must not be reported as the rotation's preference
+        # with an empty "after:" list.
+        result = self._review(
+            {"agy": agy, "codex": codex},
+            {
+                "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3-pro",
+                "ADVERSARIAL_REVIEW_CODEX_MODEL": "claude-sonnet-4.5",
+            },
+            rotation_history=(),
+            rotation_served_slots=(("agy", "gemini-3-pro"),),
+            author_model="claude-opus-4",
+        )
+        self.assertEqual(calls, ["agy"])
+        self.assertEqual(
+            [n for n in result.notices if "rotation preferred" in n], []
+        )
+
+    def test_legacy_failed_backends_match_backend_rotation(self) -> None:
+        # A pre-slot file's failed backends demote every slot of those
+        # backends; no synthesised failed slot may demote only the
+        # model-less one and so reorder them.
+        calls: list[str] = []
+
+        def pi(prompt: str, model_index: int | None = None) -> str:
+            calls.append("pi")
+            return "pi c"
+
+        def codex(prompt: str, model_index: int | None = None) -> str:
+            calls.append("codex")
+            return "codex c"
+
+        result = self._review(
+            {"pi": pi, "codex": codex},
+            {"ADVERSARIAL_REVIEW_CODEX_MODEL": "gpt-5"},
+            rotation_history=("codex",),
+            rotation_failed=("codex", "pi"),
+        )
+        self.assertEqual(calls, ["pi"])
+        self.assertEqual(result.backend, "pi")
+
+    def test_unresolvable_family_does_not_repeat_a_backend(self) -> None:
+        calls: list[str] = []
+
+        def agy(prompt: str, model_index: int | None = None) -> str:
+            calls.append("agy")
+            return "agy c"
+
+        def pi(prompt: str, model_index: int | None = None) -> str:
+            calls.append("pi")
+            return "pi c"
+
+        # agy's known default resolves to a family; unconfigured pi does not.
+        # The unknown one must still accrue recency rather than repeat.
+        result = self._review(
+            {"agy": agy, "pi": pi},
+            {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3-pro"},
+            rotation_history=(),
+            rotation_served_slots=(
+                ("agy", "gemini-3-pro"),
+                ("pi", None),
+            ),
+        )
+        self.assertEqual(calls, ["agy"])
+        self.assertEqual(result.backend, "agy")
+
+    def test_aliases_apply_to_rotation_without_an_author_model(self) -> None:
+        calls: list[int | None] = []
+
+        def copilot(prompt: str, model_index: int | None = None) -> str:
+            calls.append(model_index)
+            return "copilot c"
+
+        # o3 is gpt via the alias, so gpt is the served family and gemini is
+        # the least recently served one: index 2, not o3's index 1.
+        result = self._review(
+            {"copilot": copilot},
+            {
+                "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,o3,gemini-3-pro",
+                "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt",
+            },
+            rotation_history=(),
+            rotation_served_slots=(("copilot", "gpt-5"),),
+        )
+        self.assertEqual(calls, [2])
+        self.assertIn("gemini-3-pro", result.backend_label)
+
+    def test_malformed_aliases_error_on_a_rotating_review(self) -> None:
+        # Rotation orders by family, so a mapping it cannot read is a
+        # configuration error even without --author-model.
+        with self.assertRaises(adversarial_review.ReviewError):
+            self._review(
+                {"copilot": lambda p, model_index=None: "c"},
+                {
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro",
+                    "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias",
+                },
+                rotation_history=(),
+            )
+
+    def test_result_carries_the_rounds_failed_slots(self) -> None:
+        def runner(prompt: str, model_index: int | None = None) -> str:
+            if model_index == 0:
+                raise llm_backends.BackendToolUseError("used tools instead of text")
+            return "copilot c"
+
+        result = self._review(
+            {"copilot": runner},
+            {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "m-a,m-b"},
+            rotation_history=(),
+        )
+        self.assertEqual(result.served_slot, ("copilot", "m-b"))
+        self.assertEqual(result.failed_slots, (("copilot", "m-a"),))
+        self.assertEqual(result.failed_backends, ())
     def test_explicit_backend_list_ignores_history(self) -> None:
         result = self._review(
             {
