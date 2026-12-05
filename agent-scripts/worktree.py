@@ -56,6 +56,13 @@ class WorktreeError(Exception):
 
 BaseSource = Literal["--base", "integration_branch", "HEAD"]
 
+# `git worktree add` is the one write in this module: it checks out a whole
+# working tree and runs filters and post-checkout hooks, so a kill mid-checkout
+# is what leaves a half-populated directory and a stale registration behind. It
+# therefore gets a far larger budget than the read-only probes, which keep
+# cli_common.run_git's default.
+WORKTREE_ADD_TIMEOUT_SECONDS = 300.0
+
 
 @dataclass(frozen=True)
 class WorktreeConfig:
@@ -402,13 +409,8 @@ def bootstrap_worktree(
 
 def _git_common_dir(target_dir: Path) -> Path | None:
     """Resolve git common dir for target_dir as an absolute Path."""
-    res = subprocess.run(
-        ["git", "-C", str(target_dir), "rev-parse", "--git-common-dir"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
+    res = cli_common.run_git(["rev-parse", "--git-common-dir"], cwd=target_dir)
+    if res is None or res.returncode != 0:
         return None
     raw = res.stdout.strip()
     if not raw:
@@ -421,13 +423,8 @@ def _git_common_dir(target_dir: Path) -> Path | None:
 
 def _git_dir(target_dir: Path) -> Path | None:
     """Resolve git dir for target_dir as an absolute Path."""
-    res = subprocess.run(
-        ["git", "-C", str(target_dir), "rev-parse", "--git-dir"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
+    res = cli_common.run_git(["rev-parse", "--git-dir"], cwd=target_dir)
+    if res is None or res.returncode != 0:
         return None
     raw = res.stdout.strip()
     if not raw:
@@ -440,13 +437,8 @@ def _git_dir(target_dir: Path) -> Path | None:
 
 def _show_toplevel(target_dir: Path) -> Path | None:
     """Resolve git's --show-toplevel for target_dir as an absolute Path."""
-    res = subprocess.run(
-        ["git", "-C", str(target_dir), "rev-parse", "--show-toplevel"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if res.returncode != 0:
+    res = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=target_dir)
+    if res is None or res.returncode != 0:
         return None
     raw = res.stdout.strip()
     if not raw:
@@ -459,22 +451,13 @@ def _show_toplevel(target_dir: Path) -> Path | None:
 
 def _resolve_commit(repo: Path, ref: str) -> str | None:
     """Resolve ref to a commit SHA in repo, locally (never fetches)."""
-    res = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo),
-            "rev-parse",
-            "--verify",
-            "--quiet",
-            f"{ref}^{{commit}}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
+    res = cli_common.run_git(
+        ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo
     )
+    if res is None or res.returncode != 0:
+        return None
     sha = res.stdout.strip()
-    return sha if res.returncode == 0 and sha else None
+    return sha or None
 
 
 def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
@@ -488,12 +471,14 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
 
     if config.worktree_path.exists():
         # Validate that it is an existing worktree for config.repo on config.branch
-        res_toplevel = subprocess.run(
-            ["git", "-C", str(config.worktree_path), "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            check=False,
+        res_toplevel = cli_common.run_git(
+            ["rev-parse", "--show-toplevel"], cwd=config.worktree_path
         )
+        if res_toplevel is None:
+            raise WorktreeError(
+                f"Could not inspect '{config.worktree_path}': git could not be run "
+                f"there or timed out."
+            )
         if (
             res_toplevel.returncode != 0
             or Path(res_toplevel.stdout.strip()).resolve()
@@ -516,12 +501,14 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
             )
 
         # Check branch
-        res_branch = subprocess.run(
-            ["git", "-C", str(config.worktree_path), "branch", "--show-current"],
-            capture_output=True,
-            text=True,
-            check=False,
+        res_branch = cli_common.run_git(
+            ["branch", "--show-current"], cwd=config.worktree_path
         )
+        if res_branch is None:
+            raise WorktreeError(
+                f"Could not read the current branch of '{config.worktree_path}': "
+                f"git could not be run there or timed out."
+            )
         current_branch = res_branch.stdout.strip()
         if current_branch != config.branch:
             raise WorktreeError(
@@ -532,23 +519,21 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
         diagnostics.append(f"Reusing existing worktree at {config.worktree_path}")
     else:
         # Branch existence check
-        res_branch_check = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(config.repo),
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                f"refs/heads/{config.branch}",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+        res_branch_check = cli_common.run_git(
+            ["rev-parse", "--verify", "--quiet", f"refs/heads/{config.branch}"],
+            cwd=config.repo,
         )
+        if res_branch_check is None:
+            # An unanswered probe must never read as "branch absent": that would
+            # send the branch creation below after a branch that may already
+            # exist. Abort before any mutation instead.
+            raise WorktreeError(
+                f"Could not check whether branch '{config.branch}' exists in "
+                f"'{config.repo}': git could not be run or timed out."
+            )
         branch_exists = res_branch_check.returncode == 0
 
-        cmd = ["git", "-C", str(config.repo), "worktree", "add"]
+        cmd = ["worktree", "add"]
         if config.force:
             cmd.append("--force")
 
@@ -588,7 +573,20 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
             base_used = base_ref
             base_source_used = config.base_source
 
-        res_add = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        res_add = cli_common.run_git(
+            cmd, cwd=config.repo, timeout=WORKTREE_ADD_TIMEOUT_SECONDS
+        )
+        if res_add is None:
+            raise WorktreeError(
+                f"git worktree add did not finish within "
+                f"{WORKTREE_ADD_TIMEOUT_SECONDS:.0f}s (or could not be run) for "
+                f"'{config.worktree_path}'. The branch '{config.branch}' or the "
+                f"directory may already exist now, and the checkout may be only "
+                f"partly written: check "
+                f"`git -C {config.worktree_path} status` before reusing it, and "
+                f"drop it with `git -C {config.repo} worktree remove --force "
+                f"{config.worktree_path}` if it is incomplete."
+            )
         if res_add.returncode != 0:
             error_detail = res_add.stderr.strip() or res_add.stdout.strip()
             raise WorktreeError(f"git worktree add failed: {error_detail}")

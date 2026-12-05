@@ -688,6 +688,32 @@ class RunGitTests(unittest.TestCase):
         assert result is not None
         self.assertEqual(result.stdout, b"a\0b")
 
+    def test_credential_prompt_is_refused_without_wiping_the_environment(
+        self,
+    ) -> None:
+        # git's terminal credential prompt opens /dev/tty, which stdin=DEVNULL
+        # does not reach: without GIT_TERMINAL_PROMPT=0 an HTTPS fetch/push
+        # needing credentials burns the whole timeout. The rest of the child
+        # environment must stay intact -- git reads HOME, PATH and
+        # GIT_DIR/GIT_INDEX_FILE from it.
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.dict(os.environ, {"AGENT_TOOLKIT_SENTINEL": "keep-me"}):
+            with patch("subprocess.run", return_value=proc) as run:
+                cli_common.run_git(["status"])
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["AGENT_TOOLKIT_SENTINEL"], "keep-me")
+
+    def test_an_existing_prompt_setting_is_overridden(self) -> None:
+        # An inherited GIT_TERMINAL_PROMPT=1 must not survive into the child:
+        # the point is that this runner never prompts, whatever the caller's
+        # shell says.
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "1"}):
+            with patch("subprocess.run", return_value=proc) as run:
+                cli_common.run_git(["status"])
+        self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+
 
 class AppendJsonlConcurrencyIntegrationTests(unittest.TestCase):
     """Real multi-process concurrency: no existing test covers this."""

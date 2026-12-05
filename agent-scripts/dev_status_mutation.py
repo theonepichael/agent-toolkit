@@ -1235,30 +1235,18 @@ def _repo_root_for_path(path: str) -> Path | None:
                 break
     if start is None:
         return None
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        if result.returncode != 0:
-            return None
-        top = result.stdout.strip()
-        if not top:
-            return None
-        p = Path(top)
-        return p if p.is_dir() else None
-    except (OSError, subprocess.SubprocessError):
+    result = cli_common.run_git(
+        ["rev-parse", "--path-format=absolute", "--show-toplevel"],
+        cwd=start,
+        timeout=5,
+    )
+    if result is None or result.returncode != 0:
         return None
+    top = result.stdout.strip()
+    if not top:
+        return None
+    p = Path(top)
+    return p if p.is_dir() else None
 
 
 def _committed_work_refusals(cmd: str, slug: str, item: BacklogItem) -> list[str]:
@@ -1901,39 +1889,21 @@ def _completion_acceptance_block(cmd: str, item: Mapping[str, object]) -> str | 
 
 
 def _git_show_toplevel(repo_dir: str) -> str | None:
-    try:
-        r = subprocess.run(
-            ["git", "-C", repo_dir, "rev-parse", "--show-toplevel"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        return str(Path(r.stdout.strip()).resolve())
-    except (OSError, subprocess.SubprocessError):
+    r = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=repo_dir, timeout=10)
+    if r is None or r.returncode != 0 or not r.stdout.strip():
         return None
+    return str(Path(r.stdout.strip()).resolve())
 
 
 def _main_checkout_root(repo_dir: str) -> str | None:
     """The main checkout root: realpath of the parent of ``--git-common-dir``."""
-    try:
-        r = subprocess.run(
-            ["git", "-C", repo_dir, "rev-parse", "--git-common-dir"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if r.returncode != 0 or not r.stdout.strip():
-            return None
-        common = Path(r.stdout.strip())
-        if not common.is_absolute():
-            common = Path(repo_dir).resolve() / common
-        return str(common.resolve().parent)
-    except (OSError, subprocess.SubprocessError):
+    r = cli_common.run_git(["rev-parse", "--git-common-dir"], cwd=repo_dir, timeout=10)
+    if r is None or r.returncode != 0 or not r.stdout.strip():
         return None
+    common = Path(r.stdout.strip())
+    if not common.is_absolute():
+        common = Path(repo_dir).resolve() / common
+    return str(common.resolve().parent)
 
 
 def _parse_name_status(raw: bytes) -> list[tuple[str, str | None, str | None]]:
@@ -1972,11 +1942,8 @@ def _run_git_name_status(
     report a failed inspection (bad revision, bad range, not a repository),
     never silently answer "no contract changes" when git errored.
     """
-    try:
-        r = subprocess.run(argv, capture_output=True, timeout=30, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
+    r = cli_common.run_git(argv, cwd=repo_dir, timeout=30, text=False)
+    if r is None or r.returncode != 0:
         return None
     return _parse_name_status(r.stdout)
 
@@ -1991,7 +1958,7 @@ def _git_name_status(
     """
     return _run_git_name_status(
         repo_dir,
-        ["git", "-C", repo_dir, "diff", *diff_args, "--name-status", "-z", "-M", "-C"],
+        ["diff", *diff_args, "--name-status", "-z", "-M", "-C"],
     )
 
 
@@ -2007,9 +1974,6 @@ def _git_commit_name_status(
     return _run_git_name_status(
         repo_dir,
         [
-            "git",
-            "-C",
-            repo_dir,
             "show",
             "--first-parent",
             "--name-status",
@@ -2032,16 +1996,10 @@ def _git_name_status_range(
     Enumerating every commit (via ``git show``, which handles root and merge
     commits) catches the intermediate change. ``None`` on any git failure.
     """
-    try:
-        r = subprocess.run(
-            ["git", "-C", repo_dir, "rev-list", range_spec],
-            capture_output=True,
-            timeout=60,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode != 0:
+    r = cli_common.run_git(
+        ["rev-list", range_spec], cwd=repo_dir, timeout=60, text=False
+    )
+    if r is None or r.returncode != 0:
         return None
     commits = [c for c in r.stdout.decode("utf-8", "replace").split() if c]
     out: list[tuple[str, str | None, str | None]] = []

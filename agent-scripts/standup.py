@@ -18,7 +18,6 @@ Flags
 
 import argparse
 import json
-import subprocess
 import sys
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, timedelta
@@ -210,30 +209,36 @@ def git_commits(
             skipped.append(SkippedSource("git", f"{repo} is not a git repo"))
             continue
 
-        email_result = subprocess.run(
-            ["git", "-C", str(repo), "config", "user.email"],
-            capture_output=True,
-            text=True,
-        )
+        email_result = cli_common.run_git(["config", "user.email"], cwd=repo)
+        if email_result is None:
+            skipped.append(
+                SkippedSource("git", f"git could not be run in {repo} (or timed out)")
+            )
+            continue
         author = email_result.stdout.strip()
         if not author:
             skipped.append(SkippedSource("git", f"{repo} has no configured user.email"))
             continue
 
-        log_result = subprocess.run(
+        log_result = cli_common.run_git(
             [
-                "git",
-                "-C",
-                str(repo),
                 "log",
                 f"--since={since}",
                 f"--author={author}",
                 "--pretty=format:%h\t%ad\t%s",
                 "--date=short",
             ],
-            capture_output=True,
-            text=True,
+            cwd=repo,
         )
+        if log_result is None:
+            skipped.append(
+                SkippedSource(
+                    "git",
+                    f"git log could not be run in {repo} (or timed out, or its "
+                    f"output could not be decoded)",
+                )
+            )
+            continue
         for line in log_result.stdout.splitlines():
             parts = line.split("\t", 2)
             if len(parts) == 3:

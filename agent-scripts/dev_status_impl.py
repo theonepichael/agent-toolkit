@@ -406,21 +406,17 @@ def _check_worktree_guard(allow_main: bool = False, quiet: bool = False) -> None
     if allow_main:
         return
     try:
-        res = subprocess.run(
+        res = cli_common.run_git(
             [
-                "git",
                 "rev-parse",
                 "--git-common-dir",
                 "--git-dir",
                 "--abbrev-ref",
                 "HEAD",
             ],
-            capture_output=True,
-            text=True,
-            check=False,
             timeout=5,
         )
-        if getattr(res, "returncode", 1) != 0:
+        if res is None or getattr(res, "returncode", 1) != 0:
             return
         stdout = getattr(res, "stdout", "")
         if not isinstance(stdout, str):
@@ -825,25 +821,12 @@ def _serial_repo_name_for_path(path: str) -> str | None:
     if start is None:
         return None
 
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--git-common-dir",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
+    result = cli_common.run_git(
+        ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+        cwd=start,
+        timeout=5,
+    )
+    if result is None or result.returncode != 0:
         return None
     lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
     if len(lines) != 2:
@@ -940,24 +923,12 @@ def _repo_name_for_path(path: str) -> str | None:
                 break
     if start is None:
         return None
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(start),
-                "rev-parse",
-                "--path-format=absolute",
-                "--git-common-dir",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if result.returncode != 0:
+    result = cli_common.run_git(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=start,
+        timeout=5,
+    )
+    if result is None or result.returncode != 0:
         return None
     common = result.stdout.strip()
     if not common:

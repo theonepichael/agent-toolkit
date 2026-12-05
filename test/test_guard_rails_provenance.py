@@ -317,3 +317,27 @@ def test_marker_with_invalid_entries_still_refuses(main_checkout: Path) -> None:
         _busy_item(main_checkout),
     )
     assert verdict.decision == "deny"
+
+
+def test_git_ignored_is_fail_closed_when_git_cannot_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``_git_ignored`` answers False when git could not run at all.
+
+    ``cli_common.run_git`` returns None (spawn failure or timeout) rather than
+    raising; reading that as "ignored" would allow a provenance write on an
+    unanswered question, so the probe stays fail-closed.
+    """
+    import cli_common
+
+    calls: list[tuple[list[str], object]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append((args, kwargs.get("cwd")))
+        return None
+
+    monkeypatch.setattr(cli_common, "run_git", fake_run)
+    assert guard_rails._git_ignored("/repo/reports/x.py", "/repo") is False
+    # It reached the shared runner (as a check-ignore probe on that toplevel),
+    # not a direct spawn that happened to fail the same way.
+    assert calls == [(["check-ignore", "-q", "--", "/repo/reports/x.py"], "/repo")]

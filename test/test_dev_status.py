@@ -5312,19 +5312,28 @@ class BacklogTestCase(BacklogFixture):
         # map; --git-common-dir returns <main-repo>/.git, whose parent is the
         # real repo. Verified live 2026-09-03 from inside a worktree.
         fake = MagicMock(returncode=0, stdout="/home/u/dotfiles/.git\n")
-        with patch.object(dev_status.subprocess, "run", return_value=fake) as run:
+        with patch.object(cli_common, "run_git", return_value=fake) as run:
             name = dev_status._repo_name_for_path(
                 "/home/u/dotfiles-some-slug/claude/x.py"
             )
         self.assertEqual("dotfiles", name)
-        argv = run.call_args[0][0]
+        argv = run.call_args.args[0]
         self.assertIn("--git-common-dir", argv)
         self.assertNotIn("--show-toplevel", argv)
+        # Routed through the shared runner. The cwd is the nearest existing
+        # ancestor of the path (walked on the host filesystem), so assert that
+        # relationship rather than a machine-specific directory name.
+        cwd = run.call_args.kwargs["cwd"]
+        self.assertTrue(cwd.is_dir())
+        self.assertIn(
+            cwd, list(Path("/home/u/dotfiles-some-slug/claude/x.py").parents)
+        )
 
     def test_p10_repo_name_is_none_when_git_fails(self):
         fake = MagicMock(returncode=128, stdout="")
-        with patch.object(dev_status.subprocess, "run", return_value=fake):
+        with patch.object(cli_common, "run_git", return_value=fake) as run:
             self.assertIsNone(dev_status._repo_name_for_path("/not/a/repo/x.py"))
+        run.assert_called_once()
 
     def test_ws1_prefix_of_prefers_the_longest_known_prefix(self):
         self.assertEqual(dev_status.prefix_of("iron-lb-wearable-card"), "iron-lb")
@@ -5436,23 +5445,17 @@ class BacklogTestCase(BacklogFixture):
                 stdout=f"{worktree}\n{common}\n",
             )
             with patch.object(
-                dev_status.subprocess, "run", return_value=run
+                cli_common, "run_git", return_value=run
             ) as run_mock:
                 self.assertEqual(
                     dev_status._serial_repo_name_for_path(str(target)),
                     "repo",
                 )
-            argv = run_mock.call_args[0][0]
-            self.assertEqual(argv[argv.index("-C") + 1], str(worktree))
+            argv = run_mock.call_args.args[0]
+            self.assertEqual(run_mock.call_args.kwargs["cwd"], worktree)
             self.assertIn("--path-format=absolute", argv)
             self.assertIn("--show-toplevel", argv)
             self.assertIn("--git-common-dir", argv)
-            # `check` is deliberately not pinned: check=False vs check=True is
-            # behaviourally equivalent here (a non-zero git exit returns None
-            # via the manual returncode check below, or raises
-            # CalledProcessError, which the SubprocessError handler maps to
-            # None just the same). Captured text stdout is exercised
-            # behaviourally by test_ws23.
 
     def test_ws9_serial_safety_ignores_only_mandated_grill_artifacts(self):
         item = make_item("atk-with-plan")
@@ -5626,7 +5629,7 @@ class BacklogTestCase(BacklogFixture):
             escaped.symlink_to(outside, target_is_directory=True)
             run = MagicMock(returncode=0, stdout=f"{worktree}\n{common}\n")
 
-            with patch.object(dev_status.subprocess, "run", return_value=run):
+            with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
                     dev_status._serial_repo_name_for_path(
                         str(worktree / "future" / "new.py")
@@ -5760,7 +5763,7 @@ class BacklogTestCase(BacklogFixture):
                 returncode=0,
                 stdout=f"{worktree / 'future'}\n{common}\n",
             )
-            with patch.object(dev_status.subprocess, "run", return_value=run):
+            with patch.object(cli_common, "run_git", return_value=run):
                 self.assertIsNone(
                     dev_status._serial_repo_name_for_path(str(target))
                 )
@@ -5780,11 +5783,24 @@ class BacklogTestCase(BacklogFixture):
                 returncode=0,
                 stdout=f"{worktree}\n{common}\n",
             )
-            with patch.object(dev_status.subprocess, "run", return_value=run):
+            with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
                     dev_status._serial_repo_name_for_path(str(target)),
                     "repo",
                 )
+
+    def test_ws24_both_repo_name_probes_treat_unrunnable_git_as_unknown(self):
+        # run_git answers None when git cannot be started or times out; both
+        # probes must read that as "not certain" rather than dereferencing it.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            root.mkdir()
+            target = root / "a.py"
+            target.write_text("x")
+            with patch.object(cli_common, "run_git", return_value=None) as run:
+                self.assertIsNone(dev_status._serial_repo_name_for_path(str(target)))
+                self.assertIsNone(dev_status._repo_name_for_path(str(target)))
+            self.assertEqual(run.call_count, 2)
 
 
 class SerialRepoNameRealGitTests(unittest.TestCase):
@@ -6049,7 +6065,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         items = dev_status.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
-    @patch("subprocess.run")
+    @patch("cli_common.run_git")
     def test_worktree_guard_refuses_main_checkout(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -6058,8 +6074,10 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         with self.assertRaises(SystemExit) as ctx:
             dev_status._check_worktree_guard(allow_main=False)
         self.assertEqual(ctx.exception.code, 1)
+        # The guard inspects the caller's own checkout: no -C, i.e. no cwd.
+        self.assertNotIn("cwd", mock_run.call_args.kwargs)
 
-    @patch("subprocess.run")
+    @patch("cli_common.run_git")
     def test_worktree_guard_allows_with_flag(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -6067,8 +6085,9 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         )
         # Should not raise
         dev_status._check_worktree_guard(allow_main=True)
+        mock_run.assert_not_called()
 
-    @patch("subprocess.run")
+    @patch("cli_common.run_git")
     def test_worktree_guard_allows_in_secondary_worktree(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -6077,7 +6096,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         # Different git-dir means secondary worktree
         dev_status._check_worktree_guard(allow_main=False)
 
-    @patch("subprocess.run")
+    @patch("cli_common.run_git")
     def test_worktree_guard_allows_in_feature_branch(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=0,
@@ -6085,13 +6104,24 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         )
         dev_status._check_worktree_guard(allow_main=False)
 
-    @patch("subprocess.run")
+    @patch("cli_common.run_git")
     def test_worktree_guard_graceful_non_git(self, mock_run):
         mock_run.return_value = MagicMock(
             returncode=128,
             stdout="",
         )
         dev_status._check_worktree_guard(allow_main=False)
+
+    @patch("cli_common.run_git")
+    def test_worktree_guard_graceful_when_git_cannot_be_run(self, mock_run):
+        # run_git answers None when git cannot be started or times out: the
+        # guard must read that as "not provably a main checkout" and let the
+        # caller proceed, exactly like a non-zero exit.
+        mock_run.return_value = None
+        dev_status._check_worktree_guard(allow_main=False)
+        # The guard actually consulted the runner -- a direct spawn failing
+        # the same way would pass the assertion above without this.
+        mock_run.assert_called_once()
 
     def test_render_displays_harness_tag(self):
         item = make_item("task-a", status="in-progress", summary="Do something")

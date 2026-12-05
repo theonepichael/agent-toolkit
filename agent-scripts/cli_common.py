@@ -570,9 +570,14 @@ def run_git(
 
     Every invocation routed through here is bounded, which is what keeps a held
     index lock from stalling a hook or the CLI. ``stdin`` is ``DEVNULL`` so a
-    git prompt that reads stdin gets EOF instead of the caller's own input;
-    git's *terminal* prompt (``/dev/tty``) is not covered by that -- the
-    timeout is what bounds it.
+    git prompt that reads stdin gets EOF instead of the caller's own input, and
+    ``GIT_TERMINAL_PROMPT=0`` covers git's *terminal* prompt (which opens
+    ``/dev/tty`` and so never sees ``stdin``): an HTTPS fetch or push that would
+    ask for credentials on the terminal fails at once instead of burning the
+    whole timeout. A configured ``GIT_ASKPASS`` helper or a hook can still take
+    the full budget -- the timeout, not this, is what bounds those. The rest of
+    the environment is passed through untouched -- git reads ``HOME``, ``PATH``,
+    ``GIT_DIR`` and friends from it.
 
     Returns ``None`` when git could not be started (``OSError``), could not be
     given its argv (``ValueError``, e.g. an embedded NUL), or exceeded
@@ -600,6 +605,7 @@ def run_git(
             text=text,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

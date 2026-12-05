@@ -398,7 +398,6 @@ if __name__ == "__main__" and _fast_path(sys.argv[1:]):
 # which is the point: see the fast path comment above.
 import argparse
 import shlex
-import subprocess
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -652,16 +651,10 @@ def _git_ignored(path: str, toplevel: str) -> bool:
     check. Bounded and fail-closed (False on error)."""
     if not path or not toplevel:
         return False
-    try:
-        result = subprocess.run(
-            ["git", "-C", toplevel, "check-ignore", "-q", "--", path],
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return result.returncode == 0
+    result = cli_common.run_git(
+        ["check-ignore", "-q", "--", path], cwd=toplevel, timeout=GIT_TIMEOUT
+    )
+    return result is not None and result.returncode == 0
 
 
 def _is_declared_provenance(path: str, info: RepoInfo) -> bool:

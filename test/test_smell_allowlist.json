@@ -1025,51 +1025,7 @@
       "reason": "Wording contract: pins the shared elision notice byte-for-byte to the pre-refactor round-2 failure line, which the older fragment assertions could not catch."
     }
   ],
-  "agent-scripts/adversarial_review.py": [
-    {
-      "fingerprint": "git-call: git -C … diff --cached --no-color",
-      "reason": "Reads the staged diff under review through its own subprocess call (unbounded, and outside the eight wrappers this change consolidates); frozen so a second unbounded git spawn cannot appear silently."
-    }
-  ],
-  "agent-scripts/dev_status_impl.py": [
-    {
-      "fingerprint": "git-call: git -C … rev-parse --path-format=absolute --git-common-dir",
-      "reason": "Inline git probe in the worktree/main-branch guards, not one of the eight consolidated wrappers (the newest of the three already passes timeout=5); frozen so no new site can appear before they migrate."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --path-format=absolute --show-toplevel --git-common-dir",
-      "reason": "Inline git probe in the worktree/main-branch guards, not one of the eight consolidated wrappers (the newest of the three already passes timeout=5); frozen so no new site can appear before they migrate."
-    },
-    {
-      "fingerprint": "git-call: git rev-parse --git-common-dir --git-dir --abbrev-ref HEAD",
-      "reason": "Inline git probe in the worktree/main-branch guards, not one of the eight consolidated wrappers (the newest of the three already passes timeout=5); frozen so no new site can appear before they migrate."
-    }
-  ],
   "agent-scripts/dev_status_mutation.py": [
-    {
-      "fingerprint": "git-call: git -C … diff … --name-status -z -M -C",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-list …",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --git-common-dir",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --path-format=absolute --show-toplevel",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --show-toplevel",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
-    {
-      "fingerprint": "git-call: git -C … show --first-parent --name-status --format= -z -M -C …",
-      "reason": "One of dev_status_mutation's own narrow git helpers (each with its own 5-60 s timeout) outside the eight wrappers — only its _git_run was in scope for this change; frozen so the count cannot grow."
-    },
     {
       "fingerprint": "os.replace in _publish_verifier_token",
       "reason": "Verifier-token publication renames the in-flight '.token.new' into place after the item save succeeds, so the old token stays valid until the new item is persisted — the same hash-gated rename protocol, not a content write."
@@ -1087,94 +1043,24 @@
       "reason": "Second of two: the in-flight '.token.new' sibling follows the token to the new slug's path. Same rename-only operation, no new content."
     }
   ],
-  "agent-scripts/gen_interfaces.py": [
-    {
-      "fingerprint": "git-call: git -C … ls-files -z",
-      "reason": "The generator's ls-files probe, deliberately optional (it falls back to a filesystem walk when git is unavailable) and outside the eight wrappers; frozen."
-    }
-  ],
-  "agent-scripts/guard_rails.py": [
-    {
-      "fingerprint": "git-call: git -C … check-ignore -q -- …",
-      "reason": "guard_rails' inline check-ignore probe: already bounded by its own GIT_TIMEOUT and a guard-specific fail-closed path, not part of the deleted git() wrapper; frozen."
-    }
-  ],
-  "agent-scripts/guidance_audit.py": [
-    {
-      "fingerprint": "git-call: git -C … log -1 --format=%h|%ad --date=short -L …",
-      "reason": "guidance_audit's own bounded git read (timeout 10 or 5) outside this change's eight wrappers; frozen so the reader grows no second spawn."
-    },
-    {
-      "fingerprint": "git-call: git -C … ls-files",
-      "reason": "guidance_audit's own bounded git read (timeout 10 or 5) outside this change's eight wrappers; frozen so the reader grows no second spawn."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --short HEAD",
-      "reason": "guidance_audit's own bounded git read (timeout 10 or 5) outside this change's eight wrappers; frozen so the reader grows no second spawn."
-    }
-  ],
   "agent-scripts/harness_discovery_check.py": [
     {
       "fingerprint": "git-call: git add .",
-      "reason": "Fixture setup that runs git through the injected run_command seam to build a throwaway repository, not a direct subprocess spawn into a user checkout; frozen."
+      "reason": "Fixture setup, not a checkout probe: _build_fixture builds the throwaway repository it audits (git init / git add / git commit) in a directory the call happens just created, ignores the results, and runs them through its injected run_command seam (default subprocess.run) which unit tests replace wholesale. Routing them through cli_common.run_git would delete that seam and the tests asserting it, for a repo with no index lock, no credential surface and no user data."
     },
     {
       "fingerprint": "git-call: git commit -q -m init",
-      "reason": "Fixture setup that runs git through the injected run_command seam to build a throwaway repository, not a direct subprocess spawn into a user checkout; frozen."
+      "reason": "Fixture setup, not a checkout probe: _build_fixture builds the throwaway repository it audits (git init / git add / git commit) in a directory the call happens just created, ignores the results, and runs them through its injected run_command seam (default subprocess.run) which unit tests replace wholesale. Routing them through cli_common.run_git would delete that seam and the tests asserting it, for a repo with no index lock, no credential surface and no user data."
     },
     {
       "fingerprint": "git-call: git init -q",
-      "reason": "Fixture setup that runs git through the injected run_command seam to build a throwaway repository, not a direct subprocess spawn into a user checkout; frozen."
+      "reason": "Fixture setup, not a checkout probe: _build_fixture builds the throwaway repository it audits (git init / git add / git commit) in a directory the call happens just created, ignores the results, and runs them through its injected run_command seam (default subprocess.run) which unit tests replace wholesale. Routing them through cli_common.run_git would delete that seam and the tests asserting it, for a repo with no index lock, no credential surface and no user data."
     }
   ],
   "agent-scripts/settings_seed.py": [
     {
       "fingerprint": "git-call: git -C …",
-      "reason": "A git argv prefix consumed by the injected run_command runner (a callable seam, not subprocess) and shared by two seed checks; frozen outside this change's eight wrappers."
-    }
-  ],
-  "agent-scripts/standup.py": [
-    {
-      "fingerprint": "git-call: git -C … config user.email",
-      "reason": "standup's own git reads (unbounded) for commit history, outside this change's eight wrappers; frozen so the site cannot spread."
-    },
-    {
-      "fingerprint": "git-call: git -C … log … … --pretty=format:%h\t%ad\t%s --date=short",
-      "reason": "standup's own git reads (unbounded) for commit history, outside this change's eight wrappers; frozen so the site cannot spread."
-    }
-  ],
-  "agent-scripts/worktree.py": [
-    {
-      "fingerprint": "git-call: git -C … branch --show-current",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --git-common-dir",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --git-dir",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --show-toplevel",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --show-toplevel",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --verify --quiet …",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … rev-parse --verify --quiet …",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
-    },
-    {
-      "fingerprint": "git-call: git -C … worktree add",
-      "reason": "worktree.py's own repository probes (unbounded) used before any of the consolidated calls; frozen here — this is the residual discovery path that still needs migrating."
+      "reason": "An argv prefix consumed by a *required injected* runner (install.run_command), whose return type is install.CommandResult (.ok/.stdout), not a CompletedProcess: seed_file's run_command parameter is documented as never defaulted and install.py passes it precisely so tests can stub the installer's whole external world with one monkeypatch. Migrating it is a seam redesign plus a test-contract rewrite, not a call-site move; the missing timeout is install.run_command's, tracked separately."
     }
   ],
   "agent-scripts/rename_transition.py": [

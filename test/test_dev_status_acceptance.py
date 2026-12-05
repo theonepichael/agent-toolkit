@@ -1121,6 +1121,71 @@ class GitNameStatusTestCase(unittest.TestCase):
         self.assertIn("contract.md", paths)
 
 
+class UnansweredGitProbeTestCase(unittest.TestCase):
+    """The narrow git helpers keep their documented fallback on a None process.
+
+    ``cli_common.run_git`` answers None when git cannot be started or times
+    out; ``contract-touch`` must never read that as "no contract changes".
+    """
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo = Path(self.tmpdir) / "repo"
+        self.repo.mkdir()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir)
+
+    def _none_runner(self):
+        """Patch the shared runner to answer None, recording each call."""
+        return patch.object(mut.cli_common, "run_git", return_value=None)
+
+    def test_name_status_is_none_not_empty(self) -> None:
+        with self._none_runner() as run:
+            self.assertIsNone(mut._git_name_status(str(self.repo), ["HEAD"]))
+            self.assertIsNone(mut._git_commit_name_status(str(self.repo), "HEAD"))
+            self.assertIsNone(mut._git_name_status_range(str(self.repo), "HEAD~1..HEAD"))
+        # Each probe went through the runner with the repo as cwd -- a direct
+        # spawn against a non-repo would fail the same way without this.
+        self.assertEqual(run.call_count, 3)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["cwd"], str(self.repo))
+        self.assertIs(run.call_args_list[0].kwargs["text"], False)
+
+    def test_repo_root_for_path_is_none(self) -> None:
+        with self._none_runner() as run:
+            self.assertIsNone(mut._repo_root_for_path(str(self.repo)))
+        self.assertEqual(run.call_args.kwargs["cwd"], self.repo)
+
+    def test_main_checkout_root_is_none(self) -> None:
+        with self._none_runner() as run:
+            self.assertIsNone(mut._main_checkout_root(str(self.repo)))
+        self.assertEqual(run.call_args.kwargs["cwd"], str(self.repo))
+
+    def test_toplevel_is_none(self) -> None:
+        with self._none_runner() as run:
+            self.assertIsNone(mut._git_show_toplevel(str(self.repo)))
+        self.assertEqual(run.call_args.kwargs["cwd"], str(self.repo))
+
+    def test_name_status_uses_the_shared_runner(self) -> None:
+        calls = []
+
+        def fake_run(args, **kwargs):
+            calls.append((args, kwargs.get("cwd"), kwargs.get("text")))
+            return subprocess.CompletedProcess(args, 0, b"M\0f.md\0", b"")
+
+        with patch.object(mut.cli_common, "run_git", side_effect=fake_run):
+            self.assertEqual(
+                mut._git_name_status(str(self.repo), ["--cached"]),
+                [("M", None, "f.md")],
+            )
+        args, cwd, text = calls[0]
+        # No leading `git -C`: the runner owns the prefix and takes the repo.
+        self.assertEqual(args, ["diff", "--cached", "--name-status", "-z", "-M", "-C"])
+        self.assertEqual(cwd, str(self.repo))
+        self.assertIs(text, False)
+
+
 class AcceptanceSetIfRevHelpTest(unittest.TestCase):
     """acceptance-set refuses a slug call without --if-rev, so its help says so."""
 

@@ -1348,16 +1348,15 @@ def read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> st
     Dies (exit 1) when git fails or the staged diff is empty: a diff review
     with nothing to read must never pass silently as "no findings".
     """
-    try:
-        proc = subprocess.run(
-            ["git", "-C", str(target_dir), "diff", "--cached", "--no-color"]
-            + (["--", *pathspecs] if pathspecs else []),
-            capture_output=True,
-            text=True,
-            check=False,
+    proc = cli_common.run_git(
+        ["diff", "--cached", "--no-color"] + (["--", *pathspecs] if pathspecs else []),
+        cwd=target_dir,
+    )
+    if proc is None:
+        die(
+            f"--diff: could not run git in {target_dir} (git could not be started "
+            f"or timed out, or its output could not be decoded)"
         )
-    except OSError as exc:
-        die(f"--diff: could not run git: {exc}")
     if proc.returncode != 0:
         die(f"--diff: git diff --cached failed in {target_dir}: {proc.stderr.strip()}")
     if not proc.stdout.strip():

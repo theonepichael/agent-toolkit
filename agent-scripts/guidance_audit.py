@@ -71,7 +71,6 @@ import datetime as dt
 import json
 import os
 import re
-import subprocess
 import sys
 import tomllib
 from dataclasses import dataclass, field
@@ -337,17 +336,10 @@ def resolve_doc_set(
 
 def _tracked_files(repo_root: Path) -> list[str] | None:
     """Every `git ls-files` entry under ``repo_root``, or None if unavailable."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "ls-files"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    result = cli_common.run_git(["ls-files"], cwd=repo_root, timeout=10)
+    if result is None or result.returncode != 0:
         return None
-    return result.stdout.splitlines() if result.returncode == 0 else None
+    return result.stdout.splitlines()
 
 
 def discover_agents_md(repo_root: Path) -> list[str]:
@@ -783,27 +775,19 @@ def git_blame_range(
     """Last commit (short sha, date) that touched a section's line range, via
     `git log -L` -- the secondary staleness signal for a section with no
     review-state entry yet."""
-    try:
-        result = subprocess.run(
-            [
-                "git",
-                "-C",
-                str(repo_root),
-                "log",
-                "-1",
-                "--format=%h|%ad",
-                "--date=short",
-                "-L",
-                f"{start_line},{end_line}:{doc}",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None, None
-    if result.returncode != 0:
+    result = cli_common.run_git(
+        [
+            "log",
+            "-1",
+            "--format=%h|%ad",
+            "--date=short",
+            "-L",
+            f"{start_line},{end_line}:{doc}",
+        ],
+        cwd=repo_root,
+        timeout=10,
+    )
+    if result is None or result.returncode != 0:
         return None, None
     first_line = next((line for line in result.stdout.splitlines() if line.strip()), "")
     sha, _, date = first_line.partition("|")
@@ -846,15 +830,10 @@ def _save_state(
 
 
 def _git_head_short(repo_root: Path) -> str:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+    result = cli_common.run_git(
+        ["rev-parse", "--short", "HEAD"], cwd=repo_root, timeout=5
+    )
+    if result is None:
         return "unknown"
     return result.stdout.strip() or "unknown"
 

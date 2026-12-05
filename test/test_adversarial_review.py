@@ -5310,24 +5310,24 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("--spec not found", err.getvalue())
 
     def test_read_staged_diff_runs_git_in_dir(self) -> None:
-        calls: list[list[str]] = []
+        calls: list[tuple[list[str], object]] = []
 
         def fake_run(argv: list[str], **kwargs: object):
-            calls.append(argv)
+            calls.append((argv, kwargs.get("cwd")))
             return self._git_ok("diff --git a/x b/x\n+y\n")
 
-        with patch.object(adversarial_review.subprocess, "run", side_effect=fake_run):
+        with patch.object(cli_common, "run_git", side_effect=fake_run):
             text = adversarial_review.read_staged_diff(Path("/tmp/repo"))
         self.assertEqual(text, "diff --git a/x b/x\n+y\n")
+        # The shared bounded runner takes the directory as cwd (it renders the
+        # -C itself), so the site routes through it rather than its own spawn.
         self.assertEqual(
-            calls, [["git", "-C", "/tmp/repo", "diff", "--cached", "--no-color"]]
+            calls, [(["diff", "--cached", "--no-color"], Path("/tmp/repo"))]
         )
 
     def test_read_staged_diff_empty_is_an_error(self) -> None:
         with (
-            patch.object(
-                adversarial_review.subprocess, "run", return_value=self._git_ok("  \n")
-            ),
+            patch.object(cli_common, "run_git", return_value=self._git_ok("  \n")),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as cm,
         ):
@@ -5340,12 +5340,25 @@ class DiffReviewTests(unittest.TestCase):
             args=["git"], returncode=128, stdout="", stderr="not a git repository"
         )
         with (
-            patch.object(adversarial_review.subprocess, "run", return_value=failed),
+            patch.object(cli_common, "run_git", return_value=failed),
             redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit),
         ):
             adversarial_review.read_staged_diff(Path("/tmp/repo"))
         self.assertIn("not a git repository", err.getvalue())
+
+    def test_read_staged_diff_unrunnable_git_is_an_error(self) -> None:
+        # run_git answers None when git cannot be started, times out, or the
+        # output cannot be decoded: a diff review must never read that as an
+        # empty diff and pass silently.
+        with (
+            patch.object(cli_common, "run_git", return_value=None),
+            redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as cm,
+        ):
+            adversarial_review.read_staged_diff(Path("/tmp/repo"))
+        self.assertEqual(cm.exception.code, 1)
+        self.assertIn("could not run git", err.getvalue())
 
     def test_cmd_review_diff_sends_staged_diff_with_diff_prompt(self) -> None:
         captured: dict[str, object] = {}
@@ -5361,8 +5374,8 @@ class DiffReviewTests(unittest.TestCase):
             patch("shutil.which", return_value="/usr/bin/codex"),
             patch.dict(adversarial_review.BACKEND_RUNNERS, {"codex": fake_runner}),
             patch.object(
-                adversarial_review.subprocess,
-                "run",
+                cli_common,
+                "run_git",
                 return_value=self._git_ok(diff_text),
             ) as run,
             patch("sys.stdout", io.StringIO()) as out,
@@ -5371,7 +5384,8 @@ class DiffReviewTests(unittest.TestCase):
                 ns(plan=None, diff=True, backend="codex", dir=repo, text_only=False)
             )
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:3], ["git", "-C", str(repo.resolve())])
+        self.assertEqual(run.call_args.args[0][:2], ["diff", "--cached"])
+        self.assertEqual(run.call_args.kwargs["cwd"], repo.resolve())
         self.assertEqual(
             captured["prompt"], adversarial_review.build_prompt(diff_text, None, diff=True)
         )
@@ -5396,9 +5410,7 @@ class DiffReviewTests(unittest.TestCase):
         with (
             patch("shutil.which", return_value=None),
             patch.dict(adversarial_review.BACKEND_RUNNERS, {}, clear=True),
-            patch.object(
-                adversarial_review.subprocess, "run", return_value=self._git_ok(diff_text)
-            ),
+            patch.object(cli_common, "run_git", return_value=self._git_ok(diff_text)),
             patch("sys.stdout", io.StringIO()) as out,
         ):
             adversarial_review.cmd_review(
@@ -5436,14 +5448,15 @@ class DiffReviewTests(unittest.TestCase):
 
     def test_read_staged_diff_passes_pathspecs(self) -> None:
         with patch.object(
-            adversarial_review.subprocess, "run", return_value=self._git_ok("+y\n")
+            cli_common, "run_git", return_value=self._git_ok("+y\n")
         ) as run:
             adversarial_review.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
         self.assertEqual(
             run.call_args.args[0],
-            ["git", "-C", "/r", "diff", "--cached", "--no-color", "--",
+            ["diff", "--cached", "--no-color", "--",
              "agent-scripts", ":!*.md"],
         )
+        self.assertEqual(run.call_args.kwargs["cwd"], Path("/r"))
 
     def test_cmd_review_diff_path_flag_reaches_git(self) -> None:
         parser = adversarial_review.build_parser()
@@ -5452,7 +5465,7 @@ class DiffReviewTests(unittest.TestCase):
         )
         with (
             patch.object(
-                adversarial_review.subprocess, "run", return_value=self._git_ok("+y\n")
+                cli_common, "run_git", return_value=self._git_ok("+y\n")
             ) as run,
             patch("sys.stdout", io.StringIO()),
         ):

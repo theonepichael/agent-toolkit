@@ -988,6 +988,25 @@ class AssetFilterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertIsNone(gi.tracked_files(Path(tmp)))
 
+    def test_tracked_files_returns_none_when_git_cannot_run(self) -> None:
+        """A None process (git missing, timed out, undecodable) is "unavailable".
+
+        The generator then falls back to the unfiltered filesystem walk, the
+        same path it takes when git is absent — it must never render an empty
+        asset table from an unanswered query.
+        """
+        from unittest import mock
+
+        root = Path(tempfile.gettempdir())
+        with mock.patch.object(
+            gi.cli_common, "run_git", return_value=None
+        ) as run_git:
+            self.assertIsNone(gi.tracked_files(root))
+        # Through the shared runner, with that root as cwd: a direct spawn
+        # failing against a non-repo would otherwise pass this test unchanged.
+        self.assertEqual(run_git.call_args.args[0], ["ls-files", "-z"])
+        self.assertEqual(run_git.call_args.kwargs["cwd"], root)
+
     @pytest.mark.allow_real_subprocess
     def test_tracked_files_lists_this_repo(self) -> None:
         tracked = gi.tracked_files(REPO_ROOT)

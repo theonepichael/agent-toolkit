@@ -16,6 +16,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
+import cli_common  # noqa: E402 — must follow sys.path.insert above
 import worktree  # noqa: E402 — must follow sys.path.insert above
 
 
@@ -870,3 +871,113 @@ class TestWorktreeBase:
         assert data["base_source"] == "--base"
         assert data["base_commit"] == rel_sha
         assert data["warnings"] == []
+
+
+class TestUnansweredGitProbes:
+    """A git probe that could not run must never be read as an answer.
+
+    ``cli_common.run_git`` answers ``None`` when git cannot be started or
+    exceeds its bound. Reading that as "branch absent" or "not a worktree"
+    would turn an unanswered question into a mutation, so each probe here
+    aborts instead.
+    """
+
+    def _config(self, tmp_path: Path, *, worktree_path: Path | None = None):
+        # No real repository: every git answer in these tests comes from the
+        # patched runner, so a plain directory is enough (and keeps pytest's
+        # subprocess guard active as a check that no probe bypasses run_git).
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        return worktree.WorktreeConfig(
+            repo=repo,
+            branch="feat-x",
+            worktree_path=worktree_path or (tmp_path / "wt-feat-x"),
+            skip_bootstrap=True,
+        )
+
+    def test_new_worktree_branch_existence_probe_unanswered_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = self._config(tmp_path)
+        monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
+        with pytest.raises(worktree.WorktreeError, match="Could not check whether branch"):
+            worktree.create_and_bootstrap_worktree(config)
+        # Nothing was created: the probe never answered, so no add was issued.
+        assert not config.worktree_path.exists()
+
+    def test_existing_worktree_toplevel_probe_unanswered_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = tmp_path / "wt-feat-x"
+        target.mkdir()
+        config = self._config(tmp_path, worktree_path=target)
+        monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
+        with pytest.raises(worktree.WorktreeError, match="Could not inspect"):
+            worktree.create_and_bootstrap_worktree(config)
+
+    def test_existing_worktree_branch_probe_unanswered_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        target = tmp_path / "wt-feat-x"
+        target.mkdir()
+        config = self._config(tmp_path, worktree_path=target)
+        common = subprocess.CompletedProcess([], 0, stdout="/repo/.git\n", stderr="")
+
+        def fake_run(args, **kwargs):
+            if args == ["rev-parse", "--show-toplevel"]:
+                return subprocess.CompletedProcess(
+                    [], 0, stdout=f"{target}\n", stderr=""
+                )
+            if args == ["rev-parse", "--git-common-dir"]:
+                return common
+            assert args == ["branch", "--show-current"], args
+            return None
+
+        monkeypatch.setattr(cli_common, "run_git", fake_run)
+        with pytest.raises(worktree.WorktreeError, match="Could not read the current branch"):
+            worktree.create_and_bootstrap_worktree(config)
+
+    def test_git_common_dir_and_git_dir_are_none(self, monkeypatch) -> None:
+        monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
+        assert worktree._git_common_dir(Path("/repo")) is None
+        assert worktree._git_dir(Path("/repo")) is None
+
+    def test_show_toplevel_is_none(self, monkeypatch) -> None:
+        monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
+        assert worktree._show_toplevel(Path("/repo")) is None
+
+    def test_resolve_commit_is_none_before_touching_stdout(self, monkeypatch) -> None:
+        # A None process has no .stdout: the guard must come first.
+        monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
+        assert worktree._resolve_commit(Path("/repo"), "HEAD") is None
+
+    def test_worktree_add_that_cannot_finish_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        config = self._config(tmp_path)
+
+        def fake_run(args, **kwargs):
+            if args[:2] == ["rev-parse", "--verify"] and args[-1].startswith(
+                "refs/heads/"
+            ):
+                # The branch does not exist yet: proceed to create it.
+                return subprocess.CompletedProcess([], 1, stdout="", stderr="")
+            if args[:2] == ["rev-parse", "--verify"]:
+                # HEAD resolves, so the add is attempted.
+                return subprocess.CompletedProcess([], 0, stdout="a" * 40, stderr="")
+            assert args[:2] == ["worktree", "add"], args
+            seen["timeout"] = kwargs.get("timeout")
+            return None
+
+        seen: dict[str, object] = {}
+        monkeypatch.setattr(cli_common, "run_git", fake_run)
+        with pytest.raises(worktree.WorktreeError) as exc:
+            worktree.create_and_bootstrap_worktree(config)
+        # The one write gets the large budget, not the read-only default.
+        assert seen["timeout"] == worktree.WORKTREE_ADD_TIMEOUT_SECONDS
+        message = str(exc.value)
+        # Says what may already exist (and how to recover), rather than
+        # claiming nothing happened.
+        assert "did not finish" in message
+        assert "may already exist" in message
+        assert f"git -C {config.repo} worktree remove --force" in message

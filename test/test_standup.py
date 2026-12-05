@@ -2,6 +2,7 @@
 """Tests for standup.py. Run with: python3 test_standup.py"""
 
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+import cli_common  # noqa: E402
 import standup
 from standup_adapters import CalEvent, Item, Message, NotConfiguredError
 
@@ -255,6 +257,68 @@ class BacklogArchiveTests(unittest.TestCase):
             )
         self.assertEqual([i["id"] for i in in_progress], ["work-a"])
         self.assertEqual([i["id"] for i in recent_done], ["work-b"])
+
+
+class GitCommitsTests(unittest.TestCase):
+    """git_commits over the shared bounded runner."""
+
+    def _repo(self, tmp: str) -> Path:
+        repo = Path(tmp) / "repo"
+        (repo / ".git").mkdir(parents=True)
+        return repo
+
+    def test_unrunnable_git_is_a_skip_not_a_failure(self) -> None:
+        # run_git answers None when git cannot be started or times out. That
+        # used to be an OSError traceback; the source now just goes missing
+        # from the report, with a reason saying so.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp)
+            with patch.object(cli_common, "run_git", return_value=None):
+                commits, skipped = standup.git_commits([str(repo)], 7)
+        self.assertEqual(commits, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(skipped[0].source, "git")
+        self.assertIn("could not be run", skipped[0].reason)
+
+    def test_unrunnable_git_log_is_a_skip_with_its_own_reason(self) -> None:
+        # The email probe answering is not enough: the log probe has its own
+        # None branch, and its reason names decoding as well as failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp)
+
+            def fake_run(args, **kwargs):
+                if args == ["config", "user.email"]:
+                    return subprocess.CompletedProcess(args, 0, "me@example.com\n", "")
+                return None
+
+            with patch.object(cli_common, "run_git", side_effect=fake_run):
+                commits, skipped = standup.git_commits([str(repo)], 7)
+        self.assertEqual(commits, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertIn("git log could not be run", skipped[0].reason)
+        self.assertIn("decoded", skipped[0].reason)
+
+    def test_commits_are_read_through_the_shared_runner(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = self._repo(tmp)
+            calls: list[tuple[list[str], object]] = []
+
+            def fake_run(args, **kwargs):
+                calls.append((args, kwargs.get("cwd")))
+                if args == ["config", "user.email"]:
+                    return subprocess.CompletedProcess(args, 0, "me@example.com\n", "")
+                return subprocess.CompletedProcess(args, 0, "abc123\t2026-01-02\tSubject\n", "")
+
+            with patch.object(cli_common, "run_git", side_effect=fake_run):
+                commits, skipped = standup.git_commits([str(repo)], 7)
+        self.assertEqual(skipped, [])
+        self.assertEqual(
+            commits,
+            [{"repo": "repo", "hash": "abc123", "date": "2026-01-02", "subject": "Subject"}],
+        )
+        # Both probes go through the runner with the repo as its cwd.
+        self.assertEqual([cwd for _, cwd in calls], [repo, repo])
+        self.assertEqual(calls[1][0][0], "log")
 
 
 if __name__ == "__main__":

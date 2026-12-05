@@ -246,6 +246,47 @@ class DiscoveryTestCase(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class UnansweredGitProbeTestCase(unittest.TestCase):
+    """Every git probe answers its documented fallback when git cannot run.
+
+    ``cli_common.run_git`` returns None for a spawn failure or a timeout;
+    none of these probes may then turn into a traceback.
+    """
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo = Path(self.tmpdir)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir)
+
+    def test_tracked_files_is_none(self) -> None:
+        with mock.patch.object(
+            rg.cli_common, "run_git", return_value=None
+        ) as run_git:
+            self.assertIsNone(rg._tracked_files(self.repo))
+        # Through the shared runner, with the repo as its cwd: without this,
+        # the same None could come from a direct spawn that also failed.
+        self.assertEqual(run_git.call_args.args[0], ["ls-files"])
+        self.assertEqual(run_git.call_args.kwargs["cwd"], self.repo)
+
+    def test_head_short_is_unknown(self) -> None:
+        with mock.patch.object(
+            rg.cli_common, "run_git", return_value=None
+        ) as run_git:
+            self.assertEqual(rg._git_head_short(self.repo), "unknown")
+        self.assertIn("rev-parse", run_git.call_args.args[0])
+
+    def test_blame_range_is_empty_pair(self) -> None:
+        with mock.patch.object(
+            rg.cli_common, "run_git", return_value=None
+        ) as run_git:
+            self.assertEqual(
+                rg.git_blame_range(self.repo, "AGENTS.md", 1, 5), (None, None)
+            )
+        self.assertIn("-L", run_git.call_args.args[0])
+
+
 class CrossRepoScriptsTestCase(unittest.TestCase):
     """A bare `dev_status.py`-style citation in an external repo must
     resolve against a sibling agent-toolkit checkout, not read as broken."""

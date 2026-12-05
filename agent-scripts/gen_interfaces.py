@@ -68,7 +68,6 @@ import difflib
 import json
 import re
 import shlex
-import subprocess
 import sys
 import tomllib
 from collections.abc import Iterator, Sequence
@@ -1409,16 +1408,8 @@ def tracked_files(repo_root: Path) -> set[str] | None:
     generator still works standalone — it just falls back to the unfiltered
     filesystem walk.
     """
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "ls-files", "-z"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        return None
-    if result.returncode != 0:
+    result = cli_common.run_git(["ls-files", "-z"], cwd=repo_root)
+    if result is None or result.returncode != 0:
         return None
     return {entry for entry in result.stdout.split("\0") if entry}
 
