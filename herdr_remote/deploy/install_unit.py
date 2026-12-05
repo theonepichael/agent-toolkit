@@ -34,7 +34,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 PLACEHOLDER = "@AGENT_TOOLKIT_CHECKOUT@"
@@ -45,6 +44,7 @@ ANY_PLACEHOLDER = re.compile(r"@[A-Z_]+@")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "agent-scripts"))
 
+import cli_common  # noqa: E402
 import toolkit_checkout  # noqa: E402
 
 
@@ -106,19 +106,6 @@ def _unit_dir(given: str | None) -> Path:
     return Path(env) if env else Path.home() / ".config" / "systemd" / "user"
 
 
-def _write_atomically(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Render herdr-remote-bridge.service for this toolkit checkout."
@@ -158,7 +145,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.check:
         return 0
     target = _unit_dir(args.unit_dir) / UNIT_NAME
-    _write_atomically(target, rendered)
+    # Both keywords override the shared writer's defaults deliberately: 0644 is
+    # what this script has always installed the unit at, and
+    # follow_symlinks=False replaces a symlinked destination entry instead of
+    # writing through it into whatever it points at (install.py's Codex skill
+    # copy passes the same pair for the same reason).
+    cli_common.atomic_write_text(target, rendered, mode=0o644, follow_symlinks=False)
     print(f"install_unit: wrote {target} for {checkout}")
     if not args.no_reload:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)

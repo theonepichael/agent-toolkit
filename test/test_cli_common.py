@@ -764,8 +764,10 @@ class AtomicWriteTextTests(unittest.TestCase):
     Contract load-bearing beyond convenience: os.replace on a symlink
     detaches it into a plain file (a real past bug in this repo), so by
     default the writer resolves the symlink and replaces the *target*.
-    ``follow_symlinks=False`` is the opt-out for the one caller whose policy
-    is the opposite (a stale symlink becomes a real file). Every atomic
+    ``follow_symlinks=False`` is the opt-out for the callers whose policy
+    is the opposite (a stale symlink becomes a real file): install.py's
+    Codex skill copy and the systemd unit installer both replace the
+    destination entry rather than follow it. Every atomic
     whole-file write in agent-scripts/, install.py and uninstall_state.py
     goes through this module.
     """

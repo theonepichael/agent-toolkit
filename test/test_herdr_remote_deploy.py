@@ -9,13 +9,17 @@ with ModuleNotFoundError when run from anywhere else. Pure file checks.
 """
 
 import importlib.util
+import os
 import re
+import stat
 import subprocess
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
 
 import pytest
+
+import cli_common
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -129,6 +133,50 @@ def test_renders_the_checkout_into_the_unit_dir(tmp_path: Path) -> None:
     assert f"WorkingDirectory={checkout}\n" in rendered
     assert f"--project {checkout} python -m herdr_remote serve" in rendered
     assert not re.search(r"@[A-Z_]+@", rendered)
+
+
+def test_writes_the_unit_through_the_shared_atomic_writer(tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "atk")
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    # A reinstall over an existing unit is the common path (deploy.sh runs
+    # install_unit.py on every deploy), so the mode must be set to 0644 even
+    # when the destination already exists with some other mode.
+    (unit_dir / "herdr-remote-bridge.service").write_text("old unit\n")
+    os.chmod(unit_dir / "herdr-remote-bridge.service", 0o600)
+    module = _install_unit()
+    with mock.patch.object(
+        cli_common, "atomic_write_text", wraps=cli_common.atomic_write_text
+    ) as write:
+        code = module.main(
+            ["--checkout", str(checkout), "--unit-dir", str(unit_dir), "--no-reload"]
+        )
+    assert code == 0
+    write.assert_called_once()
+    unit = unit_dir / "herdr-remote-bridge.service"
+    assert stat.S_IMODE(unit.stat().st_mode) == 0o644
+    assert unit.read_bytes() == SERVICE.read_bytes().replace(
+        TOOLKIT.encode(), str(checkout).encode()
+    )
+
+
+def test_replaces_a_symlinked_unit_rather_than_following_it(tmp_path: Path) -> None:
+    checkout = _checkout(tmp_path / "atk")
+    unit_dir = tmp_path / "units"
+    unit_dir.mkdir()
+    sentinel = tmp_path / "sentinel.txt"
+    sentinel.write_text("not a unit\n")
+    unit = unit_dir / "herdr-remote-bridge.service"
+    unit.symlink_to(sentinel)
+    code = _install_unit().main(
+        ["--checkout", str(checkout), "--unit-dir", str(unit_dir), "--no-reload"]
+    )
+    assert code == 0
+    assert not unit.is_symlink()
+    assert unit.read_bytes() == SERVICE.read_bytes().replace(
+        TOOLKIT.encode(), str(checkout).encode()
+    )
+    assert sentinel.read_text() == "not a unit\n"
 
 
 def test_reloads_systemd_unless_told_not_to(tmp_path: Path) -> None:
