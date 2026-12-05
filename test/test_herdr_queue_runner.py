@@ -648,6 +648,122 @@ class LaunchTests(DelegateTests):
         self.assertEqual(create[create.index("--cwd") + 1], "/tmp")
 
 
+class HandoffCaptureTests(DelegateTests):
+    """A `--handoff` relaunch must not relay the previous run's offers.
+
+    The worker writes its digest offers to `foreman_capture_file(slug)` and
+    writes nothing at all when it queued none, so a fresh `--handoff` launch
+    has to clear a previous run's file before the worker starts.
+    """
+
+    SLUG = "atk-handoff"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.fake = FakeHerdr()
+        self.observed: list[bool] = []
+        capture = herdr_queue_runner.foreman_capture_file(self.SLUG)
+
+        def recording(argv: list[str]) -> dict[str, object]:
+            # Only a capture-enabled create is the new worker's own start.
+            if argv[:2] == ["tab", "create"] and any(
+                str(arg).startswith("PI_WORKER_CAPTURE_FILE=") for arg in argv
+            ):
+                self.observed.append(capture.exists())
+            return self.fake(argv)
+
+        for patcher in (
+            mock.patch.object(herdr_queue_runner, "herdr", recording),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(shutil.rmtree, capture.parent, True)
+
+    def _launch(self, *extra: str) -> tuple[int, str, str]:
+        return self.run_main(["launch", "--slug", self.SLUG, "--cwd", "/tmp", *extra])
+
+    @pytest.mark.regression(
+        "handoff-relaunch-relays-previous-digest",
+        "AssertionError: Lists differ: [True] != [False]",
+    )
+    def test_handoff_launch_clears_the_previous_capture_before_the_worker_starts(
+        self,
+    ) -> None:
+        capture = herdr_queue_runner.foreman_capture_file(self.SLUG)
+        capture.parent.mkdir(parents=True, exist_ok=True)
+        capture.write_text('{"offers": [{"kind": "backlog", "id": "stale"}]}')
+        # Positive control in the same run: a plain launch owns no capture file.
+        code, _out, err = self._launch()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(capture.exists())
+        code, _out, err = self._launch("--handoff")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.observed, [False])
+        self.assertFalse(capture.exists())
+
+    @pytest.mark.regression(
+        "handoff-capture-unremovable-still-launches",
+        "AssertionError: 0 != 1",
+    )
+    def test_handoff_launch_refuses_when_the_previous_capture_cannot_be_removed(
+        self,
+    ) -> None:
+        capture = herdr_queue_runner.foreman_capture_file(self.SLUG)
+        capture.mkdir(parents=True)  # a directory sitting where the file goes
+        code, _out, err = self._launch("--handoff")
+        self.assertEqual(code, 1)
+        self.assertIn(str(capture), err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_handoff_launch_keeps_the_capture_when_an_earlier_refusal_fires(
+        self,
+    ) -> None:
+        """The cleanup runs after launch validation, so a refusal is lossless."""
+        capture = herdr_queue_runner.foreman_capture_file(self.SLUG)
+        capture.parent.mkdir(parents=True, exist_ok=True)
+        capture.write_text('{"offers": [{"kind": "backlog", "id": "stale"}]}')
+        with mock.patch.object(
+            herdr_queue_runner,
+            "resolve_backlog_item",
+            return_value={
+                "id": self.SLUG,
+                "no_worker": True,
+                "no_worker_reason": "cross-repo",
+            },
+        ):
+            code, _out, err = self._launch("--handoff")
+        self.assertEqual(code, 1)
+        self.assertIn("cross-repo", err)
+        self.assertTrue(capture.exists())
+        # Positive control in the same run: with validation passing it is cleared.
+        code, _out, err = self._launch("--handoff")
+        self.assertEqual(code, 0, err)
+        self.assertFalse(capture.exists())
+
+    @pytest.mark.regression(
+        "handoff-capture-slug-traversal",
+        "AssertionError: 0 != 1",
+    )
+    def test_handoff_launch_refuses_a_slug_that_is_not_a_plain_name(self) -> None:
+        foreman = herdr_queue_runner.foreman_capture_file(self.SLUG).parent
+        sentinel = foreman.parent / "victim-digest.json"
+        (foreman / "atk-x").mkdir(parents=True, exist_ok=True)
+        sentinel.write_text('{"offers": []}')
+        self.addCleanup(lambda: sentinel.unlink(missing_ok=True))
+        self.addCleanup(shutil.rmtree, foreman / "atk-x", True)
+        code, _out, err = self.run_main(
+            ["launch", "--slug", "atk-x/../../victim", "--cwd", "/tmp", "--handoff"]
+        )
+        self.assertEqual(code, 1)
+        # The plain-slug guard's own message, not the parent-directory backstop.
+        self.assertIn("is not a plain item name", err)
+        self.assertIn("atk-x/../../victim", err)
+        self.assertTrue(sentinel.exists())
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+
 class LaunchLogTests(DelegateTests):
     """The launch ledger: one well-formed record per completed launch."""
 

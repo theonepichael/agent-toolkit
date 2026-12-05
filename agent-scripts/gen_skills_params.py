@@ -2121,7 +2121,6 @@ this gate registers as `blocked`, not indistinguishable from done.
 
 When landing work on an `integration_branch` (declared via `update`): merge
 through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
-(or `git worktree add --detach <tmp> <branch>; git merge <slug>; git update-ref refs/heads/<branch> HEAD; git push origin <branch>; git worktree remove <tmp>`)
 — never by checking the branch out in the live main checkout. Then remove the
 worktree and branch as normal.""",
         "CLOSE_BODY": """\

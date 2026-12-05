@@ -360,6 +360,42 @@ class CapabilityFixtureTests(unittest.TestCase):
                 self.assertIn("git -C <worktree>", text, path)
                 self.assertNotIn("$ARGUMENTS [--push]", text, path)
 
+    @pytest.mark.regression(
+        "land-offers-manual-update-ref-bypass",
+        "AssertionError: True is not false : 'git update-ref' is offered "
+        "as a landing route: pi/skills/land/SKILL.md",
+    )
+    def test_land_never_offers_a_manual_landing_bypass(self) -> None:
+        """`dev_status.py integration-merge` is the only documented route.
+
+        The manual `git worktree add --detach ...; git merge ...; git
+        update-ref ...` recipe skips integration-merge's checked-out-target
+        precheck and its expected-old-SHA compare-and-swap, so no rendered
+        `land` copy may offer it as an alternative.
+        """
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        land_paths = [
+            path
+            for (skill, _harness), path in gs.OUTPUT_PATHS.items()
+            if skill == "land"
+        ]
+        self.assertGreater(len(land_paths), 0)
+        self.assertEqual(len(land_paths), len(gs.SKILL_HARNESSES["land"]))
+        for path in land_paths:
+            text = rendered[path]
+            # Normalized, so a re-wrapped re-offer cannot slip past: markdown
+            # prose breaks ``git\nupdate-ref`` across lines.
+            flat = " ".join(text.split())
+            self.assertFalse(
+                "update-ref" in flat,
+                f"'update-ref' is offered as a landing route: {path}",
+            )
+            self.assertFalse(
+                "worktree add --detach" in flat,
+                f"'worktree add --detach' is offered as a landing route: {path}",
+            )
+            self.assertIn("integration-merge", text, path)
+
     def test_review_diff_round2_fix_rule_identical_across_harnesses(self) -> None:
         rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
         outputs = [

@@ -160,13 +160,42 @@ UNATTENDED_ENV = "PI_AGENT_UNATTENDED=1"
 """Set on the tab so it is in pi's environment before pi starts."""
 
 
+def _foreman_capture_dir() -> Path:
+    """The directory holding workers' digest capture files."""
+    return agent_toolkit_paths.path_for("work-items").parent / "foreman"
+
+
 def foreman_capture_file(slug: str) -> Path:
     """The worker's digest-capture file for a handoff launch."""
-    return (
-        agent_toolkit_paths.path_for("work-items").parent
-        / "foreman"
-        / f"{slug}-digest.json"
-    )
+    return _foreman_capture_dir() / f"{slug}-digest.json"
+
+
+def _clear_foreman_capture(slug: str) -> None:
+    """Delete the previous run's digest capture file for ``slug``.
+
+    A handoff worker writes this file at its commit gate and writes nothing at
+    all when it queued no offers, so a relaunch that leaves the old file behind
+    has it relayed as though it were this run's. Refuses rather than launching
+    on top of a file it cannot clear: that file is precisely the stale relay.
+    The path is derived from a caller-supplied slug, so a slug that is not a
+    single plain name component is refused instead of resolving outside the
+    foreman directory.
+    """
+    if slug in ("", ".", "..") or any(c in slug for c in ("/", "\\", "\0")):
+        raise RefusedError(
+            f"--handoff slug {slug!r} is not a plain item name; refusing to "
+            "derive a digest capture path from it"
+        )
+    capture = foreman_capture_file(slug)
+    if capture.parent != _foreman_capture_dir():
+        raise RefusedError(f"refusing to clear {capture}: outside the foreman dir")
+    try:
+        capture.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RefusedError(
+            f"cannot clear the previous run's digest capture file {capture} "
+            f"({exc}); it would be relayed as this run's offers"
+        ) from exc
 
 
 def foreman_capture_env(slug: str) -> str:
@@ -3168,6 +3197,9 @@ def cmd_launch(args: argparse.Namespace) -> None:
             writable_roots = codex_writable_roots()
     elif args.cwd is None:
         cwd = resolve_worker_cwd(args.slug)
+
+    if handoff_slug:
+        _clear_foreman_capture(handoff_slug)
 
     print(
         json.dumps(
