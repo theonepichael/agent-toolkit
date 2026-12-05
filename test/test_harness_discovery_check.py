@@ -12,6 +12,7 @@ temp dir: ``test_bootstrap`` now pops any inherited value along with
 real state, but pinning it here keeps each test's own paths explicit.
 """
 
+import errno
 import fcntl
 import io
 import json
@@ -393,6 +394,49 @@ class LaunchTestCase(StateTestCase):
         self.assertIn("no exec", str(result))
         with open(hdc._lock_path("claude"), "a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    @pytest.mark.regression(
+        "probe-own-lock-leaks-fd-on-flock-error", "AssertionError: OSError not raised"
+    )
+    def test_acquire_own_lock_closes_its_descriptor_on_any_flock_failure(self) -> None:
+        seen: list[int] = []
+
+        def busy(fd: int, _operation: int) -> None:
+            seen.append(fd)
+            raise BlockingIOError(errno.EWOULDBLOCK, "a probe is already running")
+
+        with patch.object(hdc.fcntl, "flock", busy):
+            # Positive control: contention still reads as "already probing".
+            self.assertIsNone(hdc._acquire_own_lock("claude"))
+        with self.assertRaises(OSError):
+            os.fstat(seen[-1])
+
+        def hard_error(fd: int, _operation: int) -> None:
+            seen.append(fd)
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        with patch.object(hdc.fcntl, "flock", hard_error):
+            with self.assertRaises(OSError) as caught:
+                hdc._acquire_own_lock("claude")
+        # The acquisition failure itself escapes, not a substitute.
+        self.assertEqual(caught.exception.errno, errno.ENOLCK)
+        with self.assertRaises(OSError):
+            os.fstat(seen[-1])
+
+        # A failing close during cleanup must not mask the acquisition error.
+        def close_fails(_fd: int) -> None:
+            raise OSError(errno.EIO, "close failed")
+
+        with (
+            patch.object(hdc.fcntl, "flock", hard_error),
+            patch.object(hdc.os, "close", close_fails),
+        ):
+            with self.assertRaises(OSError) as caught:
+                hdc._acquire_own_lock("claude")
+        self.assertEqual(caught.exception.errno, errno.ENOLCK)
+        # The stubbed close could not release the real descriptor, so do it now
+        # that the real `os.close` is back (the test must not leak it).
+        os.close(seen[-1])
 
 
 class RecordProbeTestCase(StateTestCase):

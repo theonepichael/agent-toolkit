@@ -884,9 +884,15 @@ def _watch_lock(state_path: Path) -> Iterator[None]:
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError as exc:
+        except BlockingIOError as exc:
             raise RefusedError(
                 f"watch state {state_path} is locked by another watcher"
+            ) from exc
+        except OSError as exc:
+            # Not contention: the lock itself could not be taken. Say so
+            # instead of blaming a second watcher that may not exist.
+            raise RefusedError(
+                f"watch state {state_path}: cannot lock {lock_path}: {exc}"
             ) from exc
         yield
     finally:

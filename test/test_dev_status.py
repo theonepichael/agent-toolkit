@@ -14,6 +14,7 @@ direct unit-test class for an extracted module that *had* stayed behind
 same day, in test_dev_status_formatting.py.
 """
 
+import errno
 import fcntl
 import functools
 import importlib.util
@@ -3785,6 +3786,66 @@ class BacklogTestCase(BacklogFixture):
                 mock_regen.assert_not_called()
             finally:
                 fcntl.flock(held, fcntl.LOCK_UN)
+
+    @pytest.mark.regression(
+        "recap-regen-lock-failure-never-unlocked", "AssertionError: OSError not raised"
+    )
+    def test_r18_recap_regen_lock_failure_never_regenerates_unlocked(self):
+        """A blocking ``flock`` failure must not let ``recap`` regenerate unlocked.
+
+        ``_regen_lock`` takes ``migration_lock.shared("recap")`` first, which
+        flocks a raw integer fd, and then flocks its own lock *file object* --
+        so the injected failure keys on that difference and lands only on the
+        regen lock.
+        """
+        self.write_items([make_item("x")])
+        real_flock = fcntl.flock
+
+        def _flock_fails_for_the_regen_lock(error):
+            def flock(target, operation):
+                if isinstance(target, int):
+                    return real_flock(target, operation)
+                raise error
+
+            return flock
+
+        # Both a hard acquisition error and a would-block while the caller
+        # asked to block must reach the caller; the blocking caller has no
+        # "skip this regen" outcome.
+        for error in (
+            OSError(errno.ENOLCK, "No locks available"),
+            BlockingIOError(errno.EWOULDBLOCK, "a regen is already in flight"),
+        ):
+            with (
+                patch.object(fcntl, "flock", _flock_fails_for_the_regen_lock(error)),
+                patch.object(
+                    dev_status, "_run_recap_regen", return_value=("agy", "text")
+                ) as mock_regen,
+                patch("sys.stdout", io.StringIO()),
+            ):
+                with self.assertRaises(type(error)):
+                    dev_status.cmd_recap(_args())
+            mock_regen.assert_not_called()
+
+        # The non-blocking caller (the detached child, and the mutation paths
+        # through `_maybe_dispatch_recap_regen`) keeps its "skip this regen"
+        # outcome for any acquisition failure: it must neither raise out of a
+        # mutation nor regenerate unlocked.
+        with (
+            patch.object(
+                fcntl,
+                "flock",
+                _flock_fails_for_the_regen_lock(
+                    OSError(errno.ENOLCK, "No locks available")
+                ),
+            ),
+            patch.object(
+                dev_status, "_run_recap_regen", return_value=("agy", "text")
+            ) as mock_regen,
+            patch.object(dev_status, "_sleep"),
+        ):
+            dev_status.cmd_internal_regen()
+        mock_regen.assert_not_called()
 
     # ── regen debounce (E-01) ────────────────────────────────────────────────
 

@@ -8,6 +8,7 @@ a real worktree. The watch/answer paths exercise scripted pane sequences, never
 a live worker.
 """
 
+import errno
 import io
 import json
 import os
@@ -140,6 +141,27 @@ class WatchTests(unittest.TestCase):
             )
         self.assertEqual(code, 2)
         self.assertIn("locked", err)
+
+    @pytest.mark.regression(
+        "watch-lock-error-misreported-as-contention",
+        "AssertionError: 'cannot lock' not found in '[herdr_queue_runner] watch state",
+    )
+    def test_flock_failure_exits_2_as_a_lock_error_not_contention(self) -> None:
+        state = Path(tempfile.mkdtemp()) / "watch.json"
+
+        def hard_error(_fd: int, _operation: int) -> None:
+            raise OSError(errno.ENOLCK, "No locks available")
+
+        with mock.patch.object(herdr_queue_runner.fcntl, "flock", hard_error):
+            code, _, err = self.run_watch(
+                ["watch", "atk-w1", "--state", str(state), "--timeout-s", "1"],
+                WatchFakeHerdr([[]]),
+            )
+        self.assertEqual(code, 2)
+        # The diagnostic names the real failure, not contention.
+        self.assertIn("cannot lock", err)
+        self.assertIn("No locks available", err)
+        self.assertNotIn("another watcher", err)
 
     def test_malformed_agent_record_exits_2_without_mutating_state(self) -> None:
         state = Path(tempfile.mkdtemp()) / "watch.json"

@@ -88,6 +88,7 @@ Flags
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import json
@@ -815,6 +816,13 @@ def _acquire_own_lock(name: str) -> int | None:
     except BlockingIOError:
         os.close(fd)
         return None
+    except OSError:
+        # The descriptor is ours alone (unlike _launch_probe's, this is never
+        # handed to a child), so close it here and let the acquisition error
+        # through: a close failure must not mask it.
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        raise
     return fd
 
 

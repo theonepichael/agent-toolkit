@@ -1851,6 +1851,13 @@ def _regen_lock(*, blocking: bool) -> Iterator[bool]:
                     f, fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
                 )
             except OSError:
+                # Only the non-blocking caller has a benign "skip this regen"
+                # outcome: it is the detached child (or a mutation path that
+                # must not fail over a recap), and skipping is safe. A blocking
+                # caller must never proceed unlocked, and ``cmd_recap`` ignores
+                # the yielded value, so the failure has to propagate there.
+                if blocking:
+                    raise
                 yield False
                 return
             migration_lock.note_store_lock_acquired()

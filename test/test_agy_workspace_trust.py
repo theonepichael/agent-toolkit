@@ -5,9 +5,11 @@ Every test writes a temp settings.json copy; the real
 ~/.gemini/antigravity-cli/settings.json is never touched.
 """
 
+import errno
 import json
 import threading
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -168,3 +170,21 @@ def test_symlinked_settings_writes_target_not_link(tmp_path):
     assert json.loads(real.read_text(encoding="utf-8")) == {
         "trustedWorkspaces": ["/tmp/x"]
     }
+
+
+@pytest.mark.regression(
+    "agy-trust-lock-error-wrapped", "OSError: [Errno 37] No locks available"
+)
+def test_ensure_trusted_wraps_flock_failure_as_trust_settings_error(tmp_path):
+    path = _settings(tmp_path, {})
+    target = tmp_path / "dir"
+    target.mkdir()
+
+    def hard_error(_fd: int, _operation: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    with mock.patch.object(agy.fcntl, "flock", hard_error):
+        with pytest.raises(agy.TrustSettingsError):
+            agy.ensure_trusted(str(target), path=path)
+    # The refusal left the settings file untouched.
+    assert json.loads(path.read_text(encoding="utf-8")) == {}

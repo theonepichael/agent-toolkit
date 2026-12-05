@@ -152,7 +152,14 @@ def _locked(path: Path) -> Iterator[None]:
             f"cannot open agy trust lock {lock}: {exc} (is the parent directory present?)"
         ) from exc
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        except OSError as exc:
+            # The lock file opened fine but the kernel refused the lock: report
+            # it the same way as every other refused settings edit here.
+            raise TrustSettingsError(
+                f"cannot lock agy trust settings file {path}: {exc}"
+            ) from exc
         yield
     finally:
         with contextlib.suppress(OSError):
