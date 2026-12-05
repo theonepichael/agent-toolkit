@@ -29,6 +29,7 @@ export type Field =
   | "diffPaths"
   | "spec"
   | "excludeBackend"
+  | "authorModel"
   | "promptOnly"
   | "backend"
   | "focusFile"
@@ -55,6 +56,7 @@ const ACTION_FIELDS: Record<Action, ActionFields> = {
       "diffPaths",
       "spec",
       "excludeBackend",
+      "authorModel",
       "promptOnly",
       "backend",
       "focusFile",
@@ -82,6 +84,7 @@ export interface AdversarialReviewParams {
   diffPaths?: string[];
   spec?: string;
   excludeBackend?: string;
+  authorModel?: string;
   promptOnly?: boolean;
   backend?: string;
   focusFile?: string;
@@ -161,6 +164,14 @@ export function assertFields(action: Action, params: AdversarialReviewParams): v
           throw new Error("diffPaths pathspec must not be empty");
         }
       }
+    }
+
+    // The author's own model id: the script drops every candidate of that
+    // family, which is the mechanism that keeps a single-backend machine from
+    // reviewing with the author's own family. it never pins, so it composes
+    // with backend/modelIndex/excludeBackend.
+    if (params.authorModel !== undefined && params.authorModel.trim() === "") {
+      throw new Error("authorModel must not be empty");
     }
 
     if (params.excludeBackend !== undefined) {
@@ -267,6 +278,7 @@ export function buildArgv(action: Action, params: AdversarialReviewParams): stri
         ...(params.excludeBackend
           ? splitBackends(params.excludeBackend).flatMap((b) => ["--exclude-backend", b])
           : []),
+        ...(params.authorModel ? ["--author-model", params.authorModel] : []),
         ...(params.dir ? ["--dir", params.dir] : []),
         ...(params.textOnly ? ["--text-only"] : []),
         ...(params.promptOnly ? ["--prompt-only"] : []),
@@ -372,7 +384,7 @@ export default function (pi: ExtensionAPI) {
       "It is single-round: one call, one critique. The multi-round loop, the plan revision between rounds, and the convergence judgment are yours, not the tool's.",
       "The script enforces a per-run cap (3 rounds by default): pass a stable `runId` for the whole loop (or rely on the plan-file path) and the 4th `review` call for that run is refused with a finalize-and-stop message. For diff reviews (`diff: true`), always pass a stable `runId` across iterative review rounds so round counting is enforced.",
       "Always pass planFile as a path when critiquing a plan. Never inline plan text -- write the plan to a file first.",
-      "For diff review, pass `diff: true` (omit planFile); limit the staged diff with `diffPaths` (array of pathspecs); skip a backend in priority-order fallback with `excludeBackend` (e.g. 'pi' to prevent self-review); pass `promptOnly: true` for the fallback prompt without calling a backend.",
+      "For diff review, pass `diff: true` (omit planFile); limit the staged diff with `diffPaths` (array of pathspecs); pass `authorModel` with the model you are running as so the reviewer is never your own model family (the script drops every candidate of that family; a plan or diff reviewed from your own family is the blind spot this exists to remove); `excludeBackend` skips a whole backend instead, which on a single-backend machine excludes everything; pass `promptOnly: true` for the fallback prompt without calling a backend.",
       "Rounds rotate across backends on their own: with the same `runId` every round, each `review` prefers the eligible backend that served least recently, so when each preferred backend answers, a three-round loop gets three model families. A failure can fall back to a backend that already served: compare the `Adversarial review via` headers before calling convergence. Passing `backend` or `modelIndex` turns rotation off, so leave both unset in the loop unless the user named a backend or model. A preferred backend that fails is skipped forward with a stderr notice and is then ordered last for the rest of the run, behind every backend that has not failed (a payload-size rule-out or a not-installed entry is skipped, not demoted). `excludeBackend` filters before rotation.",
       "modelIndex is a 0-based manual pin into one backend's model pool, usually paired with `backend`. It is a hard error if that pool is unset or the index is out of range.",
       "To pin a model for the critique, pass `model` together with `backend` (Pi sets ADVERSARIAL_REVIEW_<BACKEND>_MODEL for you) — never set that env var directly. To raise the timeout on a slow critique, pass `timeoutSeconds` (clamped to 600); do not hand-set ADVERSARIAL_REVIEW_TIMEOUT_SECONDS.",
@@ -406,7 +418,13 @@ export default function (pi: ExtensionAPI) {
       excludeBackend: Type.Optional(
         Type.String({
           description:
-            "review: skip these backend(s) (comma-separated, e.g. 'pi') in priority-order selection; an excluded backend never rotates in. Cannot be combined with backend.",
+            "review: skip these backend(s) (comma-separated, e.g. 'pi') in priority-order selection; an excluded backend never rotates in. Cannot be combined with backend. Blunter than authorModel: on a single-backend machine it excludes everything.",
+        }),
+      ),
+      authorModel: Type.Optional(
+        Type.String({
+          description:
+            "review: the model id of the session asking for the review. Every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is never the author's own model family. Omitted: nothing is excluded and the critique header says 'author family unknown'. Exclusion is priority-order only: with modelIndex (or a single-model override) the named model runs unchanged and the header still prints the author family.",
         }),
       ),
       promptOnly: Type.Optional(

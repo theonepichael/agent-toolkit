@@ -14,6 +14,26 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`adversarial_review.py review --author-model`:** the reviewer is now kept
+  off the *author's model family* instead of the author's harness. Pass
+  `--author-model <own model id>` and every candidate whose model resolves to
+  that family (leading-letters heuristic, correctable with
+  `ADVERSARIAL_REVIEW_FAMILY_ALIASES=token=family,...`) is dropped from
+  priority-order selection, including pool entries, single-model overrides and
+  agy's default; all candidates excluded is the usual exit-1
+  `NoBackendAvailableError`, now naming the family. Exclusion is
+  priority-order only (the same rule `--exclude-backend` follows): a
+  `--model-index` pin, or a single-model override, runs the named model
+  unchanged. The
+  critique header gained `author family <token>` (or `author family unknown`
+  when the flag is omitted, which excludes nothing) and `reviewer family
+  unknown` when the serving model cannot be resolved; `probe` rows gained
+  `family`. `--exclude-backend` keeps its meaning and is now the blunter tool.
+  Generated `review-diff`/`adversarial-review` skills pass the new flag instead
+  of `--exclude-backend <own harness>`, which on a single-backend machine
+  excluded everything and forced the same-model fallback; pi's native tool
+  gained `authorModel`.
+
 - **Breaking — swarm removed (clean break):** the `/swarm` skill, pi's
   orchestrator extension (`swarm-tool.ts`, `swarm-amend-ack.ts`, `swarm-lib/`),
   the Copilot swarm plugin and its build script, `backlog-item --swarm`/`--serial`,

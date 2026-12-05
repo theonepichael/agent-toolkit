@@ -26,15 +26,25 @@ Run one cross-model review round. Use one `--run-id` for the whole loop
 (e.g. `review-diff-<branch>-<unix-time>`):
 
 ```bash
-python3 ~/.agent-toolkit/scripts/adversarial_review.py review --diff --dir <worktree> --run-id <run-id> --exclude-backend opencode
+python3 ~/.agent-toolkit/scripts/adversarial_review.py review --diff --dir <worktree> --run-id <run-id> --author-model "<own model id>"
 ```
 
 Given a spec, add `--spec <spec path>`.
 
-The reviewer is the label it prints (`Adversarial review via <label>:`). Rounds
-sharing a run-id rotate across backends: round 2 prefers a different
-backend (model family) than round 1, and an excluded backend never
-rotates in.
+`--author-model` names the model *this session* is running as, and every
+candidate of that family is dropped — so the reviewer is never your own model
+family, even when one backend is all this machine has. Fill its value from
+whatever your harness reports, in quotes (ids carry spaces and parentheses).
+Cannot name your model? Drop the flag and say `author family unknown` on the
+reviewer line; the review may then come from your own family. If your id's
+leading token is a *provider* rather than a family (`anthropic.claude-sonnet`
+resolves to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
+(`anthropic=claude`) before trusting the exclusion.
+
+The reviewer is the label it prints (`Adversarial review via <label>:`), which
+ends with the author family it used. Rounds sharing a run-id rotate across
+backends: round 2 prefers a different backend (model family) than round 1, and
+an excluded backend never rotates in.
 
 Read its output straight from the command. If you save it to a file, give
 every call its own file (`mktemp`), never a fixed name like `rd1.txt`:
@@ -55,9 +65,11 @@ Refused because "another adversarial_review.py run is writing the same output
 file", or its output warns "another process wrote to this run's output file"?
 That is not a backend failure: rerun the round with a per-call output file.
 
-It exits nonzero (no backend installed, or every backend failed)? Fall back:
+It exits nonzero (no backend installed, every candidate is your own model
+family, or every backend failed)? Fall back:
 print the same prompt — the same command with `--prompt-only` in place of
-`--run-id`, keeping any `--diff-path` and `--spec` — and hand it verbatim to a fresh
+`--run-id`, dropping `--author-model` (the prompt is built before any selection
+happens) and keeping any `--diff-path` and `--spec` — and hand it verbatim to a fresh
 same-model subagent via the `task` tool. Tell it the worktree path to read
 from, and to read only, never edit files. The reviewer is
 then "same-model subagent (fallback: <why>)". That fails too? The reviewer

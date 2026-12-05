@@ -328,7 +328,8 @@ class CapabilityFixtureTests(unittest.TestCase):
                 # wording contract: rendered skill text
                 self.assertIn("keep one rendered copy per changed template", text, path)
                 # rounds sharing a run id rotate backends, scoped per group
-                self.assertIn("rotate across backends", text, path)
+                # Wrapped prose: compare modulo line breaks.
+                self.assertIn("rotate across backends", " ".join(text.split()), path)
                 self.assertIn("reuse\nthat group's id to rotate", text, path)
                 call = text.split("## 2. Review", 1)[1].split("The reviewer is", 1)[0]
                 for opt_out in ("--backend", "--model-index", "modelIndex"):
@@ -337,7 +338,7 @@ class CapabilityFixtureTests(unittest.TestCase):
                 if harness in ("pi", "pi-prompt"):
                     self.assertIn('action: "review"', text, path)
                     self.assertIn("diff: true", text, path)
-                    self.assertIn('excludeBackend: "pi"', text, path)
+                    self.assertIn('authorModel: "<own model id>"', text, path)
                     self.assertIn("promptOnly: true", text, path)
                     self.assertIn("diffPaths", text, path)
                     self.assertNotIn("adversarial_review.py review", text, path)
@@ -345,10 +346,15 @@ class CapabilityFixtureTests(unittest.TestCase):
                     self.assertIn("review --diff --dir <worktree>", text, path)
                     self.assertIn("--prompt-only", text, path)
                     self.assertIn("keeping any `--diff-path`", text, path)
+                    # Self-exclusion is the author's model family now, not the
+                    # author's harness: excluding a harness removed the only
+                    # backend on a single-backend machine.
                     if harness == "claude":
+                        self.assertIn("--author-model claude\n", text, path)
                         self.assertNotIn("--exclude-backend", text, path)
                     else:
-                        self.assertIn(f"--exclude-backend {own}\n", text, path)
+                        self.assertIn('--author-model "<own model id>"\n', text, path)
+                        self.assertNotIn(f"--exclude-backend {own}\n", text, path)
             else:
                 self.assertIn("No slug? Stop here", text, path)
                 self.assertIn("git -C <worktree>", text, path)

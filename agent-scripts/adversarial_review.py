@@ -107,10 +107,25 @@ Flags
   --backend NAME[,NAME...]  (review only) force backend(s) in order, first
                    success wins; turns backend rotation off (see Backend
                    rotation below).
+  --author-model ID  (review only) the model id of the session asking for
+                   the review. Every candidate whose model resolves to that id's
+                   family (see ADVERSARIAL_REVIEW_FAMILY_ALIASES below) is
+                   dropped from priority-order selection, so the reviewer is
+                   never the author's own model family — even when the author's
+                   harness is not a backend at all, and even on a machine with
+                   only one backend installed. Omitted: nothing is excluded and
+                   the critique header says "author family unknown". Exclusion is
+                   priority-order only, the same rule --exclude-backend follows:
+                   a --model-index pin (or a single-model override) names the
+                   reviewer, so that model runs unchanged and the header still
+                   prints the author family. Excluding every candidate is the
+                   usual "no backend available" error (exit 1), naming the
+                   family.
   --exclude-backend NAME  (review only) skip NAME in priority-order backend
-                   selection; repeatable. Used so a review of a change never
-                   comes from the harness that wrote it. Applied before
-                   rotation, so an excluded backend never rotates in. Excluding every
+                   selection; repeatable. A blunter tool than --author-model:
+                   it excludes a whole harness, so on a single-backend machine
+                   it excludes everything. Applied before rotation, so an
+                   excluded backend never rotates in. Excluding every
                    installed backend is the usual "no backend available"
                    error (exit 1). An unknown NAME, or combining it with
                    --backend, is an error.
@@ -194,6 +209,16 @@ Env vars
                                       entitlement error naming this variable --
                                       leave the pool unset there so copilot
                                       uses its default.
+  ADVERSARIAL_REVIEW_FAMILY_ALIASES    token=family,... corrections for the
+                                    model-family guess (default: unset). The guess
+                                    is the leading letters of a model id after any
+                                    provider/ prefix, and it decides BOTH
+                                    --author-model exclusion and probe's reported
+                                    families. A provider-prefixed id such as
+                                    anthropic.claude-sonnet resolves to anthropic,
+                                    so it needs anthropic=claude here. Both sides
+                                    are lowercase letters; a repeated key keeps the
+                                    last value.
   ADVERSARIAL_REVIEW_TIMEOUT_SECONDS    default per-backend timeout in seconds (default 120)
   ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS override the timeout for codex calls only
   ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS      override the timeout for agy calls only
@@ -355,6 +380,11 @@ class ReviewRequest:
     rotation; it is ignored when ``backend`` is set and is an error together
     with ``model_index`` (an index pins the selection). ``rotation_failed`` is
     the demotion history used beside it, and is ignored without it.
+
+    ``author_model`` is the *author's* own model id — the model the session
+    asking for this review is running as. Its resolved family is excluded from
+    selection (see :func:`_drop_author_family`), so no candidate of that family
+    can serve as the reviewer. ``None`` excludes nothing.
     """
 
     plan_text: str
@@ -369,6 +399,7 @@ class ReviewRequest:
     spec_text: str | None = None
     rotation_history: tuple[str, ...] | None = None
     rotation_failed: tuple[str, ...] = ()
+    author_model: str | None = None
 
 
 @dataclass(frozen=True)
@@ -402,7 +433,13 @@ class ReviewError(Exception):
 
 
 class NoBackendAvailableError(ReviewError):
-    """No backend is installed/on PATH and no ``--backend`` was forced."""
+    """No reviewer of a non-author family is available.
+
+    Three causes, all exit 1 before any runner runs: no backend is
+    installed/on PATH and none was forced; no installed backend meets the
+    review mode's isolation contract; or ``--author-model`` excluded every
+    candidate because each one's model resolves to the author's family.
+    """
 
 
 class UnknownBackendError(ReviewError):
@@ -2127,13 +2164,151 @@ _FAMILY_TOKEN_RE = re.compile(r"[a-z]+")
 def _family_token(model: str) -> str | None:
     """A model id's family guess: the leading letters after any ``provider/``.
 
-    A heuristic for a warning only, never for selection — there is
-    deliberately no model-to-family table, which would rot with every
-    release. ``opencode-go/kimi-k2.7-code`` -> ``kimi``, ``Gemini 3.8 Flash``
-    -> ``gemini``; ``None`` when the id does not start with a letter.
+    A heuristic — there is deliberately no model-to-family table, which would
+    rot with every release. ``opencode-go/kimi-k2.7-code`` -> ``kimi``,
+    ``Gemini 3.8 Flash`` -> ``gemini``; ``None`` when the id does not start
+    with a letter. Since 2026-12 it feeds *selection* as well as the
+    shared-family warning (``--author-model`` exclusion), which is why
+    :data:`FAMILY_ALIASES_ENV` exists: where the guess is wrong, the machine
+    that owns the pools corrects it instead of this file carrying a table.
     """
     match = _FAMILY_TOKEN_RE.match(model.rsplit("/", 1)[-1].strip().lower())
     return match.group(0) if match else None
+
+
+FAMILY_ALIASES_ENV = "ADVERSARIAL_REVIEW_FAMILY_ALIASES"
+"""The name :func:`_family_aliases` reads; keep it identical to that literal."""
+"""``token=family,...``: correct :func:`_family_token` where it guesses wrong.
+
+Read by everything that resolves a family: ``review --author-model``
+selection, ``probe``'s reported families, and the shared-family warning. It is
+empty by default, and an entry that cannot be parsed is an error rather than
+silently ignored — a family decision made from a mapping the caller did not
+notice is wrong is exactly the failure mode this whole mechanism exists to
+prevent.
+"""
+
+
+def _family_aliases(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Parse :data:`FAMILY_ALIASES_ENV` into ``{token: family}``.
+
+    Entries are comma-separated ``token=family``; both sides are stripped
+    *before* matching, so ``"o = gpt"`` yields key ``o`` (not ``"o "``, which
+    would silently fail to match ``o3``). Both sides must be a lowercase-letter
+    token — the only shape :func:`_family_token` produces. Resolution is one
+    hop (:func:`_family_of` applies the map once), so a value that happens to
+    name another key is used verbatim.
+
+    Pure: reads ``env`` when given (a plain dict in tests) and ``os.environ``
+    otherwise.
+
+    Raises:
+        ReviewError: any entry is empty, lacks ``=``, or has a non-token side.
+    """
+    # The literal (not the constant) is deliberate: gen_interfaces.py reads the
+    # env-var inventory out of these calls, and it cannot resolve a module-level
+    # string constant — with the constant here the variable would vanish from
+    # INTERFACES.md's Environment list.
+    raw = _env_stripped("ADVERSARIAL_REVIEW_FAMILY_ALIASES", env)
+    if not raw:
+        return {}
+    aliases: dict[str, str] = {}
+    for raw_entry in raw.split(","):
+        entry = raw_entry.strip()
+        key, sep, value = entry.partition("=")
+        key, value = key.strip().lower(), value.strip().lower()
+        if (
+            not sep
+            or _FAMILY_TOKEN_RE.fullmatch(key) is None
+            or _FAMILY_TOKEN_RE.fullmatch(value) is None
+        ):
+            raise ReviewError(
+                f"{FAMILY_ALIASES_ENV} entry {entry!r} is not 'token=family' "
+                "(lowercase letters on both sides)"
+            )
+        aliases[key] = value
+    return aliases
+
+
+def _family_of(
+    model: str | None, aliases: Mapping[str, str] | None = None
+) -> str | None:
+    """The resolved family of ``model``: :func:`_family_token` plus one alias hop.
+
+    ``None`` when the model is unknown (a vendor default) or its id does not
+    begin with a letter — never the same thing as a family, so callers can
+    label an unresolvable reviewer instead of treating it as a match.
+    """
+    if not model:
+        return None
+    token = _family_token(model)
+    if token is None:
+        return None
+    return (aliases or {}).get(token, token)
+
+
+def _family_failure_note(
+    family_excluded: Sequence[str], author_family: str | None
+) -> str | None:
+    """The exhaustion line naming what ``--author-model`` excluded, or ``None``.
+
+    Present in every exhaustion message that reaches a caller (the global
+    payload-size branch and the generic all-failed one), so a family drop never
+    reads as a plain outage — or, worse, as a size problem with an unrelated
+    backend.
+    """
+    if not family_excluded:
+        return None
+    return (
+        f"excluded by --author-model (author's family {author_family}): "
+        + "; ".join(family_excluded)
+    )
+
+
+def _drop_author_family(
+    attempts: Sequence[tuple[int | None, str | None]],
+    author_family: str | None,
+    aliases: Mapping[str, str] | None = None,
+) -> tuple[list[tuple[int | None, str | None]], list[str | None]]:
+    """Split ``attempts`` into ``(kept, dropped models)`` by the author's family.
+
+    Operates on the attempt list :func:`_attempts_for` (or the dispatch loop's
+    pool-skip extension) already produced, never on a re-derived model set —
+    so the filtered list cannot disagree with what the runner would select, and
+    a pool-less backend left on its single override or known default is filtered
+    exactly like a pool entry.
+
+    ``author_family`` ``None`` keeps everything.
+    """
+    if author_family is None:
+        return list(attempts), []
+    kept: list[tuple[int | None, str | None]] = []
+    dropped: list[str | None] = []
+    for index, model in attempts:
+        if _family_of(model, aliases) == author_family:
+            dropped.append(model)
+        else:
+            kept.append((index, model))
+    return kept, dropped
+
+
+def _family_label_suffix(
+    author_family: str | None,
+    reviewer_model: str | None,
+    aliases: Mapping[str, str] | None = None,
+) -> str:
+    """The reviewer header's family suffix (see :func:`backend_label`).
+
+    Always names the author side — ``author family <token>`` when one resolved,
+    else ``author family unknown`` — because a wrong or missing self-report is
+    only visible if the resolved answer is printed. Adds ``reviewer family
+    unknown`` when the serving attempt's model cannot be resolved (a vendor
+    default), which is also the only case where exclusion is best-effort.
+    """
+    suffix = f", author family {author_family or 'unknown'}"
+    if _family_of(reviewer_model, aliases) is None:
+        suffix += ", reviewer family unknown"
+    return suffix
 
 
 def _shared_family_warnings(env: Mapping[str, str] | None = None) -> list[str]:
@@ -2145,8 +2320,17 @@ def _shared_family_warnings(env: Mapping[str, str] | None = None) -> list[str]:
     never consulted — else its whole pool (pool-skip can fall forward to any
     entry), else a known built-in default (only agy has one). A backend left
     at an unknown vendor default is invisible here. Pure: reads ``env`` when
-    given (tests) and ``os.environ`` otherwise.
+    given (tests) and ``os.environ`` otherwise. A malformed
+    :data:`FAMILY_ALIASES_ENV` is reported as its own warning line rather than
+    raised — this is a diagnostic, and failing a whole review over it would be
+    the wrong blast radius (``review --author-model`` and ``probe`` do raise).
     """
+    warnings: list[str] = []
+    try:
+        aliases = _family_aliases(env)
+    except ReviewError as exc:
+        warnings.append(f"{exc} — the shared-family check ignores it")
+        aliases = {}
     families: dict[str, list[str]] = {}
     for backend, (pool_var, single_var) in _POOL_ENV_VARS.items():
         single = _env_stripped(single_var, env)
@@ -2155,18 +2339,20 @@ def _shared_family_warnings(env: Mapping[str, str] | None = None) -> list[str]:
             models = [DEFAULT_AGY_MODEL]
         tokens: dict[str, list[str]] = {}
         for model in models:
-            token = _family_token(model)
+            token = _family_of(model, aliases)
             if token is not None:
                 tokens.setdefault(token, []).append(model)
         for token, named in tokens.items():
             families.setdefault(token, []).append(f"{backend} ({', '.join(named)})")
-    return [
+    warnings.extend(
         f"model family {token!r} appears in more than one backend: "
         + "; ".join(users)
-        + " — rotation treats each backend as one family, so keep pools disjoint"
+        + " — keep the pools disjoint AND pass --author-model, so a review "
+        "never comes from the author's own family whichever backend serves it"
         for token, users in families.items()
         if len(users) > 1
-    ]
+    )
+    return warnings
 
 
 def cmd_probe(args: argparse.Namespace) -> None:
@@ -2176,21 +2362,33 @@ def cmd_probe(args: argparse.Namespace) -> None:
     override / default model when no pool is configured) with one trivial,
     cheap, text-only request each, and prints ``{"probes": [...]}`` where
     each probed entry carries ``backend``, ``config`` ("pool"/"single"/
-    "default"), ``pool_var``, ``index``, ``model``, ``status``
+    "default"), ``pool_var``, ``index``, ``model``, ``family``, ``status``
     ("ok"/"unavailable"), redacted ``detail`` on failure, ``latency_seconds``,
     and ``cli_version`` —
     the installed CLI's own version, read once per distinct backend from
     ``--version``
     (``null`` when it cannot be read, which also prints a one-line stderr
     warning unless ``--quiet``; it never changes a row's ``status`` or the
-    exit code). A backend not on PATH yields a ``{"backend", "status":
-    "not_installed"}`` entry and probes nothing. Exit 1 when any probed model
+    exit code). ``family`` is the model's resolved family
+    (:func:`_family_of`, :data:`FAMILY_ALIASES_ENV` included) — ``null`` when
+    the model is unknown, except that agy's row carries its known default's
+    family even though ``model`` itself is ``null``. A backend not on PATH
+    yields a ``{"backend", "status": "not_installed"}`` entry and probes
+    nothing. A malformed :data:`FAMILY_ALIASES_ENV` is a configuration error
+    (exit 1) reported *before* the first paid probe call. Exit 1 when any
+    probed model
     is unavailable (a ``not_installed`` entry does not affect the exit code);
     exit 0 when every probed model answered. Probe never rotates, never
     quarantines, and never mutates configuration — it reports; the pool itself
     is the user's to edit. Probe calls are logged to backend_calls.jsonl like
     any other backend call.
     """
+    try:
+        aliases = _family_aliases()
+    except ReviewError as exc:
+        # A configuration error, not a traceback: this is the command the user
+        # runs to diagnose a pool, so its own diagnostics must stay readable.
+        die(str(exc))
     if args.backend:
         backends = list(args.backend)
     else:
@@ -2225,12 +2423,18 @@ def cmd_probe(args: argparse.Namespace) -> None:
         config, pool_var, attempts = _probe_attempts(backend)
         for index, model in attempts:
             detail, latency = _probe_one_model(backend, index)
+            family_model = model
+            if family_model is None and backend == "agy":
+                # A known built-in default resolves even though the row's own
+                # `model` stays null (the runner resolves it itself).
+                family_model = DEFAULT_AGY_MODEL
             entry: dict[str, object] = {
                 "backend": backend,
                 "config": config,
                 "pool_var": pool_var,
                 "index": index,
                 "model": model,
+                "family": _family_of(family_model, aliases),
                 "status": "ok" if detail is None else "unavailable",
                 "detail": detail,
                 "latency_seconds": latency,
@@ -2331,6 +2535,16 @@ def review_plan(
             diagnostics on ``notices``.
     """
     images = request.images
+    # Author-family exclusion: resolved once, here, so every later decision
+    # (candidate prefilter, pin refusal, attempt filtering, label) reads the
+    # same answer. A malformed alias mapping is a configuration error, so it is
+    # parsed only when a family is actually needed — with --author-model
+    # omitted, an unusable mapping cannot change a review.
+    family_aliases: dict[str, str] = {}
+    author_family: str | None = None
+    if request.author_model is not None:
+        family_aliases = _family_aliases()
+        author_family = _family_of(request.author_model, family_aliases)
     if request.rotation_history is not None and request.model_index is not None:
         raise ReviewError(
             "backend rotation and --model-index are mutually exclusive: an "
@@ -2448,6 +2662,16 @@ def review_plan(
             f"[adversarial_review] {b} not eligible for {mode} review "
             f"({report.get(b, {}).get('reason', 'unknown')}) — skipped"
         )
+    # Author-family exclusion is decided per candidate inside the dispatch
+    # loop, at the same point the runner would select the model, and only for
+    # priority-order selection: a --model-index pin runs the named model
+    # unchanged.
+    #
+    # `family_excluded` collects the family-side reasons; they never enter
+    # `passed_over`, `failed_backends` or `size_rule_outs`, and they enter
+    # `failures` only as the `_family_failure_note` line, so the all-ruled-out-
+    # by-payload-size comparison below keeps its meaning.
+    family_excluded: list[str] = []
     rotating = request.rotation_history is not None and not request.backend
     if rotating:
         candidates = rotation_order(
@@ -2508,23 +2732,6 @@ def review_plan(
         )
 
     for candidate_index, backend in enumerate(candidates, 1):
-        if backend == "pi" and prompt_bytes > llm_backends.PI_MAX_PROMPT_BYTES:
-            exc = llm_backends.BackendPayloadSizeError(
-                f"prompt size ({prompt_bytes} bytes) exceeds pi limit "
-                f"({llm_backends.PI_MAX_PROMPT_BYTES} bytes); pi's opencode-go gateway "
-                f"has stalled on larger payloads (intermittently, as of 2026-11)"
-            )
-            size_rule_outs.append(exc)
-            caught.append(exc)
-            if verbose:
-                notices.append(
-                    f"[adversarial_review] {backend_label(backend, model_index=request.model_index)} "
-                    f"skipped: {exc}"
-                )
-            failures.append(f"{backend}: {exc}")
-            passed_over.append(f"{backend}: {exc}")
-            continue
-
         if request.backend and len(candidates) > 1 and not shutil.which(backend):
             # List-mode entry missing on PATH: a list is a fallback order,
             # so a missing install is a skipped candidate with a notice
@@ -2538,15 +2745,48 @@ def review_plan(
                 notices.append(f"[adversarial_review] {skipped} — skipped")
             failures.append(f"{backend}: {skipped}")
             continue
-
-        attempts = list(_attempts_for(backend, request.model_index))
-        if not attempts:
+        # Family exclusion is deliberately confined to priority-order
+        # selection: --model-index (and a single-model override) names the
+        # reviewer, and both keep their exact previous meaning. The header
+        # still prints the author family, so the caller can see it.
+        filter_family = author_family if request.model_index is None else None
+        attempts_all = list(_attempts_for(backend, request.model_index))
+        attempts, family_dropped_models = _drop_author_family(
+            attempts_all, filter_family, family_aliases
+        )
+        if not attempts_all:
             # Every pool model already quarantined in this process: name the
             # backend instead of passing over it silently.
             reason = f"{backend}: every pool model quarantined"
             failures.append(reason)
             passed_over.append(reason)
             continue
+        if not attempts:
+            # Family exclusion emptied this candidate's list: nothing was
+            # dispatched, so it is a configuration fact rather than a failure
+            # among the backends that were tried.
+            named = ", ".join(
+                m or "the backend's default" for m in family_dropped_models
+            )
+            family_excluded.append(f"{backend} ({named})")
+            continue
+        if backend == "pi" and prompt_bytes > llm_backends.PI_MAX_PROMPT_BYTES:
+            exc = llm_backends.BackendPayloadSizeError(
+                f"prompt size ({prompt_bytes} bytes) exceeds pi limit "
+                f"({llm_backends.PI_MAX_PROMPT_BYTES} bytes); pi's opencode-go gateway "
+                f"has stalled on larger payloads (intermittently, as of 2026-11)"
+            )
+            size_rule_outs.append(exc)
+            caught.append(exc)
+            if verbose:
+                notices.append(
+                    f"[adversarial_review] "
+                    f"{backend_label(backend, model=attempts[0][1])} skipped: {exc}"
+                )
+            failures.append(f"{backend}: {exc}")
+            passed_over.append(f"{backend}: {exc}")
+            continue
+
         attempt_pos = 0
         last_skip: BackendError | None = None
         while attempt_pos < len(attempts):
@@ -2555,6 +2795,10 @@ def review_plan(
             choice_notice = _pool_choice_notice(backend, model_index)
             if verbose and choice_notice is not None:
                 notices.append(choice_notice)
+            if model_index is not None:
+                err = _validate_model_index(backend, model_index, os.environ)
+                if err:
+                    raise ModelIndexConfigError(err)
             if model_index is not None:
                 err = _validate_model_index(backend, model_index, os.environ)
                 if err:
@@ -2702,7 +2946,8 @@ def review_plan(
                     f"served by {backend} after: " + "; ".join(passed_over)
                 )
             return ReviewResult(
-                backend_label=backend_label(backend, model=model),
+                backend_label=backend_label(backend, model=model)
+                + _family_label_suffix(author_family, model, family_aliases),
                 response_text=critique,
                 bytes_saved=bytes_saved,
                 notices=tuple(notices),
@@ -2721,7 +2966,33 @@ def review_plan(
         # candidate's first attempt inherits it as its own fallback cause.
         llm_backends._pending_fallback_reason = None
 
-    if size_rule_outs and len(size_rule_outs) == len(candidates):
+    # "No reviewer of another family exists" is its own condition, and it is
+    # the one the acceptance criteria name: nothing was dispatched, nothing was
+    # size-ruled-out, nothing was quarantined, and family exclusion accounts
+    # for every candidate that was reached. Any other mix — a real failure, a
+    # quarantine, a size rule-out — keeps the generic error below, whose
+    # `_family_failure_note` line still names the family.
+    if (
+        author_family is not None
+        and family_excluded
+        and len(family_excluded) == len(candidates)
+        and not caught
+        and not failures
+        and not size_rule_outs
+    ):
+        raise NoBackendAvailableError(
+            f"every configured model is the author's family: {author_family} — "
+            + "; ".join(family_excluded)
+        )
+    family_note = _family_failure_note(family_excluded, author_family)
+    if family_note is not None:
+        failures.append(family_note)
+    # The denominator is the candidates that could actually be dispatched:
+    # a candidate the author's family excluded never reaches the size check, so
+    # counting it would hide the "everything left is too large" diagnostic that
+    # tells a diff review to split the prompt.
+    dispatchable = len(candidates) - len(family_excluded)
+    if size_rule_outs and len(size_rule_outs) == dispatchable:
         raise AllBackendsFailedError(
             f"all backends ruled out by payload size ({prompt_bytes} bytes) — "
             + "; ".join(failures),
@@ -2963,6 +3234,7 @@ def cmd_review(args: argparse.Namespace) -> None:
         spec_text=spec_text,
         rotation_history=rotation_state.served if rotation_state else None,
         rotation_failed=rotation_state.failed if rotation_state else (),
+        author_model=getattr(args, "author_model", None),
     )
     if key is not None and not allow_extra:
         _refuse_if_cap_reached(key)
@@ -4380,8 +4652,24 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="NAME",
         help="skip this backend in priority-order selection (repeatable) — "
-        "e.g. the harness that wrote the change, so the review really comes "
-        "from another model; cannot be combined with --backend",
+        "blunter than --author-model: it drops a whole harness, so on a "
+        "single-backend machine it drops everything; cannot be combined with "
+        "--backend",
+    )
+    p.add_argument(
+        "--author-model",
+        default=None,
+        metavar="ID",
+        help="the model id of the session asking for the review: every "
+        "candidate whose model resolves to that id's family is dropped from "
+        "priority-order selection, so the reviewer is not the author's own "
+        "model family (set ADVERSARIAL_REVIEW_FAMILY_ALIASES where the family "
+        "guess needs correcting: a provider-prefixed id such as "
+        "anthropic.claude-sonnet resolves to its provider, so it needs "
+        "anthropic=claude). Omitted: nothing is excluded and the header says "
+        "so. Exclusion is priority-order only: with --model-index (or a "
+        "single-model override) the named model runs unchanged and the header "
+        "still prints the author family",
     )
     p.add_argument(
         "--diff-path",

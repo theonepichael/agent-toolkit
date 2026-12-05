@@ -212,6 +212,7 @@ models, these are the contract:
 | `ADVERSARIAL_REVIEW_OPENCODE_MODEL` / `_OPENCODE_MODEL_POOL` | Same contract for the opencode backend | opencode's live config |
 | `ADVERSARIAL_REVIEW_COPILOT_MODEL` / `_COPILOT_MODEL_POOL` | Same contract for the copilot backend | copilot's implicit default routing |
 | `ADVERSARIAL_REVIEW_CODEX_MODEL` / `_CODEX_MODEL_POOL` | Same contract for the codex backend | Codex CLI's own default model |
+| `ADVERSARIAL_REVIEW_FAMILY_ALIASES` | `token=family,...` corrections to the model-family guess (the leading letters of a model id, after any provider prefix and its slash). It decides both `--author-model` exclusion and `probe`'s reported families. A provider-prefixed id like `anthropic.claude-sonnet` resolves to `anthropic`, so map it (`anthropic=claude`) | The heuristic's own answer; a repeated key keeps its last value |
 | `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower |
 
 Three things worth knowing before you copy someone else's pool values:
@@ -219,7 +220,9 @@ Three things worth knowing before you copy someone else's pool values:
 - **Keep the pools in different model families.** A multi-round critique
   rotates across *backends*, each round preferring the one that served least
   recently and ordering last any backend that failed earlier in the run, and
-  treats each backend as one model family. Two backends whose
+  treats each backend as one model family. `--author-model <own model id>`
+  additionally drops every candidate of the author's family, which is the
+  guarantee review-diff relies on (pools alone cannot give it). Two backends whose
   pools share a family (e.g. a `kimi-…` model in both the Pi and opencode
   pools) can therefore hand two rounds to the same family. `adversarial_review.py
   probe` warns on stderr when two backends' models share a family token

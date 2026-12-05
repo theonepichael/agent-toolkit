@@ -104,7 +104,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--mode` — contract view to report: text-only (default) or grounded (checks the per-mode read-reach override, so a containment-dependent backend reports as unavailable for grounded mode when containment is unavailable) (choices: text-only, grounded; default: text-only)
   - `probe [--backend NAME[,NAME...]]` — probe each backend's model pool and report per-model availability and the installed CLI version as JSON
     - `--backend` — probe only these backend(s) (comma-separated list allowed) instead of every installed backend in priority order; an entry not installed is reported as not_installed, not an error
-  - `review [<plan-file-or-text>] [--diff] [--image PATH] [--backend NAME[,NAME...]] [--dir <DIR>] [--text-only] [--spec FILE] [--focus-file <FOCUS_FILE>] [--model-index N] [--exclude-backend NAME] [--diff-path PATHSPEC] [--prompt-only] [--run-id ID] [--allow-extra-round]` — get one critique from the priority-selected (per-run rotated) backend
+  - `review [<plan-file-or-text>] [--diff] [--image PATH] [--backend NAME[,NAME...]] [--dir <DIR>] [--text-only] [--spec FILE] [--focus-file <FOCUS_FILE>] [--model-index N] [--exclude-backend NAME] [--author-model ID] [--diff-path PATHSPEC] [--prompt-only] [--run-id ID] [--allow-extra-round]` — get one critique from the priority-selected (per-run rotated) backend
     - `plan` (nargs: ?)
     - `--diff` — review the staged diff (git diff --cached in --dir) for bugs instead of critiquing a plan; do not also pass a plan (default: False)
     - `--image` — attach an image file to the review (repeatable), sending the images plus the rubric to a vision-capable backend; the review then runs text-only, and is mutually exclusive with --diff. Images are size/count/format limited, and a backend without a headless image flag (agy) is skipped or fails explicitly, never a silent text-only fallback
@@ -114,7 +114,8 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--spec` — with --diff, the spec the change implements: the reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line
     - `--focus-file` — path to a file of plan-specific risk hints, appended to the critique prompt as areas to scrutinize (supplements, not replaces, the generic adversarial mandate)
     - `--model-index` — 0-based index into the selected backend's model pool (ADVERSARIAL_REVIEW_{CODEX,AGY,PI,OPENCODE,COPILOT}_MODEL_POOL) for this call, for manually pinning one pool entry. Turns backend rotation off (a pool-skip can still advance within the backend). An explicit index selects the pool even when a single-model override is set, and is a hard error if the pool is unset/empty or the index is out of range. Usually paired with --backend.
-    - `--exclude-backend` — skip this backend in priority-order selection (repeatable) — e.g. the harness that wrote the change, so the review really comes from another model; cannot be combined with --backend
+    - `--exclude-backend` — skip this backend in priority-order selection (repeatable) — blunter than --author-model: it drops a whole harness, so on a single-backend machine it drops everything; cannot be combined with --backend
+    - `--author-model` — the model id of the session asking for the review: every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is not the author's own model family (set ADVERSARIAL_REVIEW_FAMILY_ALIASES where the family guess needs correcting: a provider-prefixed id such as anthropic.claude-sonnet resolves to its provider, so it needs anthropic=claude). Omitted: nothing is excluded and the header says so. Exclusion is priority-order only: with --model-index (or a single-model override) the named model runs unchanged and the header still prints the author family
     - `--diff-path` — with --diff, limit the staged diff to this git pathspec (repeatable; ':!<glob>' excludes) — for splitting a diff too large for one review
     - `--prompt-only` — print the prompt this review would send and exit, calling no backend and spending no round (for a caller's own reviewer) (default: False)
     - `--run-id` — stable id for one iterative critique session; the per-round cap is enforced by counting reviews per run-id (or per plan file when omitted), and the same key's history rotates priority-order selection so each round prefers the backend that served least recently and demotes one that failed earlier in the run. The adversarial-review skill passes one for the whole loop.
@@ -134,14 +135,14 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--text-only` (default: False)
   - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
   - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
-- Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
+- Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
-  - `class NoBackendAvailableError(ReviewError)` — No backend is installed/on PATH and no ``--backend`` was forced.
+  - `class NoBackendAvailableError(ReviewError)` — No reviewer of a non-author family is available.
   - `class UnknownBackendError(ReviewError)` — The forced ``--backend`` is not present on PATH.
   - `class ModelIndexConfigError(ReviewError)` — ``--model-index`` names a pool that is unset/empty or an out-of-range index.
   - `class ImageInputError(ReviewError)` — An image request failed validation (bad path, count, size, or format).
@@ -2872,7 +2873,7 @@ new one, `--check` catches it the same as any other stale content.
 
 | Skill | Mentions |
 | --- | --- |
-| `/adversarial-review` | `backlog-item`, `review-diff` |
+| `/adversarial-review` | `backlog-item` |
 | `/analyze-sessions` | `backlog-item` |
 | `/backlog-item` | `adversarial-review`, `dashboard`, `foreman`, `grill-me`, `land`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/dashboard` | `recap` |

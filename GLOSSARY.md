@@ -186,7 +186,12 @@ settled or not; the registry holds only the promoted ones.
 
 One critique of a plan, spec or staged diff from a model outside the
 session's own family, and the multi-round revise-and-resend loop the
-`/adversarial-review` workflow runs around it. Formerly named
+`/adversarial-review` workflow runs around it. The "family" is what exclusion
+keys on: a model id's leading letters (`claude`, `gpt`, `gemini`), correctable
+per machine through `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, and named by
+`--author-model` — not the author's harness, which `--exclude-backend` drops
+and which is the wrong unit when one backend serves several families or a
+machine has only one backend installed. Formerly named
 `second_opinion` / `/second-opinion`; asking for "a second opinion" still
 triggers the workflow, and its `ADVERSARIAL_REVIEW_*` environment variables
 were `SECOND_OPINION_*` (still read as a fallback, with a deprecation line,

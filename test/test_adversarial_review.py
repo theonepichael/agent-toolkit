@@ -81,6 +81,10 @@ def setUpModule() -> None:
 
     for var in EXPECTED_MODEL_ENV_VARS:
         os.environ.pop(var, None)
+    # Not a pool/model var, so not in the list above (which is asserted against
+    # the implementation's own pool mapping), but a host setting here would
+    # change family resolution in every test below.
+    os.environ.pop("ADVERSARIAL_REVIEW_FAMILY_ALIASES", None)
     _containment_patcher = patch.object(
         llm_backends, "containment_available", lambda: True
     )
@@ -1684,7 +1688,11 @@ class ReviewPlanTests(unittest.TestCase):
             )
         self.assertIsInstance(result, adversarial_review.ReviewResult)
         self.assertEqual(result.response_text, "the critique")
-        self.assertEqual(result.backend_label, "agy (Gemini 3.8 Flash (High))")
+        # No --author-model: exclusion stays off, and the header says so.
+        self.assertEqual(
+            result.backend_label,
+            "agy (Gemini 3.8 Flash (High)), author family unknown",
+        )
         self.assertEqual(result.bytes_saved, 0)
         self.assertEqual(result.notices, ())
         self.assertEqual(captured, [adversarial_review.build_prompt("my plan", None)])
@@ -1998,7 +2006,11 @@ class ReviewPlanTests(unittest.TestCase):
                 quiet=True,
             )
         self.assertEqual(result.response_text, "critique")
-        self.assertEqual(result.backend_label, adversarial_review.BACKEND_LABELS["pi"])
+        self.assertEqual(
+            result.backend_label,
+            adversarial_review.BACKEND_LABELS["pi"]
+            + ", author family unknown, reviewer family unknown",
+        )
         self.assertEqual(result.notices, ())
 
     def test_every_candidate_ruled_out_by_size_is_flagged_as_such(self) -> None:
@@ -6308,6 +6320,613 @@ class SharedFamilyWarningTests(unittest.TestCase):
         out, err = self._probe(quiet=True)
         self.assertEqual(len(json.loads(out)["probes"]), 1)
         self.assertNotIn("warning", err)
+
+
+class FamilyAliasesTests(unittest.TestCase):
+    """ADVERSARIAL_REVIEW_FAMILY_ALIASES: ``token=family,...``, parsed strictly."""
+
+    def _aliases(self, raw: str) -> dict[str, str]:
+        return adversarial_review._family_aliases(
+            {"ADVERSARIAL_REVIEW_FAMILY_ALIASES": raw}
+        )
+
+    def test_parses_and_strips_both_sides(self) -> None:
+        # A space around the separator must not silently produce key "o ".
+        self.assertEqual(self._aliases(" o = gpt , gemini=google "), {
+            "o": "gpt",
+            "gemini": "google",
+        })
+
+    def test_unset_or_blank_is_empty(self) -> None:
+        self.assertEqual(adversarial_review._family_aliases({}), {})
+        self.assertEqual(self._aliases("   "), {})
+
+    def test_malformed_entries_are_errors(self) -> None:
+        for raw in (
+            "o",  # no separator
+            "o=",  # empty family
+            "=gpt",  # empty token
+            "o=g pt",  # not a token
+        ):
+            with self.subTest(raw=raw):
+                with self.assertRaises(adversarial_review.ReviewError):
+                    self._aliases(raw)
+
+    def test_family_of_applies_one_alias_hop(self) -> None:
+        aliases = { "o": "gpt" }
+        self.assertEqual(adversarial_review._family_of("o3", aliases), "gpt")
+        self.assertEqual(
+            adversarial_review._family_of("openai/gpt-5.1", aliases), "gpt"
+        )
+        self.assertIsNone(adversarial_review._family_of(None, aliases))
+        self.assertIsNone(adversarial_review._family_of("3x-model", aliases))
+
+
+class AuthorFamilyExclusionTests(unittest.TestCase):
+    """``review --author-model`` excludes the author's model family, not harness.
+
+    The rule the item exists for: the reviewer's family must differ from the
+    author's, wherever either runs — so a Copilot-only machine still gets a
+    non-author reviewer instead of falling back to a same-model subagent.
+    """
+
+    ENV = {
+        "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro,claude-sonnet-4.5,o3",
+        "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt",
+    }
+
+    def setUp(self) -> None:
+        self.addCleanup(adversarial_review._UNFIT_MODELS.clear)
+
+    def _plan(self, **kw: object) -> adversarial_review.ReviewRequest:
+        defaults: dict[str, object] = {"plan_text": "my plan"}
+        defaults.update(kw)
+        return adversarial_review.ReviewRequest(**defaults)  # type: ignore[arg-type]
+
+    def _run(
+        self,
+        *,
+        env: dict[str, str],
+        runners: dict[str, object],
+        request: adversarial_review.ReviewRequest,
+        which: Callable[[str], str | None] = lambda b: f"/usr/bin/{b}",
+    ) -> adversarial_review.ReviewResult:
+        with (
+            patch.dict(os.environ, env),
+            patch("shutil.which", side_effect=which),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", runners),
+        ):
+            return adversarial_review.review_plan(request)
+
+    @staticmethod
+    def _recording(calls: list[int | None], text: str = "critique"):
+        def run(prompt: str, *, model_index: int | None = None, **kw: object) -> str:
+            calls.append(model_index)
+            return f"{text} {model_index}"
+
+        return run
+
+    def test_same_family_pool_entries_are_excluded(self) -> None:
+        calls: list[int | None] = []
+        # author gpt-5: index 0 (gpt-5) and index 3 (o3, aliased to gpt) both go.
+        result = self._run(
+            env=self.ENV,
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(backend="copilot", author_model="gpt-5"),
+        )
+        self.assertEqual(calls, [1])
+        self.assertIn("gemini-3-pro", result.backend_label)
+        self.assertIn("author family gpt", result.backend_label)
+
+    def test_alias_maps_o3_into_the_author_family(self) -> None:
+        calls: list[int | None] = []
+        # Without the alias o3's token is "o"; with o=gpt it is gpt, so an
+        # o3-only pool is the author's family and nothing is eligible.
+        with self.assertRaises(adversarial_review.NoBackendAvailableError) as cm:
+            self._run(
+                env={
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "o3",
+                    "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt",
+                },
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(backend="copilot", author_model="gpt-5"),
+            )
+        self.assertIn("gpt", str(cm.exception))
+        self.assertEqual(calls, [])
+
+    def test_single_override_backend_is_excluded_too(self) -> None:
+        # No pool: the effective model is the single-model override, which the
+        # pool-only view would never inspect.
+        calls: list[int | None] = []
+        with self.assertRaises(adversarial_review.NoBackendAvailableError) as cm:
+            self._run(
+                env={"ADVERSARIAL_REVIEW_COPILOT_MODEL": "claude-sonnet-4.5"},
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(backend="copilot", author_model="claude-opus-4"),
+            )
+        self.assertIn("claude", str(cm.exception))
+        self.assertIn("every configured model is the author's family", str(cm.exception))
+        self.assertEqual(calls, [])
+
+    def test_out_of_range_index_is_still_a_config_error(self) -> None:
+        calls: list[int | None] = []
+        with self.assertRaises(adversarial_review.ModelIndexConfigError):
+            self._run(
+                env=self.ENV,
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(
+                    backend="copilot", model_index=9, author_model="claude-sonnet-4.5"
+                ),
+            )
+        self.assertEqual(calls, [])
+
+    def test_omitted_author_model_excludes_nothing_and_says_unknown(self) -> None:
+        calls: list[int | None] = []
+        result = self._run(
+            env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5"},
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(backend="copilot"),
+        )
+        self.assertEqual(calls, [0])
+        self.assertIn("author family unknown", result.backend_label)
+
+    def test_unknown_reviewer_model_stays_eligible_and_is_labelled(self) -> None:
+        calls: list[int | None] = []
+        # No pool, no override: the backend picks its own default, so the
+        # reviewer's family cannot be resolved — eligible, but labelled.
+        result = self._run(
+            env={},
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(backend="copilot", author_model="claude-sonnet-4.5"),
+        )
+        self.assertEqual(calls, [None])
+        self.assertIn("reviewer family unknown", result.backend_label)
+        self.assertIn("author family claude", result.backend_label)
+
+    def test_malformed_aliases_error_only_where_selection_needs_them(self) -> None:
+        calls: list[int | None] = []
+        env = {
+            "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5",
+            "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias",
+        }
+        with self.assertRaises(adversarial_review.ReviewError):
+            self._run(
+                env=env,
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(backend="copilot", author_model="claude-opus"),
+            )
+        # Without --author-model the same broken mapping changes nothing.
+        result = self._run(
+            env=env,
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(backend="copilot"),
+        )
+        self.assertIn("author family unknown", result.backend_label)
+
+    def test_mixed_family_and_outage_keeps_the_generic_error(self) -> None:
+        calls: list[int | None] = []
+        # copilot is the author's family (dropped before dispatch) and codex is
+        # down: exclusion alone does not explain the exhaustion, so the generic
+        # error stands — but its message must still name the family rather than
+        # reading as a plain outage.
+        def down(prompt: str, **kw: object) -> str:
+            calls.append(None)
+            raise llm_backends.BackendError("gateway exploded")
+
+        with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+            self._run(
+                env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5"},
+                runners={"copilot": self._recording([]), "codex": down},
+                request=adversarial_review.ReviewRequest(
+                    plan_text="my plan",
+                    backend="copilot,codex",
+                    author_model="claude-opus-4",
+                ),
+            )
+        message = str(cm.exception)
+        self.assertIn("gateway exploded", message)
+        self.assertIn("claude", message)
+        self.assertIn("excluded by --author-model", message)
+        self.assertEqual(calls, [None])
+
+    def test_family_exclusion_never_hides_a_payload_size_rule_out(self) -> None:
+        # copilot is the author's family; pi is the only candidate left and is
+        # too large, so the size diagnostic must still fire.
+        big_plan = "x" * (llm_backends.PI_MAX_PROMPT_BYTES + 1000)
+        with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+            self._run(
+                env={
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5",
+                    "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "glm-5.2",
+                },
+                runners={
+                    "copilot": self._recording([]),
+                    "pi": self._recording([]),
+                },
+                request=self._plan(plan_text=big_plan, author_model="claude-opus-4"),
+            )
+        self.assertTrue(cm.exception.size_rule_out)
+        self.assertIn("payload size", str(cm.exception))
+
+    def test_two_entry_list_with_family_drop_still_reports_missing_install(self) -> None:
+        calls: list[int | None] = []
+        with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+            self._run(
+                env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5"},
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(backend="copilot,pi", author_model="claude-opus-4"),
+                which=lambda b: None if b == "pi" else f"/usr/bin/{b}",
+            )
+        self.assertIn("pi not found on PATH", str(cm.exception))
+        self.assertEqual(calls, [])
+
+    def test_family_filter_preserves_a_pin_of_another_family(self) -> None:
+        calls: list[int | None] = []
+        result = self._run(
+            env=self.ENV,
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(
+                backend="copilot", model_index=1, author_model="claude-sonnet-4.5"
+            ),
+        )
+        self.assertEqual(calls, [1])
+        self.assertIn("gemini-3-pro", result.backend_label)
+
+    def test_missing_install_is_not_reported_as_a_family_fact(self) -> None:
+        # pi is not installed but has a stale same-family pool configured:
+        # the PATH fact must win over the family attribution.
+        with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+            self._run(
+                env={
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5",
+                    "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "claude-haiku-4",
+                },
+                runners={"copilot": self._recording([])},
+                request=self._plan(backend="copilot,pi", author_model="claude-opus-4"),
+                which=lambda b: None if b == "pi" else f"/usr/bin/{b}",
+            )
+        message = str(cm.exception)
+        self.assertIn("pi not found on PATH", message)
+        self.assertNotIn("every configured model is the author's family", message)
+
+    def test_a_later_candidates_missing_pool_is_not_fatal(self) -> None:
+        # --backend copilot,pi --model-index 0 with no pi pool serves copilot
+        # exactly as it did before author-family exclusion existed.
+        calls: list[int | None] = []
+        result = self._run(
+            env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gemini-3-pro,gpt-5"},
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(
+                backend="copilot,pi", model_index=0, author_model="claude-opus-4"
+            ),
+        )
+        self.assertEqual(calls, [0])
+        self.assertIn("gemini-3-pro", result.backend_label)
+
+    def test_agy_out_of_range_index_is_not_a_family_verdict(self) -> None:
+        # _resolve_agy_model clamps an out-of-range index to pool entry 0, so
+        # the index must be validated before the family comparison — even for a
+        # candidate reached only after an earlier backend failed.
+        with (
+            patch.dict(
+                os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "gemini-x"}
+            ),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {"copilot": self._recording([]), "agy": self._recording([])},
+            ),
+        ):
+            with self.assertRaises(adversarial_review.ModelIndexConfigError):
+                adversarial_review.review_plan(
+                    self._plan(
+                        backend="agy", model_index=1, author_model="gemini-3-pro"
+                    )
+                )
+
+    def test_later_candidates_broken_index_is_not_a_family_verdict(self) -> None:
+        # copilot serves first? No: codex fails, so copilot is reached — and its
+        # missing pool for index 1 must raise the index error, not a family
+        # verdict about the author's family.
+        def codex_down(prompt: str, **kw: object) -> str:
+            raise llm_backends.BackendError("codex broke")
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL": "gpt-5",
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5",
+                },
+            ),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {"codex": codex_down, "copilot": self._recording([])},
+            ),
+        ):
+            with self.assertRaises(adversarial_review.ModelIndexConfigError):
+                adversarial_review.review_plan(
+                    self._plan(
+                        backend="codex,copilot",
+                        model_index=1,
+                        author_model="claude-opus-4",
+                    )
+                )
+
+    def test_unresolvable_author_id_excludes_nothing_and_says_unknown(self) -> None:
+        calls: list[int | None] = []
+        result = self._run(
+            env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5"},
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(backend="copilot", author_model="3x-model"),
+        )
+        self.assertEqual(calls, [0])
+        self.assertIn("author family unknown", result.backend_label)
+
+    def test_pinned_model_is_dispatched_unchanged(self) -> None:
+        # Acceptance criterion 3: --model-index keeps its exact current
+        # meaning. A pin landing on the author's own family is still the
+        # pinned model the caller named — exclusion is priority-order only
+        # (the same rule --exclude-backend follows), and the header still
+        # reports the author family so it is visible.
+        calls: list[int | None] = []
+        result = self._run(
+            env=self.ENV,
+            runners={"copilot": self._recording(calls)},
+            request=self._plan(
+                backend="copilot", model_index=2, author_model="claude-sonnet-4.5"
+            ),
+        )
+        self.assertEqual(calls, [2])
+        self.assertIn("claude-sonnet-4.5", result.backend_label)
+        self.assertIn("author family claude", result.backend_label)
+
+    def test_pinned_pool_skip_is_unaffected_by_the_author_family(self) -> None:
+        # A pinned index that pool-skips still falls forward into the author's
+        # family: the pin named the reviewer, so exclusion does not apply.
+        calls: list[int | None] = []
+
+        def run(prompt: str, *, model_index: int | None = None, **kw: object) -> str:
+            calls.append(model_index)
+            if model_index == 1:
+                raise llm_backends.BackendError(
+                    "Model access is disabled for this model id"
+                )
+            return f"critique {model_index}"
+
+        result = self._run(
+            env={
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": (
+                    "gemini-3-pro,claude-sonnet-4.5,glm-5.2"
+                ),
+            },
+            runners={"opencode": run},
+            request=self._plan(
+                backend="opencode", model_index=1, author_model="claude-sonnet-4.5"
+            ),
+        )
+        # The pin dispatched the author's own family (index 1) and then skipped
+        # forward normally; author-family exclusion plays no part.
+        self.assertEqual(calls, [1, 2])
+        self.assertIn("glm-5.2", result.backend_label)
+        self.assertIn("author family claude", result.backend_label)
+
+    def test_agy_known_default_is_excluded(self) -> None:
+        calls: list[int | None] = []
+        with self.assertRaises(adversarial_review.NoBackendAvailableError) as cm:
+            self._run(
+                env={},
+                runners={"agy": self._recording(calls)},
+                request=self._plan(backend="agy", author_model="gemini-3-pro"),
+            )
+        self.assertIn("gemini", str(cm.exception))
+        self.assertEqual(calls, [])
+
+    def test_agy_pool_is_enumerated_by_unpinned_selection(self) -> None:
+        # Existing asymmetry, pinned: an unindexed agy call resolves to the
+        # override/default, while a configured pool IS enumerated by
+        # _attempts_for — so the filter sees the pool entries.
+        calls: list[int | None] = []
+        with (
+            patch.dict(
+                os.environ,
+                {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "gemini-x,gpt-5"},
+            ),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(
+                adversarial_review, "BACKEND_RUNNERS", {"agy": self._recording(calls)}
+            ),
+        ):
+            self.assertEqual(
+                adversarial_review._attempts_for("agy", None),
+                [(0, "gemini-x"), (1, "gpt-5")],
+            )
+            adversarial_review.review_plan(
+                self._plan(backend="agy", author_model="gemini-3-pro-thinker")
+            )
+        self.assertEqual(calls, [1])
+
+
+class AuthorModelWiringTests(unittest.TestCase):
+    """`--author-model` reaches the facade from argv, and prompt-only ignores it."""
+
+    def test_parser_reads_author_model(self) -> None:
+        parser = adversarial_review.build_parser()
+        args = parser.parse_args(["review", "my plan", "--author-model", "gpt-5"])
+        self.assertEqual(args.author_model, "gpt-5")
+        self.assertIsNone(
+            parser.parse_args(["review", "my plan"]).author_model
+        )
+
+    def test_cmd_review_forwards_author_model(self) -> None:
+        captured: dict[str, object] = {}
+
+        def fake_review(request: object, *, verbose: bool = False, quiet: bool = False):
+            captured["request"] = request
+            return adversarial_review.ReviewResult(
+                backend_label="Codex CLI (gpt-5)",
+                response_text="critique",
+                bytes_saved=0,
+                backend="codex",
+            )
+
+        out = io.StringIO()
+        with (
+            patch.object(adversarial_review, "review_plan", fake_review),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch("sys.stdout", out),
+        ):
+            adversarial_review.cmd_review(
+                ns(plan="my plan", backend="codex", author_model="gpt-5")
+            )
+        request = captured["request"]
+        self.assertEqual(request.author_model, "gpt-5")  # type: ignore[attr-defined]
+
+    def test_prompt_only_ignores_a_malformed_mapping(self) -> None:
+        out = io.StringIO()
+        with (
+            patch.dict(
+                os.environ, {"ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias"}
+            ),
+            patch("sys.stdout", out),
+        ):
+            adversarial_review.cmd_review(
+                ns(plan="my plan", prompt_only=True, author_model="gpt-5")
+            )
+        self.assertIn("my plan", out.getvalue())
+
+
+class ProbeFamilyTests(unittest.TestCase):
+    """probe reports each row's resolved family, aliases included."""
+
+    def setUp(self) -> None:
+        version = patch(
+            "subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, stdout="1.0.0\n", stderr=""),
+        )
+        version.start()
+        self.addCleanup(version.stop)
+
+    def _probe(self, env: dict[str, str]) -> tuple[str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, env),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(
+                adversarial_review,
+                "BACKEND_RUNNERS",
+                {"copilot": lambda p, model_index=None, mode=None: "ok",
+                 "agy": lambda p, model_index=None, mode=None: "ok"},
+            ),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            adversarial_review.cmd_probe(
+                argparse.Namespace(
+                    cmd="probe",
+                    backend=["copilot", "agy"],
+                    quiet=True,
+                    verbose=False,
+                )
+            )
+        return out.getvalue(), err.getvalue()
+
+    def test_probe_rows_carry_resolved_family(self) -> None:
+        out, _ = self._probe(
+            {
+                "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,o3,claude-sonnet-4.5",
+                "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "o=gpt",
+            }
+        )
+        rows = json.loads(out)["probes"]
+        families = {(r["backend"], r["model"]): r["family"] for r in rows}
+        self.assertEqual(families[("copilot", "gpt-5")], "gpt")
+        self.assertEqual(families[("copilot", "o3")], "gpt")
+        self.assertEqual(families[("copilot", "claude-sonnet-4.5")], "claude")
+        # agy's row carries model: null, but its known default resolves.
+        agy_row = next(r for r in rows if r["backend"] == "agy")
+        self.assertIsNone(agy_row["model"])
+        self.assertEqual(agy_row["family"], adversarial_review._family_token(
+            adversarial_review.DEFAULT_AGY_MODEL
+        ))
+
+    def test_probe_dies_cleanly_before_any_paid_call(self) -> None:
+        calls: list[object] = []
+        out, err = io.StringIO(), io.StringIO()
+
+        def run(prompt: str, model_index=None, mode=None) -> str:
+            calls.append(model_index)
+            return "ok"
+
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5",
+                    "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias",
+                },
+            ),
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", {"copilot": run}),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            adversarial_review.cmd_probe(
+                argparse.Namespace(
+                    cmd="probe", backend=["copilot"], quiet=True, verbose=False
+                )
+            )
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(calls, [])
+        self.assertIn("ADVERSARIAL_REVIEW_FAMILY_ALIASES", err.getvalue())
+
+    def test_unresolvable_row_family_is_null(self) -> None:
+        out, _ = self._probe({})
+        rows = json.loads(out)["probes"]
+        copilot = next(r for r in rows if r["backend"] == "copilot")
+        self.assertIsNone(copilot["family"])
+
+
+class FamilyWarningAliasTests(unittest.TestCase):
+    """_shared_family_warnings resolves through the same alias table."""
+
+    def test_alias_merges_two_backends_into_one_family(self) -> None:
+        warnings = adversarial_review._shared_family_warnings(
+            {
+                "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "gemini-3-pro",
+                "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "google-2",
+                "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "google=gemini",
+            }
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("gemini", warnings[0])
+
+    def test_message_no_longer_claims_rotation_per_backend(self) -> None:
+        warnings = adversarial_review._shared_family_warnings(
+            {
+                "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "kimi-a",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/kimi-b",
+            }
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertNotIn("rotation treats each backend as one family", warnings[0])
+        self.assertIn("author", warnings[0])
+
+    def test_malformed_aliases_degrade_to_one_warning(self) -> None:
+        warnings = adversarial_review._shared_family_warnings(
+            {
+                "ADVERSARIAL_REVIEW_PI_MODEL_POOL": "kimi-a",
+                "ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL": "opencode-go/kimi-b",
+                "ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias",
+            }
+        )
+        # One line for the unusable mapping, plus the shared-family line with
+        # raw tokens — never an exception from a diagnostic.
+        self.assertTrue(any("ADVERSARIAL_REVIEW_FAMILY_ALIASES" in w for w in warnings))
 
 
 if __name__ == "__main__":

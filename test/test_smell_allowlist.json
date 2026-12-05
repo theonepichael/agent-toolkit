@@ -229,6 +229,10 @@
     {
       "fingerprint": "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS=120",
       "reason": "Env-var assignment in constructed argv."
+    },
+    {
+      "fingerprint": "review\", \"--diff\", \"--author-model\", \"Gemini 3.8 Flash (High)",
+      "reason": "Constructed subprocess argv for the review action (author-model); the space-bearing id is the point."
     }
   ],
   "pi/test/decision-registry-tool.test.ts": [
@@ -931,6 +935,22 @@
     {
       "fingerprint": "raise ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS",
       "reason": "Timeout error guidance naming the env var to raise; the env-var name is the contract."
+    },
+    {
+      "fingerprint": "agy (Gemini 3.8 Flash (High)), author family unknown",
+      "reason": "Reviewer header label; the label wording is the output contract."
+    },
+    {
+      "fingerprint": "every configured model is the author's family",
+      "reason": "User-facing error message naming the excluded family; the wording is the output."
+    },
+    {
+      "fingerprint": "rotation treats each backend as one family",
+      "reason": "Asserts the old shared-family warning wording is gone; the literal is the assertion's subject."
+    },
+    {
+      "fingerprint": "every configured model is the author's family",
+      "reason": "User-facing error message naming the excluded family; the wording is the output."
     }
   ],
   "test/test_adversarial_review_concurrency.py": [

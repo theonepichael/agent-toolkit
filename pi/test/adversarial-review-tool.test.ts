@@ -334,6 +334,48 @@ describe("buildArgv", () => {
     ).toEqual(["review", "--diff", "--dir", "/workspace/project", "--run-id", "rd-1"]);
   });
 
+  test("review with authorModel emits one --author-model", () => {
+    // The typed model id travels as one argv element: model ids carry spaces
+    // and parentheses ("Gemini 3.8 Flash (High)"), which must not be split.
+    expect(
+      buildArgv("review", {
+        action: "review",
+        diff: true,
+        authorModel: "Gemini 3.8 Flash (High)",
+      }),
+    ).toEqual(["review", "--diff", "--author-model", "Gemini 3.8 Flash (High)"]);
+  });
+
+  test("omitting authorModel emits no flag at all", () => {
+    // Every existing argv assertion in this file omits it and still passes
+    // unchanged; this pins the absence directly.
+    expect(
+      buildArgv("review", { action: "review", diff: true, runId: "rd-plain" }).includes(
+        "--author-model",
+      ),
+    ).toBe(false);
+  });
+
+  test("authorModel rejects an empty id", () => {
+    expect(() =>
+      assertFields("review", { action: "review", diff: true, authorModel: "   " }),
+    ).toThrow(/authorModel must not be empty/);
+  });
+
+  test("authorModel composes with backend and modelIndex", () => {
+    // Unlike excludeBackend, the author family is not a backend pin, so both
+    // can be in force at once.
+    expect(() =>
+      assertFields("review", {
+        action: "review",
+        diff: true,
+        authorModel: "claude-sonnet-4.5",
+        backend: "copilot",
+        modelIndex: 0,
+      }),
+    ).not.toThrow();
+  });
+
   test("review with excludeBackend emits repeatable --exclude-backend", () => {
     expect(
       buildArgv("review", {

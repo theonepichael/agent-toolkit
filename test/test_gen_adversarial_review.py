@@ -198,6 +198,7 @@ class PiToolParameterWordingTests(unittest.TestCase):
         "--model-index",
         "--text-only",
         "--run-id",
+        "--author-model",
     )
     # Mentions that stay literal on purpose: the quoted script error text Pi
     # receives verbatim through the tool, and a sentence about the flag's

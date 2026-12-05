@@ -96,6 +96,7 @@ CONTRACT_TOKENS = (
     "--focus-file",
     "--model-index",
     "--text-only",
+    "--author-model",
 )
 
 
@@ -124,6 +125,7 @@ PI_TOOL_PARAMS = {
     "--diff": "diff",
     "--prompt-only": "promptOnly",
     "--spec": "spec",
+    "--author-model": "authorModel",
 }
 # Flags that take no argument; the tool exposes them as booleans.
 PI_BOOLEAN_FLAGS = frozenset({"--text-only", "--diff", "--prompt-only"})
@@ -231,6 +233,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model claude \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
@@ -311,6 +314,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
@@ -391,6 +395,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
@@ -479,6 +484,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
@@ -561,6 +567,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
@@ -647,6 +654,7 @@ argument-hint: [plan file or text]
     critique = adversarial_review review
                    planFile = <current_plan>
                    [focusFile = <focus-hints-path>]
+                   authorModel = "<own model id>"
                    runId = <run_id>   # one call; rotates backends per runId\
 """,
         # Pi reaches grill.py only through its native grill tool
@@ -733,6 +741,7 @@ description: "Send a plan to a non-Claude model for adversarial critique, then i
     critique = adversarial_review review
                    planFile = <current_plan>
                    [focusFile = <focus-hints-path>]
+                   authorModel = "<own model id>"
                    runId = <run_id>   # one call; rotates backends per runId\
 """,
         # Pi reaches grill.py only through its native grill tool
@@ -818,6 +827,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         review_call="""\
     critique = adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
+                   --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the

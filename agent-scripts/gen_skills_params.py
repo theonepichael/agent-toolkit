@@ -2175,11 +2175,15 @@ REVIEW_DIFF_PARAMS: dict[str, dict[str, str]] = {
             else _REVIEW_DIFF_DESCRIPTION,
         ),
         "ARGS": _ARGS[harness],
-        # Never let the harness that wrote the change review it.
+        # Never let the author's own model family review the change. Excluding
+        # the harness (`--exclude-backend <harness>`) was the old rule, and it
+        # fails on the machine this protects: with one backend installed it
+        # excluded everything. Claude Code's copy knows its family outright;
+        # every other harness fills the id in at run time.
         "EXCLUDE_SELF": (
-            ""
+            " --author-model claude"
             if harness == "claude"
-            else f" --exclude-backend {_BASE_HARNESS.get(harness, harness)}"
+            else ' --author-model "<own model id>"'
         ),
     }
     for harness in _ARGS

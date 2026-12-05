@@ -26,7 +26,15 @@ Run one cross-model review round. Use one `runId` for the whole loop
 (e.g. `review-diff-<branch>-<unix-time>`):
 
 Call the `adversarial_review` tool with `action: "review"`, `diff: true`,
-`dir: "<worktree>"`, `runId: "<run-id>"`, and `excludeBackend: "pi"`, plus
+`dir: "<worktree>"`, `runId: "<run-id>"`, and `authorModel: "<own model id>"`
+(the model this session is running as — every candidate of that family is then
+dropped, so the reviewer is never your own model family; cannot name your
+model? omit `authorModel` entirely and state `author family unknown` in the
+report — never pass an empty string or a placeholder like "unknown", which the
+family guess would treat as a real family. If your id's leading token is a
+provider rather than a family (`anthropic.claude-sonnet` resolves to
+`anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry before
+trusting the exclusion, e.g. `anthropic=claude`), plus
 `spec: "<spec path>"` when given a spec.
 Never invoke `adversarial_review.py` via bash — all review calls go through the
 native `adversarial_review` tool.
@@ -50,8 +58,9 @@ that group's id to rotate.
 
 It throws or fails (no backend installed, or every backend failed)? Fall back:
 call the `adversarial_review` tool with `action: "review"`, `diff: true`,
-`promptOnly: true`, `dir: "<worktree>"`, and `excludeBackend: "pi"` (keeping any
-`diffPaths` and `spec`, omitting `runId`) to obtain the critique prompt. Hand that prompt
+`promptOnly: true`, `dir: "<worktree>"` (keeping any
+`diffPaths` and `spec`, omitting `runId` and `authorModel` — a prompt-only call
+uses no selection) to obtain the critique prompt. Hand that prompt
 text verbatim to a fresh same-model subagent via the `delegate` tool (harness `pi`). Tell it the
 worktree path to read from, and to read only, never edit files. The reviewer is
 then "same-model subagent (fallback: <why>)". That fails too? The reviewer

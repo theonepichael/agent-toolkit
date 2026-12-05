@@ -75,14 +75,24 @@ convergence, and treat agreement between two rounds from the same backend as
 weak evidence. Rotation only covers priority-order selection: `--backend` names
 the backend for that call and `--model-index` pins a pool entry, so either one
 turns rotation off — don't pass them in the loop unless the user asked for that
-backend or model. Backend exclusion (review-diff's self-exclusion) and the
-isolation-eligibility check run first, so a backend that is excluded or
-ineligible never rotates in. A preferred backend that fails is skipped forward
-to the next candidate, the script prints a one-line stderr notice (suppressed
-by `--quiet`) naming what it passed over and why, and that backend sorts last
-for the rest of the run (only a real dispatch failure demotes; a payload-size
-rule-out or a not-installed entry is just skipped); read the `Adversarial
-review via ...` header to see who answered.
+backend or model. Author-family exclusion and the isolation-eligibility check
+run first: `--author-model <own model id>` names the model this session is
+running as, and every candidate whose model resolves to that family is dropped
+before rotation — so the reviewer is never your own model family, even on a
+machine with only one backend installed, and one of your own family never
+rotates in. Exclusion is priority-order only: with `--model-index` (or a
+single-model override) the named model runs unchanged and the header still
+prints your family. Fill `<own model id>` with the id your harness reports, in
+quotes: ids carry spaces and parentheses. Cannot name it? Leave the flag out
+and record `author family unknown` in the reviewer line. If your id's leading
+token is a *provider* rather than a family (`anthropic.claude-sonnet` resolves
+to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
+(`anthropic=claude`) before trusting the exclusion. A preferred backend that
+fails is skipped forward to the next candidate, the script prints a one-line
+stderr notice (suppressed by `--quiet`) naming what it passed over and why, and
+that backend sorts last for the rest of the run (only a real dispatch failure
+demotes; a payload-size rule-out or a not-installed entry is just skipped);
+read the `Adversarial review via ...` header to see who answered.
 
 Inside one backend, the model comes from a per-machine pool
 (`ADVERSARIAL_REVIEW_CODEX_MODEL_POOL` / `_AGY_MODEL_POOL` / `_PI_MODEL_POOL` /
@@ -207,6 +217,7 @@ loop:
                   (see above), or skip if nothing specific stands out
     critique = adversarial_review.py review <current_plan> \
                    [--focus-file <focus-hints-path>] \
+                   --author-model "<own model id>" \
                    --run-id <run_id>   # one call; rotates backends per run-id
     show "Round N critique" + critique in chat
 
