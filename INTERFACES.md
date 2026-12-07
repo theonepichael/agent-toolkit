@@ -1390,7 +1390,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `launch --slug <SLUG> [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
     - `--model` — model passed through to harness after a bare --
-    - `--cwd` — working directory for pi/copilot (--slug launches default to the item's repository main checkout)
+    - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
   - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention

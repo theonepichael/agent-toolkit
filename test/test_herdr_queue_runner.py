@@ -583,9 +583,42 @@ class LaunchTests(DelegateTests):
         self.addCleanup(os.chdir, original_cwd)
         self._launch_slug_expects_cwd(kind=None, expect_cwd=repo_root)
 
-    def test_launch_slug_without_cwd_copilot_starts_in_item_repo(self) -> None:
-        repo_root = Path(tempfile.gettempdir()) / "launch-cwd-repo"
-        self._launch_slug_expects_cwd(kind="copilot", expect_cwd=repo_root)
+    def test_launch_copilot_starts_in_the_prepared_worktree(self) -> None:
+        """copilot joins the agy/codex launch: the tab starts in its worktree."""
+        repo_root = Path(tempfile.gettempdir()) / "copilot-worktree-repo"
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": str(repo_root / "f.py")}],
+        }
+        with (
+            mock.patch.object(herdr_queue_runner, "resolve_backlog_item", return_value=item),
+            mock.patch.object(
+                herdr_queue_runner, "resolve_item_repos", return_value={repo_root}
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "copilot"]
+            )
+        self.assertEqual(code, 0, err)
+        prepare.assert_called_once_with("atk-example")
+        create = self.fake.named("tab", "create")[-1]
+        self.assertEqual(
+            create[create.index("--cwd") + 1], "/tmp/copilot-item-worktree"
+        )
+
+    def test_launch_copilot_refuses_cwd(self) -> None:
+        # --cwd is meaningless once the worktree supplies the tab's cwd; agy and
+        # codex already refuse it, and a silently ignored flag would be worse.
+        code, _, err = self.run_main(
+            ["launch", "--slug", "atk-example", "--cwd", "/tmp", "--kind", "copilot"]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("resolves the worktree", err)
 
     def test_launch_slug_without_cwd_refuses_when_item_missing(self) -> None:
         with mock.patch.object(
@@ -815,9 +848,14 @@ class LaunchLogTests(DelegateTests):
         self.assertNotIn("prompt", record)
 
     def test_worker_session_is_recorded_when_session_id_provided(self) -> None:
-        code, _out, _err = self.run_main(
-            ["launch", "--slug", "atk-foo", "--cwd", "/tmp", "--kind", "copilot"]
-        )
+        with mock.patch.object(
+            herdr_queue_runner,
+            "prepare_worker_worktree",
+            return_value="/tmp/copilot-item-worktree",
+        ):
+            code, _out, _err = self.run_main(
+                ["launch", "--slug", "atk-foo", "--kind", "copilot"]
+            )
         self.assertEqual(code, 0)
         record = json.loads(self._log_lines()[0])
         self.assertIsNotNone(record["worker_session"])
@@ -873,6 +911,125 @@ class CopilotKindTests(DelegateTests):
         self.assertIn("--model", passthrough)
         self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-5")
 
+    def test_build_agent_start_argv_copilot_passes_add_dir_roots(self) -> None:
+        argv = herdr_queue_runner.build_agent_start_argv(
+            name="copilot-worker",
+            pane="w:p1",
+            model=None,
+            kind="copilot",
+            writable_roots=["/tmp/agent-toolkit-atk-example", "/tmp/toolkit data"],
+        )
+        passthrough = argv[argv.index("--") + 1 :]
+        self.assertEqual(
+            passthrough,
+            [
+                "--allow-all-tools",
+                "--add-dir",
+                "/tmp/agent-toolkit-atk-example",
+                "--add-dir",
+                "/tmp/toolkit data",
+            ],
+        )
+        # The wider grant is never the answer: it disables path verification.
+        self.assertNotIn("--allow-all-paths", passthrough)
+
+    @pytest.mark.regression(
+        "copilot-launch-omits-toolkit-data-add-dir",
+        "AssertionError: Lists differ: [] != ['/tmp/tmpopay58bi/data']",
+    )
+    def test_launch_copilot_grants_toolkit_data_dir(self) -> None:
+        """A copilot launch starts in its worktree and grants the data dir."""
+        repo_root = Path(tempfile.gettempdir()) / "copilot-worktree-repo"
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": str(repo_root / "f.py")}],
+        }
+        fake = FakeHerdr()
+        with tempfile.TemporaryDirectory() as toolkit_home:
+            with (
+                mock.patch.object(herdr_queue_runner, "herdr", fake),
+                mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+                mock.patch.object(
+                    herdr_queue_runner, "resolve_backlog_item", return_value=item
+                ),
+                # Resolved by the pre-change launch path only; kept so a red run
+                # fails on the missing --add-dir rather than in setup.
+                mock.patch.object(
+                    herdr_queue_runner, "resolve_item_repos", return_value={repo_root}
+                ),
+                mock.patch.object(
+                    herdr_queue_runner,
+                    "prepare_worker_worktree",
+                    return_value="/tmp/copilot-item-worktree",
+                ) as prepare,
+                mock.patch.dict(
+                    os.environ,
+                    {"HERDR_ENV": "1", "AGENT_TOOLKIT_HOME": toolkit_home},
+                ),
+            ):
+                code, _out, err = self.run_main(
+                    ["launch", "--slug", "atk-example", "--kind", "copilot"]
+                )
+        self.assertEqual(code, 0, err)
+
+        start = fake.named("agent", "start")[0]
+        passthrough = start[start.index("--") + 1 :]
+        # Asserted before the mock call: on the pre-change code this is what
+        # fails, not an uncalled mock. The worktree needs no entry -- starting
+        # the tab there puts it inside the session's allowlist already.
+        self.assertEqual(
+            [
+                passthrough[i + 1]
+                for i, arg in enumerate(passthrough)
+                if arg == "--add-dir"
+            ],
+            [str(Path(toolkit_home) / "data")],
+        )
+        self.assertNotIn("--allow-all-paths", passthrough)
+        prepare.assert_called_once_with("atk-example")
+        # The agy/codex launch arrangement: the tab starts in the worktree.
+        create = fake.named("tab", "create")[0]
+        self.assertEqual(
+            create[create.index("--cwd") + 1], "/tmp/copilot-item-worktree"
+        )
+
+    def test_launch_copilot_refuses_before_creating_a_tab(self) -> None:
+        """A preparation refusal aborts the launch with no tab left behind."""
+        fake = FakeHerdr()
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": "/tmp/copilot-worktree-repo/f.py"}],
+        }
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(
+                herdr_queue_runner, "resolve_backlog_item", return_value=item
+            ),
+            # Resolved by the pre-change launch path only, so a red run reaches
+            # the code-0 assertion instead of refusing in setup.
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_item_repos",
+                return_value={Path("/tmp/copilot-worktree-repo")},
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                side_effect=herdr_queue_runner.RefusedError(
+                    "worktree setup failed for 'atk-example'"
+                ),
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _out, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "copilot"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("worktree setup failed", err)
+        # The worktree is prepared before the tab exists, so there is nothing
+        # to leak and nothing the operator has to close.
+        self.assertEqual(fake.named("tab", "create"), [])
+
     def test_build_agent_start_argv_pi_byte_identical_before(self) -> None:
         argv_pi_nomodel = herdr_queue_runner.build_agent_start_argv(
             name="pi-worker", pane="w:p1", model=None, kind="pi"
@@ -893,14 +1050,17 @@ class CopilotKindTests(DelegateTests):
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             code, out, _ = self.run_main([
                 "launch",
                 "--slug",
                 "atk-example",
-                "--cwd",
-                "/tmp",
                 "--kind",
                 "copilot",
                 "--model",

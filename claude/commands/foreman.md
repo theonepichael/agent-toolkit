@@ -71,7 +71,17 @@ call cap, send-back, approve and close — as a pi worker does (drill of
 `/backlog-item --auto <slug> --handoff` prompt and capture file as pi and agy,
 and `handoff` answers from the worker's own session record — Copilot's
 per-session `events.jsonl` for the session id the launch assigned — before
-falling back to the pane. Three differences matter to the operator:
+falling back to the pane. Four differences matter to the operator:
+
+- **Launch starts the tab in the item's worktree and grants its data dir.**
+  Copilot checks every file path against a session allowlist, so
+  `launch --kind copilot` starts the tab in the item's worktree — the same
+  arrangement agy and codex use, which also puts that worktree inside the
+  session's allowlist — and passes `--add-dir` for the toolkit data dir
+  (`~/.agent-toolkit/data`, where its spec and critique files live). It never passes
+  `--allow-all-paths`, which would disable path verification outright. A path
+  outside the worktree and that data dir still raises a path-access prompt,
+  which `answer` does not drive.
 
 - **Copilot worker gates use an interactive question picker.** herdr reports
   the worker as blocked while its `ask_user` call is open; `herdr agent prompt`

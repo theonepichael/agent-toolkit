@@ -1271,6 +1271,13 @@ class HandoffTests(unittest.TestCase):
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake_launch),
             mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            # The launch prepares the item's worktree before starting copilot;
+            # this sandbox has no backlog item to prepare.
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             code, out, err = self.run_main(
@@ -1278,8 +1285,6 @@ class HandoffTests(unittest.TestCase):
                     "launch",
                     "--slug",
                     "atk-ex",
-                    "--cwd",
-                    "/tmp",
                     "--handoff",
                     "--kind",
                     "copilot",

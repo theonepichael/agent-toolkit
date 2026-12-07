@@ -71,14 +71,17 @@ Copilot, ``answer`` picks the newest open ``ask_user`` call in ``events.jsonl``,
 cancels it, waits for completion and an unblocked worker, then prompts with the
 operator's decision.
 
-For a ``launch --slug`` with no ``--cwd``, the worker tab starts in the item's
+For a ``launch --slug`` with no ``--cwd``, a pi worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
 way ``prepare_worker_worktree`` resolves it -- never the caller's
 ``os.getcwd()``: a worker launched from a throwaway directory (e.g. a session
 scratchpad) records that directory as its cwd, and it is gone after a host
 restart, stalling pi's resume on a missing cwd. An explicit ``--cwd`` still
-wins; if the item's repository cannot be resolved to exactly one repository,
-launch refuses rather than falling back to the caller's cwd.
+wins for pi; if the item's repository cannot be resolved to exactly one
+repository, launch refuses rather than falling back to the caller's cwd.
+``agy``, ``codex`` and ``copilot`` workers instead resolve the item's worktree
+with ``prepare_worker_worktree`` and start the tab there, so they refuse
+``--cwd``.
 
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
@@ -553,6 +556,8 @@ def build_agent_start_argv(
             session_args += ["--session-id", session_id]
         if allow_all_tools:
             session_args += ["--allow-all-tools"]
+        for root in writable_roots or []:
+            session_args += ["--add-dir", root]
         if model:
             session_args += ["--model", model]
         if session_args:
@@ -3573,7 +3578,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
 
     cwd = args.cwd or os.getcwd()
     writable_roots: list[str] | None = None
-    if kind in ("agy", "codex"):
+    if kind in ("agy", "codex", "copilot"):
         cwd = prepare_worker_worktree(args.slug)
         if kind == "agy":
             check_agy_login()
@@ -3581,6 +3586,14 @@ def cmd_launch(args: argparse.Namespace) -> None:
             trust_agy_dir(cwd)
         elif kind == "codex":
             writable_roots = codex_writable_roots()
+        elif kind == "copilot":
+            # Starting in the worktree puts it inside Copilot's session
+            # allowlist already, so the one path it still needs granted is the
+            # toolkit data dir its spec and critique files live under.
+            # --add-dir validates each entry at startup ("Directory does not
+            # exist or cannot be accessed"), and that dir exists by now: the
+            # worktree was just resolved out of the store under it.
+            writable_roots = [str(agent_toolkit_paths.path_for("work-items").parent)]
     elif args.cwd is None:
         cwd = resolve_worker_cwd(args.slug)
 
@@ -3696,8 +3709,9 @@ def main() -> None:
     )
     launch.add_argument(
         "--cwd",
-        help="working directory for pi/copilot (--slug launches default to "
-        "the item's repository main checkout)",
+        help="working directory for pi (--slug launches default to the item's "
+        "repository main checkout; agy, codex and copilot resolve the item's "
+        "worktree instead)",
     )
     launch.add_argument(
         "--kind",
@@ -3906,7 +3920,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "launch":
-        if args.kind in ("agy", "codex") and args.cwd is not None:
+        if args.kind in ("agy", "codex", "copilot") and args.cwd is not None:
             parser.error(f"--kind {args.kind} resolves the worktree; omit --cwd")
         if args.handoff and args.kind not in ("pi", "agy", "copilot"):
             parser.error(

@@ -468,7 +468,7 @@
     "arg close agent: \u2014 the worker's herdr agent name",
     "arg handoff --expect-pane: \u2014 the pane this worker runs in (required)",
     "arg handoff agent: \u2014 the worker's herdr agent name",
-    "arg launch --cwd: \u2014 working directory for pi/copilot (--slug launches default to the item's repository main checkout)",
+    "arg launch --cwd: \u2014 working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)",
     "arg launch --handoff: \u2014 worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)",
     "arg launch --kind: \u2014 agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)",
     "arg launch --model: \u2014 model passed through to harness after a bare --",
