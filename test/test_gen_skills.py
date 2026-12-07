@@ -898,6 +898,18 @@ class LandSlugGuardTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class LandCopilotApprovalTests(unittest.TestCase):
+    def test_copilot_commit_gate_uses_interactive_picker(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        path = gs.OUTPUT_PATHS[("land", "copilot")]
+        text = " ".join(rendered[path].split())
+        gate = text.split("## 1. Gate: commit", 1)[1].split("## 2.", 1)[0]
+        self.assertIn("Copilot", gate, path)
+        self.assertIn("ask_user", gate, path)
+        self.assertIn("copilot -p", gate, path)
+        self.assertIn("plain text", gate, path)
+
+
 class DigestCaptureBeforeMarkerTests(unittest.TestCase):
     """A handoff worker must write its digest capture file before the marker.
 
@@ -1051,7 +1063,7 @@ class ForemanSendBackTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
     def test_copilot_worker_guidance_in_every_foreman_output(self) -> None:
-        """A Copilot worker is launched and landed like pi/agy, asked in text.
+        """A Copilot worker is launched and landed like pi/agy, asked by picker.
 
         `launch --handoff` accepts the kind, so the launch line, the
         commit-gate approval path and the `handoff` source must all name it —
@@ -1063,22 +1075,27 @@ class ForemanSendBackTests(unittest.TestCase):
             if skill != "foreman":
                 continue
             seen += 1
-            text = " ".join(rendered[path].split())
+            raw = rendered[path]
+            text = " ".join(raw.split())
             self.assertIn("--kind {pi,agy,copilot}", text, path)
             self.assertIn("events.jsonl", text, path)
             self.assertIn("including AgY and Copilot workers", text, path)
-            # Slice the Copilot section: it must send the commit gate through a
-            # prompt. Swapping in `answer --index 1` for the approval keeps the
-            # surrounding prose intact, so only a section-scoped assertion that
-            # also pins the prohibition catches it.
-            section = text.split("### Known limitations: Copilot workers", 1)[1]
-            copilot = section.split("## 2.", 1)[0]
-            self.assertIn("herdr agent prompt <agent>", copilot, path)
-            self.assertIn("`answer --index 1` does not apply", copilot, path)
-            self.assertIn("AI Credits", copilot, path)
-            # The review comes before either transport and is no longer scoped
-            # to a picker worker, so a plain-text approval is reviewed like a
-            # picker one.
+            self.assertIn("### Known limitations: Copilot workers", raw, path)
+            copilot_section = raw.split(
+                "### Known limitations: Copilot workers", 1
+            )[1].split("## 2.", 1)[0]
+            self.assertIn("herdr_queue_runner.py answer", copilot_section, path)
+            self.assertIn("ask_user", copilot_section, path)
+            warning_lines = [
+                line
+                for line in copilot_section.splitlines()
+                if "send-keys enter" in line
+            ]
+            self.assertTrue(warning_lines, path)
+            self.assertTrue(
+                any("never" in line.lower() for line in warning_lines), path
+            )
+            # Review remains ahead of each harness-specific approval transport.
             gate = text.split("### Commit-gate review", 1)[1]
             self.assertNotIn("blocks on its commit picker", gate, path)
             self.assertIn("First review", gate, path)
@@ -1087,8 +1104,9 @@ class ForemanSendBackTests(unittest.TestCase):
                 gate.index("--index 1"),
                 path,
             )
-            self.assertIn("AgY and Copilot have no commit picker", gate, path)
-            self.assertIn("herdr agent prompt <agent>", gate, path)
+            self.assertIn("Copilot", gate, path)
+            self.assertIn("ask_user", gate, path)
+            self.assertIn("--option", gate, path)
             # Step 6, not the limitations section, is where `handoff`'s sources
             # are stated to the operator.
             landing = text.split("## 6. Landing", 1)[1].split("## 7.", 1)[0]

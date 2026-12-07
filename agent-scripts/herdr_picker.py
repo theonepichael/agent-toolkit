@@ -219,7 +219,11 @@ def match_option(
     excluding the always-present free-text escape option. Returns None on no
     match or an ambiguous match -- never guesses.
     """
-    candidates = [o for o in options if o.label.lower() != OTHER_OPTION_LABEL.lower()]
+    candidates = [
+        option
+        for option in options
+        if option.label.casefold() != OTHER_OPTION_LABEL.casefold()
+    ]
     needle = answer.strip().lower()
     if not needle:
         return None

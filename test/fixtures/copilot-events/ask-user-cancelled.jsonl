@@ -1,0 +1,2 @@
+{"type":"tool.execution_start","toolCallId":"ask_4cc9","data":{"toolName":"ask_user","arguments":{"message":"Approve commit?","requestedSchema":{"type":"object","properties":{"answer":{"type":"string","enum":["Yes, commit","No"]}},"required":["answer"]}}}}
+{"type":"tool.execution_complete","toolCallId":"ask_4cc9","toolTelemetry":{"properties":{"elicitation_action":"cancel"}}}

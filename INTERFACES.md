@@ -1414,14 +1414,14 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--elapsed-cap-total` — aggregate elapsed-time cap (seconds) fallback for watched agy agents with unreadable databases
     - `--planning-note-usd` — report a one-line planning note for a watched pi worker whose session spend reaches USD with no file written yet (report-only, acked via --ack-cost)
     - `--ack-cost` — acknowledge a cost/call/elapsed/planning alert by the 'ack' token its report printed (repeatable; needs the cap or flag that produced it)
-  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>]` — drive a live worker's question-tool picker by option, or free text via --other
+  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>]` — answer a Pi picker or a Copilot ask_user call by schema choice or --other
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker is parked in (required)
-    - `--option` — match an option by label
+    - `--option` — match a visible label; for Copilot, an exact schema label or value
     - `--index` — select by 1-based option index
     - `--other` — select the free-text escape option
     - `--text` — free-text to send (only with --other)
-    - `--settle-s` — seconds to wait for the highlight/editor to settle (default 5) (default: 5.0)
+    - `--settle-s` — seconds per wait for the Pi highlight/editor or Copilot cancellation and status (default 5) (default: 5.0)
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line (its pi session, or copilot's events.jsonl, else its pane)
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -2213,7 +2213,7 @@ the workflow's template plus its generator's capability/parameter tables.
 - **`/draft-voice`** — Apply the user's own voice and formatting rules when drafting an outgoing informal peer message on their behalf — a Teams reply, a Slack-style ping, a PR comment to a teammate. Use when asked to 'draft a reply', 'write a Teams message', 'draft a Slack message to my teammate', 'write a PR comment', 'respond to this PR comment', 'draft a message to my coworker', or similar. Do not use for formal drafts (email to a director, a written PR description, a public README) — ask before applying these rules there.
   - Source: `claude/commands/draft-voice.md` (hand-authored)
   - Installed at: `~/.claude/commands/draft-voice.md` (claude)
-- **`/foreman`** — Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy and copilot ask in plain text), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
+- **`/foreman`** — Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
   - Generated from: `templates/foreman.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/foreman.md` (claude)

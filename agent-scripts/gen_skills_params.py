@@ -1805,10 +1805,7 @@ print; don't just narrate a one-line confirmation.\nA tokenless agent — one th
         "ARGS": _ARGS["copilot"],
         "COMMIT_GATE_BODY": (
             """\
-Show the staged diff (read from the worktree, not root) (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop — ask in
-plain text for explicit commit approval, stating your recommendation
-first. No exceptions for being mid-pipeline, and no exception for code an
-external executor wrote (the shared instructions file)."""
+Show the staged diff (read from the worktree, not root) (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop before committing until you have explicit commit approval. In an interactive Copilot session where `ask_user` is available, use Copilot's interactive question picker and state your recommendation first. In headless `copilot -p`, where `ask_user` is unavailable, state the approval request in plain text and stop; never commit without an explicit affirmative answer. No exceptions for being mid-pipeline, and no exception for code an external executor wrote (the shared instructions file)."""
         ),
         "LAND_BODY": (
             """\
@@ -3303,14 +3300,14 @@ FOREMAN_PARAMS: dict[str, dict[str, str]] = {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy and copilot ask in plain text), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
+description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
 ---""",
     },
     "copilot": {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy and copilot ask in plain text), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
+description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
 allowed-tools: shell
 ---""",
     },

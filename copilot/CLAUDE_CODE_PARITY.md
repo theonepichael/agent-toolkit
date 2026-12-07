@@ -235,41 +235,35 @@ backlog verbatim.
   `copilot -p` edit, confirmed the hook auto-fixed it before the next
   tool call saw the file.
 
-- **No structured multi-choice prompt widget.** Nothing in
-  `copilot --help`, the full slash-command survey (`copilot help commands`),
-  `copilot help config`, the `skill` subcommand family, or any of the
-  official customization docs (*Adding agent skills*, *Using hooks*,
-  *Adding custom instructions*, *Invoking custom agents*) exposes an
-  AskUserQuestion-style structured multi-choice prompt surface. **Confirmed:
-  Copilot CLI is in the plain-text-question tier along with agy** — not
-  opencode, which has its own structured `question` tool (confirmed in its
-  own command/skill files) despite earlier drafts of this doc lumping it
-  in — and not the Claude Code tier. The ported skills' existing treatment
-  (plain-text question, recommendation first per CLAUDE.md's "Judgment
-  calls — lead with a recommendation") is correct and needs no change.
+- **Interactive question surface versus `copilot -p`.** A 2026-12-05/07
+  herdr-worker drill on Copilot CLI 1.0.120 confirmed that an interactive
+  worker can call `ask_user` and show a structured choice picker. herdr
+  reports the worker blocked while that call is open; `herdr agent prompt`
+  is refused until the question is cancelled. The worker's `events.jsonl`
+  records the `tool.execution_start` arguments (including
+  `requestedSchema`) and the matching `tool.execution_complete` with
+  `elicitation_action`. Sending Escape recorded cancellation, after which
+  `herdr agent prompt` delivered the operator's decision. Foreman's
+  `herdr_queue_runner.py answer` follows that event-based path and does not
+  parse Copilot's rendered screen text. The observed gate picker defaulted to
+  No; the foreman must choose the affirmative schema value explicitly rather
+  than trust the cursor or press Enter blindly.
 
-  **Re-checked 2026-08-19 against a new CLI feature: still holds, with one
-  untested caveat.** Copilot CLI shipped an `ask_user` tool in its 2026-01-21
-  release (*GitHub Copilot CLI: Plan before you build, steer as you go*),
-  which shows a numbered list of selectable options in the terminal — a real
-  structured-choice surface, not just free text. This could have overturned
-  the finding above. It doesn't, for the way skills invoke it:
-  - The official *Adding agent skills* doc's `allowed-tools` field only
-    documents `shell`/`bash` as tools a skill can request — no `ask_user`.
-  - Live-tested via `copilot -p` (installed CLI 1.0.80): a prompt explicitly
-    instructing the model to "use whatever structured question/choice tool
-    you have available" produced a plain-text question with no tool call
-    (`toolRequests: []`) in both a normal run (this repo's own
-    `~/.copilot/copilot-instructions.md` loaded) and a `--no-custom-instructions`
-    run — the latter's own unprompted words: "No structured choice/selection
-    tool is available in this environment."
-  - **Caveat, not yet tested:** `ask_user` is documented tied to `--plan`/
-    `--mode plan`, a real interactive TUI mode this probe didn't drive (`-p`
-    is non-interactive print mode only). If a live interactive `--plan`
-    session is ever confirmed to expose `ask_user` to a running skill, this
-    entry needs another pass — until then, `-p` mode (what `copilot -p`
-    skill invocations from other tooling use) is confirmed to still have no
-    structured-choice tool.
+  The drill also observed herdr report `idle` while the pane still showed
+  active work, so status alone is not proof that the worker is ready for a
+  prompt. A Copilot `--model auto` footer showed the routed model
+  `gpt-6-luna`, while the review command omitted `--author-model` and reported
+  the author family unknown. This item does not change automatic model-family
+  exclusion behavior; pass the observed model to `review-diff` when known.
+
+  This observation is specific to the interactive herdr worker and does not
+  establish that `copilot -p` skills can call `ask_user`. The 2026-08-19
+  `copilot -p` probe (CLI 1.0.80) still produced a plain-text question and no
+  tool call (`toolRequests: []`) both with and without custom instructions.
+  The official *Adding agent skills* docs also only document `shell`/`bash`
+  as tools a skill can request. Keep the two invocation modes distinct; do
+  not generalize the worker picker to headless `-p` skill prompts, or change
+  `harness_spec.py`'s empty `structured_choice` capability for Copilot.
 
 - **Mid-skill delegation works (2026-08-03 finding).** A throwaway
   `~/.copilot/skills/zz-probe-delegation/SKILL.md` whose body said "now use

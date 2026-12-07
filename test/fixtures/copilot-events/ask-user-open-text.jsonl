@@ -1,0 +1,1 @@
+{"type":"tool.execution_start","toolCallId":"ask_4cc9","data":{"toolName":"ask_user","arguments":{"message":"What should change?","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}}}}

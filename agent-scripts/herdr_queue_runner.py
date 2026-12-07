@@ -66,7 +66,10 @@ message") hides the ``FOREMAN-HANDOFF`` line entirely. ``answer`` uses the pi
 log to tell an unanswered ``question`` call (exit 6, ``picker_not_in_view``)
 apart from a worker that is simply not showing a picker (exit 3). Both resolve
 the session from the live agent metadata first and the launch ledger second,
-and both treat ``--expect-pane`` as an identity check, not a lookup.
+and both treat ``--expect-pane`` as an identity check, not a lookup. For
+Copilot, ``answer`` picks the newest open ``ask_user`` call in ``events.jsonl``,
+cancels it, waits for completion and an unblocked worker, then prompts with the
+operator's decision.
 
 For a ``launch --slug`` with no ``--cwd``, the worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
@@ -116,9 +119,11 @@ import tempfile
 import time
 import uuid
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from datetime import time as dt_time
 from pathlib import Path
+from typing import NoReturn
 
 # Deliberately NOT .resolve()'d: dev_status.py and this script may live in
 # different repos' checkouts, so resolving the symlink back to its own
@@ -289,12 +294,12 @@ def _launch_log_lock() -> Iterator[None]:
         os.close(fd)
 
 
-def _worker_session_id(session: object) -> str | None:
+def _worker_session_id(session: object, *, harness: str | None = None) -> str | None:
     """A worker's session-id string from its ``agent_session``; else None.
 
     pi's is the session-file path; agy's is the raw conversation id (or db
-    path) string, or a bare string. Anything empty, whitespace-only, or not a
-    known session shape is None -- never a malformed listing.
+    path) string; Copilot's is its session id. Anything empty, whitespace-only,
+    or not a known session shape is None -- never a malformed listing.
     """
     if isinstance(session, str):
         return session.strip() or None
@@ -308,6 +313,14 @@ def _worker_session_id(session: object) -> str | None:
         or session.get("source") == "herdr:antigravity_cli"
     ):
         for key in ("value", "agent_session_id", "agent_session_path"):
+            val = session.get(key)
+            if isinstance(val, str) and val.strip():
+                return val
+    if harness == "copilot" or (
+        session.get("agent") == "copilot"
+        or session.get("source") == "herdr:copilot_cli"
+    ):
+        for key in ("value", "agent_session_id", "session_id"):
             val = session.get(key)
             if isinstance(val, str) and val.strip():
                 return val
@@ -708,6 +721,17 @@ def _is_pi_agent(raw: dict[str, object]) -> bool:
     if isinstance(session, dict) and session.get("agent") == "pi":
         return True
     return raw.get("agent") == "pi" or raw.get("display_agent") == "pi"
+
+
+def _is_copilot_agent(raw: dict[str, object]) -> bool:
+    """Return True if Herdr metadata identifies this agent as Copilot."""
+    session = raw.get("agent_session")
+    if isinstance(session, dict) and (
+        session.get("agent") == "copilot"
+        or session.get("source") == "herdr:copilot_cli"
+    ):
+        return True
+    return raw.get("agent") == "copilot" or raw.get("display_agent") == "copilot"
 
 
 def _agy_session_db(session: object) -> Path | None:
@@ -2044,8 +2068,8 @@ def _copilot_handoff_line(path: Path) -> str | None:
     ``assistant.message`` records only: a ``user.message`` (the worker's own
     prompt, which carries a real-looking line), tool-call arguments, session
     records and thinking text all carry the marker's shape and must never be
-    read as a handoff. A read that fails part-way returns None rather than an
-    earlier, complete-looking line.
+    read as a handoff. Malformed/non-object records are ignored; an I/O failure
+    returns None rather than an earlier, complete-looking line.
     """
     found: str | None = None
     try:
@@ -2078,21 +2102,164 @@ def _copilot_handoff_line(path: Path) -> str | None:
 
 def _copilot_record_events_file(
     record: dict[str, object] | None,
+    expected_session: str | None = None,
 ) -> Path | None:
     """The Copilot event log a ledger ``record`` names; else None.
 
-    A record that states its harness is trusted on it; a row written before
-    ``worker_harness`` existed falls back to the fact that only Copilot's
-    session ids name an ``events.jsonl`` (a pi session is a path, an agy
-    session a conversation id).
+    When the live session is known, it must match the launch record exactly.
+    Legacy records without a harness can still be resolved for `handoff`;
+    `answer` always supplies the live session id before using this route.
     """
     if record is None:
         return None
     harness = record.get("worker_harness")
-    if isinstance(harness, str) and harness and harness != "copilot":
+    if harness not in (None, "", "copilot"):
         return None
     session = record.get("worker_session")
+    if expected_session is not None and session != expected_session:
+        return None
     return copilot_events_file(session if isinstance(session, str) else None)
+
+
+@dataclass(frozen=True)
+class _CopilotAskUserCall:
+    call_id: str
+    message: str
+    requested_schema: dict[str, object]
+
+
+@dataclass(frozen=True)
+class _CopilotChoice:
+    index: int
+    label: str
+    value: str
+
+
+class _CopilotEventError(ValueError):
+    """Malformed Copilot question events."""
+
+
+def _copilot_event_field(
+    record: dict[str, object], data: dict[str, object], key: str
+) -> object:
+    return record.get(key, data.get(key))
+
+
+def _copilot_tool_call_id(
+    record: dict[str, object], data: dict[str, object]
+) -> str | None:
+    call_id = _copilot_event_field(record, data, "toolCallId")
+    return call_id if isinstance(call_id, str) and call_id else None
+
+
+def _copilot_ask_user_records(
+    path: Path,
+) -> tuple[dict[str, _CopilotAskUserCall], set[str]]:
+    open_questions: dict[str, _CopilotAskUserCall] = {}
+    completions: set[str] = set()
+    with path.open("rb") as handle:
+        for raw in handle:
+            stripped_bytes = raw.strip()
+            if not stripped_bytes:
+                continue
+            try:
+                stripped = stripped_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise _CopilotEventError("events.jsonl contains invalid UTF-8") from exc
+            try:
+                record = json.loads(stripped)
+            except json.JSONDecodeError as exc:
+                raise _CopilotEventError(
+                    "events.jsonl contains malformed JSON"
+                ) from exc
+            if not isinstance(record, dict):
+                raise _CopilotEventError("events.jsonl record is not an object")
+            data = record.get("data")
+            data = data if isinstance(data, dict) else {}
+            event_type = record.get("type")
+            if event_type == "tool.execution_start":
+                tool_name = _copilot_event_field(record, data, "toolName")
+                if tool_name != "ask_user":
+                    continue
+                call_id = _copilot_tool_call_id(record, data)
+                if call_id is None:
+                    raise _CopilotEventError("ask_user start has no toolCallId")
+                arguments = _copilot_event_field(record, data, "arguments")
+                if not isinstance(arguments, dict):
+                    raise _CopilotEventError("ask_user start has malformed arguments")
+                message = arguments.get("message")
+                schema = arguments.get("requestedSchema")
+                if not isinstance(message, str) or not isinstance(schema, dict):
+                    raise _CopilotEventError("ask_user start has malformed schema")
+                open_questions.pop(call_id, None)
+                open_questions[call_id] = _CopilotAskUserCall(call_id, message, schema)
+                completions.discard(call_id)
+            elif event_type == "tool.execution_complete":
+                call_id = _copilot_tool_call_id(record, data)
+                if call_id is not None:
+                    open_questions.pop(call_id, None)
+                    completions.add(call_id)
+    return open_questions, completions
+
+
+def _open_copilot_ask_user(path: Path) -> _CopilotAskUserCall | None:
+    open_questions, _ = _copilot_ask_user_records(path)
+    return next(reversed(open_questions.values()), None)
+
+
+def _copilot_completion(path: Path, call_id: str) -> bool:
+    _, completions = _copilot_ask_user_records(path)
+    return call_id in completions
+
+
+def _copilot_choice_options(
+    requested_schema: dict[str, object],
+) -> list[_CopilotChoice]:
+    if requested_schema.get("type") != "object":
+        return []
+    properties = requested_schema.get("properties")
+    if not isinstance(properties, dict) or len(properties) != 1:
+        return []
+    field = next(iter(properties.values()))
+    if not isinstance(field, dict) or field.get("type") != "string":
+        return []
+    choices: list[tuple[str, str]] = []
+    if "oneOf" in field:
+        one_of = field.get("oneOf")
+        if not isinstance(one_of, list) or not one_of:
+            return []
+        for option in one_of:
+            if not isinstance(option, dict):
+                return []
+            value = option.get("const")
+            label = option.get("title", value)
+            if (
+                not isinstance(value, str)
+                or not value.strip()
+                or not isinstance(label, str)
+                or not label.strip()
+            ):
+                return []
+            choices.append((label, value))
+        if len({value for _, value in choices}) != len(choices):
+            return []
+    else:
+        enum = field.get("enum")
+        if (
+            "enumNames" in field
+            or not isinstance(enum, list)
+            or not enum
+            or not all(isinstance(value, str) and value.strip() for value in enum)
+            or len(set(enum)) != len(enum)
+        ):
+            return []
+        choices = [(value, value) for value in enum]
+    if not choices:
+        return []
+    return [
+        _CopilotChoice(index, label, value)
+        for index, (label, value) in enumerate(choices, 1)
+    ]
 
 
 def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
@@ -2207,6 +2374,12 @@ def build_pane_send_text_argv(pane: str, text: str) -> list[str]:
     return ["pane", "send-text", pane, text]
 
 
+def _agent_get_record(listing: dict[str, object]) -> dict[str, object] | None:
+    result = listing.get("result")
+    agent = result.get("agent") if isinstance(result, dict) else None
+    return agent if isinstance(agent, dict) else None
+
+
 def parse_agent_get(listing: dict[str, object]) -> dict[str, str] | None:
     """Status, pane, tab and pi session path out of a `herdr agent get` envelope.
 
@@ -2214,9 +2387,8 @@ def parse_agent_get(listing: dict[str, object]) -> dict[str, str] | None:
     reads as ``""`` and never makes the parse fail, so `answer`'s status/pane
     checks are unchanged.
     """
-    result = listing.get("result")
-    agent = result.get("agent") if isinstance(result, dict) else None
-    if not isinstance(agent, dict):
+    agent = _agent_get_record(listing)
+    if agent is None:
         return None
     status = agent.get("agent_status")
     if not isinstance(status, str):
@@ -2254,7 +2426,7 @@ class AnswerOutcome(Exception):
         self.reason = reason
 
 
-def _answer_outcome(code: int, result: str, input_sent: str, reason: str) -> None:
+def _answer_outcome(code: int, result: str, input_sent: str, reason: str) -> NoReturn:
     print(json.dumps({"result": result, "input_sent": input_sent, "reason": reason}))
     raise SystemExit(code)
 
@@ -2335,6 +2507,159 @@ def _visible_editor_text(pane: str) -> str:
     return "".join(parsed.editor_text_lines) if parsed else ""
 
 
+def _has_text_entry(content: str) -> bool:
+    return herdr_picker.parse_edit_mode(content) is not None
+
+
+def _copilot_answer_text(
+    args: argparse.Namespace, question: _CopilotAskUserCall
+) -> str:
+    if args.other:
+        return args.text
+    options = _copilot_choice_options(question.requested_schema)
+    if not options:
+        _answer_outcome(
+            3,
+            "needs_manual",
+            "none",
+            "Copilot ask_user schema has no supported choice list",
+        )
+    if args.option is not None:
+        matches = [
+            option for option in options if args.option in (option.label, option.value)
+        ]
+        if len(matches) != 1:
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                "answer did not match exactly one schema option",
+            )
+        selected = matches[0]
+    else:
+        selected = next(
+            (option for option in options if option.index == args.index), None
+        )
+    if selected is None:
+        _answer_outcome(
+            3,
+            "needs_manual",
+            "none",
+            f"--index {args.index} is out of range for the Copilot schema",
+        )
+    answer = selected.label
+    if selected.value != selected.label:
+        answer += f" (schema value: {selected.value})"
+    return f"{question.message}\nAnswer: {answer}"
+
+
+def _copilot_live_info(agent: str, pane: str, session_id: str) -> dict[str, str] | None:
+    listing = herdr(build_agent_get_argv(agent))
+    info = parse_agent_get(listing)
+    live_agent = _agent_get_record(listing)
+    if (
+        info is None
+        or info["status"] not in ("blocked", "working", "idle", "done")
+        or info["pane"] != pane
+        or live_agent is None
+        or not _is_copilot_agent(live_agent)
+        or _worker_session_id(live_agent.get("agent_session"), harness="copilot")
+        != session_id
+        or _copilot_record_events_file(_ledger_record(pane), session_id) is None
+    ):
+        return None
+    return info
+
+
+def _answer_copilot_question(
+    agent: str,
+    pane: str,
+    path: Path,
+    session_id: str,
+    question: _CopilotAskUserCall,
+    prompt: str,
+    settle_s: float,
+) -> None:
+    try:
+        current_question = _open_copilot_ask_user(path)
+    except (OSError, _CopilotEventError) as exc:
+        _answer_outcome(
+            3, "needs_manual", "none", f"could not read Copilot events.jsonl: {exc}"
+        )
+    if current_question is None or current_question.call_id != question.call_id:
+        _answer_outcome(
+            3, "needs_manual", "none", "Copilot question changed before cancellation"
+        )
+
+    try:
+        live_info = _copilot_live_info(agent, pane, session_id)
+    except RefusedError as exc:
+        _answer_outcome(3, "needs_manual", "none", str(exc))
+    if live_info is None or live_info["status"] != "blocked":
+        _answer_outcome(
+            3,
+            "needs_manual",
+            "none",
+            "Copilot worker identity or blocked state changed before cancellation",
+        )
+
+    input_sent = "none"
+    _send(build_pane_send_keys_argv(pane, ["esc"]), input_sent)
+    input_sent = "navigation"
+    try:
+        completed = _poll_until(
+            lambda: _copilot_completion(path, question.call_id),
+            settle_s,
+        )
+    except (OSError, _CopilotEventError) as exc:
+        _answer_outcome(
+            4, "needs_manual", input_sent, f"could not read Copilot events.jsonl: {exc}"
+        )
+    if not completed:
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            "Copilot did not complete the pending question",
+        )
+
+    try:
+        ready = _poll_until(
+            lambda: (
+                (info := _copilot_live_info(agent, pane, session_id)) is not None
+                and info["status"] != "blocked"
+            ),
+            settle_s,
+        )
+    except OSError as exc:
+        _answer_outcome(
+            4, "needs_manual", input_sent, f"could not read Copilot events.jsonl: {exc}"
+        )
+    except (RefusedError, _CopilotEventError) as exc:
+        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+    if not ready:
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            "Copilot worker remained blocked after cancellation",
+        )
+    try:
+        final_info = _copilot_live_info(agent, pane, session_id)
+    except RefusedError as exc:
+        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+    if final_info is None or final_info["status"] == "blocked":
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            "Copilot worker state changed before the follow-up prompt",
+        )
+    _send(["agent", "prompt", agent, prompt], input_sent)
+    input_sent = "submitted"
+    _answer_outcome(0, "ok", input_sent, "decision prompt sent")
+
+
 def _run_answer(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
     agent = args.agent
@@ -2349,6 +2674,7 @@ def _run_answer(args: argparse.Namespace) -> None:
 
     listing = herdr(build_agent_get_argv(agent))
     info = parse_agent_get(listing)
+    live_agent = _agent_get_record(listing)
     if info is None:
         raise RefusedError(f"agent get for {agent!r} returned no recognizable status")
     if info["status"] != "blocked":
@@ -2361,6 +2687,59 @@ def _run_answer(args: argparse.Namespace) -> None:
     if info["pane"] != pane:
         _answer_outcome(
             3, "needs_manual", "none", f"pane is {info['pane']!r}, expected {pane!r}"
+        )
+
+    record = _ledger_record(pane)
+    live_copilot = live_agent is not None and _is_copilot_agent(live_agent)
+    if live_copilot:
+        session_id = (
+            _worker_session_id(live_agent.get("agent_session"), harness="copilot")
+            if live_agent is not None
+            else None
+        )
+        events_file = _copilot_record_events_file(record, session_id)
+        if not session_id or events_file is None:
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                "live Copilot session does not match a launch record",
+            )
+        try:
+            question = _open_copilot_ask_user(events_file)
+        except (OSError, _CopilotEventError) as exc:
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                f"could not read Copilot events.jsonl: {exc}",
+            )
+        if question is None:
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                "no open Copilot ask_user call",
+            )
+        prompt = _copilot_answer_text(args, question)
+        _answer_copilot_question(
+            agent, pane, events_file, session_id, question, prompt, settle_s
+        )
+        return
+    known_other_harness = live_agent is not None and (
+        _is_pi_agent(live_agent) or _is_agy_agent(live_agent)
+    )
+    if (
+        not live_copilot
+        and not known_other_harness
+        and record is not None
+        and record.get("worker_harness") == "copilot"
+    ):
+        _answer_outcome(
+            3,
+            "needs_manual",
+            "none",
+            "live harness metadata is unavailable for the Copilot launch record",
         )
 
     content = read_pane_text(pane, source="visible")
@@ -2423,7 +2802,11 @@ def _run_answer(args: argparse.Namespace) -> None:
 
     if args.other:
         target = next(
-            (o for o in picker.options if o.label == herdr_picker.OTHER_OPTION_LABEL),
+            (
+                option
+                for option in picker.options
+                if option.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold()
+            ),
             None,
         )
         if target is None:
@@ -2439,7 +2822,7 @@ def _run_answer(args: argparse.Namespace) -> None:
                 "none",
                 f"--option {args.option!r} matched no listed option (or was ambiguous)",
             )
-        if target.label == herdr_picker.OTHER_OPTION_LABEL:
+        if target.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold():
             _answer_outcome(
                 3, "needs_manual", "none", "select the free-text escape via --other"
             )
@@ -2449,7 +2832,7 @@ def _run_answer(args: argparse.Namespace) -> None:
             _answer_outcome(
                 3, "needs_manual", "none", f"--index {args.index} is out of range"
             )
-        if target.label == herdr_picker.OTHER_OPTION_LABEL:
+        if target.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold():
             _answer_outcome(
                 3, "needs_manual", "none", "select the free-text escape via --other"
             )
@@ -2480,10 +2863,7 @@ def _run_answer(args: argparse.Namespace) -> None:
         _send(build_pane_send_keys_argv(pane, ["enter"]), input_sent)
         input_sent = "navigation"
         in_edit = _poll_until(
-            lambda: (
-                herdr_picker.parse_edit_mode(read_pane_text(pane, source="visible"))
-                is not None
-            ),
+            lambda: _has_text_entry(read_pane_text(pane, source="visible")),
             settle_s,
         )
         if not in_edit:
@@ -2541,12 +2921,12 @@ def _finish_answer(pane: str, input_sent: str, settle_s: float) -> None:
 
 
 def cmd_answer(args: argparse.Namespace) -> None:
-    """Drive a live worker's question-tool picker by option, or free text via --other.
+    """Answer a Pi picker or a Copilot ask_user call using its schema or --other.
 
     Exit codes: 0 ok, 2 refused (herdr-level), 3 needs_manual with nothing sent,
-    4 needs_manual after navigation or text was sent, 5 submitted but the picker
-    persisted, 6 ``picker_not_in_view`` -- an unanswered question call is open in
-    the worker's session while no picker parses from its visible pane.
+    4 needs_manual after navigation or Pi editor text was sent, 5 submitted but
+    unconfirmed (the Pi picker persisted), 6 ``picker_not_in_view`` for an
+    unanswered Pi question call hidden from the visible pane.
     """
     try:
         _run_answer(args)
@@ -3454,13 +3834,16 @@ def main() -> None:
 
     answer = sub.add_parser(
         "answer",
-        help="drive a live worker's question-tool picker by option, or free text via --other",
+        help="answer a Pi picker or a Copilot ask_user call by schema choice or --other",
     )
     answer.add_argument("agent", help="the worker's herdr agent name")
     answer.add_argument(
         "--expect-pane", required=True, help="the pane this worker is parked in"
     )
-    answer.add_argument("--option", help="match an option by label")
+    answer.add_argument(
+        "--option",
+        help="match a visible label; for Copilot, an exact schema label or value",
+    )
     answer.add_argument("--index", type=int, help="select by 1-based option index")
     answer.add_argument(
         "--other", action="store_true", help="select the free-text escape option"
@@ -3470,7 +3853,8 @@ def main() -> None:
         "--settle-s",
         type=float,
         default=5.0,
-        help="seconds to wait for the highlight/editor to settle (default 5)",
+        help="seconds per wait for the Pi highlight/editor or Copilot cancellation "
+        "and status (default 5)",
     )
     answer.set_defaults(func=cmd_answer)
 

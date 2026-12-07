@@ -43,10 +43,7 @@ seed guard), so only use it after confirming those are satisfied, and surface
 the override and the bypass in the approval prompt. Do not use `--no-verify`
 when no hook refuses the commit.
 
-Show the staged diff (read from the worktree, not root) (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop — ask in
-plain text for explicit commit approval, stating your recommendation
-first. No exceptions for being mid-pipeline, and no exception for code an
-external executor wrote (the shared instructions file). The proposed commit is the staged tree: review
+Show the staged diff (read from the worktree, not root) (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop before committing until you have explicit commit approval. In an interactive Copilot session where `ask_user` is available, use Copilot's interactive question picker and state your recommendation first. In headless `copilot -p`, where `ask_user` is unavailable, state the approval request in plain text and stop; never commit without an explicit affirmative answer. No exceptions for being mid-pipeline, and no exception for code an external executor wrote (the shared instructions file). The proposed commit is the staged tree: review
 `git status` and `git diff --cached` (`--stat` first when it runs past ~50
 lines), not only an unstaged `git diff`, before
 requesting approval. Show the `review-diff` report (its reviewer, spec and rounds lines, and

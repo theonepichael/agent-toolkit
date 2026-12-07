@@ -34,6 +34,7 @@ from pytest_shim import pytest  # noqa: E402
 
 
 PICKER_DIR = Path(__file__).resolve().parent / "fixtures" / "picker"
+COPILOT_EVENTS_DIR = Path(__file__).resolve().parent / "fixtures" / "copilot-events"
 
 
 def _picker_screen(name: str) -> str:
@@ -767,6 +768,250 @@ class AnswerTests(unittest.TestCase):
         )
         self.assertEqual(code, 4)
         self.assertEqual(json.loads(out)["input_sent"], "navigation")
+
+class CopilotAnswerFakeHerdr:
+    def __init__(
+        self,
+        events_path: Path,
+        *,
+        harness: str = "copilot",
+        session_id: str = "11111111-2222-4333-8444-555555555555",
+        record_cancel_completion: bool = True,
+        ready_after_cancel: bool = True,
+        status_after_cancel: str = "idle",
+        pane_text: str | None = None,
+    ) -> None:
+        self.events_path = events_path
+        self.harness = harness
+        self.session_id = session_id
+        self.record_cancel_completion = record_cancel_completion
+        self.ready_after_cancel = ready_after_cancel
+        self.status_after_cancel = status_after_cancel
+        self.pane_text = pane_text or "Stable worker output"
+        self.escaped = False
+        self.submitted = False
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> dict[str, object]:
+        self.calls.append(list(argv))
+        if argv[:2] == ["agent", "get"]:
+            status = (
+                self.status_after_cancel
+                if self.escaped and self.ready_after_cancel
+                else "blocked"
+            )
+            return {
+                "result": {
+                    "agent": {
+                        "agent_status": status,
+                        "pane_id": "w:p1",
+                        "agent": self.harness,
+                        "agent_session": {
+                            "kind": "id",
+                            "value": self.session_id,
+                            "agent": self.harness,
+                        },
+                    }
+                }
+            }
+        if argv[:3] == ["pane", "send-keys", "w:p1"]:
+            if argv[3:] == ["esc"]:
+                self.escaped = True
+                if self.record_cancel_completion:
+                    completion = (
+                        COPILOT_EVENTS_DIR / "ask-user-cancelled.jsonl"
+                    ).read_text(encoding="utf-8").splitlines()[-1]
+                    with self.events_path.open("a", encoding="utf-8") as handle:
+                        handle.write(completion + "\n")
+            elif argv[3:] == ["enter"]:
+                self.submitted = True
+            return {"result": {}}
+        if argv[:2] == ["pane", "read"]:
+            text = "Stable worker output" if self.submitted else self.pane_text
+            return {"result": {"text": text}}
+        return {"result": {}}
+
+    def sent_keys(self) -> list[list[str]]:
+        return [call for call in self.calls if call[:2] == ["pane", "send-keys"]]
+
+    def prompts(self) -> list[list[str]]:
+        return [call for call in self.calls if call[:2] == ["agent", "prompt"]]
+
+
+class CopilotAnswerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.session_id = "11111111-2222-4333-8444-555555555555"
+        self.events_path = (
+            Path.home()
+            / ".copilot"
+            / "session-state"
+            / self.session_id
+            / "events.jsonl"
+        )
+        self.events_path.parent.mkdir(parents=True, exist_ok=True)
+        launch_log = herdr_queue_runner.launch_log_file()
+        launch_log.parent.mkdir(parents=True, exist_ok=True)
+        launch_log.write_text(
+            json.dumps(
+                {
+                    "pane": "w:p1",
+                    "worker_harness": "copilot",
+                    "worker_session": self.session_id,
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: self.events_path.unlink(missing_ok=True))
+        self.addCleanup(lambda: launch_log.unlink(missing_ok=True))
+
+    def _load_events(self, fixture: str) -> None:
+        content = (COPILOT_EVENTS_DIR / fixture).read_text(encoding="utf-8")
+        self.events_path.write_text(content, encoding="utf-8")
+
+    def _run_answer(self, argv: list[str], fake: Callable) -> tuple[int, str]:
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = ["herdr_queue_runner.py", *argv]
+            out = io.StringIO()
+            try:
+                with redirect_stdout(out):
+                    herdr_queue_runner.main()
+            except SystemExit as exc:
+                return int(exc.code or 0), out.getvalue()
+            return 0, out.getvalue()
+
+    def _answer(self, fake: CopilotAnswerFakeHerdr, *selection: str) -> tuple[int, str]:
+        return self._run_answer(
+            [
+                "answer", "atk-w1", "--expect-pane", "w:p1", *selection,
+                "--settle-s", "0",
+            ],
+            fake,
+        )
+
+    @pytest.mark.regression(
+        "copilot-newest-open-question-wins", "AssertionError: 3 != 0"
+    )
+    def test_newest_open_question_wins(self) -> None:
+        older = {
+            "type": "tool.execution_start",
+            "toolCallId": "ask_old",
+            "toolName": "ask_user",
+            "arguments": {
+                "message": "Older question?",
+                "requestedSchema": {
+                    "type": "object",
+                    "properties": {"answer": {"type": "string", "enum": ["Old"]}},
+                },
+            },
+        }
+        newest = json.loads(
+            (COPILOT_EVENTS_DIR / "ask-user-open-choice.jsonl").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.events_path.write_text(
+            "\n".join(json.dumps(record) for record in (older, newest)) + "\n",
+            encoding="utf-8",
+        )
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes, commit")
+
+    def test_enum_choice_is_sent_after_completion(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["result"], "ok")
+        self.assertEqual(fake.sent_keys(), [["pane", "send-keys", "w:p1", "esc"]])
+        self.assertEqual(fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes, commit")
+
+    def test_oneof_choice_is_sent_by_schema_value(self) -> None:
+        self._load_events("ask-user-open-oneof.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--option", "commit_yes")
+        self.assertEqual(code, 0)
+        self.assertTrue(fake.prompts()[0][-1].endswith("commit_yes)"))
+
+    def test_open_text_question_uses_supplied_text(self) -> None:
+        self._load_events("ask-user-open-text.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--other", "--text", "Foreman review")
+        self.assertEqual(code, 0)
+        self.assertEqual(fake.prompts()[0][-1], "Foreman review")
+
+    def test_completed_question_has_no_open_call(self) -> None:
+        self._load_events("ask-user-completed.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(fake.sent_keys(), [])
+
+    def test_unsupported_schema_is_refused_before_cancellation(self) -> None:
+        self._load_events("ask-user-open-malformed-schema.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(fake.sent_keys(), [])
+
+    def test_completion_wait_timeout_does_not_prompt(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, record_cancel_completion=False)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)["input_sent"], "navigation")
+        self.assertEqual(fake.prompts(), [])
+
+    def test_status_wait_timeout_does_not_prompt(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, ready_after_cancel=False)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)["input_sent"], "navigation")
+        self.assertEqual(fake.prompts(), [])
+
+    @pytest.mark.regression(
+        "copilot-working-status-allows-prompt", "AssertionError: 4 != 0"
+    )
+    def test_working_status_after_completion_allows_prompt(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, status_after_cancel="working")
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["result"], "ok")
+        self.assertEqual(len(fake.prompts()), 1)
+
+    def test_live_session_must_match_launch_record(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(
+            self.events_path,
+            session_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        )
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(fake.sent_keys(), [])
+
+    def test_pi_picker_path_remains_unchanged(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(
+            self.events_path,
+            harness="pi",
+            pane_text=_base_selection(AnswerTests.OPTIONS),
+        )
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["result"], "ok")
+        self.assertEqual(fake.prompts(), [])
+        self.assertIn(["pane", "send-keys", "w:p1", "enter"], fake.sent_keys())
 
 
 class AnswerPickerNotInViewTests(unittest.TestCase):
@@ -1533,6 +1778,17 @@ class CopilotHandoffTests(unittest.TestCase):
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"line": later, "source": "session"})
+
+    def test_malformed_trailing_records_do_not_hide_handoff_line(self) -> None:
+        path = self.events_file(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}}
+        )
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write('{"type":"assistant.message"\n[]\n')
+        self.append_ledger()
+        code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
 
     def test_falls_back_to_the_pane_then_to_needs_manual(self) -> None:
         """Each half is the other's positive control, so all three run here.
