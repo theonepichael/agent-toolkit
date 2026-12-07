@@ -21,6 +21,8 @@ harness-specific fact directly instead.
 Requires Python 3.12+.
 """
 
+import harness_spec
+
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
 
@@ -2198,6 +2200,9 @@ REVIEW_DIFF_PARAMS: dict[str, dict[str, str]] = {
             " --author-model claude"
             if harness == "claude"
             else ' --author-model "<own model id>"'
+        ),
+        "AUTHOR_MODEL_AUTO_NOTE": (
+            harness_spec.COPILOT_AUTHOR_MODEL_AUTO_NOTE if harness == "copilot" else ""
         ),
     }
     for harness in _ARGS

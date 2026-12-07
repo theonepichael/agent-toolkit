@@ -94,16 +94,20 @@ one of your own family never rotates in. Exclusion is priority-order only: with
 `--model-index` (or a single-model override) the named model runs unchanged and
 the header still prints your family. Fill `<own model id>` with the id your
 harness reports, in quotes: ids carry spaces and parentheses. Cannot name it?
-Leave the flag out and record `author family unknown` in the reviewer line. If
-your id's leading token is a *provider* rather than a family
-(`anthropic.claude-sonnet` resolves to `anthropic`), ask for an
-`ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry (`anthropic=claude`) before trusting
-the exclusion. A preferred backend that fails is skipped forward to the next
-candidate, the script prints a one-line stderr notice (suppressed by `--quiet`)
-naming what it passed over and why, and that backend sorts last for the rest of
-the run (only a real dispatch failure demotes; a payload-size rule-out or a
-not-installed entry is just skipped); read the `Adversarial review via ...`
-header to see who answered.
+Leave the flag out and record `author family unknown` in the reviewer line. On
+`--model auto` — and whenever your harness reports no concrete id —
+`~/.agent-toolkit/scripts/copilot_author_model.py` prints the model your
+session is actually routed to (the latest `session.usage_record` in your own
+session's `events.jsonl`, `data.usage.model`). Capture its stdout and pass that
+id; drop the flag only when it printed nothing and exited nonzero. If your id's
+leading token is a *provider* rather than a family (`anthropic.claude-sonnet`
+resolves to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
+(`anthropic=claude`) before trusting the exclusion. A preferred backend that
+fails is skipped forward to the next candidate, the script prints a one-line
+stderr notice (suppressed by `--quiet`) naming what it passed over and why, and
+that backend sorts last for the rest of the run (only a real dispatch failure
+demotes; a payload-size rule-out or a not-installed entry is just skipped);
+read the `Adversarial review via ...` header to see who answered.
 
 Inside one backend, the model comes from a per-machine pool
 (`ADVERSARIAL_REVIEW_CODEX_MODEL_POOL` / `_AGY_MODEL_POOL` / `_PI_MODEL_POOL` /

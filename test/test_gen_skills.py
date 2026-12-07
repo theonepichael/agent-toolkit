@@ -1173,6 +1173,21 @@ class EndToEndTests(unittest.TestCase):
                 stale.append(relpath)
         self.assertEqual(stale, [], f"stale (run gen_skills.py): {stale}")
 
+    def test_copilot_review_diff_resolves_its_own_routed_model(self) -> None:
+        # A Copilot session is never told its own model, so on --model auto the
+        # copied guidance's only executable branch used to be "drop the flag".
+        # The Copilot copy must instead name the lookup that resolves it.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        copilot = rendered[gs.OUTPUT_PATHS[("review-diff", "copilot")]]
+        self.assertIn("copilot_author_model.py", copilot)
+        self.assertIn("session.usage_record", copilot)
+        self.assertIn("data.usage.model", copilot)
+        # Positive control in the same run: the note is Copilot's alone.
+        for (skill, harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "review-diff" or harness == "copilot":
+                continue
+            self.assertNotIn("copilot_author_model.py", rendered[path], path)
+
     def test_every_committed_generated_file_is_still_rendered(self) -> None:
         """The committed tree is the independent source of truth for which
         copies should exist: a (skill, harness) pair dropped from

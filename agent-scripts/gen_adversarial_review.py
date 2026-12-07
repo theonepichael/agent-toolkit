@@ -150,6 +150,11 @@ class HarnessParams:
     usage_block: str
     review_call: str
     grill_plan_lookup: str
+    # What this copy says where the shared wording leaves `--author-model`
+    # unfilled. Empty for every harness but Copilot, whose session cannot name
+    # its own model — see harness_spec.COPILOT_AUTHOR_MODEL_AUTO_NOTE,
+    # which review-diff's generator reads too.
+    author_model_auto_note: str = ""
 
 
 HARNESS_TABLE: dict[str, HarnessParams] = {
@@ -490,6 +495,10 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
         # every harness but Pi still reaches grill.py through bash, so the
         # plan-path lookup stays a CLI invocation, 2026-08-30
         grill_plan_lookup="`grill.py show`'s most recent session `plan_path`",
+        # A Copilot session is never told its own model, so on --model auto the
+        # "leave the flag out" branch was its only executable one; this copy
+        # names the lookup instead, 2026-12-07
+        author_model_auto_note=harness_spec.COPILOT_AUTHOR_MODEL_AUTO_NOTE,
     ),
     "agy/skills/adversarial-review/SKILL.md": HarnessParams(
         frontmatter="""\
@@ -882,6 +891,7 @@ def substitutions(params: HarnessParams) -> dict[str, str]:
         "USAGE_BLOCK": params.usage_block,
         "REVIEW_CALL": params.review_call,
         "GRILL_PLAN_LOOKUP": params.grill_plan_lookup,
+        "AUTHOR_MODEL_AUTO_NOTE": params.author_model_auto_note,
         # Only Pi routes backend I/O through its native `adversarial_review` tool
         # (io_entrypoint == "the `adversarial_review` tool"); every other harness
         # shells out to adversarial_review.py. The native tool now exposes `model`

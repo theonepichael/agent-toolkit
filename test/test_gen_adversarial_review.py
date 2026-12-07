@@ -160,6 +160,21 @@ class EndToEndTests(unittest.TestCase):
             missing = docs_test.missing_markers(relpath, text)
             self.assertFalse(missing, f"{relpath} missing markers: {missing}")
 
+    def test_copilot_copy_resolves_its_own_routed_model(self) -> None:
+        # A Copilot session is never told its own model, so on --model auto the
+        # copy's only executable branch used to be "drop the flag". It must
+        # name the lookup that resolves the routed model instead.
+        rendered = gso.render_all(REPO_ROOT)
+        relpath = "copilot/skills/adversarial-review/SKILL.md"
+        self.assertIn("copilot_author_model.py", rendered[relpath])
+        self.assertIn("session.usage_record", rendered[relpath])
+        self.assertIn("data.usage.model", rendered[relpath])
+        # Positive control in the same run: the note is Copilot's alone.
+        for other, text in rendered.items():
+            if other == relpath:
+                continue
+            self.assertNotIn("copilot_author_model.py", text, other)
+
 
 
 class PiProbeWordingTests(unittest.TestCase):

@@ -42,6 +42,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`backlog_claim_lookup.py`](#agentscriptsbacklogclaimlookuppy) | Read-only snapshot lookup over the backlog store for guard consumers. |
 | [`bundle_drift_check.py`](#agentscriptsbundledriftcheckpy) | SessionStart hook: flag when this repo has drifted from the last commit bundled over to a GitHub-blocked work machine. |
 | [`cli_common.py`](#agentscriptsclicommonpy) | Shared CLI helpers used across agent-toolkit scripts. |
+| [`copilot_author_model.py`](#agentscriptscopilotauthormodelpy) | copilot_author_model.py — the model a Copilot CLI session is routed to. |
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
 | [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py v2 — slug IDs, structured dependency graph, pure render. |
 | [`dev_status_commands.py`](#agentscriptsdevstatuscommandspy) | Canonical dev_status subcommand names, shared by CLI dispatch and slug validation. |
@@ -406,6 +407,23 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
 - Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_dev_status_integration_merge.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+
+### `agent-scripts/copilot_author_model.py`
+
+copilot_author_model.py — the model a Copilot CLI session is routed to.
+
+- Installed at: `~/.agent-toolkit/scripts/copilot_author_model.py` (all harnesses)
+- Entrypoint: executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): Print the model this Copilot CLI session is routed to, for --author-model.
+- Environment: `COPILOT_AGENT_SESSION_ID`
+- Explicit exit codes: `2`
+- Depends on: `herdr_queue_runner.py`
+- Exceptions:
+  - `class ResolutionError(LookupError)` — The session's routed model could not be resolved, and why.
+- Public functions:
+  - `session_events_file() -> Path` — This session's own event log, via herdr_queue_runner's resolver.
+  - `last_routed_model(path: Path) -> str` — ``path``'s latest model id, or raise why it has none.
+- Tested by: `test/test_copilot_author_model.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -1093,6 +1111,7 @@ gen_skills_params.py — per-(skill, harness) content tables for gen_skills.py.
 - Installed at: `~/.agent-toolkit/scripts/gen_skills_params.py` (all harnesses)
 - Entrypoint: not executable, no shebang
 - CLI: none (library module).
+- Depends on: `harness_spec.py`
 - Public functions:
   - `edit_root(relpath: str) -> str` — Return self-contained "where to edit this file" markdown.
   - `symlink_cmd(relpath: str, dest: str) -> str` — Return a self-contained, copy-pasteable `ln -s` command.
@@ -1483,7 +1502,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `prune_agy_trust_entries() -> None` — Best-effort prune of vanished agy trusted-workspace entries.
   - `confirm_prompt_receipt(*, pane: str, tab: str, name: str, prompt: str, timeout_s: float = AGY_PROMPT_TIMEOUT_S, poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S, max_resends: int = 1) -> None` — Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing.
 - Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
-- Tested by: `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/link_drift_check.py`
 
@@ -2661,6 +2680,13 @@ named doc, not regenerating this file.
 | `opencode/command/retro.md` | OK |
 | `pi/skills/analyze-sessions/SKILL.md` | OK |
 | `pi/skills/retro/SKILL.md` | OK |
+
+### `copilot_author_model.py`
+
+| Doc | Status |
+| --- | --- |
+| `copilot/skills/adversarial-review/SKILL.md` | OK |
+| `copilot/skills/review-diff/SKILL.md` | OK |
 
 ### `decision_registry.py`
 

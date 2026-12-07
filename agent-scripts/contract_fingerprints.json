@@ -117,6 +117,10 @@
     "subcommand prompts: list user prompts",
     "subcommand search: search message transcripts"
   ],
+  "copilot_author_model.py": [
+    "exit codes: 2",
+    "module docstring: copilot_author_model.py \u2014 the model a Copilot CLI session is routed to."
+  ],
   "decision_registry.py": [
     "arg (top-level) --apply: \u2014 write registry files (default: dry-run, prints only)",
     "arg (top-level) --backlog-slug: \u2014 with --search, also search <SLUG>.json (default: _global.json only)",

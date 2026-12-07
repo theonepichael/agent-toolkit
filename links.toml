@@ -156,6 +156,10 @@ src = "agent-scripts/toolkit_checkout.py"
 dest = "~/.agent-toolkit/scripts/toolkit_checkout.py"
 
 [[link]]
+src = "agent-scripts/copilot_author_model.py"
+dest = "~/.agent-toolkit/scripts/copilot_author_model.py"
+
+[[link]]
 src = "agent-scripts/dev_status.py"
 dest = "~/.agent-toolkit/scripts/dev_status.py"
 

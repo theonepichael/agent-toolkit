@@ -41,6 +41,12 @@ reviewer line; the review may then come from your own family. If your id's
 leading token is a *provider* rather than a family (`anthropic.claude-sonnet`
 resolves to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
 (`anthropic=claude`) before trusting the exclusion.
+On `--model auto` — and whenever your harness reports no concrete id —
+`~/.agent-toolkit/scripts/copilot_author_model.py` prints the model your
+session is actually routed to (the latest `session.usage_record` in your
+own session's `events.jsonl`, `data.usage.model`). Capture its stdout and
+pass that id; drop the flag only when it printed nothing and exited
+nonzero.
 
 The reviewer is the label it prints (`Adversarial review via <label>:`), which
 ends with the author family it used. Rounds sharing a run-id rotate across

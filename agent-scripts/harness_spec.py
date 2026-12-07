@@ -32,6 +32,29 @@ TOOLKIT_PATH_TOKENS: dict[str, str] = {
     "TOOLKIT_DATA": f"{TOOLKIT_DISPLAY_ROOT}/data",
 }
 
+# What a Copilot copy of review-diff / adversarial-review says where the shared
+# wording would leave `--author-model` unfilled. It lives here, beside the other
+# generated-text constants, because both generators emit it (`gen_skills.py`
+# for review-diff, `gen_adversarial_review.py` for adversarial-review) and
+# neither should have to import the other's params module. Empty for every
+# other harness, so their copies render byte-identically. It starts with a
+# newline so `gen_skills.py`'s copies (substituted per line, never reflowed)
+# put the note on its own line; `gen_adversarial_review.py` reflows each
+# paragraph, collapsing that newline into a space. Lines are hand-wrapped to
+# the 79-column house width for the no-reflow caller — do not reflow this
+# value, and keep every inline code span free of spaces so that reflow can
+# never split one across a line (gen_interfaces.py reads a doc's script
+# references out of whole-line code spans).
+COPILOT_AUTHOR_MODEL_AUTO_NOTE = (
+    "\nOn `--model auto` — and whenever your harness reports no concrete id —"
+    "\n`{{TOOLKIT_SCRIPTS}}/copilot_author_model.py` prints the model your"
+    "\nsession is actually routed to (the latest `session.usage_record` in your"
+    "\nown session's `events.jsonl`, `data.usage.model`). Capture its stdout and"
+    "\npass that id; drop the flag only when it printed nothing and exited"
+    "\nnonzero."
+)
+"""The `{{AUTHOR_MODEL_AUTO_NOTE}}` value: Copilot's note, "" for the rest."""
+
 
 def apply_toolkit_path_tokens(text: str) -> str:
     """Replace every `{{TOOLKIT_SCRIPTS}}` / `{{TOOLKIT_DATA}}` in ``text``."""

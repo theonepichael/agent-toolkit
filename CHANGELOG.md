@@ -14,6 +14,20 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **A Copilot session on `--model auto` resolves its own routed model for
+  `--author-model`:** Copilot never tells its own agent which model it is
+  running — the shell tool's environment carries `COPILOT_AGENT_SESSION_ID`
+  and no model variable — so both generated Copilot skill copies
+  (`review-diff`, `adversarial-review`) left an `auto` session exactly one
+  executable branch: drop `--author-model` and record `author family
+  unknown`, which lets a same-family reviewer answer. They now name the
+  lookup. The new `~/.agent-toolkit/scripts/copilot_author_model.py` prints
+  the model the session is actually routed to — the latest
+  `session.usage_record` event's `data.usage.model` in the session's own
+  `events.jsonl`, under `$COPILOT_HOME` or `~/.copilot` — and both copies say
+  to pass that id, dropping the flag only when it prints nothing. Every other
+  harness's copy, and the pinned-model guidance, are unchanged.
+
 - **`adversarial_review.py panel` seats panelists by model family:** a
   panelist is now a `(backend, model)` slot, not a whole backend. `--backends`
   keeps its meaning (one panelist per named backend, at least 2 distinct), and
