@@ -376,10 +376,13 @@ def _discover_repos(
 
 def _worktree_records(
     anchor: Path,
-) -> tuple[list[tuple[Path, str]], str | None]:
-    """(checkout path, branch or "") for every listed worktree, from
-    NUL-delimited ``git worktree list --porcelain -z``; or ([]) and a
-    problem reason. A detached worktree's record has no branch line."""
+) -> tuple[list[tuple[Path, str, str | None]], str | None]:
+    """(checkout path, branch or "", prunable reason or None) for every
+    listed worktree, from NUL-delimited ``git worktree list --porcelain -z``;
+    or ([]) and a problem reason. A detached worktree's record has no branch
+    line; a prunable one carries git's reason (empty for a label-only line).
+    Only an empty field ends a record, and only a documented attribute is
+    accepted — anything else fails closed as malformed."""
     proc = cli_common.run_git(
         ["worktree", "list", "--porcelain", "-z"], cwd=anchor, timeout=GIT_TIMEOUT
     )
@@ -387,29 +390,41 @@ def _worktree_records(
         return [], "git worktree list timed out or could not run"
     if proc.returncode != 0:
         return [], f"git worktree list failed (exit {proc.returncode})"
-    records: list[tuple[Path, str]] = []
+    records: list[tuple[Path, str, str | None]] = []
     path: Path | None = None
     branch = ""
+    prunable: str | None = None
     for tok in proc.stdout.split("\0"):
-        if not tok.strip():
+        if tok == "":
             # an empty attribute terminates the current record (and a
             # trailing one ends the output)
             if path is not None:
-                records.append((path, branch))
-            path, branch = None, ""
+                records.append((path, branch, prunable))
+            path, branch, prunable = None, "", None
             continue
-        if tok.startswith("worktree "):
-            if path is not None:
+        if path is None:
+            # git-worktree(1): the first attribute is always "worktree".
+            if not tok.startswith("worktree ") or not tok[len("worktree ") :]:
                 return [], "malformed git worktree list output"
             path = Path(tok[len("worktree ") :])
-        elif tok.startswith("branch "):
+            continue
+        if tok.startswith("branch "):
             ref = tok[len("branch ") :].strip()
             if ref.startswith("refs/heads/"):
                 branch = ref.removeprefix("refs/heads/")
-        elif not tok.startswith(("HEAD ", "detached", "bare", "locked ")):
+        elif tok.startswith(("HEAD ", "locked ")) or tok in (
+            "detached",
+            "bare",
+            "locked",
+        ):
+            continue
+        elif tok == "prunable" or tok.startswith("prunable "):
+            if prunable is None:
+                prunable = _one_line(tok[len("prunable") :].removeprefix(" "))
+        else:
             return [], "malformed git worktree list output"
     if path is not None:
-        records.append((path, branch))
+        records.append((path, branch, prunable))
     return records, None
 
 
@@ -789,7 +804,19 @@ def inspect_item_worktrees(
             continue
         repo_attributed = False
         foreign_marker = False
-        for wt, branch in records:
+        for wt, branch, prunable in records:
+            if prunable is not None:
+                # A registered worktree git cannot use is a problem of its
+                # own, not a parse failure of the whole listing. Healthy
+                # siblings still get inspected below.
+                out.append(
+                    WorktreeInspection(
+                        target=str(wt),
+                        source="worktree",
+                        problem=("prunable: " + (prunable or "reason not given")),
+                    )
+                )
+                continue
             res = _inspect_one_worktree(wt, branch, slug, target_branch=target_branch)
             foreign_marker = foreign_marker or res.foreign_marker
             if res.inspection is None:
@@ -923,15 +950,22 @@ def resolve_run_checkout(
     problems = [f"{p.target}: {p.problem}" for p in discovery]
     attributed: set[Path] = set()
     mains: list[tuple[Path, str]] = []
+    prunable_mains: list[Path] = []
     for anchor in repos.values():
         records, problem = _worktree_records(anchor)
         if problem is not None:
             problems.append(f"{anchor}: {problem}")
             continue
-        if not records:
-            continue
-        mains.append(records[0])
-        for path, _branch in records[1:]:
+        for index, (path, branch, prunable) in enumerate(records):
+            if prunable is not None:
+                # Like a missing worktree directory: a damaged checkout is
+                # never attributed, nor used as the fallback main checkout.
+                if index == 0:
+                    prunable_mains.append(path)
+                continue
+            if index == 0:
+                mains.append((path, branch))
+                continue
             if not path.is_dir():
                 continue
             found = _attributed(path, slug, in_progress_ids, problems)
@@ -957,6 +991,11 @@ def resolve_run_checkout(
             problems.append(problem)
         else:
             accepted.add(main.resolve())
+    if not accepted:
+        # A prunable main cannot stand in for the item's tree; without this,
+        # the caller would run from an unrelated directory that owns no work.
+        for path in prunable_mains:
+            problems.append(f"{path} is prunable — git worktree repair or prune it")
     if problems:
         return RunCheckout(
             problem="; ".join(problems)

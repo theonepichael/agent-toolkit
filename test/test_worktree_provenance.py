@@ -853,3 +853,249 @@ class TestInspectFailurePaths:
         )
         assert len(out) == 1 and out[0].problem is not None
 
+
+def _porcelain(*tokens: str) -> str:
+    return "\0".join(tokens) + "\0"
+
+
+def _records_from(
+    payload: str, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[tuple[Path, str, str | None]], str | None]:
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, payload, "")
+
+    monkeypatch.setattr(cli_common, "run_git", fake_run)
+    return wp._worktree_records(Path("/tmp"))
+
+
+def _inject_worktree_list(payload: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = cli_common.subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if "worktree" in cmd and "list" in cmd and "--porcelain" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, payload, "")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(cli_common.subprocess, "run", fake_run)
+
+
+class TestDocumentedPorcelainAttributes:
+    """Fixture porcelain only — no repository is needed to parse a listing."""
+
+    @pytest.mark.regression(
+        "bare-locked-porcelain-reported-malformed",
+        "AssertionError: assert 'malformed git worktree list output' is None",
+    )
+    def test_bare_locked_and_other_documented_flags_parse(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        main, wt = tmp_path / "main", tmp_path / "wt"
+        payload = _porcelain(
+            f"worktree {main}",
+            "HEAD abc",
+            "bare",
+            "locked",
+            "",
+            f"worktree {wt}",
+            "HEAD def",
+            "branch refs/heads/feature",
+            "detached",
+            "locked because tests",
+            "",
+        )
+        records, problem = _records_from(payload, monkeypatch)
+        assert problem is None
+        assert [r[0] for r in records] == [main, wt]
+        assert [r[1] for r in records] == ["", "feature"]
+        assert all(r[2] is None for r in records)
+
+    @pytest.mark.parametrize(
+        ("suffix", "expected"),
+        [
+            (
+                "prunable gitdir file points to non-existent location",
+                "gitdir file points to non-existent location",
+            ),
+            ("prunable", ""),
+        ],
+    )
+    @pytest.mark.regression(
+        "prunable-porcelain-reported-malformed",
+        "AssertionError: assert 'malformed git worktree list output' is None",
+    )
+    def test_prunable_reason_is_retained(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        suffix: str,
+        expected: str,
+    ) -> None:
+        good, stale = tmp_path / "good", tmp_path / "stale"
+        payload = _porcelain(
+            f"worktree {good}",
+            "HEAD abc",
+            "",
+            f"worktree {stale}",
+            "HEAD def",
+            suffix,
+            "",
+        )
+        records, problem = _records_from(payload, monkeypatch)
+        assert problem is None
+        assert [reason for _, _, reason in records] == [None, expected]
+        assert records[1][0] == stale
+
+    @pytest.mark.parametrize("attr", ["locked", "prunable gitdir gone"])
+    @pytest.mark.parametrize("suffix", ["bogus", "barely", "lockedx", " "])
+    @pytest.mark.regression(
+        "unknown-attribute-after-documented-one-accepted",
+        "AssertionError: assert 'malformed git worktree list output' is None",
+    )
+    def test_undocumented_attribute_after_documented_one_fails_closed(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        attr: str,
+        suffix: str,
+    ) -> None:
+        good = tmp_path / "good"
+        tokens = (f"worktree {good}", "HEAD abc", attr)
+        valid, problem = _records_from(_porcelain(*tokens, ""), monkeypatch)
+        assert problem is None
+        assert len(valid) == 1
+
+        _, problem = _records_from(_porcelain(*tokens, suffix, ""), monkeypatch)
+        assert problem is not None
+        assert "malformed" in problem
+
+    @pytest.mark.regression(
+        "orphan-attribute-before-worktree-accepted",
+        "AssertionError: assert 'malformed git worktree list output' is None",
+    )
+    def test_attribute_before_worktree_fails_closed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        good = tmp_path / "good"
+        tokens = (f"worktree {good}", "HEAD abc", "prunable gitdir gone")
+        assert _records_from(_porcelain(*tokens, ""), monkeypatch)[1] is None
+
+        orphan = _porcelain("prunable gitdir gone", *tokens[:2], "")
+        problem = _records_from(orphan, monkeypatch)[1]
+        assert problem is not None
+        assert "malformed" in problem
+
+
+class TestPrunableInspection:
+    @pytest.mark.regression(
+        "prunable-worktree-not-reported-named",
+        "AssertionError: assert 0 == 1",
+    )
+    def test_prunable_is_a_named_problem_and_healthy_sibling_survives(
+        self,
+        repo_pair: dict[str, Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        repo, wt = repo_pair["repo"], repo_pair["wt"]
+        stale = tmp_path / "proj-item-a-stale"
+        _git("worktree", "add", "-q", str(stale), "-b", "item-a-stale", cwd=repo)
+        payload = _porcelain(
+            f"worktree {repo}",
+            "HEAD abc",
+            "branch refs/heads/main",
+            "",
+            f"worktree {wt}",
+            "HEAD def",
+            "branch refs/heads/item-a",
+            "",
+            f"worktree {stale}",
+            "HEAD ghi",
+            "prunable gitdir file points to non-existent location",
+            "",
+        )
+        _inject_worktree_list(payload, monkeypatch)
+        out = wp.inspect_item_worktrees(
+            related_files=[str(repo / "tracked.txt")],
+            slug="item-a",
+            cwd=tmp_path,
+        )
+        named = [
+            i
+            for i in out
+            if i.source == "worktree" and i.problem and "prunable" in i.problem
+        ]
+        assert len(named) == 1
+        assert named[0].target == str(stale)
+        assert named[0].source == "worktree"
+        assert any(
+            i.source == "worktree" and i.target == str(wt) and i.problem is None
+            for i in out
+        )
+
+    @pytest.mark.regression(
+        "prunable-sibling-bricks-run-checkout",
+        "AssertionError: assert '/tmp/pytest-of-yanil/pytest-1419/test_prunable_sibling_does_not0/proj: malformed git worktree list output' is None",
+    )
+    def test_prunable_sibling_does_not_block_attributed_checkout(
+        self,
+        repo_pair: dict[str, Path],
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        repo, wt = repo_pair["repo"], repo_pair["wt"]
+        damaged = tmp_path / "proj-item-a-damaged"
+        _git("worktree", "add", "-q", str(damaged), "-b", "item-a-damaged", cwd=repo)
+        assert wp.write_marker(damaged, "item-a")
+        in_progress = {"item-a"}
+        payload = _porcelain(
+            f"worktree {repo}",
+            "HEAD abc",
+            "branch refs/heads/main",
+            "",
+            f"worktree {wt}",
+            "HEAD def",
+            "branch refs/heads/item-a",
+            "",
+            f"worktree {damaged}",
+            "HEAD ghi",
+            "prunable gitdir gone",
+            "",
+        )
+        _inject_worktree_list(payload, monkeypatch)
+        out = wp.resolve_run_checkout(
+            related_files=[str(repo / "tracked.txt")],
+            slug="item-a",
+            in_progress_ids=in_progress,
+            target_branch=None,
+            cwd=wt,
+        )
+        assert out.problem is None
+        assert out.path == wt.resolve()
+
+    @pytest.mark.regression(
+        "prunable-main-checkout-runs-from-unrelated-dir",
+        "AssertionError: assert 'is prunable' in '/tmp/pytest-of-yanil/pytest-1421/test_prunable_main_is_a_proble0/proj-prunable-main: malformed git worktree list output'",
+    )
+    def test_prunable_main_is_a_problem_without_an_attributed_checkout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = _init_repo(tmp_path / "proj-prunable-main")
+        payload = _porcelain(
+            f"worktree {repo}",
+            "HEAD abc",
+            "branch refs/heads/main",
+            "prunable gitdir gone",
+            "",
+        )
+        _inject_worktree_list(payload, monkeypatch)
+        out = wp.resolve_run_checkout(
+            related_files=[str(repo / "tracked.txt")],
+            slug="item-a",
+            in_progress_ids=set(),
+            target_branch=None,
+            cwd=tmp_path,
+        )
+        assert out.problem is not None
+        assert str(repo) in out.problem
+        assert "is prunable" in out.problem
+
