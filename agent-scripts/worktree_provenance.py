@@ -769,12 +769,62 @@ def _inspect_branch_fallback(
     return result
 
 
+def _worktree_admin_dir(common_dir: Path, checkout: Path) -> Path | None:
+    """The ``worktrees/<id>`` metadata dir git registered for ``checkout``.
+
+    Matched through each admin dir's documented ``gitdir`` back-pointer
+    (gitrepository-layout(5): the path back to the checkout's own ``.git``
+    file) rather than ``<common>/worktrees/<basename>``: git collision-suffixes
+    ids, so the basename is only a hint and two checkouts can share one. Only
+    an absolute pointer naming that checkout's ``.git`` matches — a pointer to
+    anything else in the checkout is not this layout. A missing, unreadable,
+    relative or id-less back-pointer simply matches nothing."""
+    try:
+        candidates = sorted((common_dir / "worktrees").iterdir())
+    except OSError:
+        return None
+    target = Path(os.path.normpath(str(checkout)))
+    for admin in candidates:
+        try:
+            text = (admin / "gitdir").read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            continue
+        if not text:
+            continue
+        back = Path(os.path.normpath(text))
+        if not back.is_absolute() or back.name != ".git":
+            continue
+        if back.parent == target:
+            return admin
+    return None
+
+
+def _prunable_attribution(
+    common_dir: Path, checkout: Path, branch: str, slug: str
+) -> bool:
+    """Whether a prunable listed worktree belongs to ``slug``.
+
+    The healthy path's precedence with the evidence a prunable record still
+    carries: a readable marker decides alone, and with none the branch line
+    does. ``read_marker`` returns None for a marker that exists but is invalid,
+    which is exactly the healthy path's outcome for a corrupt marker on a
+    worktree its branch does not attribute. With no admin dir resolved at all
+    (a missing, unreadable or relative back-pointer) the branch line is the
+    only evidence — a basename-named admin dir belongs to another checkout, and
+    reading it would manufacture refusals out of someone else's marker."""
+    marker = read_marker(_worktree_admin_dir(common_dir, checkout))
+    if marker is not None:
+        return marker == slug
+    return bool(branch) and branch == slug
+
+
 def inspect_item_worktrees(
     *,
     related_files: object,
     slug: str,
     cwd: str | Path | None = None,
     target_branch: str | None = None,
+    warnings: list[str] | None = None,
 ) -> list[WorktreeInspection]:
     """Read-only committed-work facts for every target attributable to
     ``slug``: linked worktrees marked for the item (marker wins over the
@@ -789,7 +839,14 @@ def inspect_item_worktrees(
 
     ``target_branch`` (a bare branch name) replaces the local default
     branch as the merge target for every inspected target; None keeps the
-    default branch."""
+    default branch.
+
+    ``warnings``, when a list is passed, collects one advisory line per
+    prunable worktree that could not be attributed to ``slug``. Those are
+    deliberately absent from the return value, whose entries stay the
+    attributable facts a caller must refuse on: a damaged worktree belonging
+    to another item is not this item's evidence, and must not block its close.
+    """
     cwd_path = Path(cwd) if cwd is not None else Path.cwd()
     out: list[WorktreeInspection] = []
     repos, problems = _discover_repos(related_files)
@@ -806,16 +863,24 @@ def inspect_item_worktrees(
         foreign_marker = False
         for wt, branch, prunable in records:
             if prunable is not None:
-                # A registered worktree git cannot use is a problem of its
-                # own, not a parse failure of the whole listing. Healthy
-                # siblings still get inspected below.
-                out.append(
-                    WorktreeInspection(
-                        target=str(wt),
-                        source="worktree",
-                        problem=("prunable: " + (prunable or "reason not given")),
+                reason = prunable or "reason not given"
+                if _prunable_attribution(_common, wt, branch, slug):
+                    # A registered worktree git cannot use is a problem of its
+                    # own, not a parse failure of the whole listing. Healthy
+                    # siblings still get inspected below.
+                    out.append(
+                        WorktreeInspection(
+                            target=str(wt),
+                            source="worktree",
+                            problem="prunable: " + reason,
+                        )
                     )
-                )
+                elif warnings is not None:
+                    warnings.append(
+                        f"{wt}: prunable ({reason}), but its work could not be "
+                        f"attributed to {slug} — run 'git worktree prune' to "
+                        "clear it"
+                    )
                 continue
             res = _inspect_one_worktree(wt, branch, slug, target_branch=target_branch)
             foreign_marker = foreign_marker or res.foreign_marker

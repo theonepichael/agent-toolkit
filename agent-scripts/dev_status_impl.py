@@ -2800,6 +2800,11 @@ def _render_mutation_result(
     compact: bool | None = None,
 ) -> None:
     is_compact_run = _agent_quiet() if compact is None else compact
+    for warning in res.warnings:
+        # Emitted in compact/agent mode too, unlike ``notices``: a damaged
+        # worktree outside the item's own work is the one thing an agent
+        # session would otherwise never learn about.
+        print(f"[{res.cmd}] {res.slug}: warning — {warning}", file=sys.stderr)
     if is_compact_run:
         line = format_compact_confirmation(
             cmd=res.cmd,

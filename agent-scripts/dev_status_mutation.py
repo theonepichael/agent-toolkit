@@ -223,6 +223,7 @@ class MutationResult:
     items: Sequence[BacklogItem]
     pending_items: Sequence[PendingItem]
     notices: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1249,18 +1250,22 @@ def _repo_root_for_path(path: str) -> Path | None:
     return p if p.is_dir() else None
 
 
-def _committed_work_refusals(cmd: str, slug: str, item: BacklogItem) -> list[str]:
-    """Refusal lines for the item's attributable local work, from the
-    read-only worktree inspection (worktree_provenance owns the git
-    mechanics and every fail-closed boundary; this is the lifecycle
+def _committed_work_refusals(
+    cmd: str, slug: str, item: BacklogItem
+) -> tuple[list[str], list[str]]:
+    """The item's attributable local work: refusal lines, and advisory lines
+    for damaged worktrees that are not its own (worktree_provenance owns the
+    git mechanics and every fail-closed boundary; this is the lifecycle
     policy). The merge target is the item's declared ``integration_branch``
-    when set, else the local default branch. Empty = allow."""
+    when set, else the local default branch. Empty refusals = allow."""
     target_branch = item.get("integration_branch")
+    warnings: list[str] = []
     inspections = worktree_provenance.inspect_item_worktrees(
         related_files=item.get("related_files") or [],
         slug=slug,
         cwd=Path.cwd(),
         target_branch=target_branch,
+        warnings=warnings,
     )
     into = target_branch or "the local default branch"
     refusals: list[str] = []
@@ -1274,7 +1279,7 @@ def _committed_work_refusals(cmd: str, slug: str, item: BacklogItem) -> list[str
                 f"{insp.target}: commits not on {insp.default_ref} — merge the "
                 f"branch into {into} first"
             )
-    return refusals
+    return refusals, warnings
 
 
 def _committed_work_message(cmd: str, slug: str, refusals: list[str]) -> str:
@@ -1293,12 +1298,13 @@ def _committed_work_message(cmd: str, slug: str, refusals: list[str]) -> str:
 
 @dataclass(frozen=True)
 class _PrepassVerdict:
-    """The unlocked pre-pass's refusal lines (empty = allow) and the
-    ``integration_branch`` they were computed against, so the locked
-    section can refuse when a concurrent ``update`` changed it."""
+    """The unlocked pre-pass's refusal lines (empty = allow), its advisory
+    warnings, and the ``integration_branch`` they were computed against, so the
+    locked section can refuse when a concurrent ``update`` changed it."""
 
     refusals: list[str]
     integration_branch: str | None
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1353,10 +1359,25 @@ def _prepass_committed_work(
             return None
     except BacklogMutationError:
         return None  # resolve_id's typed refusal — the locked section raises its own
+    refusals, warnings = _committed_work_refusals(cmd, slug, item)
     return _PrepassVerdict(
-        refusals=_committed_work_refusals(cmd, slug, item),
+        refusals=refusals,
         integration_branch=item.get("integration_branch"),
+        warnings=tuple(warnings),
     )
+
+
+def _prepass_warnings(
+    verdict: _PrepassVerdict | _PrepassReadFailure | None,
+) -> tuple[str, ...]:
+    """The pre-pass's advisory lines, for the renderer to print on stderr.
+
+    Warnings never decide anything, so a skipped or failed pre-pass carries
+    none: an item whose transition is about to be refused for another reason
+    does not also need to hear about someone else's damaged worktree."""
+    if isinstance(verdict, _PrepassVerdict):
+        return verdict.warnings
+    return ()
 
 
 def _raise_on_prepass(
@@ -2560,6 +2581,7 @@ def done_item(
             item=item,
             items=items,
             pending_items=pending_items,
+            warnings=_prepass_warnings(pre_verdict),
         )
 
 
@@ -2710,6 +2732,7 @@ def obe_item(
             items=items,
             pending_items=pending_items,
             notices=(notice,) if notice else (),
+            warnings=_prepass_warnings(pre_verdict),
         )
 
 
@@ -2782,6 +2805,7 @@ def review_item(
             item=item,
             items=items,
             pending_items=pending_items,
+            warnings=_prepass_warnings(pre_verdict),
         )
 
 
@@ -2869,6 +2893,7 @@ def approve_item(
             item=item,
             items=items,
             pending_items=pending_items,
+            warnings=_prepass_warnings(pre_verdict),
         )
 
 

@@ -9,6 +9,7 @@ pure.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -999,6 +1000,10 @@ class TestPrunableInspection:
         repo, wt = repo_pair["repo"], repo_pair["wt"]
         stale = tmp_path / "proj-item-a-stale"
         _git("worktree", "add", "-q", str(stale), "-b", "item-a-stale", cwd=repo)
+        # Attributed to the item by its marker: the branch line alone names
+        # another branch, and a prunable record is attributed to the item by
+        # its own evidence, never by the repository it happens to sit in.
+        assert wp.write_marker(stale, "item-a")
         payload = _porcelain(
             f"worktree {repo}",
             "HEAD abc",
@@ -1010,6 +1015,7 @@ class TestPrunableInspection:
             "",
             f"worktree {stale}",
             "HEAD ghi",
+            "branch refs/heads/item-a-stale",
             "prunable gitdir file points to non-existent location",
             "",
         )
@@ -1099,3 +1105,281 @@ class TestPrunableInspection:
         assert str(repo) in out.problem
         assert "is prunable" in out.problem
 
+
+def _marker_file(repo: Path, admin_id: str) -> Path:
+    return repo / ".git" / "worktrees" / admin_id / wp.MARKER_FILENAME
+
+
+class TestPrunableAttribution:
+    """A prunable recorded worktree blocks only the item it belongs to.
+
+    Real repositories throughout: git's own `prunable` output is what the code
+    has to attribute, and the administrative record it must read (the `gitdir`
+    back-pointer plus the marker) only exists in a real one. Each test asserts
+    the refusal side on a call without the `warnings` accumulator first, so the
+    pre-fix failure is the behavior assertion rather than the new keyword.
+    """
+
+    @staticmethod
+    def _inspect(
+        repo: Path, slug: str, cwd: Path, warnings: list[str] | None = None
+    ) -> list[wp.WorktreeInspection]:
+        kwargs = {} if warnings is None else {"warnings": warnings}
+        return wp.inspect_item_worktrees(
+            related_files=[str(repo / "tracked.txt")],
+            slug=slug,
+            cwd=cwd,
+            **kwargs,
+        )
+
+    @staticmethod
+    def _prunable_targets(out: list[wp.WorktreeInspection]) -> list[str]:
+        return [
+            i.target
+            for i in out
+            if i.source == "worktree" and i.problem and "prunable" in i.problem
+        ]
+
+    @pytest.mark.regression(
+        "prunable-foreign-worktree-blocks-close",
+        "AssertionError: assert ['/tmp/pytest-of-yanil/pytest-*/proj-item-b'] == []",
+    )
+    def test_foreign_prunable_warns_and_never_refuses(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path / "proj")
+        own = tmp_path / "proj-item-a"
+        foreign = tmp_path / "proj-item-b"
+        _git("worktree", "add", "-q", str(own), "-b", "item-a", cwd=repo)
+        _git("worktree", "add", "-q", str(foreign), "-b", "item-b", cwd=repo)
+        shutil.rmtree(foreign)
+
+        out = self._inspect(repo, "item-a", tmp_path)
+        assert self._prunable_targets(out) == []
+        assert [i.problem for i in out] == [None]
+
+        warnings: list[str] = []
+        self._inspect(repo, "item-a", tmp_path, warnings)
+        assert len(warnings) == 1
+        assert str(foreign) in warnings[0]
+        assert "prunable" in warnings[0]
+        assert "git worktree prune" in warnings[0]
+
+    def test_own_prunable_still_refuses_and_warns_nothing(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path / "proj")
+        own = tmp_path / "proj-item-a"
+        _git("worktree", "add", "-q", str(own), "-b", "item-a", cwd=repo)
+        shutil.rmtree(own)
+
+        assert self._prunable_targets(self._inspect(repo, "item-a", tmp_path)) == [
+            str(own)
+        ]
+        warnings: list[str] = []
+        self._inspect(repo, "item-a", tmp_path, warnings)
+        assert warnings == []
+
+    def test_prunable_marker_on_another_branch_attributes_to_its_item(
+        self, tmp_path: Path
+    ) -> None:
+        repo = _init_repo(tmp_path / "proj")
+        own = tmp_path / "proj-item-a"
+        marked = tmp_path / "proj-scratch"
+        _git("worktree", "add", "-q", str(own), "-b", "item-a", cwd=repo)
+        _git("worktree", "add", "-q", str(marked), "-b", "scratch", cwd=repo)
+        assert wp.write_marker(marked, "item-z")
+        shutil.rmtree(marked)
+
+        assert self._prunable_targets(self._inspect(repo, "item-z", tmp_path)) == [
+            str(marked)
+        ]
+        assert self._prunable_targets(self._inspect(repo, "item-a", tmp_path)) == []
+
+        own_warnings: list[str] = []
+        self._inspect(repo, "item-a", tmp_path, own_warnings)
+        assert len(own_warnings) == 1
+        assert str(marked) in own_warnings[0]
+        marked_warnings: list[str] = []
+        self._inspect(repo, "item-z", tmp_path, marked_warnings)
+        assert marked_warnings == []
+
+    def test_collision_suffixed_admin_id_is_matched_by_backpointer(
+        self, tmp_path: Path
+    ) -> None:
+        """The admin dir is found through git's own `gitdir` back-pointer: two
+        worktrees sharing a basename make `<common>/worktrees/<basename>` the
+        *other* worktree's directory, whose marker names a different item —
+        reading it would warn instead of refusing the item it really belongs
+        to."""
+        repo = _init_repo(tmp_path / "proj")
+        first = tmp_path / "x" / "proj-shared"
+        second = tmp_path / "y" / "proj-shared"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        _git("worktree", "add", "-q", str(first), "-b", "collide-one", cwd=repo)
+        _git("worktree", "add", "-q", str(second), "-b", "collide-two", cwd=repo)
+        assert wp.write_marker(first, "item-w")
+        assert wp.write_marker(second, "item-z")
+        shutil.rmtree(second)
+
+        assert self._prunable_targets(self._inspect(repo, "item-z", tmp_path)) == [
+            str(second)
+        ]
+        warnings: list[str] = []
+        self._inspect(repo, "item-z", tmp_path, warnings)
+        assert warnings == []
+
+    def test_collision_suffixed_admin_id_is_attributed_by_branch(
+        self, tmp_path: Path
+    ) -> None:
+        """No markers at all: the collision-suffixed record is attributed by
+        its own branch line."""
+        repo = _init_repo(tmp_path / "proj")
+        first = tmp_path / "x" / "proj-shared"
+        second = tmp_path / "y" / "proj-shared"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        _git("worktree", "add", "-q", str(first), "-b", "collide-one", cwd=repo)
+        _git("worktree", "add", "-q", str(second), "-b", "item-z", cwd=repo)
+        shutil.rmtree(second)
+
+        assert self._prunable_targets(self._inspect(repo, "item-z", tmp_path)) == [
+            str(second)
+        ]
+
+    def test_unreadable_backpointer_falls_back_to_the_branch(
+        self, tmp_path: Path
+    ) -> None:
+        """With no readable back-pointer the marker cannot be found, so the
+        branch line decides — and it still refuses the branch's own item. The
+        marker deliberately names another item: a lookup that resolved the
+        garbage pointer would veto the branch and warn instead."""
+        repo = _init_repo(tmp_path / "proj")
+        own = tmp_path / "proj-item-g"
+        _git("worktree", "add", "-q", str(own), "-b", "item-g", cwd=repo)
+        shutil.rmtree(own)
+        _marker_file(repo, "proj-item-g").write_text("item-other\n", encoding="utf-8")
+        (repo / ".git" / "worktrees" / "proj-item-g" / "gitdir").write_text(
+            "garbage\n", encoding="utf-8"
+        )
+
+        # git reports the garbage back-pointer as the record's own path.
+        assert self._prunable_targets(self._inspect(repo, "item-g", tmp_path)) == [
+            "garbage"
+        ]
+
+    def test_unresolvable_backpointer_never_reads_another_checkouts_marker(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A basename collision plus an unusable back-pointer must not turn the
+        *other* checkout's marker into a refusal for this item: the record has
+        no marker of its own, so only its branch line counts."""
+        repo = _init_repo(tmp_path / "proj")
+        first = tmp_path / "x" / "proj-shared"
+        second = tmp_path / "y" / "proj-shared"
+        first.parent.mkdir()
+        second.parent.mkdir()
+        _git("worktree", "add", "-q", str(first), "-b", "item-a", cwd=repo)
+        _git("worktree", "add", "-q", str(second), "-b", "scratch", cwd=repo)
+        assert wp.write_marker(first, "item-a")
+        (repo / ".git" / "worktrees" / "proj-shared1" / "gitdir").write_text(
+            "../../y/proj-shared/.git\n", encoding="utf-8"
+        )
+        payload = _porcelain(
+            f"worktree {repo}",
+            "HEAD abc",
+            "branch refs/heads/main",
+            "",
+            f"worktree {first}",
+            "HEAD def",
+            "branch refs/heads/item-a",
+            "",
+            f"worktree {second}",
+            "HEAD ghi",
+            "branch refs/heads/scratch",
+            "prunable gitdir file points to non-existent location",
+            "",
+        )
+        _inject_worktree_list(payload, monkeypatch)
+
+        # Item A is attributed by the *healthy* first worktree; the second
+        # record's basename collides with it but says nothing about item A.
+        assert str(second) not in self._prunable_targets(
+            self._inspect(repo, "item-a", tmp_path)
+        )
+
+    def test_foreign_marker_prunable_never_suppresses_the_slug_branch(
+        self, tmp_path: Path
+    ) -> None:
+        """Marker precedence covers the prunable problem only. A prunable
+        record marked for another item on the slug's own branch must not stop
+        the surviving-branch merge check from refusing unmerged work."""
+        repo = _init_repo(tmp_path / "proj")
+        shared = tmp_path / "proj-item-b"
+        _git("worktree", "add", "-q", str(shared), "-b", "item-b", cwd=repo)
+        assert wp.write_marker(shared, "item-other")
+        # Divergent commit on item-b, so the surviving branch is unmerged.
+        _git("commit", "-q", "--allow-empty", "-m", "item-b work", cwd=shared)
+        shutil.rmtree(shared)
+
+        out = self._inspect(repo, "item-b", tmp_path)
+        assert self._prunable_targets(out) == []
+        assert any(
+            i.source == "branch" and i.problem is None and i.head_ancestor_of_default is False
+            for i in out
+        ), out
+
+    def test_foreign_marker_prunable_with_a_merged_slug_branch_stays_a_warning(
+        self, tmp_path: Path
+    ) -> None:
+        """The merged half of the same interaction: with nothing unmerged,
+        the marker-foreign prunable record is only a warning and the close
+        proceeds."""
+        repo = _init_repo(tmp_path / "proj")
+        shared = tmp_path / "proj-item-b"
+        _git("worktree", "add", "-q", str(shared), "-b", "item-b", cwd=repo)
+        assert wp.write_marker(shared, "item-other")
+        shutil.rmtree(shared)
+
+        out = self._inspect(repo, "item-b", tmp_path)
+        assert self._prunable_targets(out) == []
+        assert [i.problem for i in out if i.problem] == []
+        warnings: list[str] = []
+        self._inspect(repo, "item-b", tmp_path, warnings)
+        assert len(warnings) == 1
+        assert str(shared) in warnings[0]
+
+    def test_prunable_record_without_branch_line_is_attributed_by_marker(
+        self, tmp_path: Path
+    ) -> None:
+        """A detached worktree carries no branch line; its marker is the only
+        evidence, and it must still refuse when it names the item."""
+        repo = _init_repo(tmp_path / "proj")
+        own = tmp_path / "proj-detached"
+        _git("worktree", "add", "-q", "--detach", str(own), cwd=repo)
+        assert wp.write_marker(own, "item-d")
+        shutil.rmtree(own)
+
+        assert self._prunable_targets(self._inspect(repo, "item-d", tmp_path)) == [
+            str(own)
+        ]
+
+    def test_corrupt_marker_matches_the_healthy_paths_outcome(
+        self, tmp_path: Path
+    ) -> None:
+        """An invalid marker is no marker: the branch decides, exactly as for a
+        healthy worktree — refuse when the branch attributes, warn otherwise."""
+        repo = _init_repo(tmp_path / "proj")
+        on_own_branch = tmp_path / "proj-item-a"
+        on_foreign_branch = tmp_path / "proj-item-b"
+        _git("worktree", "add", "-q", str(on_own_branch), "-b", "item-a", cwd=repo)
+        _git("worktree", "add", "-q", str(on_foreign_branch), "-b", "item-b", cwd=repo)
+        _marker_file(repo, "proj-item-a").write_text("item-a\nextra\n", encoding="utf-8")
+        _marker_file(repo, "proj-item-b").write_text("item-b\nextra\n", encoding="utf-8")
+        shutil.rmtree(on_own_branch)
+        shutil.rmtree(on_foreign_branch)
+
+        out = self._inspect(repo, "item-a", tmp_path)
+        assert self._prunable_targets(out) == [str(on_own_branch)]
+
+        warnings: list[str] = []
+        self._inspect(repo, "item-a", tmp_path, warnings)
+        assert len(warnings) == 1
+        assert str(on_foreign_branch) in warnings[0]

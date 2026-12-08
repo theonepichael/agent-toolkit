@@ -7709,6 +7709,44 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self._assert_compact(out_app.getvalue().strip(), "approve", "item-one", "done")
         self.assertNotIn("┌─", out_app.getvalue())
 
+    def test_review_warning_reaches_stderr_and_leaves_stdout_compact(self):
+        """A damaged worktree outside the item's own work is a warning an agent
+        session must see, so it is printed in compact mode too — and its
+        machine-readable stdout line stays exactly the confirmation."""
+        self.write_items(
+            [
+                make_item(
+                    "item-one",
+                    status="in-progress",
+                    related_files=[{"path": "/repo/f.py", "note": ""}],
+                )
+            ]
+        )
+        warning = (
+            "/repo-item-b: prunable (gitdir gone), but its work could not be "
+            "attributed to item-one — run 'git worktree prune' to clear it"
+        )
+
+        def inspect(**kwargs):
+            kwargs["warnings"].append(warning)
+            return []
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.object(
+                worktree_provenance, "inspect_item_worktrees", side_effect=inspect
+            ),
+            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            dev_status.cmd_review(_args(id="item-one"))
+        self._assert_compact(
+            out.getvalue().strip(), "review", "item-one", "in-review"
+        )
+        self.assertIn("[review] item-one: warning — ", err.getvalue())
+        self.assertIn("git worktree prune", err.getvalue())
+
     def test_add_compact_output(self):
         out = io.StringIO()
         with (

@@ -1855,6 +1855,44 @@ class CommittedWorkGuardTestCase(MutationFixture):
             result = dev_status_mutation.done_item("item-guard")
         self.assertEqual(result.status, "done")
 
+    def test_foreign_prunable_warning_ride_along_without_refusing(self):
+        """A prunable worktree belonging to another item is advisory: the
+        transition succeeds and the warning travels on the result, for the
+        renderer to print outside the storage lock."""
+        self._committed_item()
+        warning = (
+            "/repo-other: prunable (gitdir gone), but its work could not be "
+            "attributed to item-guard — run 'git worktree prune' to clear it"
+        )
+
+        def inspect(**kwargs):
+            kwargs["warnings"].append(warning)
+            return self.CLEAN
+
+        with patch.object(
+            worktree_provenance, "inspect_item_worktrees", side_effect=inspect
+        ):
+            result = dev_status_mutation.review_item("item-guard")
+        self.assertEqual(result.status, "in-review")
+        self.assertEqual(result.warnings, (warning,))
+        self.assertEqual(self._item_by_id("item-guard")["status"], "in-review")
+
+    def test_queued_warning_never_suppresses_a_refusal(self):
+        """A warning and a refusal coexist: the refusal still raises, and the
+        warning is not reported as if the transition had happened."""
+        self._committed_item()
+
+        def inspect(**kwargs):
+            kwargs["warnings"].append("/repo-other: prunable (gitdir gone)")
+            return self.DIRTY
+
+        with patch.object(
+            worktree_provenance, "inspect_item_worktrees", side_effect=inspect
+        ):
+            with self.assertRaises(dev_status_mutation.InvalidItemStateError):
+                dev_status_mutation.done_item("item-guard")
+        self.assertEqual(self._item_by_id("item-guard")["status"], "in-progress")
+
     def test_successful_done_journals_no_unmerged_event(self):
         self._committed_item()
         with self._guard(self.CLEAN):
