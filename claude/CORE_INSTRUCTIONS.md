@@ -285,6 +285,11 @@ Offer to add a backlog item (never add silently) when any of these occur:
 - The user pauses mid-task ("let's stop here", "I need to step away", "we'll come back to this")
 - The session is wrapping up and an unfinished thread hasn't been captured
 
+A trivial, contained fix (a short doc paragraph, a one-line change, no design
+choice) is not offered as a backlog item: do it directly in a worktree and take
+it to the commit gate. Backlog offers are for work that needs its own spec,
+tests, a worker, or a decision.
+
 If you catch yourself narrating a finding as an aside instead of stopping for it —
 "worth noting", "separately", "out of scope for this", "a question for another day" —
 that phrasing IS the trigger.
