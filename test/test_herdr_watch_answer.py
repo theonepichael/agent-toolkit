@@ -2185,6 +2185,34 @@ def _pi_agent(
     return rec
 
 
+def _copilot_agent(
+    name: str, status: str, seq: int, session: str | None
+) -> dict[str, object]:
+    rec = _agent(name, status, seq)
+    rec["agent"] = "copilot"
+    if session is not None:
+        rec["agent_session"] = {
+            "agent": "copilot",
+            "kind": "session",
+            "value": session,
+        }
+    return rec
+
+
+def _usage_record(total_nano: object, status: str = "complete") -> str:
+    return json.dumps(
+        {
+            "type": "session.usage_record",
+            "data": {
+                "usage": {
+                    "aiCreditsStatus": status,
+                    "copilotUsage": {"totalNanoAiu": total_nano},
+                }
+            },
+        }
+    )
+
+
 def _assistant(cost: object, ts: str = "2026-10-15T12:00:00Z") -> str:
     return json.dumps(
         {
@@ -2217,6 +2245,18 @@ class WatchCostTests(unittest.TestCase):
         stamp = self.now.timestamp()
         os.utime(path, (stamp, stamp))
         return str(path)
+
+    def copilot_session(self, session_id: str, events: bytes | str) -> str:
+        """Write one Copilot session's events.jsonl; removed after the test."""
+        directory = Path.home() / ".copilot" / "session-state" / session_id
+        directory.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = directory / "events.jsonl"
+        if isinstance(events, bytes):
+            path.write_bytes(events)
+        else:
+            path.write_text(events)
+        return session_id
 
     def run_watch(
         self, argv: list[str], agents: list[dict[str, object]]
@@ -2316,6 +2356,226 @@ class WatchCostTests(unittest.TestCase):
             ["atk-w1", "--cost-cap-agent", "4"], [_pi_agent("atk-w1", "working", 3, s)]
         )
         self.assertEqual(out["cost"]["alerts"]["agent:atk-w1"]["reason"], "over_cap")
+
+    def test_copilot_aic_reader_sums_fixture_events_and_tracks_status(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174002",
+            _usage_record(250000000)
+            + "\n"
+            + _usage_record(150000000, "incomplete")
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertAlmostEqual(measured.aic, 0.4)
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
+        self.assertTrue(
+            any(problem.startswith("invalid-status@line:") for problem in measured.problems)
+        )
+
+    def test_copilot_aic_agent_and_watched_caps_alert_and_ack_separately(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174003",
+            _usage_record(4000000000) + "\n",
+        )
+        agents = [_copilot_agent("atk-w1", "working", 3, session_id)]
+
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "4", "--aic-cap-watched", "4"],
+            agents,
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["aic"]["alerts"]["agent:atk-w1"]["reason"], "over_cap")
+        self.assertEqual(out["aic"]["alerts"]["watched"]["reason"], "over_cap")
+        alert = out["aic"]["alerts"]["agent:atk-w1"]["ack"]
+        watched_alert = out["aic"]["alerts"]["watched"]["ack"]
+        self.assertTrue(alert.startswith("aic:"))
+
+        code, out, _ = self.run_watch(
+            [
+                "atk-w1",
+                "--aic-cap-agent",
+                "4",
+                "--aic-cap-watched",
+                "4",
+                "--ack-cost",
+                alert,
+                "--ack-cost",
+                watched_alert,
+            ],
+            agents,
+        )
+        self.assertEqual(code, 124)
+        self.assertEqual(out["aic"]["alerts"], {})
+
+    def test_aic_ack_does_not_overwrite_pi_watched_cost_ack(self) -> None:
+        copilot_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174004",
+            _usage_record(5000000000) + "\n",
+        )
+        pi_session = self.session("pi-watch", [5.0])
+        agents = [
+            _copilot_agent("atk-copilot", "working", 3, copilot_id),
+            _pi_agent("atk-pi", "working", 3, pi_session),
+        ]
+        flags = [
+            "--cost-cap-watched",
+            "4",
+            "--aic-cap-agent",
+            "4",
+            "--aic-cap-watched",
+            "4",
+        ]
+        _, out, _ = self.run_watch(["atk-copilot", "atk-pi", *flags], agents)
+        cost_ack = out["cost"]["alerts"]["watched"]["ack"]
+        aic_agent_ack = out["aic"]["alerts"]["agent:atk-copilot"]["ack"]
+        aic_watched_ack = out["aic"]["alerts"]["watched"]["ack"]
+
+        code, out, _ = self.run_watch(
+            [
+                "atk-copilot",
+                "atk-pi",
+                *flags,
+                "--ack-cost",
+                cost_ack,
+                "--ack-cost",
+                aic_agent_ack,
+                "--ack-cost",
+                aic_watched_ack,
+            ],
+            agents,
+        )
+
+        self.assertEqual(code, 124)
+        self.assertEqual(out["cost"]["alerts"], {})
+        self.assertEqual(out["aic"]["alerts"], {})
+        saved = json.loads(self.state.read_text())
+        self.assertEqual(saved["cost_acks"]["watched"]["kind"], "cost")
+        self.assertEqual(saved["cost_acks"]["aic:watched"]["kind"], "aic")
+
+    def test_copilot_aic_reader_marks_bad_lines_incomplete_and_skips_torn_tail(
+        self,
+    ) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174005",
+            (
+                _usage_record(250000000)
+                + "\n"
+                + "{not json\n"
+                + '{"type": "session.usage_record"}\xff\n'
+            ).encode("latin-1")
+            # A live appender's unterminated trailing bytes are not a record.
+            + _usage_record(900000000).encode(),
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertAlmostEqual(measured.aic, 0.25)
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
+        self.assertEqual(
+            measured.problems,
+            ("invalid-utf8@line:3", "malformed-json@line:2"),
+        )
+
+    def test_copilot_aic_reader_reports_missing_and_usage_less_logs(self) -> None:
+        missing = herdr_queue_runner.copilot_session_aic(
+            "123e4567-e89b-12d3-a456-426614174006"
+        )
+        self.assertIsNone(missing.aic)
+        self.assertTrue(missing.unreadable)
+        self.assertEqual(missing.problems, ("missing",))
+
+        empty = herdr_queue_runner.copilot_session_aic(
+            self.copilot_session("123e4567-e89b-12d3-a456-426614174007", "")
+        )
+        self.assertEqual(
+            (empty.aic, empty.complete, empty.unreadable), (0.0, True, False)
+        )
+        self.assertEqual(empty.problems, ())
+
+        # No usage object is one ``missing-usage`` problem, not also a status
+        # problem; a total that is not a non-negative integer is ``invalid-total``.
+        partial = herdr_queue_runner.copilot_session_aic(
+            self.copilot_session(
+                "123e4567-e89b-12d3-a456-426614174008",
+                json.dumps({"type": "session.usage_record", "data": {}})
+                + "\n"
+                + _usage_record(True)
+                + "\n"
+                + _usage_record(-1)
+                + "\n"
+                + _usage_record(123456.5)
+                + "\n",
+            )
+        )
+        self.assertEqual(partial.aic, 0.0)
+        self.assertFalse(partial.complete)
+        self.assertEqual(
+            partial.problems,
+            (
+                "invalid-total@line:2",
+                "invalid-total@line:3",
+                "invalid-total@line:4",
+                "missing-usage@line:1",
+            ),
+        )
+
+    def test_aic_watched_cap_fails_closed_for_an_unresolved_session(self) -> None:
+        agents = [_copilot_agent("atk-w1", "working", 3, None)]
+
+        code, out, _ = self.run_watch(["atk-w1", "--aic-cap-watched", "4"], agents)
+
+        self.assertEqual(code, 0)
+        self.assertIsNone(out["aic"]["watched"]["aic"])
+        alert = out["aic"]["alerts"]["watched"]
+        self.assertEqual(alert["reason"], "unmeasured")
+        self.assertTrue(alert["ack"].startswith("aic:watched:unmeasured:unmeasured:"))
+
+        _, out, _ = self.run_watch(["atk-w1", "--aic-cap-agent", "4"], agents)
+        self.assertEqual(out["aic"]["alerts"]["agent:atk-w1"]["reason"], "unmeasured")
+
+    def test_aic_watched_totals_exclude_other_harnesses_and_dedup(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174015", _usage_record(1000000000) + "\n"
+        )
+        pi_session = self.session("pi-watch-2", [50.0])
+        agents = [
+            _copilot_agent("atk-a", "working", 3, session_id),
+            _copilot_agent("atk-b", "working", 3, session_id),
+            _pi_agent("atk-pi", "working", 3, pi_session),
+        ]
+
+        code, out, _ = self.run_watch(
+            [
+                "atk-a",
+                "atk-b",
+                "atk-pi",
+                "--aic-cap-agent",
+                "4",
+                "--aic-cap-watched",
+                "4",
+            ],
+            agents,
+        )
+
+        self.assertEqual(code, 124)
+        # The pi agent is neither an AIC agent nor part of the AIC watched sum,
+        # and the shared Copilot session counts once.
+        self.assertEqual(set(out["aic"]["agents"]), {"atk-a", "atk-b"})
+        self.assertEqual(out["aic"]["watched"]["aic"], 1.0)
+        self.assertEqual(out["aic"]["watched"]["sessions"], 1)
+
+        # No Copilot worker watched at all is a complete zero, never unmeasured.
+        code, out, _ = self.run_watch(["atk-pi", "--aic-cap-watched", "4"], agents)
+        self.assertEqual(code, 124)
+        self.assertEqual(
+            (out["aic"]["watched"]["aic"], out["aic"]["watched"]["complete"]),
+            (0.0, True),
+        )
 
     # ── fail closed ─────────────────────────────────────────────────────────
 

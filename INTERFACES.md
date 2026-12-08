@@ -1412,7 +1412,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
-  - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
+  - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
     - `--state` — watch state file (required)
@@ -1425,6 +1425,9 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--cost-cap-agent` — alert when a watched pi agent's session cost reaches USD (pi's price-table estimate, not provider billing)
     - `--cost-cap-total` — alert when every pi session's cost since local midnight reaches USD
     - `--cost-cap-watched` — alert when the summed pi session cost of the watched agents reaches USD (pi's price-table estimate; pi sessions only, never summed across harnesses)
+    - `--aic-cap-agent` — alert when a watched Copilot agent's session spend reaches AIC
+    - `--aic-cap-watched` — alert when the summed watched Copilot session spend reaches AIC
+    - `--aic-cost-step` — an acked AIC over-cap alert re-fires after this much more AIC (default: 1.0)
     - `--cost-step` — an acked cost alert re-fires after this much more spend (default 1.0)
     - `--cost-remind-s` — an acked alert whose spend is not observable (unmeasured, incomplete, overflow) re-fires after N seconds (default 900)
     - `--call-cap-agent` — alert when a watched agy agent's call count reaches CALLS
@@ -1460,6 +1463,8 @@ Launch supported agents in herdr tabs to work backlog items.
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
+- Public classes:
+  - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
 - Public functions:
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.
   - `foreman_capture_env(slug: str) -> str` — The env pair that points a handoff worker at its capture file.
@@ -1482,6 +1487,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `worker_session_file(info: dict[str, str], pane: str) -> Path | None` — The worker's pi session file, from live agent metadata then the ledger.
   - `copilot_session_dir() -> Path` — Where Copilot's CLI keeps one directory per session.
   - `copilot_events_file(session_id: str | None) -> Path | None` — Copilot's own event log for ``session_id``; else None.
+  - `copilot_session_aic(session_id: str | None) -> CopilotAIC` — Sum one Copilot session's native AI Credits from its event log.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.
   - `build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]` — `herdr pane send-keys` argv, one key per trailing element.
   - `build_pane_send_text_argv(pane: str, text: str) -> list[str]` — `herdr pane send-text` argv.
@@ -2107,7 +2113,7 @@ worker_run_metrics.py — read-only worker-run metrics report.
   - `--json/-j` — emit output as JSON (a list of row objects)
   - `--quiet/-q`
   - `--verbose/-v`
-- Depends on: `agent_toolkit_paths.py`, `analyze_sessions.py`, `cli_common.py`
+- Depends on: `agent_toolkit_paths.py`, `analyze_sessions.py`, `cli_common.py`, `herdr_queue_runner.py`
 - Public classes:
   - `class Launch` — One resolved launch-log worker record.
   - `class SessionInfo` — Measured data for one joined worker session.

@@ -95,9 +95,9 @@ falling back to the pane. Four differences matter to the operator:
   Permission prompts are separate and are not handled by `answer`.
 - **Keep the gates distinct.** Review the diff first (step 4); approval commits,
   while send-back is recorded and delivered through step 5.
-- **Spend is unmeasured.** Copilot bills in AI Credits (AIC), which nothing
-  here reads: report it as unmeasured, never as 0 or USD (see step 3's spend
-  rule).
+- **Spend uses native units.** Copilot AI Credits (AIC) are read from its
+  session `events.jsonl`; report AIC only, never convert to USD or sum with
+  pi USD or agy calls (see step 3's spend rule).
 
 ## 2. Scheduling by hand
 
@@ -164,7 +164,7 @@ python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --ki
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]...
+python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]...
 ```
 
 Always pass `--strict`: every `<agent>` just came from a `launch` you ran
@@ -195,9 +195,10 @@ relying on each worker's own status line.
   local midnight, watched or not), or any combination. The figure is pi's own
   price-table estimate read from its session logs, not provider billing — say so when
   you report spend. With a cap set, every report carries a `cost` object. Spend is
-  never summed across harnesses: pi is USD, agy is model calls, and Copilot's AI
-  Credits (AIC) are not measurable today — treat Copilot spend as *unmeasured*, never 0
-  and never USD.
+  never summed across harnesses: pi is USD, agy is model calls, and Copilot is AIC.
+  For Copilot use `--aic-cap-agent <aic>` and/or `--aic-cap-watched <aic>`; the
+  watched cap covers only Copilot sessions. AIC caps fail closed on unreadable or
+  incomplete usage records and use AIC-native `--aic-cost-step` re-alerting.
 - **AgY workers**: Add `--call-cap-agent <calls>` (each watched agy worker's distinct
   model calls), `--call-cap-total <calls>` (aggregate distinct calls across watched agy
   sessions in this invocation), or both. Counts come from distinct validated request
@@ -210,14 +211,15 @@ A report can fire with empty `attention` and `gone` purely because of a cap aler
 
 - `over_cap`: the cap is reached. Stop the worker, or ask the operator before
   letting it continue.
-- `unmeasured` (an agent) or `incomplete` (the total): the cost/calls cannot be
-  fully read. Treat it as fail-closed and find out why before more paid work.
+- `unmeasured` or `incomplete`: the cost, AIC, or calls cannot be fully read.
+  Treat it as fail-closed and find out why before more paid work.
 
 Acknowledge a cost/call/elapsed alert only after acting on it, with `--ack-cost <token>`,
-passing the alert's `ack` token verbatim. An ack snoozes the alert for one
-more `--cost-step` of spend (default $1) or 1 call, or for `--cost-remind-s` (default
-900 s) when the spend is not observable. A new session, a changed problem
-set, or (for the day-wide pi total) a new day re-alerts at once.
+passing the alert's `ack` token verbatim. An ack snoozes a pi alert for one
+more `--cost-step` (default $1), a Copilot AIC alert for `--aic-cost-step`
+(default 1 AIC), or a call alert for 1 call. Unobservable spend re-alerts after
+`--cost-remind-s` (default 900 s). A new session, a changed problem set, or
+(for the day-wide pi total) a new day re-alerts at once.
 
 ### Planning checkpoint note
 
@@ -258,14 +260,16 @@ watcher:
    marker existed comes back armed and stalls on "Run bash command?". Sending
    it `/permission-gate off` is the operator's call (step 7).
 5. A restart can also leave a damaged line (zero-filled or truncated) in a pi
-   worker's session log, which makes `watch` raise an `unmeasured`/`incomplete`
-   cost alert. Inspect the reported problems, and ack only when every problem
+   or Copilot worker's session log, which makes `watch` raise an
+   `unmeasured`/`incomplete` cost or AIC alert. Inspect the reported problems,
+   and ack only when every problem
    the alert's `ack` token covers is restart damage — the token hashes the
    whole problem set, and `watch` prints at most 20 problems plus a
    `... N more` entry, so a truncated list is not acked without inspecting the
    omitted problems too. A known restart-damage alert that keeps re-firing can
-   be acked with `--ack-cost <token>`; raising `--cost-remind-s` / `--cost-step`
-   snoozes it longer, but both are invocation-wide and weaken monitoring for
+   be acked with `--ack-cost <token>`; raising `--cost-remind-s`,
+   `--cost-step`, or `--aic-cost-step` snoozes it longer, but these are
+   invocation-wide and weaken monitoring for
    other subjects, so raise them deliberately. Anything not identified as
    restart damage stays fail-closed: find out why before more paid work.
 

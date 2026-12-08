@@ -231,6 +231,121 @@ class TestWorkerRunMetrics(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIsNone(rows[0]["sent_back"])  # unreadable journal -> unmeasured
 
+    def test_copilot_session_reports_native_aic_spend_from_fixture_events(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174001"
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True)
+        events.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session.usage_record",
+                            "data": {
+                                "usage": {
+                                    "aiCreditsStatus": "complete",
+                                    "copilotUsage": {"totalNanoAiu": 488305000},
+                                }
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "session.usage_record",
+                            "data": {
+                                "usage": {
+                                    "aiCreditsStatus": "complete",
+                                    "copilotUsage": {"totalNanoAiu": 78140000},
+                                }
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+        launches = [
+            {
+                "kind": "worker",
+                "slug": "copilot-measured",
+                "ts": "2026-01-01T00:00:00Z",
+                "worker_session": session_id,
+                "worker_harness": "copilot",
+            }
+        ]
+        items = {
+            "copilot-measured": {
+                "id": "copilot-measured",
+                "status": "done",
+                "completed_at": "2026-01-01T00:10:00Z",
+            }
+        }
+
+        rows = worker_run_metrics.compute_report(launches, items, {})
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["harness"], "copilot")
+        self.assertEqual(row["spend_per_landed"]["unit"], "AIC")
+        self.assertAlmostEqual(row["spend_per_landed"]["value"], 0.566445)
+        self.assertTrue(row["spend_per_landed"]["complete"])
+
+    def test_copilot_incomplete_session_keeps_its_known_aic_floor(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174018"
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_text(
+            "\n".join(
+                json.dumps(
+                    {
+                        "type": "session.usage_record",
+                        "data": {
+                            "usage": {
+                                "aiCreditsStatus": status,
+                                "copilotUsage": {"totalNanoAiu": nano},
+                            }
+                        },
+                    }
+                )
+                for status, nano in (("complete", 500000000), ("incomplete", 250000000))
+            )
+            + "\n"
+        )
+        launches = [
+            {
+                "kind": "worker",
+                "slug": "copilot-incomplete",
+                "ts": "2026-01-01T00:00:00Z",
+                "worker_session": session_id,
+                "worker_harness": "copilot",
+            }
+        ]
+        items = {
+            "copilot-incomplete": {
+                "id": "copilot-incomplete",
+                "status": "done",
+                "completed_at": "2026-01-01T00:10:00Z",
+            }
+        }
+
+        rows = worker_run_metrics.compute_report(launches, items, {})
+
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["spend_per_landed"]["unit"], "AIC")
+        # The readable floor is reported, flagged incomplete rather than zero.
+        self.assertAlmostEqual(row["spend_per_landed"]["value"], 0.75)
+        self.assertFalse(row["spend_per_landed"]["complete"])
+        # Copilot has no shared first-write milestone, so TTFW spend stays None
+        # with a readable session -- not an incomplete reading.
+        self.assertIsNone(row["first_write"]["median_spend"])
+        self.assertEqual(row["first_write"]["spend_unit"], "AIC")
+        self.assertTrue(row["first_write"]["spend_complete"])
+
     @pytest.mark.regression(
         "sendback-counted-per-receiving-model",
         "compute_report() takes 3 positional arguments but 4 were given",

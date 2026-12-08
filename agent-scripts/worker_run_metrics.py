@@ -9,8 +9,8 @@ median time and median spend to first write, and total spend per landed item.
 
 Spend units differ by harness and stay native — never converted or summed
 across harnesses: pi is the session's recorded native USD cost (``usage.cost
-.total``), agy is distinct model calls, Copilot is AI Credits (unmeasurable
-today). Every spend column is labelled with its unit; an unmeasurable value
+.total``), agy is distinct model calls, Copilot is native AI Credits from its
+session usage events. Every spend column is labelled with its unit; an unmeasurable value
 keeps its native unit with a completeness flag, and a harness whose unit is
 unassignable renders ``unmeasured`` — never 0 and never USD.
 
@@ -34,6 +34,7 @@ Files read:
   <toolkit-root>/data/backlog/journal.jsonl
   ~/.pi/agent/sessions/**/*.jsonl        (pi worker sessions)
   ~/.gemini/antigravity-cli/conversations/<id>.db   (agy worker sessions)
+  ~/.copilot/session-state/<id>/events.jsonl (Copilot worker sessions)
 Files written: none.
 Exit codes: 0 success; 1 operational error (launch log unreadable); 2 bad usage.
 """
@@ -54,6 +55,7 @@ from typing import TextIO
 import agent_toolkit_paths
 import analyze_sessions
 import cli_common
+import herdr_queue_runner
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "reader"
@@ -62,8 +64,8 @@ _AGY_UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
 )
 
-# Native spend unit per worker harness. Copilot's AIC is not measurable here
-# because this report has no Copilot session reader yet.
+# Native spend unit per worker harness. Copilot's AIC comes from its own
+# session event log (``herdr_queue_runner.copilot_session_aic``).
 _SPEND_UNITS: dict[str, str] = {
     "pi": "USD",
     "agy": "calls",
@@ -133,6 +135,8 @@ def _classify_session(
         inferred = ("unknown", None, None)
     if declared is None or declared == inferred[0]:
         return inferred
+    if declared == "copilot":
+        return "copilot", value or None, None
     return declared, None, None
 
 
@@ -349,6 +353,21 @@ def _pi_session_info(path: Path) -> SessionInfo:
     )
 
 
+def _copilot_session_info(session_id: str) -> SessionInfo:
+    """Measure one Copilot session's native AIC spend."""
+    measured = herdr_queue_runner.copilot_session_aic(session_id)
+    return SessionInfo(
+        harness="copilot",
+        session_model=None,
+        minutes_to_first_write=None,
+        spend_to_first_write=None,
+        first_write_complete=not measured.unreadable,
+        total_spend=measured.aic,
+        total_spend_complete=measured.complete,
+        readable=not measured.unreadable,
+    )
+
+
 def _agy_session_info(db_path: str) -> SessionInfo:
     """Measure one agy conversation's distinct model calls, read-only."""
     measured = analyze_sessions.read_agy_session_calls(
@@ -455,6 +474,8 @@ def compute_report(
             session_info[session_id] = _pi_session_info(Path(session_id))
         elif owner[session_id].harness == "agy":
             session_info[session_id] = _agy_session_info(owner[session_id].agy_db or "")
+        elif owner[session_id].harness == "copilot":
+            session_info[session_id] = _copilot_session_info(session_id)
 
     def launch_model_key(launch: Launch) -> str:
         # One rule, documented in the module docstring: the session's full

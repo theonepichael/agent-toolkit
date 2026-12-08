@@ -39,11 +39,13 @@ failure. Any other failure still fails on the first attempt, unchanged.
 caps measured from pi's session JSONL -- pi's own price-table estimate, never
 provider billing. ``--cost-cap-watched`` caps the summed cost of the watched
 agents' sessions only, while ``--cost-cap-total`` keeps its day-wide meaning.
+``watch --aic-cap-agent``/``--aic-cap-watched`` add separate native-AIC caps
+for Copilot sessions read from their ``events.jsonl`` files.
 ``watch --call-cap-agent``/``--call-cap-total`` add call-count caps for agy
 workers measured from distinct request IDs in gen_metadata SQLite tables.
 ``watch --elapsed-cap-agent``/``--elapsed-cap-total`` provide elapsed-time
 caps used strictly as fallback when an agy session database is unreadable.
-With caps set, reports carry corresponding ``cost``, ``calls``, or
+With caps set, reports carry corresponding ``cost``, ``calls``, ``aic``, or
 ``elapsed`` objects, alerting on ``over_cap``, ``unmeasured``, or
 ``incomplete`` (fail closed). ``--ack-cost`` takes the alert's printed ``ack``
 token. ``watch --planning-note-usd`` adds a report-only planning note for a
@@ -92,6 +94,8 @@ Usage:
                              [--strict]
                              [--cost-cap-agent <usd>] [--cost-cap-total <usd>]
                              [--cost-cap-watched <usd>]
+                             [--aic-cap-agent <aic>] [--aic-cap-watched <aic>]
+                             [--aic-cost-step <aic>]
                              [--cost-step <usd>] [--cost-remind-s <n>]
                              [--call-cap-agent <calls>] [--call-cap-total <calls>]
                              [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>]
@@ -739,6 +743,38 @@ def _is_copilot_agent(raw: dict[str, object]) -> bool:
     return raw.get("agent") == "copilot" or raw.get("display_agent") == "copilot"
 
 
+def _copilot_watch_session(raw: dict[str, object]) -> tuple[bool, str | None]:
+    """Resolve a watched agent's Copilot session, ``answer``/``handoff`` style.
+
+    Live metadata's Copilot session id when the agent is Copilot, else the
+    pane's own launch record. An identified Copilot worker with neither is
+    ``(True, None)``: its spend fails closed instead of counting as nothing.
+    """
+    is_copilot = _is_copilot_agent(raw)
+    if is_copilot:
+        session_id = _worker_session_id(raw.get("agent_session"), harness="copilot")
+        if session_id is not None:
+            return True, session_id
+    elif _is_pi_agent(raw) or _is_agy_agent(raw):
+        return False, None
+
+    pane = raw.get("pane_id")
+    if not isinstance(pane, str) or not pane.strip():
+        return is_copilot, None
+    try:
+        record = _ledger_record(pane)
+    except agent_toolkit_paths.LayoutError:
+        return is_copilot, None
+    if record is None or record.get("worker_harness") != "copilot":
+        return is_copilot, None
+    ledger_session = record.get("worker_session")
+    return True, (
+        ledger_session.strip()
+        if isinstance(ledger_session, str) and ledger_session.strip()
+        else None
+    )
+
+
 def _agy_session_db(session: object) -> Path | None:
     """Resolve an agy agent's conversation SQLite database from its agent_session; else None."""
     if isinstance(session, str) and session:
@@ -861,6 +897,7 @@ def _validate_cost_acks(acks: object) -> dict[str, dict[str, object]]:
                 )
             )
             and _is_number_or_none(ack.get("usd"))
+            and _is_number_or_none(ack.get("aic"))
             and isinstance(ack.get("session_hash"), str)
             and isinstance(ack.get("problems_hash"), str)
             and isinstance(ack.get("day"), str)
@@ -996,15 +1033,26 @@ def _problems_hash(problems: tuple[str, ...]) -> str:
     return "-" if not problems else _short_hash("\n".join(sorted(problems)))
 
 
-def _cost_token(subject: str, snap: dict[str, object], day: str) -> str:
-    usd = snap["usd"]
-    usd_s = "overflow" if usd is None else repr(usd)
+def _cost_token(
+    subject: str,
+    snap: dict[str, object],
+    day: str,
+    *,
+    head: str = "cost",
+    key: str = "usd",
+) -> str:
+    """One ``--ack-cost`` token; ``head``/``key`` pick the ack kind and its value."""
+    value = snap[key]
+    if value is None:
+        value_s = "overflow" if head == "cost" else "unmeasured"
+    else:
+        value_s = repr(float(value))
     return ":".join(
         [
-            "cost",
+            head,
             subject,
             str(snap["reason"]),
-            usd_s,
+            value_s,
             str(snap["session_hash"]),
             str(snap["problems_hash"]),
             day,
@@ -1080,17 +1128,16 @@ def _parse_cost_token(token: str) -> tuple[str, dict[str, object]]:
     """Decode an ``--ack-cost`` token into (subject, stored snapshot); refuse junk."""
     head, sep, rest = token.partition(":")
     parts = rest.rsplit(":", 5) if sep else []
-    if head not in ("cost", "call", "elapsed", "planning") or len(parts) != 6:
+    if head not in ("cost", "aic", "call", "elapsed", "planning") or len(parts) != 6:
         raise RefusedError(f"--ack-cost {token!r} is not a valid alert token")
     subject, reason, val_s, session_hash, problems_hash, day = parts
-    fixed_ok = subject == COST_TOTAL_SUBJECT or (
-        head == "cost" and subject == COST_WATCHED_SUBJECT
-    )
+    fixed_ok = (
+        head in ("cost", "call", "elapsed") and subject == COST_TOTAL_SUBJECT
+    ) or (head in ("cost", "aic") and subject == COST_WATCHED_SUBJECT)
     if not (fixed_ok or subject.startswith("agent:")):
         raise RefusedError(f"--ack-cost {token!r}: unknown subject {subject!r}")
-    # ``no-write`` is a planning-only reason; it is never added to COST_REASONS,
-    # so ``cost:…:no-write:…`` / ``call:…:no-write:…`` / ``elapsed:…:no-write:…``
-    # are refused rather than silently accepted.
+    # ``no-write`` is planning-only and is never added to COST_REASONS, so
+    # cost, AIC, call, and elapsed tokens with that reason are refused.
     if head == "planning":
         if reason != PLANNING_REASON:
             raise RefusedError(f"--ack-cost {token!r}: unknown reason {reason!r}")
@@ -1108,6 +1155,7 @@ def _parse_cost_token(token: str) -> tuple[str, dict[str, object]]:
         "kind": head,
         "reason": reason,
         "usd": val if head in ("cost", "planning") else None,
+        "aic": val if head == "aic" else None,
         "calls": int(val) if head == "call" and val is not None else None,
         "seconds": float(val) if head == "elapsed" and val is not None else None,
         "session_hash": session_hash,
@@ -1136,30 +1184,37 @@ def _cost_ack_silences(
     step: float,
     remind_s: float,
     now_ts: float,
+    head: str = "cost",
+    key: str = "usd",
 ) -> bool:
-    """True while a stored ack still covers this snapshot (see the section rule)."""
-    if not ack or ack.get("kind", "cost") != "cost":
+    """True while a stored ack still covers this snapshot (see the section rule).
+
+    ``head``/``key`` pick the ack kind and its value field, so pi USD cost and
+    Copilot AIC share one rule. Only the day-wide pi total is day-windowed: no
+    AIC subject is (``watched`` there caps a session set, not a day).
+    """
+    if not ack or ack.get("kind", "cost") != head:
         return False
     if (
         ack["reason"] != snap["reason"]
         or ack["session_hash"] != snap["session_hash"]
         or ack["problems_hash"] != snap["problems_hash"]
-        or (subject == COST_TOTAL_SUBJECT and ack["day"] != day)
+        or (head == "cost" and subject == COST_TOTAL_SUBJECT and ack["day"] != day)
     ):
         return False
-    usd, acked_usd = snap["usd"], ack["usd"]
+    value, acked = snap[key], ack.get(key)
     if (
-        isinstance(usd, float)
-        and isinstance(acked_usd, (int, float))
-        and usd >= float(acked_usd) + step
+        isinstance(value, (int, float))
+        and isinstance(acked, (int, float))
+        and value >= float(acked) + step
     ):
         return False
     # Spend is observable only on a complete measurement (no problems) without
     # overflow; anything else is snoozed by time, never indefinitely.
     observable = (
         snap["reason"] == "over_cap"
-        and usd is not None
-        and acked_usd is not None
+        and value is not None
+        and acked is not None
         and snap["problems_hash"] == "-"
     )
     return observable or now_ts - float(ack["acked_at"]) < remind_s
@@ -1352,12 +1407,158 @@ def _measure_costs(
     }
 
 
-def _cost_json(measured: analyze_sessions.PiCost) -> dict[str, object]:
-    problems = list(measured.problems[:COST_PROBLEMS_SHOWN])
-    hidden = len(measured.problems) - len(problems)
+def _truncate_problems(problems: tuple[str, ...]) -> list[str]:
+    """At most ``COST_PROBLEMS_SHOWN`` problems plus a ``... N more`` tail."""
+    shown = list(problems[:COST_PROBLEMS_SHOWN])
+    hidden = len(problems) - len(shown)
     if hidden > 0:
-        problems.append(f"... {hidden} more")
-    return {"usd": measured.usd, "complete": measured.complete, "problems": problems}
+        shown.append(f"... {hidden} more")
+    return shown
+
+
+def _watched_aic(
+    agents: dict[str, str | None], measured: dict[str, CopilotAIC]
+) -> CopilotAIC:
+    """Sum Copilot AIC across the watched agents' resolved sessions only.
+
+    A watched *Copilot* agent with no resolvable session id fails the aggregate
+    closed (``unreadable``): its spend is unobservable, not zero. A watched
+    non-Copilot agent never reaches here -- this is an AIC cap, so pi USD and
+    agy calls are out of scope. Duplicate session ids are counted once, and
+    problems are prefixed with the agent name. The total is the *readable*
+    floor: an unobservable session contributes nothing and ``unreadable``
+    carries that fact, so a floor already over the cap is still reported.
+    """
+    seen: set[str] = set()
+    problems: list[str] = []
+    complete = True
+    unreadable = False
+    total = 0.0
+    for name, session in sorted(agents.items()):
+        if session is None:
+            one = CopilotAIC(None, False, True, ("missing",))
+        else:
+            if session in seen:
+                continue
+            seen.add(session)
+            one = measured[session]
+        problems.extend(f"{name}: {problem}" for problem in one.problems)
+        if one.aic is not None:
+            total += one.aic
+        if not one.complete:
+            complete = False
+        if one.unreadable:
+            unreadable = True
+    return CopilotAIC(total, complete, unreadable, tuple(sorted(set(problems))))
+
+
+def _measure_aic(
+    args: argparse.Namespace,
+    agents: dict[str, str | None],
+    acks: dict[str, dict[str, object]],
+) -> dict[str, object]:
+    """Measure Copilot AIC caps without mixing other harnesses' spend."""
+    now = _watch_now()
+    day = now.date().isoformat()
+    now_ts = now.timestamp()
+    # One read per session per poll: the agent cap and the watched aggregate
+    # both measure from this map.
+    measured_by_session = {
+        session: copilot_session_aic(session)
+        for session in sorted({value for value in agents.values() if value is not None})
+    }
+    unmeasured = CopilotAIC(None, False, True, ("missing",))
+
+    agent_out: dict[str, object] = {}
+    snapshots: dict[str, dict[str, object]] = {}
+    if args.aic_cap_agent is not None:
+        for name, session in sorted(agents.items()):
+            measured = unmeasured if session is None else measured_by_session[session]
+            reason = _aic_condition(measured, args.aic_cap_agent)
+            agent_out[name] = {
+                "session": session,
+                "aic": measured.aic,
+                "complete": measured.complete,
+                "unreadable": measured.unreadable,
+                "problems": _truncate_problems(measured.problems),
+            }
+            if reason is not None:
+                snapshots[f"agent:{name}"] = {
+                    "reason": reason,
+                    "aic": measured.aic,
+                    "session_hash": _session_hash(session),
+                    "problems_hash": _problems_hash(measured.problems),
+                }
+
+    watched: dict[str, object] | None = None
+    if args.aic_cap_watched is not None:
+        agg = _watched_aic(agents, measured_by_session)
+        reason = _aic_condition(agg, args.aic_cap_watched)
+        # An unmeasured aggregate has no value to report: the token says
+        # ``unmeasured`` rather than carrying a partial sum as a measurement.
+        watched_aic = None if reason == "unmeasured" else agg.aic
+        watched = {
+            "aic": watched_aic,
+            "complete": agg.complete,
+            "problems": _truncate_problems(agg.problems),
+            "sessions": len({s for s in agents.values() if s is not None}),
+        }
+        if reason is not None:
+            snapshots[COST_WATCHED_SUBJECT] = {
+                "reason": reason,
+                "aic": watched_aic,
+                "session_hash": _session_hash(_watched_session_key(agents)),
+                "problems_hash": _problems_hash(agg.problems),
+            }
+
+    alerts: dict[str, object] = {}
+    for subject, snap in snapshots.items():
+        if _cost_ack_silences(
+            acks.get(f"aic:{subject}"),
+            snap,
+            subject=subject,
+            day=day,
+            step=args.aic_cost_step,
+            remind_s=args.cost_remind_s,
+            now_ts=now_ts,
+            head="aic",
+            key="aic",
+        ):
+            continue
+        alerts[subject] = {
+            "reason": snap["reason"],
+            "aic": snap["aic"],
+            "ack": _cost_token(subject, snap, day, head="aic", key="aic"),
+        }
+    return {
+        "unit": "AIC",
+        "day": day,
+        "cap_agent": args.aic_cap_agent,
+        "cap_watched": args.aic_cap_watched,
+        "step": args.aic_cost_step,
+        "watched": watched,
+        "agents": agent_out,
+        "alerts": alerts,
+    }
+
+
+def _aic_condition(measured: CopilotAIC, cap: float) -> str | None:
+    """``over_cap`` first, then an unobservable measurement, then incompleteness."""
+    if measured.aic is not None and measured.aic >= cap:
+        return "over_cap"
+    if measured.unreadable:
+        return "unmeasured"
+    if not measured.complete:
+        return "incomplete"
+    return None
+
+
+def _cost_json(measured: analyze_sessions.PiCost) -> dict[str, object]:
+    return {
+        "usd": measured.usd,
+        "complete": measured.complete,
+        "problems": _truncate_problems(measured.problems),
+    }
 
 
 def _measure_planning(
@@ -1457,17 +1658,12 @@ def _measure_agy_caps(
             else:
                 call_reason = None
             agent_call_snaps[f"agent:{name}"] = (measured, db_path, call_reason)
-            problems_shown = list(measured.problems[:COST_PROBLEMS_SHOWN])
-            if len(measured.problems) > len(problems_shown):
-                problems_shown.append(
-                    f"... {len(measured.problems) - len(problems_shown)} more"
-                )
             agents_calls_out[name] = {
                 "unit": "calls",
                 "session": str(db_path) if db_path else None,
                 "calls": measured.calls,
                 "complete": measured.complete,
-                "problems": problems_shown,
+                "problems": _truncate_problems(measured.problems),
             }
 
         if args.elapsed_cap_agent is not None and measured.unreadable:
@@ -1513,14 +1709,11 @@ def _measure_agy_caps(
             total_call_reason = "incomplete"
         else:
             total_call_reason = None
-        probs = list(agg_problems[:COST_PROBLEMS_SHOWN])
-        if len(agg_problems) > len(probs):
-            probs.append(f"... {len(agg_problems) - len(probs)} more")
         total_calls_out = {
             "unit": "calls",
             "calls": total_distinct_calls,
             "complete": agg_complete,
-            "problems": probs,
+            "problems": _truncate_problems(agg_problems),
         }
 
     total_elapsed_out: dict[str, object] | None = None
@@ -1711,9 +1904,14 @@ def _apply_cost_acks(args: argparse.Namespace, state: dict[str, object]) -> None
                 )
             if args.planning_note_usd is None:
                 raise RefusedError(f"--ack-cost {token!r} needs --planning-note-usd")
-        if kind == "planning":
-            # Kind-scoped only: the bare <subject> key is cost's lookup, and a
-            # planning ack must never overwrite (or be read by) a cost ack.
+        elif kind == "aic":
+            if subject == COST_WATCHED_SUBJECT:
+                if args.aic_cap_watched is None:
+                    raise RefusedError(f"--ack-cost {token!r} needs --aic-cap-watched")
+            elif args.aic_cap_agent is None:
+                raise RefusedError(f"--ack-cost {token!r} needs --aic-cap-agent")
+        if kind in ("planning", "aic"):
+            # AIC and planning acknowledgements never share cost's bare key.
             acks[f"{kind}:{subject}"] = {**snap, "acked_at": now_ts}
         else:
             acks[subject] = {**snap, "acked_at": now_ts}
@@ -1783,6 +1981,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             or args.cost_cap_total is not None
             or args.cost_cap_watched is not None
         )
+        capped_aic = args.aic_cap_agent is not None or args.aic_cap_watched is not None
         capped_calls = (
             args.call_cap_agent is not None or args.call_cap_total is not None
         )
@@ -1905,6 +2104,17 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                     state.get("cost_acks", {}),
                     {n for n in cost_agents if _is_pi_agent(by_name[n]["raw_agent"])},
                 )
+            if capped_aic:
+                copilot_agents: dict[str, str | None] = {}
+                for n in sorted(present & targets):
+                    identified, session_id = _copilot_watch_session(
+                        by_name[n]["raw_agent"]
+                    )
+                    if identified:
+                        copilot_agents[n] = session_id
+                report["aic"] = _measure_aic(
+                    args, copilot_agents, state.get("cost_acks", {})
+                )
             if capped_calls or capped_elapsed:
                 calls_rep, elapsed_rep = _measure_agy_caps(
                     args,
@@ -1932,6 +2142,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 )
 
             cost_alerts = bool(capped and report.get("cost", {}).get("alerts"))
+            aic_alerts = bool(capped_aic and report.get("aic", {}).get("alerts"))
             calls_alerts = bool(capped_calls and report.get("calls", {}).get("alerts"))
             elapsed_alerts = bool(
                 capped_elapsed and report.get("elapsed", {}).get("alerts")
@@ -1944,6 +2155,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 attention
                 or gone
                 or cost_alerts
+                or aic_alerts
                 or calls_alerts
                 or elapsed_alerts
                 or planning_alerts
@@ -2065,6 +2277,92 @@ def copilot_events_file(session_id: str | None) -> Path | None:
     if not ident or ident in (".", "..") or "/" in ident or "\\" in ident:
         return None
     return _readable_file(str(copilot_session_dir() / ident / "events.jsonl"))
+
+
+@dataclass(frozen=True)
+class CopilotAIC:
+    """Copilot AI-Credit spend read from one session event log."""
+
+    aic: float | None
+    complete: bool
+    unreadable: bool
+    problems: tuple[str, ...]
+
+
+def copilot_session_aic(session_id: str | None) -> CopilotAIC:
+    """Sum one Copilot session's native AI Credits from its event log.
+
+    Reads the log as raw bytes and splits on newline bytes only, so a live
+    appender's unterminated tail is ignored rather than counted or reported.
+    Any terminated line that cannot be decoded, parsed, or read as a usage
+    record marks the result incomplete and names itself in ``problems``; a
+    single bad line never raises out of here. Missing and unreadable logs are
+    ``unreadable`` with ``aic=None``, never a measured zero.
+    """
+    path = copilot_events_file(session_id)
+    if path is None:
+        return CopilotAIC(None, False, True, ("missing",))
+
+    total_nano = 0
+    problems: list[str] = []
+    complete = True
+    try:
+        handle = path.open("rb")
+    except (OSError, ValueError):
+        return CopilotAIC(None, False, True, ("unreadable",))
+
+    with handle:
+        try:
+            for line_no, raw in enumerate(handle, 1):
+                if not raw.endswith(b"\n"):
+                    continue
+                if not raw.strip():
+                    continue
+                try:
+                    line = raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    complete = False
+                    problems.append(f"invalid-utf8@line:{line_no}")
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    complete = False
+                    problems.append(f"malformed-json@line:{line_no}")
+                    continue
+                if not isinstance(record, dict):
+                    complete = False
+                    problems.append(f"non-object@line:{line_no}")
+                    continue
+                if record.get("type") != "session.usage_record":
+                    continue
+                data = record.get("data")
+                usage = data.get("usage") if isinstance(data, dict) else None
+                copilot_usage = (
+                    usage.get("copilotUsage") if isinstance(usage, dict) else None
+                )
+                if not isinstance(copilot_usage, dict):
+                    complete = False
+                    problems.append(f"missing-usage@line:{line_no}")
+                    continue
+                if usage.get("aiCreditsStatus") != "complete":
+                    complete = False
+                    problems.append(f"invalid-status@line:{line_no}")
+                value = copilot_usage.get("totalNanoAiu")
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    complete = False
+                    problems.append(f"invalid-total@line:{line_no}")
+                    continue
+                total_nano += value
+        except OSError:
+            return CopilotAIC(None, False, True, ("unreadable",))
+
+    return CopilotAIC(
+        total_nano / 1_000_000_000,
+        complete,
+        False,
+        tuple(sorted(set(problems))),
+    )
 
 
 def _copilot_handoff_line(path: Path) -> str | None:
@@ -3790,6 +4088,25 @@ def main() -> None:
         metavar="USD",
         help="alert when the summed pi session cost of the watched agents reaches USD "
         "(pi's price-table estimate; pi sessions only, never summed across harnesses)",
+    )
+    watch.add_argument(
+        "--aic-cap-agent",
+        type=_positive_finite,
+        metavar="AIC",
+        help="alert when a watched Copilot agent's session spend reaches AIC",
+    )
+    watch.add_argument(
+        "--aic-cap-watched",
+        type=_positive_finite,
+        metavar="AIC",
+        help="alert when the summed watched Copilot session spend reaches AIC",
+    )
+    watch.add_argument(
+        "--aic-cost-step",
+        type=_positive_finite,
+        default=1.0,
+        metavar="AIC",
+        help="an acked AIC over-cap alert re-fires after this much more AIC",
     )
     watch.add_argument(
         "--cost-step",
