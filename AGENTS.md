@@ -123,10 +123,12 @@ them, so it covers a new one with no edit. Write the `AGENTS.md`, then
 `ln -s AGENTS.md CLAUDE.md` beside it. The test asserts the link is
 committed as a symlink (git mode `120000`) pointing at its own sibling.
 
-Only Claude Code attaches a nested file automatically, when it touches a
-file in that directory. Pi, opencode and Copilot load one only when started
-with the working directory inside it; agy loads no project-level file at
-all. That asymmetry is why the index above exists.
+Claude Code and Copilot attach a nested file automatically, when they touch
+a file in that directory (Copilot since at least 1.0.120, observed
+2026-12-08: its session log records "Discovered instruction" for
+`test/AGENTS.md` on the first `view` there). Pi and opencode load one only
+when started with the working directory inside it; agy loads no
+project-level file at all. That asymmetry is why the index above exists.
 
 **Windows.** This repo installs on macOS and Linux/WSL only — WSL checkouts
 live on the Linux side, where symlinks work normally. A Windows-native
