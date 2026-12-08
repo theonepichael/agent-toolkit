@@ -326,8 +326,9 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   A new helper that re-implements one the repo already has goes back too:
   reuse or extend the existing one, however small the copy.
   Robustness the item needs — fail-closed paths, error handling a real input
-  reaches — is not bloat. Apply or reject, with a reason, every review-diff
-  `would-apply` simplification.
+  reaches — is not bloat. Check that each **apply** row was applied and
+  removed nothing required. A later fix that restores behaviour removed by
+  an **apply** or `approach:` row reverts review-diff to phase 1.
 - **Source of data** — a diff that reads human display text or compiled
   internals (another program's, or the repo's own display output) goes back
   via step 5 unless no machine interface exists and the parse follows the

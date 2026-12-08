@@ -469,6 +469,47 @@ class CapabilityFixtureTests(unittest.TestCase):
         # both templates render the same step-4 rule, so no harness copy diverges
         self.assertEqual(len(set(step4_bodies)), 1)
 
+    def test_review_diff_simplifications_apply_in_round_one_only(self) -> None:
+        # The step boundary controls whether an apply-only round reaches edits.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["review-diff"]:
+            with self.subTest(harness=harness):
+                text = rendered[gs.OUTPUT_PATHS[("review-diff", harness)]]
+                triage, edits = text.split("## 3. Triage", 1)[1].split("## 4.", 1)
+                transition = triage.strip().splitlines()[-1]
+                self.assertEqual(
+                    re.findall(r"\*\*(\w+)\*\*", transition), ["fix", "apply"]
+                )
+                self.assertIn("step 5", transition)
+                self.assertIn("decision **apply** or **keep**", triage)
+                self.assertIn("`approach:`", triage)
+                self.assertNotIn("would-apply", triage)
+                triage = " ".join(triage.split())
+                self.assertIn('**keep** with reason "round cap"', triage)
+                self.assertIn("retain **apply**", triage)
+                self.assertIn("no simplification edits", edits)
+                self.assertIn("round-1 **apply** edits", edits)
+
+    def test_foreman_checks_applied_simplifications(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            with self.subTest(harness=harness):
+                text = rendered[gs.OUTPUT_PATHS[("foreman", harness)]]
+                checklist = text.split("## 4. Review checklist", 1)[1].split(
+                    "## 5.", 1
+                )[0]
+                audit = next(
+                    bullet
+                    for bullet in checklist.split("\n- ")
+                    if bullet.startswith("**No bigger than")
+                )
+                self.assertIn("**apply**", audit)
+                self.assertIn("was applied", audit)
+                self.assertIn("removed nothing required", audit)
+                self.assertIn("`approach:`", audit)
+                self.assertIn("phase 1", audit)
+                self.assertNotIn("would-apply", audit)
+
     def test_review_diff_carries_the_spec_through_every_path(self) -> None:
         # A spec dropped from the fallback would leave a backend outage with a
         # bug-only review while the report still names the spec as checked.

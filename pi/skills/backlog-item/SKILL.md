@@ -288,7 +288,7 @@ Load `/skill:review-diff` with this item's worktree path and its spec (the
 `-spec.md` path in `related_files`, when there is one) — every item, no
 ask, `--auto` included. It reviews step 9's staged tree with a non-Claude
 reviewer (same-model subagent fallback), triages each finding fix or
-reject-with-reason, records simplifications report-only, fixes and
+reject-with-reason, applies simplifications in round 1, fixes and
 re-verifies, max 2 rounds. Keep the report it
 prints (reviewer, spec and rounds lines, triage table): step 11's commit gate shows it. Don't
 commit here.
