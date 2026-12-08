@@ -603,6 +603,72 @@ class BacklogTestCase(BacklogFixture):
         numbers = [int(p.split("=")[0]) for p in pairs if p]
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
 
+    # ── inline slugs: every item line and blocked-by ref is self-identifying ──
+
+    def test_render_every_item_line_carries_its_slug(self):
+        items = [
+            make_item("active-item", status="in-progress"),
+            make_item("ready-item", status="open"),
+            make_item("blocked-item", status="open", blocked_by=["ready-item"]),
+            make_item("review-item", status="in-review"),
+            make_item("done-item", status="done"),
+        ]
+        pending_items = [
+            {
+                "id": "pend-item",
+                "created": "2026-01-01",
+                "updated": "2026-01-01",
+                "status": "waiting_for_reply",
+                "description": "waiting on a reply",
+                "kind": "email",
+                "blocking": [],
+                "related_files": [],
+                "next_steps": [],
+                "outcome": None,
+            }
+        ]
+        self.write_items(items)
+        out, err = io.StringIO(), io.StringIO()
+        dev_status.render(items, pending_items, out=out, err=err)
+        rendered = out.getvalue()
+        pairs = err.getvalue().strip().replace("item-map: ", "").split(" ", 1)[1]
+        for pair in pairs.split(","):
+            number, tag = pair.split("=", 1)
+            slug = tag.split(":", 1)[1]
+            self.assertRegex(
+                rendered,
+                re.compile(
+                    rf"^│\s+{number}\s+{re.escape(slug)}\s", re.MULTILINE
+                ),
+                msg=f"item {number} ({slug}) is not labelled with its slug",
+            )
+
+    def test_render_blocked_by_refs_each_carry_slug_and_only_first_has_hint(self):
+        items = [
+            make_item("multi-blocked", blocked_by=["first-blocker", "second-blocker"]),
+            make_item("first-blocker", summary="First hint"),
+            make_item("second-blocker", summary="Second hint"),
+        ]
+        self.write_items(items)
+        out = io.StringIO()
+        dev_status.render(items, [], out=out, err=io.StringIO())
+        line = next(ln for ln in out.getvalue().splitlines() if "↳ blocked by:" in ln)
+        self.assertRegex(line, r"#\d+ first-blocker \(First hint\)")
+        self.assertRegex(line, r"#\d+ second-blocker")
+        self.assertNotIn("Second hint", line)
+
+    def test_render_item_map_line_is_unchanged(self):
+        items = [
+            make_item("map-active", status="in-progress"),
+            make_item("map-ready", status="open"),
+        ]
+        out, err = io.StringIO(), io.StringIO()
+        dev_status.render(items, [], out=out, err=err, rev=7)
+        self.assertEqual(
+            err.getvalue().strip(),
+            "item-map: rev=7 1=backlog:map-active,2=backlog:map-ready",
+        )
+
     # ── 14: atomic write — temp cleaned up on failure ────────────────────────
 
     def test_14_atomic_write_cleans_temp_on_failure(self):
@@ -6359,7 +6425,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         # In BLOCKED: iron-lb-ui (#3) blocked by #1
         self.assertIn("─── iron-lb (1 item) ───", rendered)
         self.assertIn("─── meta (1 item) ───", rendered)
-        self.assertIn("blocked by: #1 (Core schema)", rendered)
+        self.assertIn("blocked by: #1 iron-lb-blocker (Core schema)", rendered)
 
         # resolve_id check:
         kind, slug1 = dev_status.resolve_id("1", self.read_items(), [])

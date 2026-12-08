@@ -1605,7 +1605,10 @@ def render(
                 if show_category
                 else ""
             )
-            line = f"│  {n:2}  {badge}{tag}{item_d.get(summary_key, '')}"
+            line = (
+                f"│  {n:2}  {_colorize(item['id'], _COLORS['dim'], color)}  "
+                f"{badge}{tag}{item_d.get(summary_key, '')}"
+            )
             if line_suffix:
                 line += line_suffix(item_d, color)
             if show_age:
@@ -1626,7 +1629,7 @@ def render(
                             dep = pending_index.get(slug)
                             dep_summary_key = "description"
                         dep_n = slug_to_num.get(slug)
-                        ref = f"#{dep_n}" if dep_n else slug
+                        ref = f"#{dep_n} {slug}" if dep_n else slug
                         if i == 0 and dep:
                             hint = dep.get(dep_summary_key, "")[:55]
                             parts.append(f"{ref} ({hint})")

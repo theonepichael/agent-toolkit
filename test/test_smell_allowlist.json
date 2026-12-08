@@ -317,6 +317,14 @@
     {
       "fingerprint": "adversarial-review: opencode p90 340s vs 72s baseline",
       "reason": "The warning line is the helper's entire return value, and the two numbers are the data under test: 340s is a nearest-rank p90 over ten known samples and 72s the baseline one, so max/mean or an append-order window would produce different digits."
+    },
+    {
+      "fingerprint": "blocked by: #1 iron-lb-blocker (Core schema)",
+      "reason": "Pins the blocked-by annotation's exact rendered shape - number, blocker slug, and summary hint - which is the display contract this change adds; see test_render_and_resolve_id_with_project_sorting."
+    },
+    {
+      "fingerprint": "item-map: rev=7 1=backlog:map-active,2=backlog:map-ready",
+      "reason": "The item-map stderr line is the machine channel agents resolve numbers from; this test pins its exact bytes (rev plus number=namespace:slug pairs) so a display change cannot silently alter it."
     }
   ],
   "test/test_dev_status_formatting.py": [
