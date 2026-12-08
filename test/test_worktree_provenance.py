@@ -54,6 +54,42 @@ def repo_pair(tmp_path: Path) -> dict:
     return {"repo": repo, "wt": wt}
 
 
+_TRANSLATED_STDERR = "erreur : sortie traduite\n"
+
+
+@pytest.fixture()
+def localized_git(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """Real git whose messages are translated unless the call pinned the C
+    locale.
+
+    git localizes "not a git repository" and "cannot use bare repository …",
+    so a call that decides an outcome from that text has to pin the locale.
+    This stand-in reproduces both halves against real repositories: a pinned
+    call reaches git with ``LC_ALL=C``/``LANGUAGE=C`` and returns its
+    C-locale message; an unpinned failing call returns the same exit status
+    and stdout with the English text replaced by a translated line, which is
+    what a non-English machine produces. ``pinned`` counts the calls that
+    carried the pin, so a test can prove it was applied rather than assuming.
+    """
+    counts = {"pinned": 0}
+    real_run = cli_common.run_git
+
+    def run(args, **kwargs):
+        overrides = kwargs.get("env") or {}
+        proc = real_run(args, **kwargs)
+        if overrides.get("LC_ALL") == "C" and overrides.get("LANGUAGE") == "C":
+            counts["pinned"] += 1
+            return proc
+        if proc is None or proc.returncode == 0:
+            return proc
+        return subprocess.CompletedProcess(
+            proc.args, proc.returncode, proc.stdout, _TRANSLATED_STDERR
+        )
+
+    monkeypatch.setattr(cli_common, "run_git", run)
+    return counts
+
+
 # ── pure predicates: marker precedence with the defined stale escape ───────
 
 
@@ -500,6 +536,122 @@ class TestInspectItemWorktrees:
         )
         assert len(out) == 1
         assert out[0].head_ancestor_of_default is False
+
+    @pytest.mark.regression(
+        "git-localized-non-repo-message-reported",
+        "AssertionError: assert [WorktreeInsp...e traduite)')] == []",
+    )
+    def test_non_repo_path_skipped_under_translated_messages(
+        self, tmp_path: Path, localized_git: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A related_files path outside any repository is not an error, and
+        the verdict must not depend on the locale git prints in: the call that
+        reads "not a git repository" pins the C locale."""
+        # Keep git's discovery inside the fixture: with --basetemp under a
+        # checkout, an enclosing repository would answer instead. The ceiling
+        # has to be a strict ancestor of the start directory, so that
+        # `classify(cwd)` cannot ascend past tmp_path either.
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        (plain / "notes.txt").write_text("x\n")
+        out = wp.inspect_item_worktrees(
+            related_files=[str(plain / "notes.txt")],
+            slug="slug-locale-a",
+            cwd=tmp_path,
+        )
+        assert out == []
+        assert localized_git["pinned"] > 0
+
+        # Fails closed at this site too: a message that matches neither
+        # expected text is a problem, never a silent skip.
+        real_run = cli_common.run_git
+
+        def reworded(args, **kwargs):
+            proc = real_run(args, **kwargs)
+            if proc is not None and proc.returncode != 0:
+                return subprocess.CompletedProcess(
+                    proc.args,
+                    proc.returncode,
+                    proc.stdout,
+                    "fatal: unable to read the repository configuration\n",
+                )
+            return proc
+
+        monkeypatch.setattr(cli_common, "run_git", reworded)
+        out = wp.inspect_item_worktrees(
+            related_files=[str(plain / "notes.txt")],
+            slug="slug-locale-a",
+            cwd=tmp_path,
+        )
+        assert len(out) == 1
+        assert out[0].source == "path"
+        assert out[0].problem is not None
+
+    @pytest.mark.regression(
+        "git-localized-bare-repo-refusal-missed",
+        "AssertionError: assert 2 == 1",
+    )
+    def test_registered_worktree_metadata_dir_skipped_under_translated_messages(
+        self, tmp_path: Path, localized_git: dict[str, int], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A submodule's module dir shows up as a worktree record and is
+        skipped rather than reported; that skip reads "safe.bareRepository"
+        from git's message, so its call pins the C locale. A pinned call whose
+        message matches neither expected text is still a problem."""
+        monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+        monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+        monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
+        monkeypatch.setenv("GIT_CONFIG_VALUE_0", "explicit")
+        repo, wt = self._merged_wt(tmp_path, "slug-locale-b")
+        sub = _init_repo(tmp_path / "proj-locale-b-sub")
+        _git(
+            "-c",
+            "protocol.file.allow=always",
+            "-c",
+            "safe.bareRepository=all",
+            "submodule",
+            "add",
+            "-q",
+            str(sub),
+            "sub",
+            cwd=wt,
+        )
+        _git("commit", "-qm", "add submodule", cwd=wt)
+        _git("merge", "-q", "--no-ff", "slug-locale-b", cwd=repo)
+        out = wp.inspect_item_worktrees(
+            related_files=[str(repo / "tracked.txt"), str(wt / "sub" / "tracked.txt")],
+            slug="slug-locale-b",
+            cwd=tmp_path,
+        )
+        assert len(out) == 1
+        assert out[0].problem is None
+        assert localized_git["pinned"] > 0
+
+        # Fails closed, at the same site: a pinned call whose message matches
+        # neither expected text is a problem, never a silent skip.
+        real_run = cli_common.run_git
+
+        def reworded(args, **kwargs):
+            proc = real_run(args, **kwargs)
+            if proc is not None and proc.returncode != 0:
+                return subprocess.CompletedProcess(
+                    proc.args,
+                    proc.returncode,
+                    proc.stdout,
+                    "fatal: unable to read the repository configuration\n",
+                )
+            return proc
+
+        monkeypatch.setattr(cli_common, "run_git", reworded)
+        out = wp.inspect_item_worktrees(
+            related_files=[str(repo / "tracked.txt"), str(wt / "sub" / "tracked.txt")],
+            slug="slug-locale-b",
+            cwd=tmp_path,
+        )
+        problems = [i for i in out if i.problem is not None]
+        assert len(problems) == 1
+        assert problems[0].source == "worktree"
 
 
 class TestDeclaredIntegrationBranch:

@@ -68,6 +68,14 @@ TOOLKIT_DATA = "none"
 MARKER_FILENAME: Final = "devstatus_item"
 GIT_TIMEOUT: Final = 2.0
 
+# Two calls in this module decide an expected outcome from git's stderr text
+# ("not a git repository" / "safe.bareRepository"), and git translates both
+# through gettext. "not a repository" has no structured answer at all -- every
+# query exits 128, the same status a corrupt config or a permission problem
+# produces -- so the text is pinned rather than re-deriving git's discovery
+# rules. LANGUAGE outranks LC_ALL for gettext, so both are pinned.
+_C_LOCALE: Final = {"LC_ALL": "C", "LANGUAGE": "C"}
+
 
 @dataclass(frozen=True)
 class WorktreeProvenance:
@@ -332,6 +340,7 @@ def _discover_repos(
             ["rev-parse", "--path-format=absolute", "--git-common-dir"],
             cwd=anchor,
             timeout=GIT_TIMEOUT,
+            env=_C_LOCALE,
         )
         if proc is None:
             problems.append(
@@ -348,6 +357,9 @@ def _discover_repos(
             repos.setdefault(Path(proc.stdout.strip()).resolve(), anchor)
             continue
         if "not a git repository" in proc.stderr:
+            # Matched on git's message, so the call above pins the C locale:
+            # git translates this text through gettext, and an unpinned locale
+            # would report a proven non-repo as a problem instead.
             continue  # proven non-repo — not an error
         problems.append(
             WorktreeInspection(
@@ -637,8 +649,12 @@ def _inspect_one_worktree(
             ["rev-parse", "--git-dir", "--git-common-dir"],
             cwd=wt,
             timeout=GIT_TIMEOUT,
+            env=_C_LOCALE,
         )
         if proc is not None and "safe.bareRepository" in proc.stderr:
+            # Matched on git's message, so the call above pins the C locale:
+            # git translates this text, and an unpinned locale would turn this
+            # deliberate skip into "could not classify".
             return _OneWorktree()
         return _OneWorktree(
             WorktreeInspection(

@@ -21,7 +21,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -558,6 +558,7 @@ def run_git(
     cwd: Path | str | None = None,
     timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS,
     text: bool = True,
+    env: Mapping[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None:
     """Run ``git <args>`` under a timeout and return the finished process.
 
@@ -579,6 +580,10 @@ def run_git(
     the environment is passed through untouched -- git reads ``HOME``, ``PATH``,
     ``GIT_DIR`` and friends from it.
 
+    ``env`` adds or overrides entries for this one call, on top of the caller's
+    environment (never replacing it), which is how a caller pins a subprocess
+    locale without leaking that pin into its own process or other calls.
+
     Returns ``None`` when git could not be started (``OSError``), could not be
     given its argv (``ValueError``, e.g. an embedded NUL), or exceeded
     ``timeout``. A non-zero exit is **not** a failure here: the process is
@@ -598,6 +603,11 @@ def run_git(
             return None
         argv.extend(["-C", str(cwd)])
     argv.extend(args)
+    call_env = {
+        **os.environ,
+        **(env or {}),
+        "GIT_TERMINAL_PROMPT": "0",
+    }
     try:
         return subprocess.run(
             argv,
@@ -605,7 +615,7 @@ def run_git(
             text=text,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            env=call_env,
         )
     except (OSError, subprocess.SubprocessError, ValueError):
         return None

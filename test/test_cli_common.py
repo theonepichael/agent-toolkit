@@ -714,6 +714,35 @@ class RunGitTests(unittest.TestCase):
                 cli_common.run_git(["status"])
         self.assertEqual(run.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
 
+    def test_env_adds_overrides_without_replacing_the_environment(self) -> None:
+        # A caller pinning one variable for one call -- a subprocess locale,
+        # say -- must not wipe the rest of the environment git reads, must win
+        # over the caller's own value, and must not change its own process.
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        inherited = {"AGENT_TOOLKIT_SENTINEL": "keep-me", "AGENT_TOOLKIT_PIN": "own"}
+        with patch.dict(os.environ, inherited):
+            with patch("subprocess.run", return_value=proc) as run:
+                cli_common.run_git(["status"], env={"AGENT_TOOLKIT_PIN": "C"})
+            # Inside the patch: the call left the parent's environment alone.
+            self.assertEqual(os.environ["AGENT_TOOLKIT_PIN"], "own")
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["AGENT_TOOLKIT_PIN"], "C")
+        self.assertEqual(env["AGENT_TOOLKIT_SENTINEL"], "keep-me")
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+
+    def test_env_cannot_reenable_the_credential_prompt(self) -> None:
+        # The no-prompt guarantee is this runner's, not the caller's: an
+        # override asking for prompts (or an inherited one) must not win.
+        proc = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.dict(os.environ, {"GIT_TERMINAL_PROMPT": "1"}):
+            with patch("subprocess.run", return_value=proc) as run:
+                cli_common.run_git(
+                    ["status"], env={"GIT_TERMINAL_PROMPT": "1", "LC_ALL": "C"}
+                )
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["LC_ALL"], "C")
+
 
 class AppendJsonlConcurrencyIntegrationTests(unittest.TestCase):
     """Real multi-process concurrency: no existing test covers this."""

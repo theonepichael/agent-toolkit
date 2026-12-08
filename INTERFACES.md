@@ -402,7 +402,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `redacted_excerpt(text: str, *, max_chars: int = DEFAULT_EXCERPT_MAX_CHARS, head_chars: int = _EXCERPT_HEAD_CHARS) -> str` — Mask secrets, then bound ``text`` to ``max_chars`` keeping both ends.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
   - `binary_version(binary: str, *, timeout: float = _VERSION_TIMEOUT_SECONDS, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> str` — Run ``<binary> --version`` and return the extracted version string.
-  - `run_git(args: Sequence[str], *, cwd: Path | str | None = None, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS, text: bool = True) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None` — Run ``git <args>`` under a timeout and return the finished process.
+  - `run_git(args: Sequence[str], *, cwd: Path | str | None = None, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS, text: bool = True, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None` — Run ``git <args>`` under a timeout and return the finished process.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
