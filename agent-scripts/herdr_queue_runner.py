@@ -147,6 +147,7 @@ import agy_workspace_trust  # noqa: E402
 import analyze_sessions  # noqa: E402
 import cli_common  # noqa: E402
 import herdr_picker  # noqa: E402
+import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
 from dev_status import (  # noqa: E402
     HARNESS_REPO,
@@ -404,8 +405,8 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
 # this?"; a second copy here would be the drift this design exists to avoid.
 
 DEV_STATUS = Path(__file__).parent / "dev_status.py"
-AGY_PROMPT_TIMEOUT_S = 8.0
-AGY_PROMPT_POLL_INTERVAL_S = 0.25
+PROMPT_RECEIPT_TIMEOUT_S = 8.0
+PROMPT_RECEIPT_POLL_INTERVAL_S = 0.25
 PROBE_PROMPT = "Reply with exactly READY. Do not run any command or edit any file."
 
 
@@ -2292,19 +2293,26 @@ def copilot_session_dir() -> Path:
     return Path.home() / ".copilot" / "session-state"
 
 
-def copilot_events_file(session_id: str | None) -> Path | None:
-    """Copilot's own event log for ``session_id``; else None.
+def copilot_events_path(session_id: str | None) -> Path | None:
+    """Copilot's event-log path for ``session_id``; else None.
 
     ``session_id`` must be a bare session id: a path, ``.``/``..`` or a blank
     value cannot name a session directory, and joining one would resolve
-    outside the sessions root.
+    outside the sessions root. The file itself may not exist yet -- a probe
+    takes its baseline before the first event is written.
     """
     if not isinstance(session_id, str):
         return None
     ident = session_id.strip()
     if not ident or ident in (".", "..") or "/" in ident or "\\" in ident:
         return None
-    return _readable_file(str(copilot_session_dir() / ident / "events.jsonl"))
+    return copilot_session_dir() / ident / "events.jsonl"
+
+
+def copilot_events_file(session_id: str | None) -> Path | None:
+    """Copilot's own event log for ``session_id``; else None."""
+    path = copilot_events_path(session_id)
+    return _readable_file(str(path)) if path is not None else None
 
 
 @dataclass(frozen=True)
@@ -3812,7 +3820,7 @@ def agy_history_path() -> Path:
     return AGY_CONFIG_DIR / AGY_HISTORY_FILENAME
 
 
-def _agy_history_baseline_at(
+def _jsonl_baseline_at(
     path: Path,
 ) -> tuple[tuple[int, int], int, int]:
     """``(identity, size, offset)`` for ``path``; ``offset`` follows the last newline.
@@ -3820,7 +3828,8 @@ def _agy_history_baseline_at(
     One descriptor throughout: ``os.fstat`` sizes *that* file, and the backward
     scan reads only bytes below that size, so a concurrent append cannot move
     the record boundary. A window bigger than the file is never needed -- the
-    scan walks back until it finds a newline, or reaches the start.
+    scan walks back until it finds a newline, or reaches the start. Shared by
+    agy's submission log and every structured prompt receipt.
     """
     with path.open("rb") as handle:
         st = os.fstat(handle.fileno())
@@ -3852,7 +3861,7 @@ def agy_history_baseline(
     """
     p = path or agy_history_path()
     try:
-        identity, size, offset = _agy_history_baseline_at(p)
+        identity, size, offset = _jsonl_baseline_at(p)
     except FileNotFoundError:
         return (0, None, 0)
     except OSError as exc:
@@ -3860,14 +3869,16 @@ def agy_history_baseline(
     return (offset, identity, size - offset)
 
 
-def _agy_history_records(
-    data: bytes, *, anchor: int, path: Path
+def _jsonl_records(
+    data: bytes, *, anchor: int, path: Path, label: str = "session log"
 ) -> list[tuple[int, dict[str, object]]]:
     """Terminated records in ``data`` with their absolute offsets.
 
-    Every terminated line is validated, not just the first matching one: a blank
-    line, undecodable bytes, non-JSON text or a non-object record is agy's
-    schema drifting, and that refuses rather than reading as "no submission".
+    Every terminated line is validated, not just the first matching one: a
+    blank line, undecodable bytes, non-JSON text or a non-object record is
+    schema drift, and that refuses rather than reading as "not delivered".
+    Format-specific field validation stays with each caller: agy records, for
+    instance, have no ``type`` field.
     """
     records: list[tuple[int, dict[str, object]]] = []
     pos = 0
@@ -3880,24 +3891,24 @@ def _agy_history_records(
         pos = cut + 1
         if not raw.strip():
             raise RefusedError(
-                f"agy history file {path} has a blank line at offset {where}; "
-                "refusing to guess agy's schema"
+                f"{label} file {path} has a blank line at offset {where}; "
+                f"refusing to guess {label}'s schema"
             )
         try:
             text = raw.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise RefusedError(
-                f"agy history file {path} has non-UTF-8 bytes at offset {where}: {exc}"
+                f"{label} file {path} has non-UTF-8 bytes at offset {where}: {exc}"
             ) from exc
         try:
             record = json.loads(text)
         except json.JSONDecodeError as exc:
             raise RefusedError(
-                f"agy history file {path} has a non-JSON line at offset {where}: {exc}"
+                f"{label} file {path} has a non-JSON line at offset {where}: {exc}"
             ) from exc
         if not isinstance(record, dict):
             raise RefusedError(
-                f"agy history file {path} has a non-object record at offset {where}"
+                f"{label} file {path} has a non-object record at offset {where}"
             )
         records.append((where, record))
     return records
@@ -3963,7 +3974,7 @@ def agy_prompt_delivered(
         target = str(Path(workspace).resolve())
         matched = False
         for index, (where, record) in enumerate(
-            _agy_history_records(data, anchor=offset, path=p)
+            _jsonl_records(data, anchor=offset, path=p, label="agy history")
         ):
             display, recorded_workspace = _agy_record_submission(
                 record, path=p, where=where
@@ -4081,47 +4092,308 @@ def prune_agy_trust_entries() -> None:
         )
 
 
-def confirm_prompt_receipt(
+PromptReceiptFile = tuple[Path, int, tuple[int, int] | None, int]
+"""``(path, offset-after-last-newline, (st_dev, st_ino) | None, tail bytes)."""
+
+
+@dataclass(frozen=True)
+class PromptReceiptBaseline:
+    """Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex."""
+
+    kind: str
+    files: tuple[PromptReceiptFile, ...] = ()
+    marker: str | None = None
+    codex_sizes: tuple[tuple[Path, int], ...] = ()
+
+
+def _prompt_receipt_file_baseline(path: Path) -> PromptReceiptFile:
+    try:
+        identity, size, offset = _jsonl_baseline_at(path)
+    except FileNotFoundError:
+        return (path, 0, None, 0)
+    except OSError as exc:
+        raise RefusedError(f"cannot read session log {path}: {exc}") from exc
+    return (path, offset, identity, size - offset)
+
+
+def _codex_rollout_files(home: Path) -> list[Path]:
+    """Rollouts under the codex home; ``session_index.jsonl`` has no cwd."""
+    root = home / "sessions"
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.rglob("rollout-*.jsonl") if p.is_file())
+
+
+def prompt_receipt_baseline(
     *,
-    pane: str,
-    tab: str,
+    kind: str,
     name: str,
-    prompt: str,
-    timeout_s: float = AGY_PROMPT_TIMEOUT_S,
-    poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S,
-    max_resends: int = 1,
-) -> None:
-    """Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing.
+    session_id: str | None = None,
+    marker: str | None = None,
+    timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S,
+    poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S,
+) -> PromptReceiptBaseline:
+    """Capture log state before anything was submitted."""
+    if kind == "pi":
+        found: list[Path] = []
 
-    The non-agy probe path only: an agy launch confirms receipt from agy's own
-    submission log instead (:func:`confirm_agy_prompt_receipt`), because pane
-    text is rendered state agy may wrap or reflow.
-    """
-    target = prompt.strip()
-    resends_left = max_resends
-    while True:
-        deadline = time.monotonic() + timeout_s
-        while True:
-            text = read_pane_text(pane)
-            if target in text:
-                return
-            if time.monotonic() >= deadline:
-                break
-            time.sleep(poll_interval_s)
-            if time.monotonic() >= deadline:
-                break
+        def path_now() -> bool:
+            info = parse_agent_get(herdr(build_agent_get_argv(name)))
+            raw = info.get("session_path") if info is not None else ""
+            if raw:
+                found.append(Path(raw).expanduser())
+            return bool(raw)
 
-        if resends_left > 0:
-            resends_left -= 1
-            listing = herdr(build_agent_list_argv())
-            if parse_agent_status(listing, name) == "working":
-                return
-            herdr(["agent", "prompt", name, prompt])
-            continue
-
-        raise RefusedError(
-            f"prompt was not received in tab {tab} (pane {pane}); check `herdr pane read {pane}`"
+        _poll_until(path_now, timeout_s, poll_interval_s)
+        if not found:
+            # Nothing was submitted yet: this is not a prompt_unconfirmed.
+            raise RefusedError(
+                f"no pi session path for agent {name} after {timeout_s}s; "
+                "prompt was not submitted"
+            )
+        return PromptReceiptBaseline(
+            kind=kind, files=(_prompt_receipt_file_baseline(found[-1]),)
         )
+    if kind == "copilot":
+        path = copilot_events_path(session_id)
+        if path is None:
+            raise RefusedError(
+                f"no valid copilot session id for agent {name}; prompt was not submitted"
+            )
+        return PromptReceiptBaseline(
+            kind=kind, files=(_prompt_receipt_file_baseline(path),)
+        )
+    if kind == "codex":
+        sizes: list[tuple[Path, int]] = []
+        for rollout in _codex_rollout_files(llm_backends._codex_real_home()):
+            try:
+                sizes.append((rollout, rollout.stat().st_size))
+            except OSError:
+                continue
+        return PromptReceiptBaseline(kind=kind, marker=marker, codex_sizes=tuple(sizes))
+    raise RefusedError(f"unsupported prompt receipt kind {kind!r}")
+
+
+def _prompt_receipt_region(entry: PromptReceiptFile) -> tuple[bytes, int]:
+    """Bytes after the baseline offset, refusing a replaced or shrunk file."""
+    path, offset, identity, in_flight = entry
+    try:
+        with path.open("rb") as handle:
+            if identity is not None:
+                st = os.fstat(handle.fileno())
+                if (
+                    st.st_dev,
+                    st.st_ino,
+                ) != identity or st.st_size < offset + in_flight:
+                    raise RefusedError(
+                        f"session log {path} shrank or was replaced during the "
+                        "prompt check; cannot confirm delivery"
+                    )
+            handle.seek(offset)
+            return handle.read(), offset
+    except FileNotFoundError:
+        if identity is None:
+            return b"", offset
+        raise RefusedError(
+            f"session log {path} disappeared during the prompt check; "
+            "cannot confirm delivery"
+        ) from None
+    except OSError as exc:
+        raise RefusedError(f"cannot read session log {path}: {exc}") from exc
+
+
+def _record_type(
+    record: dict[str, object], *, path: Path, where: int, label: str
+) -> str:
+    """A string ``type`` is required by pi/Copilot/codex, not by agy."""
+    value = record.get("type")
+    if not isinstance(value, str):
+        raise RefusedError(
+            f"{label} file {path} has a record at offset {where} with no string "
+            f"'type' (keys: {', '.join(sorted(record))}); refusing to guess "
+            f"{label}'s schema"
+        )
+    return value
+
+
+def _user_text(content: object, *, path: Path, where: int, label: str) -> str:
+    """Readable user text from a string or from text-block dicts."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict) and isinstance(block.get("text"), str)
+        ]
+        if texts:
+            return "\n".join(texts)
+    raise RefusedError(
+        f"{label} file {path} has a user record at offset {where} with no "
+        f"readable text content; refusing to guess {label}'s schema"
+    )
+
+
+def _pi_prompt_text(record: dict[str, object], path: Path, where: int) -> str | None:
+    label = "pi session"
+    kind = _record_type(record, path=path, where=where, label=label)
+    body = record.get("message")
+    if kind != "message":
+        if isinstance(body, dict) and body.get("role") == "user":
+            raise RefusedError(
+                f"pi session {path} has a user message under type {kind!r} at "
+                f"offset {where}; refusing to guess pi's schema"
+            )
+        return None
+    if not isinstance(body, dict) or not isinstance(body.get("role"), str):
+        raise RefusedError(f"pi session {path} has a malformed message at {where}")
+    if body["role"] != "user":
+        return None
+    return _user_text(body.get("content"), path=path, where=where, label=label)
+
+
+def _copilot_prompt_text(
+    record: dict[str, object], path: Path, where: int
+) -> str | None:
+    label = "copilot events"
+    kind = _record_type(record, path=path, where=where, label=label)
+    data = record.get("data")
+    if kind != "user.message":
+        if isinstance(data, dict) and "content" in data and kind != "assistant.message":
+            raise RefusedError(
+                f"copilot events {path} has event content under type {kind!r} at "
+                f"offset {where}; refusing to guess copilot's schema"
+            )
+        return None
+    if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+        raise RefusedError(f"copilot events {path} has no string content at {where}")
+    return str(data["content"])
+
+
+def _session_log_match(
+    prompt: str,
+    baseline: PromptReceiptBaseline,
+    extractor: Callable[[dict[str, object], Path, int], str | None],
+    label: str,
+) -> bool:
+    """Validate a single log's region, never crediting a pre-submission tail."""
+    if not baseline.files:
+        return False
+    entry = baseline.files[0]
+    data, anchor = _prompt_receipt_region(entry)
+    matched = False
+    for index, (where, record) in enumerate(
+        _jsonl_records(data, anchor=anchor, path=entry[0], label=label)
+    ):
+        if entry[3] and index == 0:
+            # Validate the completed pre-submission record, but never credit it.
+            extractor(record, entry[0], where)
+            continue
+        text = extractor(record, entry[0], where)
+        if text is not None and prompt in text:
+            matched = True
+    return matched
+
+
+def pi_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool:
+    """Whether pi's own session log carries the prompt after the baseline."""
+    return _session_log_match(prompt, baseline, _pi_prompt_text, "pi session")
+
+
+def copilot_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool:
+    """Whether Copilot's event log carries the prompt after the baseline."""
+    return _session_log_match(prompt, baseline, _copilot_prompt_text, "copilot events")
+
+
+def codex_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool:
+    """Whether a new or grown rollout carries this probe's unique marker."""
+    if not baseline.marker:
+        raise RefusedError("codex prompt receipt has no per-invocation marker")
+    sizes = dict(baseline.codex_sizes)
+    delivered = False
+    for path in _codex_rollout_files(llm_backends._codex_real_home()):
+        try:
+            data = path.read_bytes()
+        except OSError:
+            # An unreadable or vanished foreign rollout cannot carry our
+            # marker; it must not fail a healthy probe.
+            continue
+        if path in sizes and len(data) <= sizes[path]:
+            continue
+        if baseline.marker.encode("utf-8") not in data:
+            continue
+        for where, record in _jsonl_records(
+            data, anchor=0, path=path, label="codex rollout"
+        ):
+            if (
+                _record_type(record, path=path, where=where, label="codex rollout")
+                != "response_item"
+            ):
+                continue
+            payload = record.get("payload")
+            if not isinstance(payload, dict):
+                raise RefusedError(
+                    f"codex rollout {path} has a non-object payload at {where}"
+                )
+            if payload.get("type") != "message" or payload.get("role") != "user":
+                continue
+            content = payload.get("content")
+            if not isinstance(content, list):
+                raise RefusedError(
+                    f"codex rollout {path} has no content list at {where}"
+                )
+            text = _user_text(content, path=path, where=where, label="codex rollout")
+            if baseline.marker in text and prompt in text:
+                delivered = True
+        # Every terminated line in a matching rollout is validated first.
+    return delivered
+
+
+PROMPT_RECEIPT_PREDICATES: dict[str, Callable[[str, PromptReceiptBaseline], bool]] = {
+    "pi": pi_prompt_delivered,
+    "copilot": copilot_prompt_delivered,
+    "codex": codex_prompt_delivered,
+}
+
+
+def confirm_session_prompt_receipt(
+    *,
+    kind: str,
+    tab: str,
+    prompt: str,
+    baseline: PromptReceiptBaseline,
+    timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S,
+    poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S,
+) -> None:
+    """Wait for a structured receipt; never resend or read a pane."""
+    predicate = PROMPT_RECEIPT_PREDICATES.get(kind)
+    if predicate is None:
+        raise RefusedError(f"unsupported prompt receipt kind {kind!r}")
+    try:
+        if _poll_until(lambda: predicate(prompt, baseline), timeout_s, poll_interval_s):
+            return
+    except RefusedError as exc:
+        cause = str(exc)
+    else:
+        paths = [entry[0] for entry in baseline.files]
+        if kind == "codex":
+            paths += [
+                p
+                for p in _codex_rollout_files(llm_backends._codex_real_home())
+                if p not in paths
+            ]
+        missing = [str(path) for path in paths if not path.exists()]
+        cause = f"{kind} session record has none matching"
+        if missing:
+            cause += f"; missing session file(s): {', '.join(missing)}"
+        if any(entry[3] for entry in baseline.files):
+            cause += "; incomplete tail still pending"
+    raise RefusedError(
+        f"prompt delivery to tab {tab} cannot be confirmed: {cause}. The "
+        "prompt was already submitted and is not being re-sent here; inspect "
+        "the tab before relaunching (prompt_unconfirmed).",
+        code="prompt_unconfirmed",
+    )
 
 
 def confirm_agy_prompt_receipt(
@@ -4131,8 +4403,8 @@ def confirm_agy_prompt_receipt(
     prompt: str,
     workspace: str,
     baseline: tuple[int, tuple[int, int] | None, int],
-    timeout_s: float = AGY_PROMPT_TIMEOUT_S,
-    poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S,
+    timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S,
+    poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S,
     history_path: Path | None = None,
 ) -> None:
     """Wait for agy to record the prompt it was handed; never re-send it.
@@ -4267,7 +4539,10 @@ def cmd_probe(args: argparse.Namespace) -> None:
     name = agent_name_for(label)
     session_id = str(uuid.uuid4()) if kind == "copilot" else None
     writable_roots = codex_writable_roots() if kind == "codex" else None
-    trivial_prompt = PROBE_PROMPT
+    # cwd is not a codex session identity: two probes can share --cwd. The
+    # per-invocation marker is what lets a rollout prove which probe it serves.
+    marker = uuid.uuid4().hex if kind == "codex" else None
+    trivial_prompt = f"{PROBE_PROMPT}\nprobe-token-{marker}" if marker else PROBE_PROMPT
 
     tab_id: str | None = None
     try:
@@ -4297,7 +4572,14 @@ def cmd_probe(args: argparse.Namespace) -> None:
             # startup failure.
             raise trust_prompt_refusal(cwd=cwd, kind=kind, exc=exc)
         if kind == "agy":
-            baseline = agy_history_baseline()
+            agy_baseline = agy_history_baseline()
+        else:
+            baseline = prompt_receipt_baseline(
+                kind=kind,
+                name=name,
+                session_id=session_id,
+                marker=marker,
+            )
         herdr(["agent", "prompt", name, trivial_prompt])
         if kind == "agy":
             confirm_agy_prompt_receipt(
@@ -4305,16 +4587,14 @@ def cmd_probe(args: argparse.Namespace) -> None:
                 tab=tab_id,
                 prompt=trivial_prompt,
                 workspace=cwd,
-                baseline=baseline,
+                baseline=agy_baseline,
             )
         else:
-            # pi/copilot/codex probes keep the pane-echo receipt check: only
-            # agy launches are in scope for the structured-source change.
-            confirm_prompt_receipt(
-                pane=pane,
+            confirm_session_prompt_receipt(
+                kind=kind,
                 tab=tab_id,
-                name=name,
                 prompt=trivial_prompt,
+                baseline=baseline,
             )
         print(f"probe {kind}: PASS")
     except Exception as exc:

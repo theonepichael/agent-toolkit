@@ -22,7 +22,7 @@ import tempfile
 import unittest
 import uuid
 from collections.abc import Callable
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -47,6 +47,7 @@ class FakeHerdr:
         tabs: list[dict[str, str]] | None = None,
         agents: list[dict[str, str]] | None = None,
         agent_list_script: list[list[dict[str, str]]] | None = None,
+        agent_get: dict[str, object] | None = None,
         pane_text: str | None = None,
         pane_read_script: list[str] | None = None,
         record_history: bool = True,
@@ -56,6 +57,7 @@ class FakeHerdr:
         self.agents = list(agents or [])
         # Consumed in order by `agent list` before falling back to self.agents.
         self.agent_list_script = list(agent_list_script or [])
+        self.agent_get = agent_get
         self.pane_text = pane_text
         self.pane_read_script = (
             list(pane_read_script) if pane_read_script is not None else None
@@ -92,6 +94,8 @@ class FakeHerdr:
             if self.agent_list_script:
                 return {"result": {"agents": self.agent_list_script.pop(0)}}
             return {"result": {"agents": list(self.agents)}}
+        if head == ("agent", "get"):
+            return self.agent_get if self.agent_get is not None else {"result": {}}
         if head == ("tab", "create"):
             self.cwd = argv[argv.index("--cwd") + 1]
             return {
@@ -121,6 +125,78 @@ class FakeHerdr:
 
     def named(self, command: str, subcommand: str) -> list[list[str]]:
         return [c for c in self.calls if c[0] == command and c[1] == subcommand]
+
+
+def pi_probe_session() -> Path:
+    """The pi session file the canned `agent get` hands to the probe."""
+    return Path.home() / ".pi" / "agent" / "sessions" / "probe-session.jsonl"
+
+
+def pi_agent_get_response(path: Path | None = None) -> dict[str, object]:
+    return {
+        "result": {
+            "agent": {
+                "agent_status": "working",
+                "agent_session": {
+                    "agent": "pi",
+                    "kind": "path",
+                    "value": str(path or pi_probe_session()),
+                },
+            }
+        }
+    }
+
+
+def write_pi_probe_prompt(prompt: str) -> None:
+    path = pi_probe_session()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "type": "message",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": prompt}],
+        },
+    }
+    with path.open("ab") as handle:
+        handle.write(json.dumps(record).encode("utf-8") + b"\n")
+
+
+def write_copilot_probe_prompt(prompt: str, session_id: str) -> None:
+    path = herdr_queue_runner.copilot_session_dir() / session_id / "events.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as handle:
+        handle.write(
+            json.dumps({"type": "user.message", "data": {"content": prompt}}).encode(
+                "utf-8"
+            )
+            + b"\n"
+        )
+
+
+def write_codex_probe_prompt(prompt: str, cwd: str) -> None:
+    path = (
+        Path(os.environ["CODEX_HOME"])
+        / "sessions"
+        / "2026"
+        / "12"
+        / "08"
+        / "rollout-probe.jsonl"
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {"type": "session_meta", "payload": {"id": "probe", "cwd": cwd}},
+        {
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": prompt}],
+            },
+        },
+    ]
+    with path.open("wb") as handle:
+        for record in records:
+            handle.write(json.dumps(record).encode("utf-8") + b"\n")
 
 
 def write_state(
@@ -1747,7 +1823,12 @@ class ProbeSubcommandTests(DelegateTests):
         self.mock_agy_trust()
 
     def test_probe_default_cwd_is_temp_dir_and_removed(self) -> None:
-        fake = FakeHerdr()
+        pi_probe_session().unlink(missing_ok=True)
+        self.addCleanup(pi_probe_session().unlink, True)
+        fake = FakeHerdr(
+            agent_get=pi_agent_get_response(),
+            on_prompt=write_pi_probe_prompt,
+        )
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
@@ -1778,15 +1859,43 @@ class ProbeSubcommandTests(DelegateTests):
             self.assertEqual(fake.calls, [])
 
     def test_probe_success_all_kinds(self) -> None:
+        codex_home = Path.home() / "codex-probe-home-all-kinds"
+        codex_home.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, codex_home, True)
+        pi_probe_session().unlink(missing_ok=True)
+        self.addCleanup(pi_probe_session().unlink, True)
         for kind in ("pi", "copilot", "agy", "codex"):
             fake = FakeHerdr()
+            if kind == "pi":
+                fake.agent_get = pi_agent_get_response()
+                fake.on_prompt = write_pi_probe_prompt
+            elif kind == "copilot":
+
+                def on_copilot_prompt(prompt: str) -> None:
+                    start = next(
+                        c for c in fake.named("agent", "start") if "--session-id" in c
+                    )
+                    write_copilot_probe_prompt(
+                        prompt, start[start.index("--session-id") + 1]
+                    )
+
+                fake.on_prompt = on_copilot_prompt
+            elif kind == "codex":
+
+                def on_codex_prompt(prompt: str) -> None:
+                    write_codex_probe_prompt(prompt, fake.cwd or "")
+
+                fake.on_prompt = on_codex_prompt
             with (
                 mock.patch.object(herdr_queue_runner, "herdr", fake),
                 mock.patch.object(
                     herdr_queue_runner, "codex_writable_roots", return_value=["/tmp/data"]
                 ),
                 mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
-                mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+                mock.patch.dict(
+                    os.environ,
+                    {"HERDR_ENV": "1", "CODEX_HOME": str(codex_home)},
+                ),
             ):
                 code, out, err = self.run_main(["probe", "--kind", kind])
                 self.assertEqual(code, 0)
@@ -1829,6 +1938,372 @@ class ProbeSubcommandTests(DelegateTests):
             # Tab is still closed on failure!
             self.assertEqual(len(fake.named("tab", "close")), 1)
             self.assertEqual(fake.named("tab", "close")[0][2], "w9:tN")
+
+
+class StructuredProbeReceiptTests(DelegateTests):
+    """Probe receipt from each worker's own structured session record.
+
+    The pane echo is deliberately set to a non-matching string on every success
+    case and to the exact prompt on every failure case: the old pane-echo path
+    therefore gives the opposite result before the fix.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.codex_home = Path.home() / "codex-probe-home"
+        self.codex_home.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, self.codex_home, True)
+        home_patch = mock.patch.dict(
+            os.environ, {"CODEX_HOME": str(self.codex_home)}
+        )
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+        pi_probe_session().unlink(missing_ok=True)
+        shutil.rmtree(herdr_queue_runner.copilot_session_dir(), ignore_errors=True)
+
+    def _pi_agent_get(self, path: Path) -> dict[str, object]:
+        return pi_agent_get_response(path)
+
+    def _run_probe(
+        self, fake: FakeHerdr, kind: str, *, advance_clock: bool = False
+    ) -> tuple[int, str, str]:
+        clock = [100.0]
+
+        def sleep(_seconds: float) -> None:
+            clock[0] += 10.0
+
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.object(herdr_queue_runner, "herdr", fake))
+            stack.enter_context(
+                mock.patch.object(
+                    herdr_queue_runner,
+                    "codex_writable_roots",
+                    return_value=["/tmp/data"],
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    herdr_queue_runner.time, "monotonic", lambda: clock[0]
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    herdr_queue_runner.time, "sleep", sleep if advance_clock else lambda _s: None
+                )
+            )
+            stack.enter_context(
+                mock.patch.dict(
+                    os.environ,
+                    {"HERDR_ENV": "1", "CODEX_HOME": str(self.codex_home)},
+                )
+            )
+            return self.run_main(["probe", "--kind", kind])
+
+    @pytest.mark.regression(
+        "pi-probe-receipt-uses-session-jsonl", "AssertionError: 1 != 0"
+    )
+    def test_probe_pi_structured_success(self) -> None:
+        fake = FakeHerdr(
+            pane_text="unrelated pane text",
+            agent_get=self._pi_agent_get(pi_probe_session()),
+            on_prompt=write_pi_probe_prompt,
+        )
+        code, out, err = self._run_probe(fake, "pi")
+        self.assertEqual(code, 0)
+        self.assertIn("probe pi: PASS", out)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertEqual(fake.named("pane", "read"), [])
+
+    @pytest.mark.regression(
+        "copilot-probe-receipt-uses-events-jsonl", "AssertionError: 1 != 0"
+    )
+    def test_probe_copilot_structured_success(self) -> None:
+        fake = FakeHerdr(pane_text="unrelated pane text")
+
+        def on_prompt(prompt: str) -> None:
+            start = next(
+                c for c in fake.named("agent", "start") if "--session-id" in c
+            )
+            write_copilot_probe_prompt(
+                prompt, start[start.index("--session-id") + 1]
+            )
+
+        fake.on_prompt = on_prompt
+        code, out, err = self._run_probe(fake, "copilot")
+        self.assertEqual(code, 0)
+        self.assertIn("probe copilot: PASS", out)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertEqual(fake.named("pane", "read"), [])
+
+    @pytest.mark.regression(
+        "codex-probe-receipt-uses-rollout-jsonl", "AssertionError: 1 != 0"
+    )
+    def test_probe_codex_structured_success_with_marker(self) -> None:
+        fake = FakeHerdr(pane_text="unrelated pane text")
+
+        def on_prompt(prompt: str) -> None:
+            write_codex_probe_prompt(prompt, fake.cwd or "")
+
+        fake.on_prompt = on_prompt
+        code, out, err = self._run_probe(fake, "codex")
+        self.assertEqual(code, 0)
+        self.assertIn("probe codex: PASS", out)
+        prompts = fake.named("agent", "prompt")
+        self.assertEqual(len(prompts), 1)
+        self.assertIn("probe-token-", prompts[0][3])
+        self.assertEqual(fake.named("pane", "read"), [])
+
+    @pytest.mark.regression(
+        "pi-probe-pane-echo-no-longer-decides", "AssertionError: 0 != 1"
+    )
+    def test_probe_pi_echo_only_fails_without_resend(self) -> None:
+        fake = FakeHerdr(
+            pane_text=herdr_queue_runner.PROBE_PROMPT,
+            agent_get=self._pi_agent_get(pi_probe_session()),
+        )
+        code, out, err = self._run_probe(fake, "pi", advance_clock=True)
+        self.assertEqual(code, 1)
+        self.assertIn("probe pi: FAIL", err)
+        self.assertIn("none matching", err)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertEqual(fake.named("pane", "read"), [])
+        self.assertEqual(len(fake.named("tab", "close")), 1)
+
+    @pytest.mark.regression(
+        "copilot-probe-pane-echo-no-longer-decides", "AssertionError: 0 != 1"
+    )
+    def test_probe_copilot_echo_only_fails_without_resend(self) -> None:
+        fake = FakeHerdr(pane_text=herdr_queue_runner.PROBE_PROMPT)
+        code, out, err = self._run_probe(fake, "copilot", advance_clock=True)
+        self.assertEqual(code, 1)
+        self.assertIn("probe copilot: FAIL", err)
+        self.assertIn("none matching", err)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertEqual(fake.named("pane", "read"), [])
+        self.assertEqual(len(fake.named("tab", "close")), 1)
+
+    @pytest.mark.regression(
+        "codex-probe-pane-echo-no-longer-decides", "AssertionError: 0 != 1"
+    )
+    def test_probe_codex_echo_only_fails_without_resend(self) -> None:
+        fake = FakeHerdr(pane_text=herdr_queue_runner.PROBE_PROMPT)
+        code, out, err = self._run_probe(fake, "codex", advance_clock=True)
+        self.assertEqual(code, 1)
+        self.assertIn("probe codex: FAIL", err)
+        self.assertIn("none matching", err)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertEqual(fake.named("pane", "read"), [])
+        self.assertEqual(len(fake.named("tab", "close")), 1)
+
+    @pytest.mark.regression(
+        "pi-probe-baseline-refuses-before-prompt", "AssertionError: 0 != 1"
+    )
+    def test_probe_pi_missing_session_path_refuses_before_prompt(self) -> None:
+        fake = FakeHerdr(
+            pane_text=herdr_queue_runner.PROBE_PROMPT,
+            agent_get={"result": {}},
+        )
+        code, out, err = self._run_probe(fake, "pi", advance_clock=True)
+        self.assertEqual(code, 1)
+        self.assertIn("no pi session path", err)
+        self.assertNotIn("prompt_unconfirmed", err)
+        self.assertEqual(fake.named("agent", "prompt"), [])
+
+    def test_pi_predicate_refuses_drift_after_a_match(self) -> None:
+        write_pi_probe_prompt(herdr_queue_runner.PROBE_PROMPT)
+        path = pi_probe_session()
+        with path.open("ab") as handle:
+            handle.write(b"\n")
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="pi", files=((path, 0, None, 0),)
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.pi_prompt_delivered(
+                herdr_queue_runner.PROBE_PROMPT, baseline
+            )
+        self.assertIn("blank line", str(ctx.exception))
+
+    def test_copilot_tool_event_with_data_is_not_drift(self) -> None:
+        session_id = "probe-session"
+        prompt = herdr_queue_runner.PROBE_PROMPT
+        write_copilot_probe_prompt(prompt, session_id)
+        path = herdr_queue_runner.copilot_session_dir() / session_id / "events.jsonl"
+        with path.open("ab") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "type": "tool.execution_start",
+                        "data": {"toolName": "bash", "arguments": {}},
+                    }
+                ).encode("utf-8")
+                + b"\n"
+            )
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="copilot", files=((path, 0, None, 0),)
+        )
+        self.assertTrue(herdr_queue_runner.copilot_prompt_delivered(prompt, baseline))
+
+    def test_copilot_renamed_carrier_refuses(self) -> None:
+        session_id = "probe-session"
+        path = herdr_queue_runner.copilot_session_dir() / session_id / "events.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(
+            json.dumps(
+                {
+                    "type": "user.message.renamed",
+                    "data": {"content": herdr_queue_runner.PROBE_PROMPT},
+                }
+            ).encode("utf-8")
+            + b"\n"
+        )
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="copilot", files=((path, 0, None, 0),)
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.copilot_prompt_delivered(
+                herdr_queue_runner.PROBE_PROMPT, baseline
+            )
+        self.assertIn("copilot's schema", str(ctx.exception))
+
+    def test_confirm_wrapper_wraps_drift_with_unconfirmed_code(self) -> None:
+        write_pi_probe_prompt(herdr_queue_runner.PROBE_PROMPT)
+        path = pi_probe_session()
+        with path.open("ab") as handle:
+            handle.write(b"\n")
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="pi", files=((path, 0, None, 0),)
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.confirm_session_prompt_receipt(
+                kind="pi",
+                tab="w9:tN",
+                prompt=herdr_queue_runner.PROBE_PROMPT,
+                baseline=baseline,
+                timeout_s=0.0,
+            )
+        self.assertEqual(ctx.exception.code, "prompt_unconfirmed")
+        self.assertIn("blank line", str(ctx.exception))
+
+    def test_pi_in_flight_record_is_not_credited(self) -> None:
+        path = pi_probe_session()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        record = json.dumps(
+            {
+                "type": "message",
+                "message": {"role": "user", "content": herdr_queue_runner.PROBE_PROMPT},
+            }
+        ).encode("utf-8")
+        path.write_bytes(record)
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="pi", files=((path, 0, None, len(record)),)
+        )
+        path.write_bytes(record + b"\n")
+        self.assertFalse(
+            herdr_queue_runner.pi_prompt_delivered(
+                herdr_queue_runner.PROBE_PROMPT, baseline
+            )
+        )
+
+    def test_codex_malformed_payload_after_match_refuses(self) -> None:
+        cwd = str(self.codex_home)
+        marker = "probe-marker"
+        prompt = f"{herdr_queue_runner.PROBE_PROMPT}\nprobe-token-{marker}"
+        write_codex_probe_prompt(prompt, cwd)
+        path = (
+            self.codex_home
+            / "sessions"
+            / "2026"
+            / "12"
+            / "08"
+            / "rollout-probe.jsonl"
+        )
+        with path.open("ab") as handle:
+            handle.write(
+                json.dumps({"type": "response_item", "payload": None}).encode("utf-8")
+                + b"\n"
+            )
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="codex", marker=marker
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError):
+            herdr_queue_runner.codex_prompt_delivered(prompt, baseline)
+
+    def test_confirm_timeout_names_a_missing_session_file(self) -> None:
+        path = pi_probe_session()
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="pi", files=((path, 0, None, 0),)
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.confirm_session_prompt_receipt(
+                kind="pi",
+                tab="w9:tN",
+                prompt=herdr_queue_runner.PROBE_PROMPT,
+                baseline=baseline,
+                timeout_s=0.0,
+            )
+        self.assertIn(str(path), str(ctx.exception))
+
+    def test_pi_shrunk_in_flight_tail_refuses(self) -> None:
+        path = pi_probe_session()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        complete = (
+            json.dumps(
+                {
+                    "type": "message",
+                    "message": {"role": "user", "content": "earlier"},
+                }
+            ).encode("utf-8")
+            + b"\n"
+        )
+        path.write_bytes(complete + b"partial")
+        identity, size, offset = herdr_queue_runner._jsonl_baseline_at(path)
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="pi", files=((path, offset, identity, size - offset),)
+        )
+        path.write_bytes(complete)
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.pi_prompt_delivered(
+                herdr_queue_runner.PROBE_PROMPT, baseline
+            )
+        self.assertIn("shrank", str(ctx.exception))
+
+    def test_codex_string_content_refuses(self) -> None:
+        cwd = str(self.codex_home)
+        marker = "probe-marker"
+        prompt = f"{herdr_queue_runner.PROBE_PROMPT}\nprobe-token-{marker}"
+        directory = self.codex_home / "sessions" / "2026" / "12" / "08"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "rollout-probe.jsonl"
+        records = [
+            {"type": "session_meta", "payload": {"id": "probe", "cwd": cwd}},
+            {
+                "type": "response_item",
+                "payload": {"type": "message", "role": "user", "content": prompt},
+            },
+        ]
+        path.write_bytes(
+            b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in records)
+        )
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="codex", marker=marker
+        )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.codex_prompt_delivered(prompt, baseline)
+        self.assertIn("content list", str(ctx.exception))
+
+    def test_codex_rollout_that_did_not_grow_is_not_delivered(self) -> None:
+        cwd = str(self.codex_home)
+        marker = "probe-marker"
+        prompt = f"{herdr_queue_runner.PROBE_PROMPT}\nprobe-token-{marker}"
+        write_codex_probe_prompt(prompt, cwd)
+        path = (
+            self.codex_home / "sessions" / "2026" / "12" / "08"
+            / "rollout-probe.jsonl"
+        )
+        baseline = herdr_queue_runner.PromptReceiptBaseline(
+            kind="codex", marker=marker, codex_sizes=((path, path.stat().st_size),)
+        )
+        self.assertFalse(herdr_queue_runner.codex_prompt_delivered(prompt, baseline))
 
 
 class AgyTrustWiringTests(DelegateTests):
