@@ -1034,6 +1034,29 @@ class RunOpencodeCallLoggingTests(unittest.TestCase):
         self.assertEqual(rows[0]["outcome"], "error")
         self.assertIn("agent crashed", rows[0]["error_snippet"])
 
+    def test_row_carries_the_resolved_budget_and_mode(self) -> None:
+        # This wrapper resolves its own budget (unlike four of the five shared
+        # runners, which take a timeout argument), so the recorded value must
+        # be the resolvable one the child actually received.
+        with (
+            # 333 is not the 450 default, so a row that logs the default
+            # instead of the resolved override fails here.
+            patch.dict(
+                os.environ,
+                {"ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS": "333"},
+            ),
+            patch.object(
+                adversarial_review,
+                "_run_command",
+                return_value=(0, self._TEXT_EVENT, ""),
+            ) as run,
+        ):
+            adversarial_review.run_opencode("a prompt", mode="grounded")
+        row = self._rows()[0]
+        self.assertEqual(row["mode"], "grounded")
+        self.assertEqual(row["timeout_seconds"], 333)
+        self.assertEqual(run.call_args.kwargs["timeout"], 333)
+
     def test_stall_retry_that_succeeds_records_fallback_reason_stall(self) -> None:
         # Verifies *consumption* of the parked reason — the stall itself is
         # parked by llm_backends._run_command's streamer, which this fake
@@ -7872,6 +7895,132 @@ class FamilyWarningAliasTests(unittest.TestCase):
         # One line for the unusable mapping, plus the shared-family line with
         # raw tokens — never an exception from a diagnostic.
         self.assertTrue(any("ADVERSARIAL_REVIEW_FAMILY_ALIASES" in w for w in warnings))
+
+
+class CallAttributionTests(unittest.TestCase):
+    """Caller / mode / budget attribution on `backend_calls.jsonl` rows.
+
+    The fields exist so a slow or failed review can be attributed to the
+    command that launched it without joining `timing.jsonl` spans by
+    backend+outcome+duration and digging through a session transcript.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory(dir=os.path.expanduser("~"))
+        self.addCleanup(tmp.cleanup)
+        self.log_path = Path(tmp.name) / "backend_calls.jsonl"
+        # create=True for the slots this change introduces, so a run against
+        # pre-change code fails on the record's missing fields (the assertion
+        # that matters) rather than on the patch target itself.
+        for target, value in (
+            ("_backend_call_log_path", lambda: self.log_path),
+            ("_call_attribution", None),
+            ("_pending_fallback_reason", None),
+            ("_last_attempt_timeout", None),
+        ):
+            patcher = patch.object(llm_backends, target, value, create=True)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _rows(self) -> list[dict[str, object]]:
+        if not self.log_path.exists():
+            raise AssertionError("no backend_calls.jsonl row was written")
+        return [
+            json.loads(line)
+            for line in self.log_path.read_text().splitlines()
+            if line.strip()
+        ]
+
+    def _main(self, argv: list[str], dispatch: Callable[[object], None]) -> None:
+        with (
+            patch.object(adversarial_review, "cmd_review", dispatch),
+            patch.object(sys, "argv", ["adversarial_review.py", *argv]),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(llm_backends, "daemon_listening", lambda _backend: False),
+            patch.object(llm_backends, "run_backend_command", return_value="critique"),
+            patch("sys.stdout", io.StringIO()),
+            patch("sys.stderr", io.StringIO()),
+        ):
+            adversarial_review.main()
+
+    def test_review_attempt_names_the_subcommand_and_run_id(self) -> None:
+        def fake_review(_args: object) -> None:
+            llm_backends.run_pi("p", model=None, timeout=42)
+
+        self._main(["review", "dummy-plan", "--run-id", "loop-3"], fake_review)
+        row = self._rows()[0]
+        self.assertEqual(row["caller"], "adversarial_review:review")
+        self.assertEqual(row["run_id"], "loop-3")
+        self.assertEqual(row["mode"], "text-only")
+        self.assertEqual(row["timeout_seconds"], 42)
+
+    def test_review_without_a_run_id_records_null(self) -> None:
+        def fake_review(_args: object) -> None:
+            llm_backends.run_pi("p", model=None, timeout=42)
+
+        self._main(["review", "dummy-plan"], fake_review)
+        row = self._rows()[0]
+        self.assertEqual(row["caller"], "adversarial_review:review")
+        self.assertIsNone(row["run_id"])
+
+    def test_attribution_is_restored_when_dispatch_raises(self) -> None:
+        def boom(_args: object) -> None:
+            raise RuntimeError("dispatch blew up")
+
+        with self.assertRaises(RuntimeError):
+            self._main(["review", "dummy-plan", "--run-id", "loop-3"], boom)
+        llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        row = self._rows()[0]
+        self.assertIsNone(row["caller"])
+        self.assertIsNone(row["run_id"])
+
+    def test_run_backend_once_clears_a_stale_budget_before_dispatch(self) -> None:
+        # A backend that fails before its attempt starts (image staging, command
+        # build) must not leave a follow-up skip record naming the *previous*
+        # attempt's budget -- so the dispatch point clears it.
+        llm_backends._last_attempt_timeout = 999.0
+        with patch.dict(
+            adversarial_review.BACKEND_RUNNERS,
+            {"pi": lambda *_a, **_k: (_ for _ in ()).throw(
+                llm_backends.BackendError("image staging failed")
+            )},
+        ):
+            with self.assertRaises(llm_backends.BackendError):
+                adversarial_review._run_backend_once(
+                    "pi",
+                    "p",
+                    model_index=None,
+                    mode="text-only",
+                    target_dir=Path("/tmp"),
+                )
+        self.assertIsNone(llm_backends._last_attempt_timeout)
+
+    def test_pool_skip_marker_carries_the_failed_attempts_budget(self) -> None:
+        # The skipped row names the budget the failed attempt *ran with*, so it
+        # is captured at attempt time rather than re-resolved when the skip is
+        # logged. Driven through a real runner for that reason.
+        failure = llm_backends.BackendTimeoutError("timed out after 180s")
+        with (
+            llm_backends.call_attribution("adversarial_review:review", "loop-3"),
+            patch.object(
+                llm_backends, "run_backend_command", side_effect=failure
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendTimeoutError):
+                llm_backends.run_pi("p", model="m", timeout=180, mode="grounded")
+            adversarial_review._log_pool_skip(
+                "pi", "m", failure, 8, mode="grounded"
+            )
+        skipped = self._rows()[1]
+        self.assertEqual(skipped["outcome"], "skipped")
+        self.assertEqual(skipped["wall_seconds"], 0.0)
+        self.assertEqual(skipped["caller"], "adversarial_review:review")
+        self.assertEqual(skipped["run_id"], "loop-3")
+        self.assertEqual(skipped["mode"], "grounded")
+        # The failed attempt's own number, not one re-resolved from the env.
+        self.assertEqual(skipped["timeout_seconds"], self._rows()[0]["timeout_seconds"])
+        self.assertEqual(llm_backends._pending_fallback_reason, "pool_skip")
 
 
 if __name__ == "__main__":

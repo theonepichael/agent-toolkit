@@ -571,7 +571,12 @@ def _pool_skip_condition(backend: str, exc: BaseException) -> bool:
 
 
 def _log_pool_skip(
-    backend: str, model: str | None, exc: BaseException, prompt_bytes: int
+    backend: str,
+    model: str | None,
+    exc: BaseException,
+    prompt_bytes: int,
+    *,
+    mode: str,
 ) -> None:
     """Record one skip-to-next-model decision in backend-call telemetry.
 
@@ -583,10 +588,22 @@ def _log_pool_skip(
     why it follows a skip. The parked value is reset when a candidate's
     attempts end without another call, so it can never leak into an
     unrelated later chain.
+
+    ``mode`` and the budget are the failed attempt's own:
+    ``llm_backends._last_attempt_timeout`` is what that attempt's
+    ``_track_backend_call`` captured, so this record cannot disagree with the
+    attempt it follows.
     """
     try:
         llm_backends._log_backend_call(
-            backend, model, "skipped", 0.0, prompt_bytes, error_snippet=str(exc)
+            backend,
+            model,
+            "skipped",
+            0.0,
+            prompt_bytes,
+            error_snippet=str(exc),
+            mode=mode,
+            timeout_seconds=llm_backends._last_attempt_timeout,
         )
         llm_backends._pending_fallback_reason = "pool_skip"
     except Exception as exc_log:  # noqa: BLE001 — telemetry must never raise
@@ -2102,13 +2119,22 @@ def run_opencode(
             "opencode", prompt, model=model, **extra
         )
         # Builds its own command, so it enters the shared logging path here.
-        with llm_backends._track_backend_call("opencode", model, prompt):
+        # The budget is resolved once so the logged record names the value this
+        # attempt actually runs with.
+        timeout = _resolve_timeout(
+            "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
+            default=max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS),
+        )
+        with llm_backends._track_backend_call(
+            "opencode",
+            model,
+            prompt,
+            mode=mode or "text-only",
+            timeout_seconds=timeout,
+        ):
             _, stdout, stderr = _run_command(
                 cmd,
-                timeout=_resolve_timeout(
-                    "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
-                    default=max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS),
-                ),
+                timeout=timeout,
                 retries=1,
                 # Stall, don't blind-retry: stream the child's stdout and kill it
                 # the moment no byte arrives for ~90s (a silent gateway stall), then
@@ -2868,6 +2894,11 @@ def _run_backend_once(
             runner wrapper raises (timeout, nonzero exit, tool use, etc.).
     """
     runner = BACKEND_RUNNERS[backend]
+    # Cleared before the dispatch: a backend that fails before its attempt
+    # starts (image staging, command build) must not leave a follow-up skip
+    # record naming the *previous* attempt's budget. `_track_backend_call`
+    # fills it back in as soon as an attempt actually runs.
+    llm_backends._last_attempt_timeout = None
     runner_kwargs = _filter_runner_kwargs(
         runner,
         model_index=model_index,
@@ -3309,7 +3340,7 @@ def review_plan(
                             f"failed: {exc} — skipping to next pool model"
                         )
                     failures.append(f"{backend}: {exc} (skipped to next pool model)")
-                    _log_pool_skip(backend, model, exc, prompt_bytes)
+                    _log_pool_skip(backend, model, exc, prompt_bytes, mode=mode)
                     last_skip = exc
                     continue
                 # A size rule-out is a fact about this prompt, not a backend
@@ -5671,7 +5702,21 @@ def main() -> None:
     """Register termination handlers, parse argv, and dispatch to a subcommand."""
     parser = build_parser()
     args = parser.parse_args()
+    # Every backend call this invocation makes is attributed to its subcommand
+    # (and its run id, on the keyed subcommands) at the single write site.
+    # Scoped, not set: a later in-process call must not inherit this one's
+    # caller. Entered before the notes early return so no entry path is
+    # unattributed by accident; the notes commands call no backend.
+    with llm_backends.call_attribution(
+        f"adversarial_review:{args.cmd}", getattr(args, "run_id", None)
+    ):
+        _dispatch_command(parser, args)
 
+
+def _dispatch_command(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """Run the parsed subcommand (notes commands included)."""
     # The notes subcommands only touch the named artifact and its companion,
     # so they skip the data-dir setup (and its migration lock) entirely.
     notes_dispatch = {"bind-notes": cmd_bind_notes, "check-notes": cmd_check_notes}

@@ -3448,6 +3448,78 @@ class BacklogTestCase(BacklogFixture):
             dev_status._run_recap_regen()
         self.assertEqual(mock.call_args.kwargs["timeout"], 180.0)
 
+    def test_recap_rows_name_the_dev_status_subcommand(self):
+        # The row must answer "who called this?" on its own: without it, a slow
+        # recap call could only be attributed by joining timing.jsonl spans and
+        # digging through the launching session's transcript.
+        self._seed_recent_journal()
+        log = self.data_dir.parent / "backend_calls.jsonl"
+        with (
+            patch.object(llm_backends, "_backend_call_log_path", lambda: log),
+            patch.object(llm_backends, "available_backends", return_value=["pi"]),
+            patch.object(
+                llm_backends, "run_backend_command", return_value="Great work."
+            ),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(llm_backends, "daemon_listening", lambda _backend: False),
+            patch.object(sys, "argv", ["dev_status.py", "recap", "--refresh"]),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            dev_status.main()
+        row = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual(row["caller"], "dev_status:recap")
+        self.assertIsNone(row["run_id"])
+        self.assertEqual(row["mode"], "text-only")
+        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_TIMEOUT_SECONDS)
+
+    def test_internal_regen_rows_name_the_detached_child(self):
+        # The detached child is the actual caller when a render triggers a
+        # regen, so it records its own subcommand rather than inheriting the
+        # parent's. The journal entry is older than the debounce window
+        # (300s), so this child -- not a newer one -- owns the regen.
+        self._seed_recent_journal(hours_ago=0.2)
+        log = self.data_dir.parent / "backend_calls.jsonl"
+        with (
+            patch.object(llm_backends, "_backend_call_log_path", lambda: log),
+            patch.object(llm_backends, "available_backends", return_value=["pi"]),
+            patch.object(
+                llm_backends, "run_backend_command", return_value="Great work."
+            ),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(llm_backends, "daemon_listening", lambda _backend: False),
+            patch.object(dev_status, "_sleep", lambda _seconds: None),
+            patch.object(sys, "argv", ["dev_status.py", "_internal-regen"]),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            dev_status.main()
+        row = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual(row["caller"], "dev_status:_internal-regen")
+        self.assertEqual(row["mode"], "text-only")
+        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_TIMEOUT_SECONDS)
+
+    def test_recap_agy_row_names_the_agy_floor_budget(self):
+        # The agy candidate runs on RECAP_AGY_TIMEOUT_SECONDS (180), not the
+        # shared 120 -- asserted off a real emitted row, so a row that reports
+        # the shared budget for an agy call fails here.
+        self._seed_recent_journal()
+        log = self.data_dir.parent / "backend_calls.jsonl"
+        with (
+            patch.object(llm_backends, "_backend_call_log_path", lambda: log),
+            patch.object(llm_backends, "available_backends", return_value=["agy"]),
+            patch.object(
+                llm_backends, "run_backend_command", return_value="Great work."
+            ),
+            patch.object(llm_backends, "containment_available", lambda: True),
+            patch.object(llm_backends, "daemon_listening", lambda _backend: False),
+            patch.object(sys, "argv", ["dev_status.py", "recap", "--refresh"]),
+            patch("sys.stdout", io.StringIO()),
+        ):
+            dev_status.main()
+        row = json.loads(log.read_text().splitlines()[0])
+        self.assertEqual(row["backend"], "agy")
+        self.assertEqual(row["caller"], "dev_status:recap")
+        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_AGY_TIMEOUT_SECONDS)
+
     def test_recap_other_backends_keep_shared_timeout(self):
         # opencode/pi/copilot branches are unchanged: they still pass the
         # shared RECAP_TIMEOUT_SECONDS (120), not agy's floor.
@@ -8077,7 +8149,12 @@ class BackendHealthWarningTestCase(BacklogFixture):
         return agent_toolkit_paths.path_for("backend-log")
 
     def _append(
-        self, backend: str, outcome: str, snippet: str | None = None
+        self,
+        backend: str,
+        outcome: str,
+        snippet: str | None = None,
+        *,
+        attributed: bool = False,
     ) -> None:
         path = self._log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -8091,6 +8168,16 @@ class BackendHealthWarningTestCase(BacklogFixture):
             "error_snippet": snippet,
             "fallback_reason": None,
         }
+        if attributed:
+            # The fields this change adds, for old/new/mixed compatibility
+            # fixtures. Kept on the same builder so the two shapes cannot drift
+            # apart in some field the reader cares about.
+            record |= {
+                "caller": "adversarial_review:review",
+                "run_id": "loop-3",
+                "mode": "grounded",
+                "timeout_seconds": 600,
+            }
         with path.open("a") as fh:
             fh.write(json.dumps(record) + "\n")
 
@@ -8456,6 +8543,47 @@ class BackendHealthWarningTestCase(BacklogFixture):
         for _ in range(20):
             self._append("pi", "success")
         self.assertEqual(self._warnings(), [])
+
+    def test_new_attribution_fields_do_not_change_the_warning(self):
+        # Compatibility check, not a regression test of the change: this is the
+        # property criterion 2 names (existing readers keep working), so it is
+        # expected to pass on the pre-change reader too. It fails only if the
+        # reader stops producing its line. The fixture is small enough that
+        # the reader's 256 KiB tail holds every row, and it includes a
+        # `skipped` row to exercise the exclusion path.
+        expected = (
+            '⚠️ adversarial-review: pi 10% success (2/20 calls) — '
+            '"Connection timed out after 120s"'
+        )
+
+        def rows(write) -> list[str]:
+            self._log_path().unlink(missing_ok=True)
+            for _ in range(2):
+                write("pi", "success")
+            for _ in range(18):
+                write("pi", "error", "Connection timed out after 120s")
+            write("pi", "skipped")
+            return self._warnings()
+
+        legacy = rows(self._append)
+        attributed = rows(
+            lambda backend, outcome, snippet=None: self._append(
+                backend, outcome, snippet, attributed=True
+            )
+        )
+
+        seen: list[str] = []
+
+        def alternating(backend: str, outcome: str, snippet: str | None = None) -> None:
+            seen.append(outcome)
+            self._append(backend, outcome, snippet, attributed=len(seen) % 2 == 0)
+
+        mixed_warnings = rows(alternating)
+        # The literal line, not fragments: three fixtures whose label, count
+        # and snippet all drifted together would otherwise still "agree".
+        self.assertEqual(legacy, [expected])
+        self.assertEqual(attributed, [expected])
+        self.assertEqual(mixed_warnings, [expected])
 
     def test_skipped_records_excluded(self):
         for _ in range(20):

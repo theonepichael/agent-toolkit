@@ -1545,6 +1545,47 @@ def classification_text(exc: BaseException) -> str:
 _last_attempt_outcome: str | None = None
 _pending_fallback_reason: str | None = None
 
+# Caller attribution for backend_calls.jsonl rows. The caller and run id are
+# per-invocation, not per-level (the runners never see them), so a driver
+# establishes them once around its whole dispatch rather than threading them
+# through five runner signatures and the panel path. Restored on exit, not
+# merely overwritten: a stand-alone runner call later in the same process must
+# record null, never the tool's last subcommand. Same single-thread
+# justification as the fallback-reason handoff above; the set/restore is
+# cli_common.timing_span's lifecycle, not that handoff's consumed-and-cleared
+# one.
+_call_attribution: tuple[str, str | None] | None = None
+
+# The budget the most recent attempt actually ran with, captured when
+# _track_backend_call exits. adversarial_review.py's skip marker
+# (outcome="skipped") names the failed attempt's own budget, and re-resolving
+# it there from the environment would not be that attempt's value.
+_last_attempt_timeout: float | None = None
+
+
+@contextmanager
+def call_attribution(caller: str, run_id: str | None = None) -> Iterator[None]:
+    """Attribute the backend calls made inside this scope to ``caller``.
+
+    Sets the ``caller``/``run_id`` fields on every ``backend_calls.jsonl``
+    record written while it is entered, and restores whatever was set before
+    on exit (including an exception), so attribution cannot outlive the
+    subcommand that established it. Each CLI driver enters one around its
+    whole dispatch.
+
+    Args:
+        caller: ``"<script>:<subcommand>"``, e.g. ``"adversarial_review:review"``.
+        run_id: The invocation's ``--run-id``, when it has one.
+    """
+    global _call_attribution
+    previous = _call_attribution
+    _call_attribution = (caller, run_id)
+    try:
+        yield
+    finally:
+        _call_attribution = previous
+
+
 # The minimal stable fragment of copilot's entitlement-rejection wording.
 # Deliberately not the vendor's full sentence: they can reword the rest, and
 # a reworded message must degrade to a plain BackendError, never
@@ -1559,6 +1600,20 @@ _COPILOT_MODEL_POLICY_MARKER = "from --model flag is not available"
 # log whole — re-cutting it would drop the head window ``_backend_failure``
 # deliberately kept and insert a second elision marker.
 _LOG_SNIPPET_MAX_CHARS = 4000
+
+# Cap for the identifier fields (``caller``, ``run_id``) written to
+# backend_calls.jsonl. ``--run-id`` is an unrestricted user string, so it is
+# masked and bounded like any other shipped text; a realistic id (a slug, a
+# plan path, a session id) is far below this and lands unchanged.
+_LOG_ID_MAX_CHARS = 200
+
+
+def _logged_id(value: str | None) -> str | None:
+    """Mask and bound one identifier field for the backend-call log."""
+    if not value:
+        return None
+    return cli_common.redact_secrets(value, max_length=_LOG_ID_MAX_CHARS)
+
 
 PI_MAX_PROMPT_BYTES = 14000
 GLOBAL_MAX_PROMPT_BYTES = 100_000
@@ -2165,6 +2220,8 @@ def _log_backend_call(
     *,
     error_snippet: str | None = None,
     fallback_reason: str | None = None,
+    mode: str | None = None,
+    timeout_seconds: float | None = None,
 ) -> None:
     """Best-effort: append one JSONL record of a backend-call attempt.
 
@@ -2187,10 +2244,25 @@ def _log_backend_call(
     ``fallback_reason`` names the *prior* attempt's outcome when this call
     follows a fallback ("timeout", "error", "stall" — the same bounded enum
     ``outcome`` uses, plus "pool_skip" for "the prior pool entry was
-    skipped") and is ``None`` for the first attempt in a chain. Both fields
-    are additive: nothing outside this module parses the file, and readers
-    tolerate the nulls.
+    skipped") and is ``None`` for the first attempt in a chain. All of these
+    fields are additive: no other module requires any of them to be present,
+    and the in-tree reader tolerates the nulls.
+
+    ``caller``/``run_id`` come from :func:`call_attribution`'s scope and
+    ``mode``/``timeout_seconds`` from the attempt itself (``grounded`` /
+    ``text-only``, and the budget that attempt ran with), so a slow call can
+    be attributed to the command that launched it without joining the timing
+    log or digging through a session transcript. All four are ``None`` when
+    nothing supplied them (a direct call, or a :func:`_track_backend_call` from
+    a caller that predates them).
     """
+    caller, run_id = _call_attribution or (None, None)
+    # `mode` is logged as the bounded enum the field is documented to be, not
+    # as whatever a caller passed: build_isolated_command treats every value
+    # except "grounded" as text-only, so an arbitrary string here would put
+    # unredacted caller text into the log while describing text-only.
+    if mode is not None:
+        mode = "grounded" if mode == "grounded" else "text-only"
     record = {
         "ts": datetime.now(UTC).isoformat(timespec="seconds"),
         "backend": backend,
@@ -2204,6 +2276,10 @@ def _log_backend_call(
             else None
         ),
         "fallback_reason": fallback_reason,
+        "caller": _logged_id(caller),
+        "run_id": _logged_id(run_id),
+        "mode": mode,
+        "timeout_seconds": timeout_seconds,
     }
     # The O_APPEND single-write technique lives in cli_common.append_jsonl
     # now — shared with every other durable-JSONL writer in this repo — but
@@ -2223,7 +2299,14 @@ def _log_backend_call(
 
 
 @contextmanager
-def _track_backend_call(backend: str, model: str | None, prompt: str) -> Iterator[None]:
+def _track_backend_call(
+    backend: str,
+    model: str | None,
+    prompt: str,
+    *,
+    mode: str,
+    timeout_seconds: float,
+) -> Iterator[None]:
     """Time and log one backend-call attempt via :func:`_log_backend_call`.
 
     Call only after :func:`build_isolated_command` has already succeeded —
@@ -2246,8 +2329,15 @@ def _track_backend_call(backend: str, model: str | None, prompt: str) -> Iterato
     parked by :func:`run_with_fallback` when the prior candidate failed, or
     by :func:`_run_command` when it internally retries after a stall — is
     consumed here so it lands on exactly one record, this attempt's.
+
+    ``mode`` and ``timeout_seconds`` are required and record what this attempt
+    actually used, so no runner can log an unattributed attempt. The budget is
+    also parked in :data:`_last_attempt_timeout` so a caller's follow-up
+    decision record (adversarial_review's ``skipped`` marker) names the value
+    this attempt really ran with instead of re-resolving it from the
+    environment.
     """
-    global _last_attempt_outcome, _pending_fallback_reason
+    global _last_attempt_outcome, _last_attempt_timeout, _pending_fallback_reason
     start = time.monotonic()
     prompt_bytes = len(prompt.encode())
     outcome = "success"
@@ -2288,8 +2378,11 @@ def _track_backend_call(backend: str, model: str | None, prompt: str) -> Iterato
             prompt_bytes,
             error_snippet=error_snippet,
             fallback_reason=fallback_reason,
+            mode=mode,
+            timeout_seconds=timeout_seconds,
         )
         _last_attempt_outcome = outcome
+        _last_attempt_timeout = timeout_seconds
 
 
 def run_codex(
@@ -2327,7 +2420,9 @@ def run_codex(
     if images is not None:
         kwargs["images"] = images
     cmd = build_isolated_command("codex", prompt, model=model, **kwargs)
-    with _track_backend_call("codex", model, prompt):
+    with _track_backend_call(
+        "codex", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
+    ):
         returncode, stdout, stderr = _run_command(cmd, timeout)
         if returncode != 0:
             raise _backend_failure(
@@ -2381,7 +2476,9 @@ def run_agy(
     if target_dir is not None:
         kwargs["target_dir"] = target_dir
     cmd = build_isolated_command("agy", prompt, model=model, **kwargs)
-    with _track_backend_call("agy", model, prompt):
+    with _track_backend_call(
+        "agy", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
+    ):
         return run_backend_command(cmd, timeout)
 
 
@@ -2426,7 +2523,9 @@ def run_copilot(
     if images is not None:
         kwargs["images"] = images
     cmd = build_isolated_command("copilot", prompt, model=model, **kwargs)
-    with _track_backend_call("copilot", model, prompt):
+    with _track_backend_call(
+        "copilot", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
+    ):
         try:
             return run_backend_command(cmd, timeout)
         except BackendError as exc:
@@ -2510,7 +2609,9 @@ def run_pi(
     if images is not None:
         kwargs["images"] = images
     cmd = build_isolated_command("pi", prompt, model=model, **kwargs)
-    with _track_backend_call("pi", model, prompt):
+    with _track_backend_call(
+        "pi", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
+    ):
         text = run_backend_command(cmd, timeout)
         _raise_on_emitted_tool_call(text, context="pi")
         return text
@@ -2718,7 +2819,9 @@ def run_opencode(
     if target_dir is not None:
         kwargs["target_dir"] = target_dir
     cmd = build_isolated_command("opencode", prompt, model=model, **kwargs)
-    with _track_backend_call("opencode", model, prompt):
+    with _track_backend_call(
+        "opencode", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
+    ):
         _, stdout, stderr = _run_command(cmd, timeout, retries=1, stall_seconds=90)
         events = _opencode_json_events(stdout)
         allowed = {"read", "grep", "glob"} if mode == "grounded" else None

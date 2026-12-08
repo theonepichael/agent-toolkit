@@ -1437,6 +1437,55 @@ class LogBackendCallTests(_LogPathRedirected):
         self.assertIsNone(record["error_snippet"])
         self.assertIsNone(record["fallback_reason"])
 
+    def test_attribution_fields_come_from_the_call_scope(self) -> None:
+        # A driver establishes these once around its dispatch; the record
+        # written inside that scope names the command and its run id.
+        with llm_backends.call_attribution("adversarial_review:review", "run:7"):
+            llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["caller"], "adversarial_review:review")
+        self.assertEqual(record["run_id"], "run:7")
+
+    def test_attribution_is_null_outside_any_scope(self) -> None:
+        llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        record = _read_jsonl(self.log_path)[0]
+        self.assertIsNone(record["caller"])
+        self.assertIsNone(record["run_id"])
+
+    def test_attribution_scope_restores_after_an_exception(self) -> None:
+        # Set-and-hope would leak this caller into every later call in the
+        # process; the scope has to unwind on the error path too.
+        with self.assertRaises(RuntimeError):
+            with llm_backends.call_attribution("dev_status:recap", "r1"):
+                raise RuntimeError("dispatch blew up")
+        llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        record = _read_jsonl(self.log_path)[0]
+        self.assertIsNone(record["caller"])
+        self.assertIsNone(record["run_id"])
+
+    def test_run_id_is_masked_and_bounded(self) -> None:
+        # --run-id is an unrestricted user string: it ships to disk, so it gets
+        # the same masking as every other shipped text, and a cap so one odd
+        # id cannot bloat every row.
+        with llm_backends.call_attribution("review", "Bearer abc123def456ghi789"):
+            llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        printed = _read_jsonl(self.log_path)[0]["run_id"]
+        self.assertIn("[REDACTED]", printed)
+        self.assertNotIn("abc123def456ghi789", printed)
+
+        long_id = "r" * 500
+        with llm_backends.call_attribution("review", long_id):
+            llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        self.assertEqual(len(_read_jsonl(self.log_path)[1]["run_id"]), 200)
+
+    def test_mode_and_timeout_null_without_arguments(self) -> None:
+        # Additive schema, same rule as error_snippet/fallback_reason: a writer
+        # call that supplies neither gets explicit nulls, never a missing key.
+        llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
+        record = _read_jsonl(self.log_path)[0]
+        self.assertIsNone(record["mode"])
+        self.assertIsNone(record["timeout_seconds"])
+
     def test_80_error_snippet_redacted_before_logging(self) -> None:
         llm_backends._log_backend_call(
             "agy",
@@ -1528,7 +1577,7 @@ class LogBackendCallTests(_LogPathRedirected):
 
 class TrackBackendCallTests(_LogPathRedirected):
     def test_71_success_logs_success_outcome(self) -> None:
-        with llm_backends._track_backend_call("pi", "m", "a prompt"):
+        with llm_backends._track_backend_call("pi", "m", "a prompt", mode="text-only", timeout_seconds=30):
             pass
         record = _read_jsonl(self.log_path)[0]
         self.assertEqual(record["outcome"], "success")
@@ -1537,7 +1586,7 @@ class TrackBackendCallTests(_LogPathRedirected):
     def test_72_backend_timeout_error_logs_timeout_and_reraises(self) -> None:
         with (
             self.assertRaises(llm_backends.BackendTimeoutError),
-            llm_backends._track_backend_call("opencode", "m", "p"),
+            llm_backends._track_backend_call("opencode", "m", "p", mode="text-only", timeout_seconds=30),
         ):
             raise llm_backends.BackendTimeoutError("timed out after 60s — killed")
         record = _read_jsonl(self.log_path)[0]
@@ -1546,7 +1595,7 @@ class TrackBackendCallTests(_LogPathRedirected):
     def test_73_backend_error_logs_error_and_reraises(self) -> None:
         with (
             self.assertRaises(llm_backends.BackendError),
-            llm_backends._track_backend_call("copilot", "m", "p"),
+            llm_backends._track_backend_call("copilot", "m", "p", mode="text-only", timeout_seconds=30),
         ):
             raise llm_backends.BackendError("exited 1: boom")
         record = _read_jsonl(self.log_path)[0]
@@ -1559,7 +1608,7 @@ class TrackBackendCallTests(_LogPathRedirected):
         # silently dropping the log line or masking the real error.
         with (
             self.assertRaises(ValueError),
-            llm_backends._track_backend_call("agy", "m", "p"),
+            llm_backends._track_backend_call("agy", "m", "p", mode="text-only", timeout_seconds=30),
         ):
             raise ValueError("something else broke")
         record = _read_jsonl(self.log_path)[0]
@@ -1567,7 +1616,7 @@ class TrackBackendCallTests(_LogPathRedirected):
         self.assertEqual(record["error_snippet"], "something else broke")
 
     def test_83_success_logs_null_error_snippet_and_fallback_reason(self) -> None:
-        with llm_backends._track_backend_call("pi", "m", "p"):
+        with llm_backends._track_backend_call("pi", "m", "p", mode="text-only", timeout_seconds=30):
             pass
         record = _read_jsonl(self.log_path)[0]
         self.assertIsNone(record["error_snippet"])
@@ -1576,7 +1625,7 @@ class TrackBackendCallTests(_LogPathRedirected):
     def test_84_timeout_error_snippet_is_redacted_exception_text(self) -> None:
         with (
             self.assertRaises(llm_backends.BackendTimeoutError),
-            llm_backends._track_backend_call("opencode", "m", "p"),
+            llm_backends._track_backend_call("opencode", "m", "p", mode="text-only", timeout_seconds=30),
         ):
             raise llm_backends.BackendTimeoutError(
                 "timed out after 60s — killed: Bearer abc123def456ghi789"
@@ -1598,7 +1647,7 @@ class TrackBackendCallTests(_LogPathRedirected):
         # success latency series.
         with (
             self.assertRaises(SystemExit),
-            llm_backends._track_backend_call("opencode", "m", "p"),
+            llm_backends._track_backend_call("opencode", "m", "p", mode="text-only", timeout_seconds=30),
         ):
             raise SystemExit(143)
         record = _read_jsonl(self.log_path)[0]
@@ -1626,6 +1675,88 @@ class RunFunctionsLoggingTests(_ContainmentStubbed, _LogPathRedirected):
         self.assertEqual(record["backend"], "opencode")
         self.assertEqual(record["outcome"], "success")
 
+    def _run_backend(self, backend: str, *, mode: str, timeout: float) -> None:
+        """Drive one shared runner end-to-end with its subprocess boundary mocked."""
+        codex_stdout = (
+            '{"type":"item.completed","item":{"type":"agent_message",'
+            '"text":"ok"}}\n'
+        )
+        opencode_stdout = json.dumps({"type": "text", "part": {"text": "ok"}})
+        if backend == "codex":
+            patcher = patch.object(
+                llm_backends, "_run_command", return_value=(0, codex_stdout, "")
+            )
+        elif backend == "opencode":
+            patcher = patch.object(
+                llm_backends, "_run_command", return_value=(0, opencode_stdout, "")
+            )
+        else:
+            patcher = patch.object(
+                llm_backends, "run_backend_command", return_value="ok"
+            )
+        runner = {
+            "codex": llm_backends.run_codex,
+            "agy": llm_backends.run_agy,
+            "copilot": llm_backends.run_copilot,
+            "pi": llm_backends.run_pi,
+            "opencode": llm_backends.run_opencode,
+        }[backend]
+        with patcher:
+            runner("p", model="m", timeout=timeout, mode=mode)
+
+    def test_every_shared_runner_records_mode_and_budget(self) -> None:
+        # Each runner has its own call site, so a dropped keyword in one of them
+        # is invisible to a test that drives only pi.
+        for backend in ("codex", "agy", "copilot", "pi", "opencode"):
+            with self.subTest(backend=backend):
+                self.log_path.unlink(missing_ok=True)
+                self._run_backend(backend, mode="grounded", timeout=77)
+                record = _read_jsonl(self.log_path)[0]
+                self.assertEqual(record["backend"], backend)
+                self.assertEqual(record["mode"], "grounded")
+                self.assertEqual(record["timeout_seconds"], 77)
+
+    def test_arbitrary_mode_string_is_logged_as_the_text_only_enum(self) -> None:
+        # build_isolated_command treats anything but "grounded" as text-only, so
+        # the log must say text-only too -- and must not carry caller text.
+        self._run_backend("pi", mode="not-a-mode", timeout=77)
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["mode"], "text-only")
+
+    def test_every_shared_runner_records_mode_and_budget_on_timeout(self) -> None:
+        # The record is written from the context manager's `finally`, so the
+        # fields must survive the exception path too, not only a clean return —
+        # and each runner has its own call site that has to supply them.
+        for backend in ("codex", "agy", "copilot", "pi", "opencode"):
+            with self.subTest(backend=backend):
+                self.log_path.unlink(missing_ok=True)
+                timeout_exc = llm_backends.BackendTimeoutError(
+                    "timed out after 77s — killed"
+                )
+                runner = {
+                    "codex": llm_backends.run_codex,
+                    "agy": llm_backends.run_agy,
+                    "copilot": llm_backends.run_copilot,
+                    "pi": llm_backends.run_pi,
+                    "opencode": llm_backends.run_opencode,
+                }[backend]
+                target = (
+                    "_run_command"
+                    if backend in ("codex", "opencode")
+                    else "run_backend_command"
+                )
+                with (
+                    patch.object(llm_backends, target, side_effect=timeout_exc),
+                    self.assertRaises(llm_backends.BackendTimeoutError),
+                ):
+                    runner("p", model="m", timeout=77)
+                record = _read_jsonl(self.log_path)[0]
+                self.assertEqual(record["backend"], backend)
+                self.assertEqual(record["outcome"], "timeout")
+                self.assertEqual(record["mode"], "text-only")
+                self.assertEqual(record["timeout_seconds"], 77)
+                self.assertIsNone(record["fallback_reason"])
+
     def test_77_run_opencode_backend_error_appends_error_line(self) -> None:
         with (
             patch.object(
@@ -1644,6 +1775,25 @@ class RunFunctionsLoggingTests(_ContainmentStubbed, _LogPathRedirected):
         ):
             llm_backends.run_agy("p", model="m", timeout=60)
         self.assertEqual(_read_jsonl(self.log_path), [])
+
+    def test_86_track_parks_the_attempt_budget_for_a_follow_up_record(self) -> None:
+        # adversarial_review's skip marker names the failed attempt's own
+        # budget; it reads this parked value instead of re-resolving the env.
+        # Driven through a real runner, so the runner's own call site is what
+        # supplies the budget.
+        with (
+            patch.object(
+                llm_backends,
+                "run_backend_command",
+                side_effect=llm_backends.BackendTimeoutError("timed out after 321s"),
+            ),
+            self.assertRaises(llm_backends.BackendTimeoutError),
+        ):
+            llm_backends.run_pi("p", model="m", timeout=321, mode="grounded")
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["mode"], "grounded")
+        self.assertEqual(record["timeout_seconds"], 321)
+        self.assertEqual(llm_backends._last_attempt_timeout, 321)
 
     def test_85_run_function_fallback_chain_logs_fallback_reason(self) -> None:
         # End-to-end: run_with_fallback dispatches through the real run_*
@@ -1695,7 +1845,7 @@ class FallbackReasonTests(_LogPathRedirected):
     @staticmethod
     def _runner(failures: dict[str, Exception]) -> Callable[[str], str]:
         def run(backend: str) -> str:
-            with llm_backends._track_backend_call(backend, "m", "p"):
+            with llm_backends._track_backend_call(backend, "m", "p", mode="text-only", timeout_seconds=30):
                 if backend in failures:
                     raise failures[backend]
                 return "ok"
@@ -1738,7 +1888,7 @@ class FallbackReasonTests(_LogPathRedirected):
         )
         with self.assertRaises(llm_backends.BackendError):
             llm_backends.run_with_fallback(runner, backends=["pi", "copilot"])
-        with llm_backends._track_backend_call("agy", "m", "p"):
+        with llm_backends._track_backend_call("agy", "m", "p", mode="text-only", timeout_seconds=30):
             pass
         last = _read_jsonl(self.log_path)[-1]
         self.assertIsNone(last["fallback_reason"])
@@ -1756,7 +1906,7 @@ class FallbackReasonTests(_LogPathRedirected):
 
         with self.assertRaises(llm_backends.IsolationError):
             llm_backends.run_with_fallback(failing_runner, backends=["pi", "copilot"])
-        with llm_backends._track_backend_call("agy", "m", "p"):
+        with llm_backends._track_backend_call("agy", "m", "p", mode="text-only", timeout_seconds=30):
             pass
         last = _read_jsonl(self.log_path)[-1]
         self.assertIsNone(last["fallback_reason"])
@@ -3108,7 +3258,7 @@ class StallRetryTelemetryTests(_LogPathRedirected):
             _patched_harness(harness),
             patch.object(llm_backends, "_backend_call_log_path", lambda: self.log_path),
         ):
-            with llm_backends._track_backend_call("opencode", "m", "p"):
+            with llm_backends._track_backend_call("opencode", "m", "p", mode="text-only", timeout_seconds=30):
                 rc, out, err = llm_backends._run_command(
                     ["opencode"], 10, retries=1, stall_seconds=0.2
                 )

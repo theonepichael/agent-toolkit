@@ -1147,7 +1147,10 @@ def _in_progress_suffix(item: dict[str, object], color: bool) -> str:
 #
 # Two read-only evidence sources feed one alert path:
 #
-# * backend_calls.jsonl -- one row per attempt, with no caller field. The
+# * backend_calls.jsonl -- one row per attempt. The schema now carries a
+#   caller/mode/budget (written by llm_backends at its single write site), but
+#   this global facet deliberately still reads every row regardless of caller:
+#   its window is per backend, not per subcommand. The
 #   global facet warns when a backend's success rate over its last
 #   _HEALTH_WINDOW attempts falls below _HEALTH_FAILURE_RATE.
 # * timing.jsonl ($XDG_STATE_HOME/agent-toolkit/timing.jsonl, written by
@@ -5819,22 +5822,30 @@ def main() -> None:
     :data:`SUBCOMMANDS`/``dispatch``, never shown in ``--help``).
     """
     if len(sys.argv) > 1 and sys.argv[1] == "_internal-regen":
-        with cli_common.timing_span(
-            "command", script="dev_status", command="_internal-regen"
+        # Attributed to the recap re-exec target, not to whatever command
+        # spawned it: this child is the call's actual caller.
+        with (
+            llm_backends.call_attribution("dev_status:_internal-regen"),
+            cli_common.timing_span(
+                "command", script="dev_status", command="_internal-regen"
+            ),
         ):
             cmd_internal_regen()
         return
 
     parser = build_parser()
     args = parser.parse_args()
-    try:
-        _dispatch_command(parser, args)
-    except dev_status_storage.MachineIdError as exc:
-        print(f"[{args.cmd}] {exc}", file=sys.stderr)
-        sys.exit(MACHINE_ID_EXIT_CODE)
-    except migration_lock.MigrationLockBusy as exc:
-        print(f"[{args.cmd}] {exc}", file=sys.stderr)
-        sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+    # Every backend call this invocation makes is attributed to its subcommand
+    # at the single write site; a detached recap child sets its own (above).
+    with llm_backends.call_attribution(f"dev_status:{args.cmd}"):
+        try:
+            _dispatch_command(parser, args)
+        except dev_status_storage.MachineIdError as exc:
+            print(f"[{args.cmd}] {exc}", file=sys.stderr)
+            sys.exit(MACHINE_ID_EXIT_CODE)
+        except migration_lock.MigrationLockBusy as exc:
+            print(f"[{args.cmd}] {exc}", file=sys.stderr)
+            sys.exit(migration_lock.REFUSAL_EXIT_CODE)
 
 
 def _dispatch_command(

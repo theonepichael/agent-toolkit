@@ -1617,6 +1617,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `build_isolated_command(backend: str, prompt: str, *, model: str | None = None, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None, expose_ro_extra: list[str] | None = None) -> list[str]` — Build the only command any caller may run for ``backend``.
   - `eligibility_report(mode: str = 'text-only', target_dir: Path | None = None) -> dict[str, dict[str, object]]` — Per-backend presence and contract eligibility, with a reason when not.
   - `classification_text(exc: BaseException) -> str` — The text a marker classifier should match a backend failure against.
+  - `call_attribution(caller: str, run_id: str | None = None) -> Iterator[None]` — Attribute the backend calls made inside this scope to ``caller``.
   - `image_capable_backends() -> list[str]` — Backends in priority order that accept headless image input.
   - `validate_images(paths: list[str]) -> None` — Validate image paths before any backend runs.
   - `stage_images(paths: list[str]) -> StagedImages` — Copy ``paths`` into a unique HOME-relative staging dir for containment.
