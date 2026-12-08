@@ -147,6 +147,7 @@ import agent_toolkit_paths  # noqa: E402
 import agy_workspace_trust  # noqa: E402
 import analyze_sessions  # noqa: E402
 import cli_common  # noqa: E402
+import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
@@ -2427,6 +2428,158 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
         False,
         tuple(sorted(set(problems))),
     )
+
+
+# Copilot's write-family tool names: what a file modification looks like on
+# its event log (``guard_rails`` guards the same three).
+_COPILOT_WRITE_TOOLS = frozenset({"create", "edit", "apply_patch"})
+
+
+@dataclass(frozen=True)
+class CopilotFirstWrite:
+    """One Copilot session's time from session start to its first file write."""
+
+    minutes: float | None
+    complete: bool
+    unreadable: bool
+    problems: tuple[str, ...]
+
+
+def _copilot_start_ts(
+    record: dict[str, object], fields: dict[str, object]
+) -> datetime | None:
+    """When a ``session.start`` record says the session began, else None.
+
+    ``data.startTime`` is the primary surface; the record's own top-level
+    ``timestamp`` is the fallback for a log that omits it (they sit within a
+    fraction of a second of each other on real logs).
+    """
+    for raw in (fields.get("startTime"), record.get("timestamp")):
+        if not isinstance(raw, str):
+            continue
+        _, parsed = analyze_sessions.normalize_timestamp(raw)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _copilot_write_names_path(tool: str, arguments: object) -> bool:
+    """Whether a write-family call names a file path it is about to change.
+
+    ``tool`` is the already-normalised (stripped, lowercased) tool name.
+    ``create``/``edit`` carry an argument object with a ``path``.
+    ``apply_patch`` carries a bare patch body (observed, not assumed: every
+    real record's argument is a string starting ``*** Begin Patch``), and its
+    paths come from ``guard_rails``' one patch-header reader -- reused rather
+    than re-spelled, so a blank header is judged the same way there and here.
+    """
+    if tool == "apply_patch":
+        return isinstance(arguments, str) and bool(
+            guard_rails._patch_paths(arguments, "")
+        )
+    if not isinstance(arguments, dict):
+        return False
+    path = arguments.get("path")
+    return isinstance(path, str) and bool(path.strip())
+
+
+def _copilot_unmeasured(token: str, *, unreadable: bool = False) -> CopilotFirstWrite:
+    """An unmeasured result naming its one problem."""
+    return CopilotFirstWrite(None, False, unreadable, (token,))
+
+
+def copilot_first_write(session_id: str | None) -> CopilotFirstWrite:
+    """Time from one Copilot session's start to its first file write.
+
+    Reads ``~/.copilot/session-state/<session_id>/events.jsonl`` as raw bytes
+    and splits on newline bytes only, so a live appender's unterminated tail is
+    ignored rather than read as a partial record -- the same rule
+    :func:`copilot_session_aic` uses on the same file.
+
+    The scan is deliberately strict, unlike that reader's spend floor: it stops
+    at the first resolved write or the first anomaly *before* it, so a result
+    names at most one problem, and a measurement only counts as ``complete``
+    when nothing was in doubt. A damaged prefix could hide an earlier write or
+    the start record, which would make a number a late upper bound dressed up
+    as a comparable latency -- so the answer there is ``minutes=None`` with a
+    named problem, never a number and never ``0``. Corruption *after* the first
+    write is never read, so it cannot discard a sound reading.
+    """
+    path = copilot_events_path(session_id)
+    if path is None:
+        return _copilot_unmeasured("missing", unreadable=True)
+
+    start: datetime | None = None
+    try:
+        handle = path.open("rb")
+    except (FileNotFoundError, NotADirectoryError):
+        return _copilot_unmeasured("missing", unreadable=True)
+    except (OSError, ValueError):
+        return _copilot_unmeasured("unreadable", unreadable=True)
+
+    with handle:
+        try:
+            for line_no, raw in enumerate(handle, 1):
+                if not raw.endswith(b"\n") or not raw.strip():
+                    continue
+                try:
+                    record = json.loads(raw.decode("utf-8"))
+                except UnicodeDecodeError:
+                    return _copilot_unmeasured(f"invalid-utf8@line:{line_no}")
+                except json.JSONDecodeError:
+                    return _copilot_unmeasured(f"malformed-json@line:{line_no}")
+                if not isinstance(record, dict):
+                    return _copilot_unmeasured(f"non-object@line:{line_no}")
+                data = record.get("data")
+                fields = data if isinstance(data, dict) else {}
+                kind = record.get("type")
+                if kind == "session.start":
+                    if start is not None:
+                        # A resumed session appends another start record; the
+                        # first one is the session's real beginning.
+                        continue
+                    start = _copilot_start_ts(record, fields)
+                    if start is None:
+                        return _copilot_unmeasured("unparseable-start")
+                    continue
+                if kind != "tool.execution_start":
+                    continue
+                name = _copilot_event_field(record, fields, "toolName")
+                if not isinstance(name, str) or not name.strip():
+                    # Not classifiable: this record could have been the write.
+                    return _copilot_unmeasured("unparseable-tool-name")
+                tool = name.strip().lower()
+                if tool not in _COPILOT_WRITE_TOOLS:
+                    continue
+                if not _copilot_write_names_path(
+                    tool, _copilot_event_field(record, fields, "arguments")
+                ):
+                    return _copilot_unmeasured("unrecognised-write-args")
+                if start is None:
+                    return _copilot_unmeasured("no-start")
+                raw_ts = record.get("timestamp")
+                # Only a string is a timestamp surface here: ``normalize_timestamp``
+                # reads an int/float as epoch milliseconds (a JSON ``false``
+                # would come out as 1970) and raises on an out-of-range one.
+                _, write_ts = (
+                    analyze_sessions.normalize_timestamp(raw_ts)
+                    if isinstance(raw_ts, str)
+                    else ("", None)
+                )
+                if write_ts is None:
+                    return _copilot_unmeasured("write-timestamp-unparseable")
+                if write_ts < start:
+                    return _copilot_unmeasured("write-before-start")
+                return CopilotFirstWrite(
+                    (write_ts - start).total_seconds() / 60.0, True, False, ()
+                )
+        except OSError:
+            return _copilot_unmeasured("unreadable", unreadable=True)
+
+    if start is None:
+        return _copilot_unmeasured("no-start")
+    # Readable, started, and no write yet: a real answer, not a missing one.
+    return CopilotFirstWrite(None, True, False, ())
 
 
 def _copilot_handoff_line(path: Path) -> str | None:

@@ -99,6 +99,10 @@ class SessionInfo:
     total_spend: float | None
     total_spend_complete: bool
     readable: bool
+    # Whether this session's TTFW is a real reading (or a real "no write"
+    # answer). None means this report does not measure TTFW from the
+    # harness's source at all, which keeps the historical ``-`` rendering.
+    first_write_minutes_complete: bool | None = None
 
 
 def _classify_session(
@@ -322,6 +326,7 @@ def _pi_session_info(path: Path) -> SessionInfo:
             total_spend=None,
             total_spend_complete=False,
             readable=False,
+            first_write_minutes_complete=False,
         )
     ms = analyze_sessions._milestone_finish(
         harness="pi",
@@ -350,21 +355,29 @@ def _pi_session_info(path: Path) -> SessionInfo:
         total_spend_complete=complete
         and ms.total_cost_origin not in ("partial", "unavailable"),
         readable=True,
+        # pi's milestone owns what its skipped records mean; re-judging that
+        # here would change pi's rendered coverage.
+        first_write_minutes_complete=True,
     )
 
 
 def _copilot_session_info(session_id: str) -> SessionInfo:
-    """Measure one Copilot session's native AIC spend."""
+    """Measure one Copilot session's native AIC spend and time to first write."""
     measured = herdr_queue_runner.copilot_session_aic(session_id)
+    first_write = herdr_queue_runner.copilot_first_write(session_id)
     return SessionInfo(
         harness="copilot",
         session_model=None,
-        minutes_to_first_write=None,
+        minutes_to_first_write=first_write.minutes,
         spend_to_first_write=None,
+        # Spend completeness, not time completeness: the two questions are
+        # separate signals (a log can fund a complete spend sum and still say
+        # nothing about a write).
         first_write_complete=not measured.unreadable,
         total_spend=measured.aic,
         total_spend_complete=measured.complete,
         readable=not measured.unreadable,
+        first_write_minutes_complete=first_write.complete,
     )
 
 
@@ -384,6 +397,9 @@ def _agy_session_info(db_path: str) -> SessionInfo:
         total_spend=calls,
         total_spend_complete=measured.complete,
         readable=readable,
+        # agy's store carries no write tool call, so this report does not
+        # measure TTFW for it at all -- not applicable, not "failed".
+        first_write_minutes_complete=None,
     )
 
 
@@ -397,6 +413,11 @@ def _landing_ts(
     return None
 
 
+# Harnesses whose TTFW this report measures from their own session source.
+# Every other harness's row keeps the historical "-" (not applicable) cell.
+_TTFW_HARNESSES = frozenset({"pi", "copilot"})
+
+
 @dataclass
 class Row:
     """Aggregate metrics for one (model, harness) group."""
@@ -408,6 +429,9 @@ class Row:
     sent_back: int = 0
     unjoined: int = 0
     first_write_minutes: list[float] = field(default_factory=list)
+    # Measurement units (sessions, plus session-less launches standing in for
+    # the session they never recorded) that yielded no TTFW reading.
+    first_write_minutes_unmeasured: int = 0
     first_write_spend: list[float] = field(default_factory=list)
     first_write_spend_complete: bool = True
 
@@ -535,6 +559,9 @@ def compute_report(
         row = row_for(*key)
         if not joined:
             row.first_write_spend_complete = False
+        if launch.session_id is None and launch.harness in _TTFW_HARNESSES:
+            # No session recorded, so nothing can measure this launch's TTFW.
+            row.first_write_minutes_unmeasured += 1
         if not joined or not item_ok:
             row.unjoined += 1
 
@@ -554,12 +581,16 @@ def compute_report(
         if info.readable:
             if info.minutes_to_first_write is not None:
                 row.first_write_minutes.append(info.minutes_to_first_write)
+            elif info.first_write_minutes_complete is False:
+                row.first_write_minutes_unmeasured += 1
             if info.spend_to_first_write is not None:
                 row.first_write_spend.append(info.spend_to_first_write)
             if not info.first_write_complete:
                 row.first_write_spend_complete = False
         else:
             row.first_write_spend_complete = False  # a skipped session
+            if info.first_write_minutes_complete is False:
+                row.first_write_minutes_unmeasured += 1
         if own.slug is not None:
             landed = landing_launch.get(own.slug)
             if (
@@ -653,7 +684,9 @@ def compute_report(
                 "unjoined": row.unjoined,
                 "first_write": {
                     "median_minutes": median_minutes,
+                    "minutes_complete": row.first_write_minutes_unmeasured == 0,
                     "minutes_measured_sessions": len(row.first_write_minutes),
+                    "unmeasured_sessions": row.first_write_minutes_unmeasured,
                     "median_spend": median_spend,
                     "spend_unit": unit,
                     "spend_measured_sessions": len(row.first_write_spend),
@@ -690,14 +723,21 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
     ]
     table: list[list[str]] = []
     any_incomplete = False
+    any_partial_median = False
     for r in rows:
         fw = r["first_write"]
         sp = r["spend_per_landed"]
-        med_ttfw = (
-            f"{float(fw['median_minutes']):.1f}m"
-            if fw["median_minutes"] is not None
-            else "-"
-        )
+        unmeasured = int(fw["unmeasured_sessions"])
+        if fw["median_minutes"] is not None:
+            med_ttfw = f"{float(fw['median_minutes']):.1f}m"
+            if unmeasured:
+                # A median of the measured subset, never presented as whole.
+                med_ttfw += "*"
+                any_partial_median = True
+        elif unmeasured:
+            med_ttfw = "unmeasured"
+        else:
+            med_ttfw = "-"
         med_spend = _fmt_number(fw["median_spend"], fw["spend_unit"])
         per_landed = _fmt_number(sp["value"], sp["unit"], per_landed=True)
         incomplete = not (fw["spend_complete"] and sp["complete"])
@@ -729,7 +769,7 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
     cli_common.qprint("  ".join("-" * w for w in widths), quiet=quiet, file=file)
     for row in table:
         cli_common.qprint(fmt(row), quiet=quiet, file=file)
-    if any_incomplete:
+    if any_incomplete or any_partial_median:
         cli_common.qprint(
             "* spend/first-write coverage incomplete (a session was skipped, "
             "partial, or unmeasurable)",

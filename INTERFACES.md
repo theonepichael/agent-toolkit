@@ -1469,12 +1469,13 @@ Launch supported agents in herdr tabs to work backlog items.
   - `DEV_STATUS = Path(__file__).parent / 'dev_status.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `dev_status.py`, `dev_status_impl.py`, `dev_status_storage.py`, `dev_status_types.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `dev_status.py`, `dev_status_impl.py`, `dev_status_storage.py`, `dev_status_types.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
 - Public classes:
   - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
+  - `class CopilotFirstWrite` — One Copilot session's time from session start to its first file write.
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.
@@ -1500,6 +1501,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `copilot_events_path(session_id: str | None) -> Path | None` — Copilot's event-log path for ``session_id``; else None.
   - `copilot_events_file(session_id: str | None) -> Path | None` — Copilot's own event log for ``session_id``; else None.
   - `copilot_session_aic(session_id: str | None) -> CopilotAIC` — Sum one Copilot session's native AI Credits from its event log.
+  - `copilot_first_write(session_id: str | None) -> CopilotFirstWrite` — Time from one Copilot session's start to its first file write.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.
   - `build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]` — `herdr pane send-keys` argv, one key per trailing element.
   - `build_pane_send_text_argv(pane: str, text: str) -> list[str]` — `herdr pane send-text` argv.
@@ -1529,7 +1531,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `confirm_session_prompt_receipt(*, kind: str, tab: str, prompt: str, baseline: PromptReceiptBaseline, timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S) -> None` — Wait for a structured receipt; never resend or read a pane.
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
 - Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
-- Tested by: `test/test_copilot_author_model.py`, `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
 

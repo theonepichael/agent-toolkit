@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 
 import analyze_sessions  # noqa: E402
+import herdr_queue_runner  # noqa: E402
 import worker_run_metrics  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
@@ -953,6 +954,642 @@ class TestWorkerRunMetrics(unittest.TestCase):
             "opencode-go/mimo-v2.6-pro:high",
         )
 
+
+class TestCopilotFirstWrite(unittest.TestCase):
+    """Copilot workers' time to first write, read from events.jsonl."""
+
+    def setUp(self) -> None:
+        self.sandbox = test_bootstrap.install_sandbox_home()
+
+    def _events(
+        self, session_id: str, records: list[dict[str, object]], *, newline: bool = True
+    ) -> Path:
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True, exist_ok=True)
+        text = "\n".join(json.dumps(record) for record in records)
+        events.write_text(text + "\n" if newline else text)
+        return events
+
+    @staticmethod
+    def _start(session_id: str, *, start_time: object = "default") -> dict[str, object]:
+        data: dict[str, object] = {"sessionId": session_id}
+        if start_time is not None:
+            data["startTime"] = (
+                "2026-01-01T00:00:00Z" if start_time == "default" else start_time
+            )
+        return {"type": "session.start", "timestamp": "2026-01-01T00:00:00Z", "data": data}
+
+    @staticmethod
+    def _tool(
+        name: object, ts: str | None, arguments: object, *, nested: bool = True
+    ) -> dict[str, object]:
+        fields: dict[str, object] = {"toolName": name, "arguments": arguments}
+        record: dict[str, object] = {"type": "tool.execution_start"}
+        if ts is not None:
+            record["timestamp"] = ts
+        if nested:
+            record["data"] = fields
+        else:
+            record.update(fields)
+        return record
+
+    def _row(self, session_ids: list[str]) -> dict[str, object]:
+        launches = [
+            {
+                "kind": "worker",
+                "slug": "copilot-ttfw",
+                "ts": "2026-01-01T00:00:00Z",
+                "worker_session": session_id,
+                "worker_harness": "copilot",
+            }
+            for session_id in session_ids
+        ]
+        items = {
+            "copilot-ttfw": {
+                "id": "copilot-ttfw",
+                "status": "done",
+                "completed_at": "2026-01-01T00:30:00Z",
+            }
+        }
+        rows = worker_run_metrics.compute_report(launches, items, {})
+        self.assertEqual(len(rows), 1)
+        return rows[0]
+
+    @staticmethod
+    def _ttfw_cell(rows: list[dict[str, object]]) -> str:
+        buf = io.StringIO()
+        worker_run_metrics._render_text(rows, quiet=False, file=buf)
+        lines = buf.getvalue().splitlines()
+        self_header = lines[0].split()
+        # MedTTFW is the seventh header and its cell never contains a space, so
+        # token position is stable even though later cells ("unmeasured (AIC)")
+        # do.
+        return lines[2].split()[self_header.index("MedTTFW")]
+
+    def test_copilot_first_write_is_joined_from_events_jsonl(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174100"
+        self._events(
+            session_id,
+            [
+                self._start(session_id),
+                self._tool("view", "2026-01-01T00:01:00Z", {"path": "/x/a.ts"}),
+                self._tool("create", "2026-01-01T00:15:30Z", {"path": "a.ts"}),
+            ],
+        )
+
+        row = self._row([session_id])
+
+        self.assertEqual(row["first_write"]["median_minutes"], 15.5)
+        self.assertEqual(row["first_write"]["minutes_measured_sessions"], 1)
+        self.assertEqual(row["first_write"]["unmeasured_sessions"], 0)
+        self.assertTrue(row["first_write"]["minutes_complete"])
+
+    def test_copilot_apply_patch_counts_only_with_a_path_header(self) -> None:
+        no_path = "123e4567-e89b-12d3-a456-426614174101"
+        self._events(
+            no_path,
+            [
+                self._start(no_path),
+                self._tool(
+                    "apply_patch",
+                    "2026-01-01T00:05:00Z",
+                    "*** Begin Patch\n*** Update File:   \n*** End Patch\n",
+                ),
+                self._tool("edit", "2026-01-01T00:20:00Z", {"path": "b.ts"}),
+            ],
+        )
+        missing = herdr_queue_runner.copilot_first_write(no_path)
+        self.assertIsNone(missing.minutes)
+        self.assertFalse(missing.complete)
+        self.assertEqual(missing.problems, ("unrecognised-write-args",))
+
+        padded = "123e4567-e89b-12d3-a456-426614174102"
+        self._events(
+            padded,
+            [
+                self._start(padded),
+                self._tool(
+                    "apply_patch",
+                    "2026-01-01T00:05:00Z",
+                    "*** Begin Patch\n*** Update File:   /repo/c.ts\n*** End Patch\n",
+                ),
+            ],
+        )
+        measured = herdr_queue_runner.copilot_first_write(padded)
+        self.assertEqual(measured.minutes, 5.0)
+        self.assertTrue(measured.complete)
+        self.assertEqual(measured.problems, ())
+
+    def test_copilot_missing_events_renders_unmeasured(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174103"
+
+        row = self._row([session_id])
+
+        self.assertIsNone(row["first_write"]["median_minutes"])
+        self.assertEqual(row["first_write"]["unmeasured_sessions"], 1)
+        self.assertFalse(row["first_write"]["minutes_complete"])
+        self.assertEqual(self._ttfw_cell([row]), "unmeasured")
+        self.assertEqual(
+            herdr_queue_runner.copilot_first_write(session_id).problems, ("missing",)
+        )
+
+    def test_copilot_events_without_session_start_is_unmeasured(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174104"
+        self._events(
+            session_id,
+            [self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"})],
+        )
+
+        row = self._row([session_id])
+
+        self.assertIsNone(row["first_write"]["median_minutes"])
+        self.assertEqual(row["first_write"]["unmeasured_sessions"], 1)
+        self.assertEqual(
+            herdr_queue_runner.copilot_first_write(session_id).problems, ("no-start",)
+        )
+
+    def _raw_events(self, session_id: str, text: str) -> None:
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_text(text)
+
+    @staticmethod
+    def _usage(nano: int = 0) -> dict[str, object]:
+        return {
+            "type": "session.usage_record",
+            "data": {
+                "usage": {
+                    "aiCreditsStatus": "complete",
+                    "copilotUsage": {"totalNanoAiu": nano},
+                }
+            },
+        }
+
+    def test_copilot_first_write_edge_cases(self) -> None:
+        tail = json.dumps(self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"}))
+        write_prefixed = json.dumps(
+            self._tool("create", None, {"path": "a.ts"})
+        ) + "\n" + json.dumps(
+            self._tool("edit", "2026-01-01T00:20:00Z", {"path": "b.ts"})
+        )
+        cases: list[tuple[str, str, float | None, bool, tuple[str, ...]]] = [
+            (
+                "start-time-falls-back-to-record-timestamp",
+                json.dumps(self._start("case-a", start_time=None))
+                + "\n"
+                + tail
+                + "\n",
+                5.0,
+                True,
+                (),
+            ),
+            (
+                "tool-fields-at-top-level",
+                json.dumps(self._start("case-b"))
+                + "\n"
+                + json.dumps(
+                    self._tool(
+                        "create", "2026-01-01T00:05:00Z", {"path": "a.ts"}, nested=False
+                    )
+                )
+                + "\n",
+                5.0,
+                True,
+                (),
+            ),
+            (
+                "tool-name-unnamed",
+                json.dumps(self._start("case-c"))
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "tool.execution_start",
+                        "timestamp": "2026-01-01T00:05:00Z",
+                        "toolName": None,
+                        "data": {"toolName": "create", "arguments": {"path": "a.ts"}},
+                    }
+                )
+                + "\n",
+                None,
+                False,
+                ("unparseable-tool-name",),
+            ),
+            (
+                "non-dict-data-does-not-raise",
+                json.dumps(self._start("case-d"))
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "tool.execution_start",
+                        "timestamp": "2026-01-01T00:05:00Z",
+                        "data": "not-a-mapping",
+                    }
+                )
+                + "\n",
+                None,
+                False,
+                ("unparseable-tool-name",),
+            ),
+            (
+                "unparseable-write-timestamp-does-not-fall-through",
+                json.dumps(self._start("case-e")) + "\n" + write_prefixed + "\n",
+                None,
+                False,
+                ("write-timestamp-unparseable",),
+            ),
+            (
+                "write-before-start",
+                json.dumps(self._start("case-f"))
+                + "\n"
+                + json.dumps(
+                    self._tool("create", "2025-12-31T23:59:00Z", {"path": "a.ts"})
+                )
+                + "\n",
+                None,
+                False,
+                ("write-before-start",),
+            ),
+            (
+                "malformed-line-before-write",
+                json.dumps(self._start("case-g"))
+                + "\n"
+                + "{not json\n"
+                + tail
+                + "\n",
+                None,
+                False,
+                ("malformed-json@line:2",),
+            ),
+            (
+                "malformed-line-after-write",
+                json.dumps(self._start("case-h"))
+                + "\n"
+                + tail
+                + "\n"
+                + "{not json\n",
+                5.0,
+                True,
+                (),
+            ),
+            (
+                "unterminated-tail-ignored",
+                # The write record itself is the unterminated tail: a live
+                # appender's partial line is skipped, never counted as a write.
+                json.dumps(self._start("case-i")) + "\n" + tail,
+                None,
+                True,
+                (),
+            ),
+            (
+                "first-start-wins-on-resume",
+                json.dumps(self._start("case-j"))
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "session.start",
+                        "timestamp": "2026-01-01T00:40:00Z",
+                        "data": {
+                            "sessionId": "case-j",
+                            "startTime": "2026-01-01T00:40:00Z",
+                        },
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    self._tool("create", "2026-01-01T00:45:00Z", {"path": "a.ts"})
+                )
+                + "\n",
+                45.0,
+                True,
+                (),
+            ),
+            (
+                "boolean-write-timestamp",
+                # A JSON ``false`` is an int subclass: reading it as epoch 0
+                # would report clock skew instead of an unparseable timestamp.
+                json.dumps(self._start("case-k"))
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "tool.execution_start",
+                        "timestamp": False,
+                        "data": {"toolName": "create", "arguments": {"path": "a.ts"}},
+                    }
+                )
+                + "\n",
+                None,
+                False,
+                ("write-timestamp-unparseable",),
+            ),
+            (
+                "huge-numeric-write-timestamp",
+                json.dumps(self._start("case-l"))
+                + "\n"
+                + json.dumps(
+                    {
+                        "type": "tool.execution_start",
+                        "timestamp": 1e300,
+                        "data": {"toolName": "create", "arguments": {"path": "a.ts"}},
+                    }
+                )
+                + "\n",
+                None,
+                False,
+                ("write-timestamp-unparseable",),
+            ),
+            (
+                "unparseable-start",
+                json.dumps(
+                    {
+                        "type": "session.start",
+                        "timestamp": "bad",
+                        "data": {"sessionId": "case-m", "startTime": "bad"},
+                    }
+                )
+                + "\n"
+                + tail
+                + "\n",
+                None,
+                False,
+                ("unparseable-start",),
+            ),
+            (
+                "non-object-line-before-write",
+                json.dumps(self._start("case-n"))
+                + "\n"
+                + "[1, 2]\n"
+                + tail
+                + "\n",
+                None,
+                False,
+                ("non-object@line:2",),
+            ),
+            (
+                "edit-without-a-path",
+                json.dumps(self._start("case-o"))
+                + "\n"
+                + json.dumps(self._tool("edit", "2026-01-01T00:05:00Z", {}))
+                + "\n",
+                None,
+                False,
+                ("unrecognised-write-args",),
+            ),
+            (
+                "create-arguments-as-a-string",
+                json.dumps(self._start("case-p"))
+                + "\n"
+                + json.dumps(
+                    self._tool("create", "2026-01-01T00:05:00Z", '{"path": "a.ts"}')
+                )
+                + "\n",
+                None,
+                False,
+                ("unrecognised-write-args",),
+            ),
+            (
+                "apply-patch-arguments-as-an-object",
+                json.dumps(self._start("case-q"))
+                + "\n"
+                + json.dumps(
+                    self._tool(
+                        "apply_patch",
+                        "2026-01-01T00:05:00Z",
+                        {"patch": "*** Begin Patch\n*** Add File: /x.ts\n*** End Patch"},
+                    )
+                )
+                + "\n",
+                None,
+                False,
+                ("unrecognised-write-args",),
+            ),
+        ]
+
+        for index, (name, text, minutes, complete, problems) in enumerate(cases):
+            with self.subTest(case=name):
+                session_id = f"123e4567-e89b-12d3-a456-4266141743{index:02d}"
+                self._raw_events(session_id, text)
+                result = herdr_queue_runner.copilot_first_write(session_id)
+                self.assertEqual(result.minutes, minutes, name)
+                self.assertEqual(result.complete, complete, name)
+                self.assertEqual(result.problems, problems, name)
+
+    def test_copilot_invalid_utf8_before_write(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174400"
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_bytes(
+            json.dumps(self._start(session_id)).encode("utf-8")
+            + b"\n\xff\xfe not utf-8\n"
+            + json.dumps(
+                self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"})
+            ).encode("utf-8")
+            + b"\n"
+        )
+
+        result = herdr_queue_runner.copilot_first_write(session_id)
+
+        self.assertIsNone(result.minutes)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.problems, ("invalid-utf8@line:2",))
+
+    def test_copilot_unreadable_events_counts_as_unmeasured(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174401"
+        # A directory where the log should be: the path exists, the open fails
+        # with a non-missing OSError.
+        (Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl").mkdir(
+            parents=True
+        )
+
+        result = herdr_queue_runner.copilot_first_write(session_id)
+        self.assertTrue(result.unreadable)
+        self.assertFalse(result.complete)
+        self.assertEqual(result.problems, ("unreadable",))
+
+        row = self._row([session_id])
+        self.assertIsNone(row["first_write"]["median_minutes"])
+        self.assertEqual(row["first_write"]["unmeasured_sessions"], 1)
+
+    def test_sessionless_launches_count_only_for_ttfw_harnesses(self) -> None:
+        rows = worker_run_metrics.compute_report(
+            [
+                {
+                    "kind": "worker",
+                    "slug": "no-session",
+                    "ts": "2026-01-01T00:00:00Z",
+                    "worker_harness": harness,
+                }
+                for harness in ("copilot", "agy")
+            ],
+            {"no-session": {"id": "no-session", "status": "open"}},
+            {},
+        )
+        by_harness = {row["harness"]: row for row in rows}
+
+        self.assertEqual(by_harness["copilot"]["first_write"]["unmeasured_sessions"], 1)
+        self.assertFalse(by_harness["copilot"]["first_write"]["minutes_complete"])
+        self.assertEqual(
+            self._ttfw_cell([by_harness["copilot"]]), "unmeasured"
+        )
+        self.assertEqual(by_harness["agy"]["first_write"]["unmeasured_sessions"], 0)
+        self.assertEqual(self._ttfw_cell([by_harness["agy"]]), "-")
+
+    def test_partial_median_footnote_printed(self) -> None:
+        measured = "123e4567-e89b-12d3-a456-426614174402"
+        unmeasured = "123e4567-e89b-12d3-a456-426614174403"
+        self._events(
+            measured,
+            [
+                self._start(measured),
+                self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"}),
+                self._usage(),
+            ],
+        )
+        self._events(
+            unmeasured,
+            [self._tool("create", "2026-01-01T00:05:00Z", {"path": "b.ts"}), self._usage()],
+        )
+
+        row = self._row([measured, unmeasured])
+        rendered = io.StringIO()
+        worker_run_metrics._render_text([row], quiet=False, file=rendered)
+        lines = rendered.getvalue().splitlines()
+
+        # Spend is complete, so the footnote can only be explaining the `*`
+        # that marks a median of the measured subset.
+        self.assertTrue(row["first_write"]["spend_complete"])
+        self.assertEqual(self._ttfw_cell([row]), "5.0m*")
+        self.assertTrue(lines[-1].startswith("*"))
+
+    def test_all_unmeasured_cell_needs_no_footnote(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174404"
+        self._events(
+            session_id,
+            [
+                self._usage(),
+                self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"}),
+            ],
+        )
+
+        row = self._row([session_id])
+        rendered = io.StringIO()
+        worker_run_metrics._render_text([row], quiet=False, file=rendered)
+        lines = rendered.getvalue().splitlines()
+
+        self.assertTrue(row["first_write"]["spend_complete"])
+        self.assertEqual(self._ttfw_cell([row]), "unmeasured")
+        # No glyph on the table needs explaining.
+        self.assertEqual(lines[-1].split()[0], "copilot")
+
+    def test_copilot_mixed_row_marks_partial_median(self) -> None:
+        measured = "123e4567-e89b-12d3-a456-426614174105"
+        self._events(
+            measured,
+            [
+                self._start(measured),
+                self._tool("create", "2026-01-01T00:05:00Z", {"path": "a.ts"}),
+            ],
+        )
+        unmeasured = "123e4567-e89b-12d3-a456-426614174106"
+        self._events(
+            unmeasured,
+            [self._tool("create", "2026-01-01T00:05:00Z", {"path": "b.ts"})],
+        )
+
+        row = self._row([measured, unmeasured])
+
+        self.assertEqual(row["first_write"]["median_minutes"], 5.0)
+        self.assertEqual(row["first_write"]["minutes_measured_sessions"], 1)
+        self.assertEqual(row["first_write"]["unmeasured_sessions"], 1)
+        self.assertEqual(self._ttfw_cell([row]), "5.0m*")
+
+    def _pi_row(self, info_by_session: dict[str, object]) -> list[dict[str, object]]:
+        launches = [
+            {
+                "kind": "worker",
+                "slug": "pi-ttfw",
+                "ts": "2026-01-01T00:00:00Z",
+                "worker_session": session,
+                "worker_harness": "pi",
+            }
+            for session in info_by_session
+            if session.endswith(".jsonl")
+        ]
+        items = {
+            "pi-ttfw": {
+                "id": "pi-ttfw",
+                "status": "done",
+                "completed_at": "2026-01-01T00:30:00Z",
+            }
+        }
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda path: info_by_session[str(path)]
+        try:
+            return worker_run_metrics.compute_report(launches, items, {})
+        finally:
+            worker_run_metrics._pi_session_info = original
+
+    @staticmethod
+    def _pi_info(**overrides: object) -> object:
+        fields: dict[str, object] = {
+            "harness": "pi",
+            "session_model": "m",
+            "minutes_to_first_write": 5.0,
+            "spend_to_first_write": None,
+            "first_write_complete": True,
+            "total_spend": 1.0,
+            "total_spend_complete": True,
+            "readable": True,
+            "first_write_minutes_complete": True,
+        }
+        fields.update(overrides)
+        return worker_run_metrics.SessionInfo(**fields)  # type: ignore[arg-type]
+
+    def test_pi_no_write_row_renders_dash(self) -> None:
+        session = "/sandbox/.pi/agent/sessions/x/no-write.jsonl"
+        rows = self._pi_row(
+            {session: self._pi_info(minutes_to_first_write=None)}
+        )
+
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["first_write"]["unmeasured_sessions"], 0)
+        self.assertEqual(self._ttfw_cell(rows), "-")
+
+    def test_pi_costless_write_keeps_the_median(self) -> None:
+        session = "/sandbox/.pi/agent/sessions/x/no-cost.jsonl"
+        rows = self._pi_row(
+            {
+                session: self._pi_info(
+                    spend_to_first_write=None, first_write_complete=False
+                )
+            }
+        )
+
+        self.assertEqual(rows[0]["first_write"]["median_minutes"], 5.0)
+        self.assertEqual(rows[0]["first_write"]["unmeasured_sessions"], 0)
+        # A missing native cost is a spend question, not a time question.
+        self.assertFalse(rows[0]["first_write"]["spend_complete"])
+
+    def test_ttfw_harness_set_matches_each_session_reader(self) -> None:
+        self.assertEqual(
+            worker_run_metrics._TTFW_HARNESSES, frozenset({"pi", "copilot"})
+        )
+
+        unreadable_pi = worker_run_metrics._pi_session_info(
+            Path("/sandbox/.pi/agent/sessions/x/missing.jsonl")
+        )
+        self.assertFalse(unreadable_pi.readable)
+        self.assertIs(unreadable_pi.first_write_minutes_complete, False)
+
+        db = self.sandbox / "agy" / "conv.db"
+        _agy_db(db, ["req-1"])
+        agy = worker_run_metrics._agy_session_info(str(db))
+        self.assertIs(agy.first_write_minutes_complete, None)
 
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()
