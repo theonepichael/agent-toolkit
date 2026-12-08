@@ -403,6 +403,38 @@ decomposes one prompt inside one session, which is a different shape from
 this repo's swarm (independently spawned, worktree-isolated, cross-machine
 worker *processes*, not in-session subagents).
 
+## 6. Work-alias path grants (2026-12-08)
+
+Operator decision: `copilot-work` grants `--add-dir` roots for
+`~/.agent-toolkit` and for the checkout that
+`~/.agent-toolkit/scripts/dev_status.py` resolves into. It does **not** use
+`--allow-all-paths`. This closes the headless failure where a skill command
+run from another cwd was refused at `~/.agent-toolkit/scripts/dev_status.py`
+with no approver: `--allow-tool` pre-approves command execution, not file
+paths. The work alias keeps its three `--allow-tool` lines unchanged; the
+grants are a prefix built at shell-load time in a zsh-only block. Re-source
+the shell after `install.sh` re-points the symlink, since the root is resolved
+once per source. Bash parses the file and keeps the legacy alias (without
+path grants) because `README.md` also sources the wrapper from `~/.bashrc`;
+the headless grant is zsh behavior. `AGENT_TOOLKIT_HOME` relocation and an
+anchor other than `dev_status.py` are out of scope here: the first root is the
+symlink anchor, not necessarily the relocated data home, and the derivation
+follows that one script link.
+
+This deliberately differs from the foreman's worker launch
+(`agent-scripts/herdr_queue_runner.py`), which passes `--allow-all-paths`:
+Copilot resolves symlinks, so no finite root list covers everything a worker
+reads. `guard_rails.py` wired to the `preToolUse` hook is that launch's
+protection layer instead. The work alias serves headless skill commands as
+well as interactive ones, and it is bounded, so rooted grants are enough and
+keep the path boundary.
+
+In-repo verification sources the alias under `zsh -f` and asserts the argv a
+stub `copilot` receives (linked, missing, broken, regular-file, same-root and
+spaced-path layouts), plus a bash parse/source check. The live headless check
+against the installed CLI belongs to the foreman at landing, not to the
+worker.
+
 ---
 
 ## Sources

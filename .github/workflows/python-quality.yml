@@ -18,8 +18,8 @@ jobs:
           python-version: "3.14"
           enable-cache: true
 
-      - name: Install shellcheck / shfmt
-        run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt
+      - name: Install shellcheck / shfmt / zsh
+        run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt zsh
 
       - name: uv sync
         run: uv sync --locked --dev
@@ -69,8 +69,8 @@ jobs:
           python-version: "3.12"
           enable-cache: true
 
-      - name: Install shellcheck / shfmt
-        run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt
+      - name: Install shellcheck / shfmt / zsh
+        run: sudo apt-get update && sudo apt-get install -y shellcheck shfmt zsh
 
       - name: uv sync
         run: uv sync --locked --dev --python 3.12

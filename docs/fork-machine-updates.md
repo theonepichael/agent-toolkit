@@ -113,7 +113,7 @@ an environment-only failure is cheap to fix:
 
 ```bash
 scripts/bootstrap-worktree.sh          # uv sync plus both npm installs
-command -v shellcheck shfmt             # both must print a path
+command -v shellcheck shfmt zsh          # all three must print a path
 uv run pytest -q
 ```
 
