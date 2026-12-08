@@ -271,7 +271,17 @@ Env vars
                                      real successes; agy/copilot grounded
                                      reviews to max(that, 600) — a grounded
                                      review reads the codebase and large specs
-                                     timed out at the flat 120s default).
+                                     timed out at the flat 120s default; pi to
+                                     max(that, 600) — its pool models' real
+                                     review prompts have completed in 68-451s,
+                                     several needing more than the flat 120s,
+                                     and every recorded pi timeout since
+                                     2026-11-24 was a 120s budget kill. A
+                                     backend-unspecific value below a floor
+                                     does not drop that backend below it —
+                                     name the per-backend override (e.g.
+                                     ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS)
+                                     to go lower).
                                      A value above 600 is clamped to 600 —
                                      the hard ceiling on every timeout,
                                      default or overridden.
@@ -626,8 +636,8 @@ _MAX_BACKEND_TIMEOUT_SECONDS = 600  # hard ceiling on every timeout, default or
 # 12KB -> 206s, both exit 0, in that day's critique runs), so the flat 120s default timed out on essentially
 # every real plan and the failure read as a backend outage. A floor, not a
 # default: a lower global timeout must not drop opencode below what it
-# physically needs. pi keeps the flat 120s fallback (size-ruled-out before its
-# timeout is exercised on large specs); agy/copilot's grounded floor is
+# physically needs. pi's floor is _PI_TIMEOUT_SECONDS below (measured
+# 2026-12-08); agy/copilot's grounded floor is
 # _GROUNDED_TIMEOUT_SECONDS below (measured 2026-10-08).
 _OPENCODE_TIMEOUT_SECONDS = 450  # ~1.7x the measured 200-270s mean; absorbs
 # pool variance. A floor, not a hard default: an explicit per-backend
@@ -641,6 +651,20 @@ _OPENCODE_TIMEOUT_SECONDS = 450  # ~1.7x the measured 200-270s mean; absorbs
 # an explicit override wins, and a higher global default still applies.
 _CODEX_TIMEOUT_SECONDS = 180
 
+# pi's adversarial-review timeout FLOOR (2026-12-08): pi was the only review
+# backend with no floor -- its calls resolved to the flat 120s global -- and
+# all 8 recorded pool-review timeouts since 2026-11-24 died at 120.0-120.11s
+# (deepseek-v4-pro 4, mimo-v2.6-pro 3, glm-5.3 1), while the same pool models
+# completed real review prompts once given room: 136.91s text-only, 285.56s
+# and 450.95s grounded (the 450.95s run under an explicit 600s override).
+# Every-mode, because the evidence is: text-only real-prompt reviews also
+# exceed 120s. Provisional: n=3 completions, mimo/glm untested above 120s,
+# hangs not ruled out (the 120s censoring hides them). Floor equals ceiling,
+# same as grounded agy/copilot -- the only measured-working budget for this
+# class. Same floor-not-default contract: an explicit override wins, a higher
+# global applies, everything clamps to 600.
+_PI_TIMEOUT_SECONDS = _MAX_BACKEND_TIMEOUT_SECONDS
+
 
 # grounded-mode timeout FLOOR for agy/copilot (2026-10-08): a grounded review
 # of a 57k spec timed out on both backends at the flat 120s default and only
@@ -651,9 +675,9 @@ _CODEX_TIMEOUT_SECONDS = 180
 # the hard ceiling, the only measured-working value, so grounded agy/copilot
 # default to the max allowed budget. Same floor-not-default contract as the
 # opencode/codex floors: an explicit override wins, and a higher global still
-# applies. pi is deliberately excluded: it is size-ruled-out (over
-# PI_MAX_PROMPT_BYTES) for the large specs that motivated this, so there is no
-# measured evidence its grounded reviews time out.
+# applies. pi is deliberately excluded from this grounded-only floor: it now
+# carries its own every-mode floor (_PI_TIMEOUT_SECONDS, measured 2026-12-08),
+# which covers its grounded reviews too.
 _GROUNDED_TIMEOUT_SECONDS = _MAX_BACKEND_TIMEOUT_SECONDS  # 600
 
 
@@ -708,8 +732,9 @@ def _resolve_timeout(env_var: str, default: int | None = None) -> int:
     Falls back to ``default`` (``default=None`` means
     :data:`BACKEND_TIMEOUT_SECONDS`) if ``env_var`` is unset, blank,
     non-integer, zero, or negative. Callers pass an explicit ``default``
-    when their backend needs more than the global baseline (opencode's and
-    codex's measured-latency floors, or agy/copilot's grounded floor). Read
+    when their backend needs more than the global baseline (opencode's,
+    codex's, and pi's measured-latency floors, or agy/copilot's grounded
+    floor). Read
     fresh from the environment on every call
     (unlike the module-latched global) -- matches how
     :func:`_resolve_pooled_model`'s single-override env var is already read
@@ -725,14 +750,16 @@ def _default_timeout_for(backend: str, mode: str | None) -> int:
     """Return the fallback (no-env-override) timeout for ``backend`` in ``mode``.
 
     ``mode=None`` means text-only (e.g. a runner called directly, not through
-    :func:`review_plan`). opencode and codex keep their measured-latency
-    floors; agy/copilot get the grounded floor only when grounded, else the
-    flat global default; pi keeps the flat global in every mode.
+    :func:`review_plan`). opencode, codex, and pi keep their measured-latency
+    floors (pi's in every mode); agy/copilot get the grounded floor only when
+    grounded, else the flat global default.
     """
     if backend == "opencode":
         return max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS)
     if backend == "codex":
         return max(BACKEND_TIMEOUT_SECONDS, _CODEX_TIMEOUT_SECONDS)
+    if backend == "pi":
+        return max(BACKEND_TIMEOUT_SECONDS, _PI_TIMEOUT_SECONDS)
     if backend in ("agy", "copilot") and mode == "grounded":
         return max(BACKEND_TIMEOUT_SECONDS, _GROUNDED_TIMEOUT_SECONDS)
     return BACKEND_TIMEOUT_SECONDS
@@ -2169,7 +2196,10 @@ def run_pi(
             "ADVERSARIAL_REVIEW_PI_MODEL",
             model_index,
         ),
-        timeout=_resolve_timeout("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS"),
+        timeout=_resolve_timeout(
+            "ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS",
+            default=_default_timeout_for("pi", mode),
+        ),
         **extra,
     )
 
@@ -2573,7 +2603,12 @@ def cmd_probe(args: argparse.Namespace) -> None:
     exit code). ``family`` is the model's resolved family
     (:func:`_family_of`, :data:`FAMILY_ALIASES_ENV` included) — ``null`` when
     the model is unknown, except that agy's row carries its known default's
-    family even though ``model`` itself is ``null``. A backend not on PATH
+    family even though ``model`` itself is ``null``. Attempts run serially
+    through the review path's runners, so a backend's timeout budget applies
+    per attempt: a fully hung gateway costs up to N times the effective
+    per-attempt budget (the floor, or a per-backend override when one is set;
+    e.g. 3 x 600s for pi) before the report prints, while healthy probes
+    answer in seconds. A backend not on PATH
     yields a ``{"backend", "status": "not_installed"}`` entry and probes
     nothing. A malformed :data:`FAMILY_ALIASES_ENV` is a configuration error
     (exit 1) reported *before* the first paid probe call. Exit 1 when any
@@ -3204,17 +3239,16 @@ def review_plan(
                                 if request.diff:
                                     hint = (
                                         f" — timed out at the {_MAX_BACKEND_TIMEOUT_SECONDS}s "
-                                        "ceiling; grounded reviews read the codebase "
-                                        "(agy/copilot default to that ceiling) — narrow "
-                                        "the diff scope (--diff-path) rather than dropping "
-                                        "to --text-only, which would unground the review"
+                                        "ceiling; grounded reviews read the codebase — "
+                                        "narrow the diff scope (--diff-path) rather than "
+                                        "dropping to --text-only, which would unground "
+                                        "the review"
                                     )
                                 else:
                                     hint = (
                                         f" — timed out at the {_MAX_BACKEND_TIMEOUT_SECONDS}s "
-                                        "ceiling; grounded reviews read the codebase "
-                                        "(agy/copilot default to that ceiling) — retry "
-                                        "with --text-only or narrow the scope"
+                                        "ceiling; grounded reviews read the codebase — "
+                                        "retry with --text-only or narrow the scope"
                                     )
                             else:
                                 hint = (

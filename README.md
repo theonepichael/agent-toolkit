@@ -213,7 +213,7 @@ models, these are the contract:
 | `ADVERSARIAL_REVIEW_COPILOT_MODEL` / `_COPILOT_MODEL_POOL` | Same contract for the copilot backend | copilot's implicit default routing |
 | `ADVERSARIAL_REVIEW_CODEX_MODEL` / `_CODEX_MODEL_POOL` | Same contract for the codex backend | Codex CLI's own default model |
 | `ADVERSARIAL_REVIEW_FAMILY_ALIASES` | `token=family,...` corrections to the model-family guess (the leading letters of a model id, after any provider prefix and its slash). It decides `--author-model` exclusion, the family order a rotating review picks by, and `probe`'s reported families. A provider-prefixed id like `anthropic.claude-sonnet` resolves to `anthropic`, so map it (`anthropic=claude`) | The heuristic's own answer; a repeated key keeps its last value |
-| `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower |
+| `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS` (+ per-backend `_<BACKEND>_TIMEOUT_SECONDS`) | Per-call timeout budget in whole seconds, capped at 600 | Global 120. Without a per-backend override, opencode waits at least 450, codex 180, pi 600 in every mode (even with no pool configured), and agy/copilot grounded reviews 600 (the larger of that and the global wins); a positive per-backend override replaces this and may go lower — but a backend-*unspecific* value below a floor does not drop that backend below its floor (same as codex/opencode today) |
 
 Three things worth knowing before you copy someone else's pool values:
 

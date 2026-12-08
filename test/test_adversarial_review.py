@@ -1762,6 +1762,13 @@ class ReviewPlanTests(unittest.TestCase):
         timeout_exc = llm_backends.BackendTimeoutError("pi timed out")
         with (
             patch("shutil.which", return_value="/usr/bin/pi"),
+            # Pin a low pi override so this test keeps exercising the
+            # below-ceiling "raise ADVERSARIAL_REVIEW_..." hint branch: with no
+            # override pi's new 600s floor lands on the ceiling branch, which
+            # does not carry that literal (and the smell allowlist pins it).
+            patch.dict(
+                os.environ, {"ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS": "90"}
+            ),
             patch.object(
                 adversarial_review,
                 "BACKEND_RUNNERS",
@@ -2514,9 +2521,10 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
             self.assertEqual(box["timeout"], 600)
 
     def test_89c_other_backends_keep_120_default(self) -> None:
-        """The 120s fallback is text-only-only for agy/copilot (their grounded
-        floor lives in the runner's explicit default, not in _resolve_timeout's
-        own fallback), and every-mode for pi."""
+        """The 120s fallback of _resolve_timeout itself (no ``default``
+        passed) is unchanged for every backend: agy/copilot's grounded floor
+        and pi's every-mode floor both live in the runner's explicit default
+        (:func:`_default_timeout_for`), not here."""
         with patch.dict(os.environ, {}, clear=False):
             self._clear_timeout_vars()
             with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
@@ -2635,7 +2643,9 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
     review of a 57k spec timed out on both backends at the flat 120s default
     and only succeeded at 600. A grounded agy/copilot review with unset env
     vars must therefore fall back to max(global, 600), while text-only keeps
-    the flat global and pi stays flat in every mode. An explicit override
+    the flat global. pi (every-mode floor since 2026-12-08, see
+    PiTimeoutFloorTests) reaches 600 here through that floor, not this
+    grounded one. An explicit override
     still wins, a higher global still applies, and everything clamps to the
     600 ceiling."""
 
@@ -2733,10 +2743,16 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
                     adversarial_review.run_copilot("prompt", mode="text-only")
                 self.assertEqual(box["timeout"], 120)
 
-    def test_pi_grounded_keeps_global(self) -> None:
-        """pi is deliberately excluded: size-ruled-out for the large specs
-        that motivated this, so its grounded reviews have no measured reason
-        to change."""
+    @pytest.mark.regression(
+        "adversarial-review-pi-grounded-floor",
+        "AssertionError: 120 != 600",
+    )
+    def test_pi_grounded_gets_600_floor(self) -> None:
+        """pi's every-mode floor (2026-12-08) applies in grounded mode too:
+        the flat-120 expectation this replaced was the very behavior the
+        measured evidence overturned -- 8/8 recorded pool-review timeouts
+        died at 120.0-120.11s while the same models completed real review
+        prompts in 136.91/285.56/450.95s under a 600s budget."""
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", None)
             with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
@@ -2745,7 +2761,7 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
                     adversarial_review.llm_backends, "run_pi", side_effect=fake
                 ):
                     adversarial_review.run_pi("prompt", mode="grounded")
-                self.assertEqual(box["timeout"], 120)
+                self.assertEqual(box["timeout"], 600)
 
     def test_grounded_agy_explicit_override_wins(self) -> None:
         with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS": "60"}):
@@ -2776,6 +2792,78 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
                 ):
                     adversarial_review.run_agy("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 600)
+
+
+class PiTimeoutFloorTests(unittest.TestCase):
+    """pi timeout floor (2026-12-08): pi was the only review backend with no
+    floor -- its review calls resolved to the flat 120s global, and all 8
+    recorded pool-review timeouts since 2026-11-24 died at 120.0-120.11s,
+    while the same pool models completed real review prompts in 136.91s
+    (text-only), 285.56s and 450.95s (grounded) once given a 600s budget. pi
+    joins codex/opencode with an every-mode floor of max(global, 600): an
+    explicit per-backend override still wins, a higher global still applies,
+    everything clamps to the 600 ceiling."""
+
+    def _capture_pi(self) -> tuple[Callable[..., str], dict[str, object]]:
+        box: dict[str, object] = {}
+
+        def fake_run_pi(
+            prompt: str,
+            *,
+            model: str | None = None,
+            timeout: int = 120,
+            mode: str = "text-only",
+            target_dir=None,
+        ) -> str:
+            box["timeout"] = timeout
+            return "pi critique"
+
+        return fake_run_pi, box
+
+    @pytest.mark.regression(
+        "adversarial-review-pi-timeout-floor",
+        "AssertionError: 120 != 600",
+    )
+    def test_pi_unset_gets_600_floor_in_every_mode_and_override_wins(self) -> None:
+        """No override -> 600 in both modes (the red assertion: pre-fix code
+        forwards 120); the override-precedence phases ride along in this same
+        kept test so every new test still fails on pre-change code."""
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", None)
+            os.environ.pop("ADVERSARIAL_REVIEW_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
+                fake, box = self._capture_pi()
+                with patch.object(
+                    adversarial_review.llm_backends, "run_pi", side_effect=fake
+                ):
+                    adversarial_review.run_pi("prompt")
+                    self.assertEqual(box["timeout"], 600)
+                    adversarial_review.run_pi("prompt", mode="grounded")
+                    self.assertEqual(box["timeout"], 600)
+                    with patch.dict(
+                        os.environ, {"ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS": "90"}
+                    ):
+                        adversarial_review.run_pi("prompt")
+                        self.assertEqual(box["timeout"], 90)
+                    with patch.dict(
+                        os.environ, {"ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS": "700"}
+                    ):
+                        adversarial_review.run_pi("prompt")
+                        self.assertEqual(box["timeout"], 600)
+
+    @pytest.mark.regression(
+        "adversarial-review-pi-timeout-floor-resolver",
+        "AssertionError: 120 != 600",
+    )
+    def test_pi_default_timeout_for_covers_every_mode(self) -> None:
+        """_default_timeout_for is the single source the runner and the
+        dispatch hint both read: pi must resolve its floor in text-only and
+        grounded alike (pre-fix code returns 120 for both)."""
+        with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
+            self.assertEqual(adversarial_review._default_timeout_for("pi", None), 600)
+            self.assertEqual(
+                adversarial_review._default_timeout_for("pi", "grounded"), 600
+            )
 
 
 class TimeoutErrorHintTests(unittest.TestCase):
@@ -2894,6 +2982,61 @@ class GroundedTimeoutHintTests(unittest.TestCase):
         self.assertIn("narrow the diff scope", text)
         self.assertIn("--diff-path", text)
         self.assertNotIn("retry with --text-only", text)
+
+    @pytest.mark.regression(
+        "adversarial-review-pi-ceiling-hint",
+        "AssertionError: 120 != 600",
+    )
+    def test_pi_wrapper_and_hint_agree_at_ceiling(self) -> None:
+        """One real dispatch through run_pi must both forward the 600s floor
+        to llm_backends.run_pi and report the ceiling hint -- runner and hint
+        resolve the same budget (pre-fix code forwards 120 and never reaches
+        the ceiling branch). The hint tokens are the instructions an agent
+        acts on: --diff-path narrows a diff review, --text-only is the
+        measured ~2x latency lever otherwise; "600s ceiling" marks the
+        branch."""
+        timeout_exc = llm_backends.BackendTimeoutError("timed out after 600s — killed")
+        box: dict[str, object] = {}
+
+        def recording_raise(
+            prompt: str, *, model: str | None = None, timeout: int = 120, **kwargs: object
+        ) -> str:
+            box["timeout"] = timeout
+            raise timeout_exc
+
+        def run(diff: bool) -> tuple[str, object]:
+            with (
+                patch("shutil.which", return_value="/usr/bin/pi"),
+                patch.dict(os.environ, {}, clear=False),
+                # Pin the module-latched global: with
+                # ADVERSARIAL_REVIEW_TIMEOUT_SECONDS=600 at import, pre-fix
+                # code would already reach the ceiling branch.
+                patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120),
+                patch.object(
+                    adversarial_review.llm_backends,
+                    "run_pi",
+                    side_effect=recording_raise,
+                ),
+            ):
+                os.environ.pop("ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS", None)
+                os.environ.pop("ADVERSARIAL_REVIEW_TIMEOUT_SECONDS", None)
+                with self.assertRaises(
+                    adversarial_review.AllBackendsFailedError
+                ) as cm:
+                    adversarial_review.review_plan(
+                        adversarial_review.ReviewRequest(
+                            plan_text="my plan", backend="pi", diff=diff
+                        )
+                    )
+            return "".join(cm.exception.failures), box["timeout"]
+
+        text, forwarded = run(diff=False)
+        self.assertEqual(forwarded, 600)
+        self.assertIn("--text-only", text)
+        self.assertIn("600s ceiling", text)
+        diff_text, diff_forwarded = run(diff=True)
+        self.assertEqual(diff_forwarded, 600)
+        self.assertIn("--diff-path", diff_text)
 
     def test_stall_gets_liveness_hint(self) -> None:
         text = self._failures(
