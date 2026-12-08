@@ -39,10 +39,12 @@ action), which drops the author's own model family from the roster either way,
 and fewer than 2 distinct families is an error naming the families found.
 Before round 1 it checks each panelist's own model against that backend's own
 catalogue (a stale id is reported up front as that panelist's round-1 failure,
-and a backend with no catalogue is reported as unverifiable rather than assumed
-good), and it inlines files the brief cites under the grill data root, since
-backend sandboxes cannot read them (CLI-only: the native tool has no `panel`
-action) — a separate workflow from this single-round critique loop.
+a backend that publishes no catalogue is reported as unverifiable rather than
+assumed good, and a listing this tool cannot read — a changed vendor format,
+say — is reported as a failure instead of passing for "no catalogue"), and it
+inlines files the brief cites under the grill data root, since backend
+sandboxes cannot read them (CLI-only: the native tool has no `panel` action) —
+a separate workflow from this single-round critique loop.
 
 Call the `adversarial_review` tool. Action `detect` with `mode` `grounded`
 lists which backends can run a grounded review as JSON (plain `detect` reports

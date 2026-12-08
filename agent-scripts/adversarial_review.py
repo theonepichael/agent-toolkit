@@ -81,9 +81,12 @@ Subcommands
            against that backend's own model catalogue — `agy models`,
            `pi --list-models`, `opencode models` —
            reporting an absent id up front as that backend's round-1 failure
-           instead of letting it surface as a raw subprocess error; a backend
-           that publishes no catalogue (codex, copilot) is reported as
-           unverifiable and still runs. Files a brief cites under the grill
+           instead of letting it surface as a raw subprocess error, as is a
+           backend whose listing command ran and printed output this parser
+           does not recognise (so a changed vendor format cannot switch the
+           check off silently); a backend with no catalogue, a failed listing
+           command or an empty one (codex, copilot among them) is instead
+           reported as unverifiable and still runs. Files a brief cites under the grill
            data root are inlined into round 1's prompt, because backend
            sandboxes cannot read them; content that would exceed the smallest
            panelist's payload limit is trimmed with an explicit marker.
@@ -349,7 +352,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
@@ -4176,7 +4179,37 @@ _MODEL_LIST_COMMANDS: dict[str, list[str]] = {
 }
 
 
-def _parse_model_catalogue(backend: str, output: str) -> set[str]:
+@dataclass(frozen=True, kw_only=True)
+class _ModelCatalogue:
+    """One backend's model listing, or why there is nothing to check against.
+
+    Four outcomes in two fields plus one flag: populated ``entries`` (a
+    readable catalogue), a ``detail`` with ``unrecognised`` set (the command
+    ran and printed output this tool does not understand — the anomaly), a
+    ``detail`` with ``unrecognised`` clear (the command could not be run, or
+    printed nothing — a transient failure), and neither (the backend publishes
+    no listing command at all: codex, copilot). The preflight rejects only the
+    second; the third and fourth are reported as unverifiable and the panelist
+    still runs, so a flaky network listing does not cost a healthy backend.
+    """
+
+    entries: frozenset[str] = frozenset()
+    detail: str = ""
+    unrecognised: bool = False
+
+    def __post_init__(self) -> None:
+        if self.entries and self.detail:
+            raise ValueError("a catalogue holds entries or a reason, never both")
+        if self.unrecognised and not self.detail:
+            raise ValueError("an unrecognised listing must say what it expected")
+
+    @property
+    def publishes(self) -> bool:
+        """True when this backend's listing command is expected to exist."""
+        return bool(self.entries) or bool(self.detail)
+
+
+def _parse_model_catalogue(backend: str, output: str) -> _ModelCatalogue:
     """Parse one backend's listing output into matchable model identifiers.
 
     ``agy models`` prints ``id<TAB>Display Name`` and accepts either form as
@@ -4188,22 +4221,38 @@ def _parse_model_catalogue(backend: str, output: str) -> set[str]:
     (``No models available``, ``Fetching available models…``) must not become a
     catalogue entry, because a bogus catalogue flags a valid configured model as
     stale and drops that backend from the panel. For the same reason only the
-    provider the pi runner pins contributes entries — a id the worker cannot
+    provider the pi runner pins contributes entries — an id the worker cannot
     reach is not "available".
+
+    Nothing usable is an ``unrecognised`` result rather than an empty one, so
+    the caller can tell "this listing does not parse" from "this backend
+    publishes nothing", and the detail names the shape that was expected. A
+    backend with no branch here raises rather than reporting a shape mismatch —
+    a listing command added without a parser must fail loudly, not read as
+    vendor drift.
     """
-    entries: set[str] = set()
     lines = output.splitlines()
     if backend == "agy":
+        entries: set[str] = set()
         for line in lines:
             model_id, sep, display = line.partition("\t")
             if not sep or not model_id.strip() or not display.strip():
                 continue
             entries.update({model_id.strip(), display.strip()})
-    elif backend == "pi":
+        if entries:
+            return _ModelCatalogue(entries=frozenset(entries))
+        return _ModelCatalogue(
+            detail="no line matched the agy `id<TAB>display name` listing "
+            "this parser expects",
+            unrecognised=True,
+        )
+    if backend == "pi":
         pinned = str(
             llm_backends.BACKEND_ISOLATION.get("pi", {}).get("_provider") or ""
         )
+        entries = set()
         header_width: int | None = None
+        row_matched = False
         for line in lines:
             columns = line.split()
             if header_width is None:
@@ -4212,37 +4261,65 @@ def _parse_model_catalogue(backend: str, output: str) -> set[str]:
                 continue
             if len(columns) != header_width or columns[0] == "provider":
                 continue
+            row_matched = True
             provider, model = columns[0], columns[1]
             if not pinned or provider != pinned:
                 continue
             entries.add(f"{provider}/{model}")
             entries.add(model)
-    elif backend == "opencode":
+        if entries:
+            return _ModelCatalogue(entries=frozenset(entries))
+        if row_matched and pinned:
+            return _ModelCatalogue(
+                detail=f"no row for the pinned provider {pinned!r} in the pi listing",
+                unrecognised=True,
+            )
+        return _ModelCatalogue(
+            detail="no line matched the pi `provider model …` table this "
+            "parser expects",
+            unrecognised=True,
+        )
+    if backend == "opencode":
+        entries = set()
         for line in lines:
             entry = line.strip()
             if not entry or "/" not in entry or any(c.isspace() for c in entry):
                 continue
             entries.add(entry)
-    return entries
+        if entries:
+            return _ModelCatalogue(entries=frozenset(entries))
+        return _ModelCatalogue(
+            detail="no line matched the opencode `provider/model` listing this "
+            "parser expects",
+            unrecognised=True,
+        )
+    raise ValueError(f"no model-catalogue parser for backend {backend!r}")
 
 
 def _available_models(
     backend: str,
     *,
     run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
-) -> set[str] | None:
-    """Return ``backend``'s currently available model ids, or ``None``.
+) -> _ModelCatalogue:
+    """Return ``backend``'s model catalogue, or why there is nothing to read.
 
-    ``None`` means "no catalogue could be obtained" — the backend publishes no
-    listing, the command failed or timed out, or its output held no rows — and
-    must never be read as "no models are available": that would flag every
-    configured model as stale. ``run_command`` is resolved at call time
-    (default :func:`subprocess.run`) so a test can patch the boundary, the same
-    shape :func:`cli_common.binary_version` uses.
+    Never returns "no models are available": that would flag every configured
+    model as stale. Only output that arrived and did not parse is marked
+    ``unrecognised`` (the anomaly the preflight rejects). Everything else is a
+    plain ``detail`` the preflight reports without rejecting the panelist — no
+    listing command at all (codex, copilot), a missing binary, a nonzero exit,
+    a timeout, or blank output. A transient `agy models` network failure must
+    not cost a working backend its seat.
+
+    ``detail`` names the symptom, not the command: the preflight's message
+    already names the argv it tells the reader to run by hand.
+    ``run_command`` is resolved at call time (default :func:`subprocess.run`) so
+    a test can patch the boundary, the same shape
+    :func:`cli_common.binary_version` uses.
     """
     cmd = _MODEL_LIST_COMMANDS.get(backend)
     if cmd is None:
-        return None
+        return _ModelCatalogue()
     runner = run_command if run_command is not None else subprocess.run
     try:
         result = runner(
@@ -4252,15 +4329,18 @@ def _available_models(
             errors="replace",
             timeout=_MODEL_LIST_TIMEOUT_SECONDS,
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _ModelCatalogue(detail=f"the listing command failed: {exc}")
     if result.returncode != 0:
-        return None
-    return _parse_model_catalogue(backend, result.stdout or "") or None
+        return _ModelCatalogue(detail=f"the listing command exited {result.returncode}")
+    output = result.stdout or ""
+    if not output.strip():
+        return _ModelCatalogue(detail="the listing command printed nothing")
+    return _parse_model_catalogue(backend, output)
 
 
 def _model_in_catalogue(
-    model: str, catalogue: set[str], *, thinking_suffix: bool = False
+    model: str, catalogue: Set[str], *, thinking_suffix: bool = False
 ) -> bool:
     """True when ``model`` names an entry of ``catalogue``.
 
@@ -4300,8 +4380,18 @@ def _preflight_model_failures(
     error this would need to classify, and a probe failure cannot distinguish
     a stale id from a timeout, a rate limit or an auth hiccup — failing a
     panel closed on those would drop healthy backends.
+
+    Two kinds of absence, deliberately not one branch. A backend whose listing
+    is unavailable — it publishes none (codex, copilot), or its command failed
+    or printed nothing — is the steady-or-transient case: its model is
+    unverifiable, it is reported with that reason, and it runs. A backend whose
+    listing command *did* print output this tool cannot parse is an anomaly — a
+    vendor format change — so it is rejected like a stale id, naming the
+    catalogue that could not be read. Reading it as the first case would let a
+    format change switch the stale-model guard off silently, which is the whole
+    failure mode this check exists to avoid.
     """
-    catalogues: dict[str, set[str] | None] = {}
+    catalogues: dict[str, _ModelCatalogue] = {}
     rejected: list[tuple[PanelSlot, str]] = []
     for slot in slots:
         backend, index = slot
@@ -4312,23 +4402,37 @@ def _preflight_model_failures(
         if backend not in catalogues:
             catalogues[backend] = _available_models(backend)
         catalogue = catalogues[backend]
-        if catalogue is None:
+        if not catalogue.entries and not catalogue.unrecognised:
+            unread = (
+                f"the catalogue could not be read: {catalogue.detail}"
+                if catalogue.detail
+                else "no model catalogue is published"
+            )
             print(
                 f"[adversarial_review] {label}: configured model {model!r} cannot "
-                f"be verified (no model catalogue is published, or it could not "
-                f"be read) — run the probe action with backend={backend} to "
-                f"check it",
+                f"be verified ({unread}) — run the probe action with "
+                f"backend={backend} to check it",
                 file=sys.stderr,
             )
             continue
-        if _model_in_catalogue(model, catalogue, thinking_suffix=backend == "pi"):
+        if not catalogue.entries:
+            listing = _MODEL_LIST_COMMANDS.get(backend) or [backend]
+            reason = (
+                f"{backend}'s model catalogue could not be read "
+                f"({catalogue.detail}) — configured model {model!r} is "
+                f"unverified; run `{' '.join(listing)}` by hand"
+            )
+        elif not _model_in_catalogue(
+            model, catalogue.entries, thinking_suffix=backend == "pi"
+        ):
+            pool_var, single_var = _POOL_ENV_VARS[backend]
+            pin_var = pool_var if index is not None else single_var
+            reason = (
+                f"configured model {model!r} is not in {backend}'s currently "
+                f"available models — pin a current id with {pin_var}"
+            )
+        else:
             continue
-        pool_var, single_var = _POOL_ENV_VARS[backend]
-        pin_var = pool_var if index is not None else single_var
-        reason = (
-            f"configured model {model!r} is not in {backend}'s currently "
-            f"available models — pin a current id with {pin_var}"
-        )
         print(
             f"[adversarial_review] {label} — round 1 (position): {reason}",
             file=sys.stderr,
@@ -4568,9 +4672,12 @@ def run_panel(
 
     Before anything is spawned, a configured-model preflight
     (:func:`_preflight_model_failures`) records a panelist whose model is
-    absent from its own backend's catalogue as a round-1 failure and reports an
-    unenumerable catalogue as a notice, without changing the roster or the
-    Reviewer letters. Files the brief cites under the grill root are inlined
+    absent from its own backend's catalogue as a round-1 failure, exactly as it
+    records one whose backend's listing printed output this tool does not
+    recognise; a backend with no listing command, or one whose command failed
+    or printed nothing, is merely noted as unverifiable. Neither verdict
+    changes the roster or the Reviewer letters. Files the brief cites under the
+    grill root are inlined
     into the round-1 prompt only (:func:`_inline_brief`), so round 2 — and its
     anonymisation contract — is exactly what it was.
 

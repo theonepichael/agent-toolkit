@@ -56,6 +56,11 @@ _MODEL_ENV_VARS = tuple(
 )
 
 
+def _catalogue(*models):
+    """A readable catalogue listing exactly ``models``."""
+    return adversarial_review._ModelCatalogue(entries=frozenset(models))
+
+
 def _default_available(backend, *, run_command=None):
     """Pretend ``backend``'s catalogue lists exactly its configured model.
 
@@ -63,7 +68,7 @@ def _default_available(backend, *, run_command=None):
     listing subprocess); a test that cares passes its own fake.
     """
     model = adversarial_review._resolved_model(backend, None)
-    return {model} if model else None
+    return _catalogue(model) if model else adversarial_review._ModelCatalogue()
 
 
 class _PanelTestCase(unittest.TestCase):
@@ -1363,7 +1368,9 @@ def _copilot_catalogue(pool=_COPILOT_POOL):
     """A catalogue that really lists every entry of ``pool``."""
 
     def available(backend, *, run_command=None):
-        return set(pool) if backend == "copilot" else None
+        if backend == "copilot":
+            return _catalogue(*pool)
+        return adversarial_review._ModelCatalogue()
 
     return available
 
@@ -1658,8 +1665,207 @@ def _completed(cmd, returncode=0, stdout=""):
     return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr="")
 
 
+def _listing_by_binary(listings):
+    """A ``subprocess.run`` stand-in serving a listing per backend binary.
+
+    The real ``_available_models`` looks the argv up itself, so this is the
+    subprocess boundary a test patches: ``listings`` maps the binary name
+    (``agy``/``pi``/``opencode``) to what that listing command prints.
+    """
+
+    def run(cmd, **kwargs):
+        return _completed(cmd, stdout=listings.get(cmd[0], ""))
+
+    return run
+
+
+def _pi_pinned_provider() -> str:
+    """The provider the pi runner pins, as the catalogue parser reads it."""
+    return str(llm_backends.BACKEND_ISOLATION.get("pi", {}).get("_provider") or "")
+
+
 class PreflightModelTests(_PanelTestCase):
     """The configured-model preflight: catalogue check, never a live probe."""
+
+    @pytest.mark.regression(
+        "model-catalogue-unreadable-is-reported-not-skipped",
+        "AssertionError: Items in the second set but not the first:",
+    )
+    def test_unreadable_catalogue_is_a_reported_failure_not_a_notice(self) -> None:
+        """A listing this parser cannot read rejects the slot, visibly.
+
+        Each backend's command runs, exits 0, and prints something in a shape
+        the parser no longer recognises. That must land in ``rejected`` (a
+        round-1 failure naming the catalogue); pre-fix it is indistinguishable
+        from a backend that publishes no listing at all, so the slot survives
+        unverified.
+        """
+        listings = {
+            # agy without its id<TAB>display-name shape.
+            "agy": "gemini-4-neon-high  Gemini 4 Neon (High)\n",
+            # pi with a table, but no row for the provider the runner pins.
+            "pi": "provider     model    context\nother  x-model  1M\n",
+            # opencode printing prose instead of provider/model ids.
+            "opencode": "Fetching available models...\n",
+        }
+        slots = [("agy", None), ("pi", None), ("opencode", None)]
+        labels = {slot: f"{slot[0].upper()} = {slot[0]}" for slot in slots}
+        stderr = io.StringIO()
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3.1-pro-high",
+                    "ADVERSARIAL_REVIEW_PI_MODEL": "glm-5.2",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "opencode/beam-free",
+                },
+            ),
+            patch.object(
+                adversarial_review, "_available_models", _real_available_models
+            ),
+            patch.object(
+                adversarial_review.subprocess,
+                "run",
+                side_effect=_listing_by_binary(listings),
+            ),
+            patch.object(sys, "stderr", stderr),
+        ):
+            rejected = adversarial_review._preflight_model_failures(slots, labels)
+        self.assertEqual({slot for slot, _reason in rejected}, set(slots))
+        for slot, reason in rejected:
+            self.assertIn(slot[0], reason)
+            self.assertIn("catalogue", reason)
+        printed = stderr.getvalue()
+        for slot, _reason in rejected:
+            self.assertIn(labels[slot], printed)
+
+    @pytest.mark.regression(
+        "panel-drops-unreadable-catalogue-panelist",
+        "AssertionError: Items in the first set but not the second:",
+    )
+    def test_panel_drops_unreadable_catalogue_panelist_and_keeps_rest(self) -> None:
+        """One unreadable listing costs that panelist, not the panel."""
+        listings = {
+            "agy": "gemini-4-neon-high  Gemini 4 Neon (High)\n",
+            "pi": (
+                "provider     model    context\n"
+                f"{_pi_pinned_provider()}  glm-5.2  200K\n"
+            ),
+            "opencode": "opencode/beam-free\n",
+        }
+        stderr = io.StringIO()
+        at_first_spawn: list[str] = []
+
+        def hook() -> None:
+            if not at_first_spawn:
+                at_first_spawn.append(stderr.getvalue())
+
+        with patch.object(
+            adversarial_review.subprocess,
+            "run",
+            side_effect=_listing_by_binary(listings),
+        ):
+            summary, failures, _text, spawned = _run_panel(
+                backends=("agy", "pi", "opencode"),
+                # Every panelist can answer, so pre-fix (agy still spawns) the
+                # run completes instead of failing in the collect fixture.
+                round1={"agy": "a1", "pi": "p1", "opencode": "o1"},
+                round2={
+                    "agy": {
+                        "synthesis": "agy-synthesis",
+                        "cross-examination": "agy-cross",
+                    },
+                    "opencode": {
+                        "synthesis": "oc-synthesis",
+                        "cross-examination": "cross",
+                    },
+                    "pi": {
+                        "synthesis": "summary",
+                        "cross-examination": "pi-cross",
+                    },
+                },
+                available=_real_available_models,
+                env={
+                    "ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-3.1-pro-high",
+                    "ADVERSARIAL_REVIEW_PI_MODEL": "glm-5.2",
+                    "ADVERSARIAL_REVIEW_OPENCODE_MODEL": "opencode/beam-free",
+                },
+                stderr=stderr,
+                spawn_hook=hook,
+            )
+        self.assertEqual(
+            {backend for backend, _ in spawned}, {"opencode", "pi"}
+        )
+        self.assertEqual(len(failures), 1)
+        self.assertIn("agy", failures[0])
+        self.assertIn("catalogue", failures[0])
+        # The finding is established before anything spawns, in the same shape
+        # the returned failure line uses.
+        self.assertIn("round 1 (position)", at_first_spawn[0])
+        self.assertIn(failures[0], at_first_spawn[0])
+        self.assertEqual(summary, "summary")
+
+    def test_failed_listing_command_is_a_notice_not_a_rejection(self) -> None:
+        """A flaky listing command must not cost a healthy panelist its seat.
+
+        ``agy models`` fetches over the network, so an exit code, a timeout or
+        a missing binary is transient: the model cannot be verified, but the
+        slot is not rejected and the panelist still runs.
+        """
+        slot = ("agy", None)
+        labels = {slot: "A = agy"}
+        stderr = io.StringIO()
+        with (
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_AGY_MODEL": "gemini-4-neon"}),
+            patch.object(
+                adversarial_review,
+                "_available_models",
+                lambda backend, run_command=None: adversarial_review._ModelCatalogue(
+                    detail="the listing command exited 7"
+                ),
+            ),
+            patch.object(sys, "stderr", stderr),
+        ):
+            rejected = adversarial_review._preflight_model_failures([slot], labels)
+        self.assertEqual(rejected, [])
+        printed = stderr.getvalue()
+        self.assertIn("cannot be verified", printed)
+        self.assertIn("exited 7", printed)
+
+    def test_both_no_catalogue_backends_stay_unverifiable_and_run(self) -> None:
+        """Control: codex and copilot are noticed, never rejected, still spawn.
+
+        Both backends publish no listing command at all, which is the steady
+        state the preflight must keep treating differently from a listing it
+        could not read. Goes through the real ``_available_models`` (which
+        runs no subprocess for these two), with a configured model on each so
+        the preflight actually reaches its notice branch.
+        """
+        stderr = io.StringIO()
+        _summary, failures, _text, spawned = _run_panel(
+            backends=("codex", "copilot"),
+            round1={"codex": "c1", "copilot": "g1"},
+            round2={
+                "codex": {"synthesis": "summary", "cross-examination": "x"},
+                "copilot": {"cross-examination": "cross", "synthesis": "s"},
+            },
+            available=_real_available_models,
+            env={
+                "ADVERSARIAL_REVIEW_CODEX_MODEL": "o9-stale",
+                "ADVERSARIAL_REVIEW_COPILOT_MODEL": "gpt-5-fake",
+            },
+            stderr=stderr,
+        )
+        self.assertEqual(failures, [])
+        self.assertEqual({backend for backend, _ in spawned}, {"codex", "copilot"})
+        unverifiable = [
+            line
+            for line in stderr.getvalue().splitlines()
+            if "cannot be verified" in line
+        ]
+        self.assertEqual(len(unverifiable), 2)
+        self.assertTrue(any("o9-stale" in line for line in unverifiable))
+        self.assertTrue(any("gpt-5-fake" in line for line in unverifiable))
 
     def test_stale_configured_model_is_reported_before_round1(self) -> None:
         stderr = io.StringIO()
@@ -1667,8 +1873,8 @@ class PreflightModelTests(_PanelTestCase):
 
         def available(backend, *, run_command=None):
             if backend == "agy":
-                return {"gemini-4-neon-high", "Gemini 4 Neon (High)"}
-            return None
+                return _catalogue("gemini-4-neon-high", "Gemini 4 Neon (High)")
+            return adversarial_review._ModelCatalogue()
 
         def hook() -> None:
             if not at_first_spawn:
@@ -1708,8 +1914,12 @@ class PreflightModelTests(_PanelTestCase):
         catalogue = _real_available_models(
             "agy", run_command=lambda *a, **k: _completed(a[0], stdout=agy_out)
         )
-        self.assertIn("gemini-4-neon-high", catalogue)
-        self.assertIn("Gemini 4 Neon (High)", catalogue)
+        self.assertTrue(catalogue.publishes)
+        self.assertEqual(catalogue.detail, "")
+        self.assertEqual(
+            catalogue.entries,
+            frozenset({"gemini-4-neon-high", "Gemini 4 Neon (High)"}),
+        )
 
         pi_out = (
             "provider     model    context  max-out  thinking  images\n"
@@ -1719,64 +1929,172 @@ class PreflightModelTests(_PanelTestCase):
         catalogue = _real_available_models(
             "pi", run_command=lambda *a, **k: _completed(a[0], stdout=pi_out)
         )
-        self.assertIn("opencode-go/glm-5.2", catalogue)
-        self.assertIn("glm-5.2", catalogue)
         # The runner pins opencode-go, so a row under another provider is not
         # reachable and must not count as available.
-        self.assertNotIn("other/zai-x", catalogue)
-        self.assertNotIn("zai-x", catalogue)
+        self.assertEqual(
+            catalogue.entries, frozenset({"opencode-go/glm-5.2", "glm-5.2"})
+        )
 
         oc_out = "opencode/beam-free\nopencode/big-pickle\n"
         catalogue = _real_available_models(
             "opencode", run_command=lambda *a, **k: _completed(a[0], stdout=oc_out)
         )
-        self.assertIn("opencode/beam-free", catalogue)
-        self.assertNotIn("beam-free", catalogue)
+        self.assertEqual(
+            catalogue.entries,
+            frozenset({"opencode/beam-free", "opencode/big-pickle"}),
+        )
 
+        # A backend with no listing command is the steady "publishes no
+        # catalogue" case: no entries, no reason, and no subprocess at all.
         for backend in ("codex", "copilot"):
             called = Mock()
-            self.assertIsNone(
-                _real_available_models(backend, run_command=called)
-            )
+            unpublished = _real_available_models(backend, run_command=called)
+            self.assertFalse(unpublished.publishes)
+            self.assertEqual(unpublished.entries, frozenset())
+            self.assertEqual(unpublished.detail, "")
             called.assert_not_called()
 
+        # A command that could not produce a listing is a transient failure,
+        # not an unrecognised format: the preflight notes it and the panelist
+        # still runs.
         failed = _real_available_models(
             "agy", run_command=lambda *a, **k: _completed(a[0], returncode=1)
         )
-        self.assertIsNone(failed)
+        self.assertTrue(failed.publishes)
+        self.assertFalse(failed.unrecognised)
+        self.assertEqual(failed.entries, frozenset())
+        self.assertIn("exited 1", failed.detail)
+
+        # Output arrived and nothing parsed: this is the anomaly.
         fetching_only = _real_available_models(
             "agy",
             run_command=lambda *a, **k: _completed(
                 a[0], stdout="Fetching available models...\n"
             ),
         )
-        self.assertIsNone(fetching_only)
+        self.assertTrue(fetching_only.publishes)
+        self.assertTrue(fetching_only.unrecognised)
+        self.assertEqual(fetching_only.entries, frozenset())
+        self.assertNotEqual(fetching_only.detail, "")
 
         # Status text is not a catalogue: reading it as models would flag a
-        # perfectly good configured model as stale.
+        # perfectly good configured model as stale. It is also not silence —
+        # the reason is reported so a format change cannot pass for "nothing
+        # to check".
         status_pi = _real_available_models(
             "pi",
             run_command=lambda *a, **k: _completed(
                 a[0], stdout="No models are available for this account\n"
             ),
         )
-        self.assertIsNone(status_pi)
+        self.assertTrue(status_pi.publishes)
+        self.assertTrue(status_pi.unrecognised)
+        self.assertEqual(status_pi.entries, frozenset())
+        self.assertNotEqual(status_pi.detail, "")
         status_opencode = _real_available_models(
             "opencode",
             run_command=lambda *a, **k: _completed(
                 a[0], stdout="No models available\n"
             ),
         )
-        self.assertIsNone(status_opencode)
+        self.assertTrue(status_opencode.publishes)
+        self.assertTrue(status_opencode.unrecognised)
+        self.assertEqual(status_opencode.entries, frozenset())
+        self.assertNotEqual(status_opencode.detail, "")
 
         def timed_out(*args, **kwargs):
             import subprocess
 
             raise subprocess.TimeoutExpired(cmd=args[0], timeout=60)
 
-        self.assertIsNone(
-            _real_available_models("agy", run_command=timed_out)
+        timed_out_catalogue = _real_available_models("agy", run_command=timed_out)
+        self.assertTrue(timed_out_catalogue.publishes)
+        self.assertFalse(timed_out_catalogue.unrecognised)
+        self.assertEqual(timed_out_catalogue.entries, frozenset())
+        self.assertIn("timed out", timed_out_catalogue.detail)
+
+        blank = _real_available_models(
+            "opencode", run_command=lambda *a, **k: _completed(a[0], stdout="\n")
         )
+        self.assertTrue(blank.publishes)
+        self.assertFalse(blank.unrecognised)
+        self.assertEqual(blank.entries, frozenset())
+        self.assertIn("printed nothing", blank.detail)
+
+        # A listing binary that is gone must not abort the preflight, nor read
+        # as "publishes no catalogue".
+        def missing_binary(*args, **kwargs):
+            raise FileNotFoundError(2, "No such file or directory", "agy")
+
+        missing = _real_available_models("agy", run_command=missing_binary)
+        self.assertTrue(missing.publishes)
+        self.assertFalse(missing.unrecognised)
+        self.assertEqual(missing.entries, frozenset())
+        self.assertNotEqual(missing.detail, "")
+
+    def test_unreadable_listing_names_the_empty_case(self) -> None:
+        """The reason distinguishes a changed table from an absent pinned row."""
+        # A row in another provider: the table is readable, the pinned
+        # provider simply has no row.
+        pinned = _pi_pinned_provider()
+        absent_provider = _real_available_models(
+            "pi",
+            run_command=lambda *a, **k: _completed(
+                a[0],
+                stdout="provider  model  context\nsome-other  x-model  1M\n",
+            ),
+        )
+        self.assertEqual(absent_provider.entries, frozenset())
+        self.assertTrue(absent_provider.unrecognised)
+        self.assertIn(pinned, absent_provider.detail)
+
+        # No row in the table's shape at all: a format change.
+        changed_pi = _real_available_models(
+            "pi",
+            run_command=lambda *a, **k: _completed(
+                a[0],
+                stdout="provider  model  context\nopencode-go  glm-5.2\n",
+            ),
+        )
+        self.assertEqual(changed_pi.entries, frozenset())
+        self.assertTrue(changed_pi.unrecognised)
+        self.assertIn("this parser expects", changed_pi.detail)
+
+        # No provider pinned: no row is reachable, so the table itself is the
+        # thing that could not be used.
+        with patch.dict(llm_backends.BACKEND_ISOLATION["pi"], {"_provider": None}):
+            unpinned = _real_available_models(
+                "pi",
+                run_command=lambda *a, **k: _completed(
+                    a[0],
+                    stdout=f"provider  model  context\n{pinned}  glm-5.2  200K\n",
+                ),
+            )
+        self.assertEqual(unpinned.entries, frozenset())
+        self.assertTrue(unpinned.unrecognised)
+        self.assertIn("this parser expects", unpinned.detail)
+
+    def test_model_catalogue_refuses_entries_and_reason_together(self) -> None:
+        with self.assertRaises(ValueError):
+            adversarial_review._ModelCatalogue(
+                entries=frozenset({"m"}), detail="why"
+            )
+        unpublished = adversarial_review._ModelCatalogue()
+        self.assertFalse(unpublished.publishes)
+        self.assertTrue(
+            adversarial_review._ModelCatalogue(entries=frozenset({"m"})).publishes
+        )
+        self.assertTrue(adversarial_review._ModelCatalogue(detail="why").publishes)
+
+        # An unrecognised listing has to say what it expected, so the report
+        # can name the shape that changed.
+        with self.assertRaises(ValueError):
+            adversarial_review._ModelCatalogue(unrecognised=True)
+
+        # A listing command added without a parser branch must raise rather
+        # than report a format mismatch it never inspected.
+        with self.assertRaises(ValueError):
+            adversarial_review._parse_model_catalogue("newbackend", "m  Model\n")
 
     def test_model_in_catalogue_normalizes_case_and_thinking_suffix(self) -> None:
         self.assertTrue(
@@ -1824,7 +2142,9 @@ class PreflightModelTests(_PanelTestCase):
                     "codex": {"synthesis": "summary"},
                     "agy": {"cross-examination": "cross"},
                 },
-                available=lambda backend, run_command=None: None,
+                available=lambda backend, run_command=None: (
+                    adversarial_review._ModelCatalogue()
+                ),
                 env={"ADVERSARIAL_REVIEW_CODEX_MODEL": "o9-stale"},
                 stderr=stderr,
             )
@@ -1845,7 +2165,9 @@ class PreflightModelTests(_PanelTestCase):
                     adversarial_review,
                     "_available_models",
                     side_effect=lambda backend, run_command=None: (
-                        {"gemini-4-neon-high"} if backend == "agy" else None
+                        _catalogue("gemini-4-neon-high")
+                        if backend == "agy"
+                        else adversarial_review._ModelCatalogue()
                     ),
                 ),
                 patch.dict(
