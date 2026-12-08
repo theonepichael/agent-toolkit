@@ -100,7 +100,12 @@ it breaks silently.
   is fine on a call that already failed — to improve the message or try an
   alternative — as long as the failure stays visible if the wording changes.
   An expected outcome (such as "not a repository") comes from exit status or
-  a plumbing query, which hold across wording and locale.
+  a plumbing query, which hold across wording and locale. When the program
+  offers no structured answer (git's "not a repository" shares exit 128 with
+  real failures), match its message with the C locale forced on that call
+  (`LC_ALL=C`, `LANGUAGE=C`), and treat a message that matches nothing as a
+  failure. Don't re-implement the program's own logic to avoid the message:
+  that copy drifts silently when the program changes.
 
 The spec's **Source:** line and review enforce this, not a detector: a
 detector gets satisfied by moving the literal, which keeps the dependency.
