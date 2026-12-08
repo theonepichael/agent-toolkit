@@ -7433,6 +7433,78 @@ class AuthorFamilyExclusionTests(unittest.TestCase):
             )
         self.assertEqual(calls, [1])
 
+    @pytest.mark.regression(
+        "author-model-routing-mode-token-refused",
+        "AssertionError: ReviewError not raised",
+    )
+    def test_refuses_a_routing_mode_author_model(self) -> None:
+        """`auto` is Copilot's routing mode, never a model id.
+
+        Left alone it resolves to a family named ``auto``, which no reviewer
+        matches — an exclusion that drops nothing while the header claims it
+        happened. Refused instead, naming the script that resolves a routed
+        session to a real id. The provider-prefixed and suffixed spellings are
+        the same routing mode to `_family_token`, so they are refused too.
+        """
+        for raw in ("auto", "AUTO", " auto ", "openrouter/auto", "auto:free"):
+            with self.subTest(author_model=raw):
+                calls: list[int | None] = []
+                with self.assertRaises(adversarial_review.ReviewError) as caught:
+                    self._run(
+                        env=self.ENV,
+                        runners={"copilot": self._recording(calls)},
+                        request=self._plan(backend="copilot", author_model=raw),
+                    )
+                # Wording is the point here: the error must name the lookup
+                # script an agent acts on, not just say "invalid value".
+                self.assertIn("copilot_author_model.py", str(caught.exception))
+                self.assertEqual(calls, [])
+
+    @pytest.mark.regression(
+        "author-model-routing-mode-refused-before-alias-parsing",
+        "AssertionError: 'copilot_author_model.py' not found in "
+        '\"ADVERSARIAL_REVIEW_FAMILY_ALIASES entry \'not-an-alias\' is not '
+        "'token=family' (lowercase letters on both sides)\"",
+    )
+    def test_routing_mode_refusal_wins_over_a_malformed_alias_mapping(self) -> None:
+        """A malformed alias mapping must not mask the argument error."""
+        calls: list[int | None] = []
+        env = dict(self.ENV)
+        env["ADVERSARIAL_REVIEW_FAMILY_ALIASES"] = "not-an-alias"
+        with self.assertRaises(adversarial_review.ReviewError) as caught:
+            self._run(
+                env=env,
+                runners={"copilot": self._recording(calls)},
+                request=self._plan(backend="copilot", author_model="auto"),
+            )
+        self.assertIn("copilot_author_model.py", str(caught.exception))
+        self.assertEqual(calls, [])
+
+    def test_author_model_guard_is_whole_token_not_a_prefix(self) -> None:
+        """The guard reads the family token whole: real ids still exclude.
+
+        A `startswith("auto")` guard would refuse `autoglm-9b`; a substring
+        one would refuse `claude-auto-4`. Each case puts the author's own family
+        first in the pool, so the served index proves the exclusion actually
+        happened rather than being masked by a different first candidate.
+        """
+        for raw, family, pool in (
+            ("claude-auto-4", "claude", "claude-sonnet-4.5,gpt-5"),
+            ("anthropic/claude-auto-4", "claude", "claude-sonnet-4.5,gpt-5"),
+            ("autoglm-9b", "autoglm", "autoglm-9b,gpt-5"),
+            ("zhipu/autoglm-9b", "autoglm", "autoglm-9b,gpt-5"),
+        ):
+            with self.subTest(author_model=raw):
+                calls: list[int | None] = []
+                result = self._run(
+                    env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": pool},
+                    runners={"copilot": self._recording(calls)},
+                    request=self._plan(backend="copilot", author_model=raw),
+                )
+                # pool[0] is the author's own family, so only pool[1] may serve.
+                self.assertEqual(calls, [1])
+                self.assertIn(f"author family {family}", result.backend_label)
+
 
 class AuthorModelWiringTests(unittest.TestCase):
     """`--author-model` reaches the facade from argv, and prompt-only ignores it."""
@@ -7480,6 +7552,23 @@ class AuthorModelWiringTests(unittest.TestCase):
             adversarial_review.cmd_review(
                 ns(plan="my plan", prompt_only=True, author_model="gpt-5")
             )
+        self.assertIn("my plan", out.getvalue())
+
+    def test_prompt_only_still_builds_the_prompt_for_a_routing_mode(self) -> None:
+        """`--prompt-only` never resolves a family, so `auto` is not refused.
+
+        Parsed through the real parser on purpose: the refusal belongs where a
+        family is resolved (selection), not at argument parsing, and an
+        argparse `type=` validator added later would refuse this invocation
+        (exit 2) — which this test catches and a hand-built namespace would not.
+        """
+        args = adversarial_review.build_parser().parse_args(
+            ["review", "my plan", "--prompt-only", "--author-model", "auto"]
+        )
+        self.assertEqual(args.author_model, "auto")
+        out = io.StringIO()
+        with patch("sys.stdout", out):
+            adversarial_review.cmd_review(args)
         self.assertIn("my plan", out.getvalue())
 
 

@@ -120,20 +120,30 @@ Flags
   --backend NAME[,NAME...]  (review only) force backend(s) in order, first
                    success wins; turns backend rotation off (see Backend
                    rotation below).
-  --author-model ID  (review only) the model id of the session asking for
-                   the review. Every candidate whose model resolves to that id's
+  --author-model ID  the model id of the session asking for the review, or of
+                   the session asking for the panel. Every candidate (every
+                   panelist, for the panel) whose model resolves to that id's
                    family (see ADVERSARIAL_REVIEW_FAMILY_ALIASES below) is
-                   dropped from priority-order selection, so the reviewer is
-                   never the author's own model family — even when the author's
-                   harness is not a backend at all, and even on a machine with
-                   only one backend installed. Omitted: nothing is excluded and
-                   the critique header says "author family unknown". Exclusion is
-                   priority-order only, the same rule --exclude-backend follows:
-                   a --model-index pin (or a single-model override) names the
-                   reviewer, so that model runs unchanged and the header still
-                   prints the author family. Excluding every candidate is the
-                   usual "no backend available" error (exit 1), naming the
-                   family.
+                   dropped, so the reviewer is never the author's own model
+                   family — even when the author's harness is not a backend at
+                   all, and even on a machine with only one backend installed.
+                   Omitted: nothing is excluded. A routing mode is not a model
+                   id and is refused on both subcommands (exit 1) before any
+                   family is resolved: `auto` (and its provider-prefixed or
+                   suffixed spellings) would resolve to a family no reviewer
+                   has, excluding nobody while looking like it had — a Copilot
+                   `--model auto` session gets its real id from
+                   copilot_author_model.py (and drops the flag when that prints
+                   nothing). For the review, omission prints "author family
+                   unknown" in the critique header, exclusion is priority-order
+                   only (a --model-index pin or a single-model override names
+                   the reviewer, so that model runs unchanged and the header
+                   still prints the author family, the same rule
+                   --exclude-backend follows), and excluding every candidate is
+                   the usual "no backend available" error (exit 1) naming the
+                   family. For the panel, it applies to an explicit --backends
+                   roster too, and excluding everyone is the panel's own "needs
+                   at least 2 panelists" error naming what was dropped.
   --exclude-backend NAME  (review only) skip NAME in priority-order backend
                    selection; repeatable. A blunter tool than --author-model:
                    it excludes a whole harness, so on a single-backend machine
@@ -2370,6 +2380,49 @@ def _family_of(
     return (aliases or {}).get(token, token)
 
 
+ROUTING_MODE_AUTHOR_TOKENS = frozenset({"auto"})
+"""``--author-model`` values that name a routing mode, not a model id.
+
+Copilot's ``--model auto`` is the only one (``copilot_author_model.AUTO``): its
+session never *reports* it — that script prints the routed id, or nothing — so
+a value reaching here is a caller passing its launch mode through. Nothing else
+produces or accepts one, which is why this is a set of one rather than a table.
+
+``--exclude-backend`` is unaffected: it names a harness, which ``auto`` is not.
+"""
+
+
+def _refuse_routing_mode_author(author_model: str | None) -> None:
+    """Raise when ``author_model`` is a routing mode rather than a model id.
+
+    Compared as the :func:`_family_token` the family side would resolve, so a
+    provider prefix or a ``:``/``-``/``_`` suffix cannot smuggle ``auto``
+    through, and never as a prefix — ``claude-auto-4`` and ``autoglm-9b`` are
+    real ids and stay allowed.
+
+    Deliberately *before* the alias hop (:data:`FAMILY_ALIASES_ENV`): machine
+    config must not be able to turn a routing mode into a usable family, so an
+    ``auto=<family>`` entry does not unmask it. The cost is that a real family
+    whose token is ``auto`` (no such id exists today, e.g. a hypothetical
+    ``auto-coder-7b``) cannot be rescued with an alias either.
+
+    Raises:
+        ReviewError: ``author_model`` names a routing mode. It would resolve to
+            a family no reviewer has, so the exclusion would silently drop
+            nobody while the header claimed one happened.
+    """
+    token = _family_token(author_model) if author_model else None
+    if token not in ROUTING_MODE_AUTHOR_TOKENS:
+        return
+    raise ReviewError(
+        f"--author-model {author_model.strip()!r} names a routing mode, not a "
+        "model id, so no reviewer's family would have been excluded: pass the "
+        "model this session actually runs as — for a Copilot `--model auto` "
+        "session that is what ~/.agent-toolkit/scripts/copilot_author_model.py "
+        "prints (and drop --author-model when it prints nothing)"
+    )
+
+
 def _family_failure_note(
     family_excluded: Sequence[str], author_family: str | None
 ) -> str | None:
@@ -2802,7 +2855,9 @@ def review_plan(
     images = request.images
     # Author-family exclusion: resolved once, here, so every later decision
     # (candidate prefilter, pin refusal, attempt filtering, label) reads the
-    # same answer. A malformed alias mapping is a configuration error, so it is
+    # same answer. A routing mode (``auto``) is refused before anything is
+    # parsed or probed: it is a static argument error, not a machine-config one.
+    # A malformed alias mapping is a configuration error, so it is
     # parsed only when a family is actually needed: --author-model always needs
     # one, and so does a rotating review, whose order is by family recency (see
     # the `_family_aliases()` call below). An unkeyed or pinned review never
@@ -2810,6 +2865,7 @@ def review_plan(
     family_aliases: dict[str, str] = {}
     author_family: str | None = None
     if request.author_model is not None:
+        _refuse_routing_mode_author(request.author_model)
         family_aliases = _family_aliases()
         author_family = _family_of(request.author_model, family_aliases)
     if request.rotation_history is not None and request.model_index is not None:
@@ -4512,9 +4568,21 @@ def run_panel(
     Raises :class:`PanelError` on a fatal panel shape — fewer than 2 usable
     panelists (or, for a family-chosen roster, fewer than 2 distinct model
     families), or the synthesizer produced nothing — never a silent
-    single-model review.
+    single-model review. Two argument/config errors raise it as well: a
+    routing-mode ``author_model`` (:func:`_refuse_routing_mode_author`, before
+    the eligibility probe below, since it is a static argument error) and a
+    malformed :data:`FAMILY_ALIASES_ENV` (parsed after that probe, because only
+    a call that needs a family reads it).
     """
     mode = "text-only" if text_only else "grounded"
+
+    # A routing mode (``auto``) is refused first: it is a static argument
+    # error, so it must not pay for the eligibility probe below, and it must not
+    # be masked by a malformed alias mapping parsed after it.
+    try:
+        _refuse_routing_mode_author(author_model)
+    except ReviewError as exc:
+        raise PanelError(str(exc)) from exc
 
     report = llm_backends.eligibility_report(
         mode=mode, target_dir=target_dir if mode == "grounded" else None
@@ -5189,7 +5257,12 @@ def build_parser() -> argparse.ArgumentParser:
         "guess needs correcting: a provider-prefixed id such as "
         "anthropic.claude-sonnet resolves to its provider, so it needs "
         "anthropic=claude). Omitted: nothing is excluded and the header says "
-        "so. Exclusion is priority-order only: with --model-index (or a "
+        "so. A routing mode, not a model id, is refused before any family is "
+        "resolved: 'auto' (and its provider-prefixed or suffixed spellings) "
+        "would exclude nobody while the header said otherwise — a Copilot "
+        "`--model auto` session gets its real id from "
+        "~/.agent-toolkit/scripts/copilot_author_model.py. Exclusion is "
+        "priority-order only: with --model-index (or a "
         "single-model override) the named model runs unchanged and the header "
         "still prints the author family",
     )
@@ -5257,9 +5330,14 @@ def build_parser() -> argparse.ArgumentParser:
         "panelist whose model resolves to that id's family is dropped from "
         "the roster, so no reviewer is the author's own model family (set "
         "ADVERSARIAL_REVIEW_FAMILY_ALIASES where the family guess needs "
-        "correcting). Omitted: nothing is excluded. Applied to an explicit "
-        "--backends roster too, which otherwise keeps its meaning (one "
-        "panelist per named backend)",
+        "correcting). Omitted: nothing is excluded. A routing mode, not a "
+        "model id, is refused before any family is resolved or any panelist "
+        "is probed: 'auto' (and its provider-prefixed or suffixed spellings) "
+        "would exclude nobody while looking like it did — a Copilot "
+        "`--model auto` session gets its real id from "
+        "~/.agent-toolkit/scripts/copilot_author_model.py. Applied to an "
+        "explicit --backends roster too, which otherwise keeps its meaning "
+        "(one panelist per named backend)",
     )
     p.add_argument(
         "--transcript",

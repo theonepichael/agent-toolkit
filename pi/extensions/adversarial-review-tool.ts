@@ -424,7 +424,7 @@ export default function (pi: ExtensionAPI) {
       authorModel: Type.Optional(
         Type.String({
           description:
-            "review: the model id of the session asking for the review. Every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is never the author's own model family. Omitted: nothing is excluded and the critique header says 'author family unknown'. Exclusion is priority-order only: with modelIndex (or a single-model override) the named model runs unchanged and the header still prints the author family.",
+            "review: the model id of the session asking for the review. Every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is never the author's own model family. Omitted: nothing is excluded and the critique header says 'author family unknown'. A routing mode is not a model id and is refused before any family is resolved: 'auto' (and its provider-prefixed or suffixed spellings) would exclude nobody, so a Copilot `--model auto` session passes the id `copilot_author_model.py` prints instead. Exclusion is priority-order only: with modelIndex (or a single-model override) the named model runs unchanged and the header still prints the author family.",
         }),
       ),
       promptOnly: Type.Optional(

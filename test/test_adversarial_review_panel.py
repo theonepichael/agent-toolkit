@@ -1371,6 +1371,33 @@ def _copilot_catalogue(pool=_COPILOT_POOL):
 class FamilyRosterTests(_PanelTestCase):
     """Panelists are (backend, model) slots chosen by model family."""
 
+    @pytest.mark.regression(
+        "panel-family-roster-routing-mode-token-refused",
+        "AssertionError: PanelError not raised",
+    )
+    def test_family_roster_refuses_a_routing_mode_author_model(self) -> None:
+        """The family-chosen roster refuses a routing mode too."""
+        spawned: list[tuple[str, str]] = []
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            self._panel(author_model="auto", spawned=spawned)
+        self.assertIn("copilot_author_model.py", str(caught.exception))
+        self.assertEqual(spawned, [])
+
+    @pytest.mark.regression(
+        "panel-routing-mode-refused-before-alias-parsing",
+        "AssertionError: 'copilot_author_model.py' not found in "
+        '\"ADVERSARIAL_REVIEW_FAMILY_ALIASES entry \'not-an-alias\' is not '
+        "'token=family' (lowercase letters on both sides)\"",
+    )
+    def test_routing_mode_refusal_wins_over_bad_aliases(self) -> None:
+        """A malformed alias mapping must not mask the argument error."""
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            self._panel(
+                author_model="auto",
+                env={"ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias"},
+            )
+        self.assertIn("copilot_author_model.py", str(caught.exception))
+
     def _panel(self, *, author_model=None, env=None, pool=_COPILOT_POOL, **kwargs):
         spawned_slots: list[tuple[str, int | None]] = []
         env_vars = {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": ",".join(pool)}
@@ -1515,6 +1542,44 @@ class ExplicitRosterExclusionTests(_PanelTestCase):
         # Unpinned would resolve pool[0] — the very family just excluded — so
         # the slot pins the first kept entry instead.
         self.assertEqual(spawned_slots[0], ("copilot", 1))
+
+    @pytest.mark.regression(
+        "panel-author-model-routing-mode-token-refused",
+        "AssertionError: PanelError not raised",
+    )
+    def test_panel_refuses_a_routing_mode_author_model(self) -> None:
+        """`auto` is a routing mode: no panelist is seated against it.
+
+        Canned round answers are supplied so the pre-fix run *completes* (a
+        panel that seated a roster) rather than dying in the fake collector —
+        the failure this test must show is the missing refusal. The recorder on
+        ``eligibility_report`` proves the guard is a static argument check, not
+        something discovered after probing the machine.
+        """
+        probed: list[object] = []
+
+        def recording_eligible(mode=None, target_dir=None):
+            probed.append((mode, target_dir))
+            return _eligible_report(mode, target_dir)
+
+        spawned: list[tuple[str, str]] = []
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            _run_panel(
+                backends=("pi", "codex"),
+                author_model="auto",
+                eligible=recording_eligible,
+                spawned=spawned,
+                round1={"pi": "A-POSITION", "codex": "B-POSITION"},
+                round2={
+                    "pi": {"synthesis": "the summary"},
+                    "codex": {"cross-examination": "B-REPLY"},
+                },
+            )
+        # Wording is the point: the error must name the lookup script an agent
+        # acts on, not just call the value invalid.
+        self.assertIn("copilot_author_model.py", str(caught.exception))
+        self.assertEqual(spawned, [])
+        self.assertEqual(probed, [])
 
 
 class PanelSlotDispatchTests(_PanelTestCase):

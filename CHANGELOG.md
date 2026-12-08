@@ -14,6 +14,22 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`adversarial_review.py` refuses a routing mode as `--author-model`:**
+  `--author-model auto` used to resolve to a model family literally named
+  `auto` — one no reviewer has — so it excluded nobody while the critique
+  header printed `author family auto` as if the exclusion had worked. `review`
+  and `panel` now refuse the value (exit 1, one line) before any family is
+  resolved or any backend probed, naming
+  `~/.agent-toolkit/scripts/copilot_author_model.py` as the lookup a Copilot
+  `--model auto` session should use instead. The comparison is the same
+  `_family_token` the family side resolves, so provider-prefixed
+  (`openrouter/auto`) and suffixed (`auto:free`) spellings are refused too,
+  while a real id that merely contains the word (`claude-auto-4`,
+  `autoglm-9b`) still excludes its family. It runs before
+  `ADVERSARIAL_REVIEW_FAMILY_ALIASES` is parsed, so an `auto=<family>` alias
+  cannot unmask it, and `--prompt-only` is unaffected (it never resolves a
+  family).
+
 - **A Copilot session on `--model auto` resolves its own routed model for
   `--author-model`:** Copilot never tells its own agent which model it is
   running — the shell tool's environment carries `COPILOT_AGENT_SESSION_ID`
