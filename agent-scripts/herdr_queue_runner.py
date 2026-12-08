@@ -4469,6 +4469,11 @@ def cmd_launch(args: argparse.Namespace) -> None:
     """Create a tab, start a single-item worker, and hand it its prompt."""
     require_herdr_env(os.environ)
     kind = getattr(args, "kind", "pi")
+    if args.model and kind in ("pi", "agy"):
+        try:
+            cli_common.validate_pinned_model(kind, args.model)
+        except cli_common.ModelCatalogueError as exc:
+            raise RefusedError(str(exc), code=exc.code) from exc
     # copilot: --session-id belongs on every copilot `agent start` so the
     # launch is nameable for a later --resume=<id>.
     session_id = str(uuid.uuid4()) if kind == "copilot" else None
@@ -4627,7 +4632,8 @@ def main() -> None:
         "--slug", required=True, help="the backlog item the worker runs"
     )
     launch.add_argument(
-        "--model", help="model passed through to harness after a bare --"
+        "--model",
+        help="pinned model; pi/agy are preflighted against their catalogues before launch",
     )
     launch.add_argument(
         "--cwd",

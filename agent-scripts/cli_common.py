@@ -11,6 +11,7 @@ Flags
 """
 
 import argparse
+import difflib
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TextIO
@@ -33,6 +35,331 @@ TOOLKIT_DATA = "infrastructure"
 
 _SUPPRESSED_LEVEL = logging.CRITICAL + 1
 _MODULE_LOGGER_NAME = "cli_common"
+
+
+class ModelCatalogueError(ValueError):
+    """A model catalogue could not be read or did not have an expected shape."""
+
+    def __init__(self, message: str, *, code: str = "model_catalogue_error") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class ModelCatalogue:
+    """A fail-loud model catalogue with optional per-model thinking levels."""
+
+    entries: frozenset[str]
+    thinking_levels: dict[str, frozenset[str]]
+
+
+def parse_agy_model_catalogue(
+    output: str,
+) -> ModelCatalogue:
+    """Parse agy's ``id<TAB>Display Name`` model listing."""
+    entries: set[str] = set()
+    for line in output.splitlines():
+        model_id, sep, display = line.partition("\t")
+        if not sep or not model_id.strip() or not display.strip():
+            continue
+        entries.add(model_id.strip())
+        entries.add(display.strip())
+    if not entries:
+        raise ModelCatalogueError(
+            "agy model listing did not match the `id<TAB>display name` shape",
+            code="model_catalogue_unrecognised",
+        )
+    return ModelCatalogue(entries=frozenset(entries), thinking_levels={})
+
+
+def load_agy_model_catalogue(
+    *,
+    run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout: int = 60,
+) -> ModelCatalogue:
+    """Read agy's model catalogue, raising instead of silently passing."""
+    runner = run_command if run_command is not None else subprocess.run
+    try:
+        result = runner(
+            ["agy", "models"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ModelCatalogueError(
+            f"could not read agy model catalogue: {exc}",
+            code="model_catalogue_unreadable",
+        ) from exc
+    if result.returncode != 0:
+        raise ModelCatalogueError(
+            f"agy model catalogue exited {result.returncode}",
+            code="model_catalogue_unreadable",
+        )
+    output = result.stdout or ""
+    if not output.strip():
+        raise ModelCatalogueError(
+            "agy model catalogue printed nothing",
+            code="model_catalogue_unrecognised",
+        )
+    return parse_agy_model_catalogue(output)
+
+
+def load_pi_model_catalogue(
+    *,
+    home: Path | None = None,
+    provider: str | None = None,
+) -> ModelCatalogue:
+    """Read pi's structured models-store.json for one or all providers."""
+    path = (home or Path.home()) / ".pi" / "agent" / "models-store.json"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ModelCatalogueError(
+            f"pi model catalogue is missing: {path}",
+            code="model_catalogue_missing",
+        ) from exc
+    except OSError as exc:
+        raise ModelCatalogueError(
+            f"could not read pi model catalogue {path}: {exc}",
+            code="model_catalogue_unreadable",
+        ) from exc
+    try:
+        registry = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ModelCatalogueError(
+            f"pi model catalogue is invalid JSON: {path}: {exc}",
+            code="model_catalogue_unrecognised",
+        ) from exc
+    if not isinstance(registry, dict):
+        raise ModelCatalogueError(
+            f"pi model catalogue has unrecognised shape: {path}",
+            code="model_catalogue_unrecognised",
+        )
+    provider_items: list[tuple[str, dict[str, object]]] = []
+    if provider is not None:
+        provider_data = registry.get(provider)
+        if not isinstance(provider_data, dict):
+            raise ModelCatalogueError(
+                f"pi model catalogue has no provider entry for {provider!r}: {path}",
+                code="model_catalogue_unrecognised",
+            )
+        provider_items.append((provider, provider_data))
+    else:
+        for provider_name, provider_data in registry.items():
+            if not isinstance(provider_name, str) or not isinstance(
+                provider_data, dict
+            ):
+                raise ModelCatalogueError(
+                    f"pi model catalogue has unrecognised provider shape: {path}",
+                    code="model_catalogue_unrecognised",
+                )
+            provider_items.append((provider_name, provider_data))
+
+    entries: set[str] = set()
+    thinking_levels: dict[str, frozenset[str]] = {}
+    for provider_name, provider_data in provider_items:
+        models = provider_data.get("models")
+        if not isinstance(models, list):
+            raise ModelCatalogueError(
+                f"pi model catalogue has unrecognised {provider_name!r}.models shape: {path}",
+                code="model_catalogue_unrecognised",
+            )
+        for model in models:
+            if not isinstance(model, dict):
+                raise ModelCatalogueError(
+                    f"pi model catalogue contains a non-object entry in provider {provider_name!r}",
+                    code="model_catalogue_unrecognised",
+                )
+            model_type = model.get("type")
+            if model_type is not None and model_type != "chat":
+                continue
+            model_id = model.get("id")
+            if not isinstance(model_id, str) or not model_id.strip():
+                raise ModelCatalogueError(
+                    f"pi chat model entry in provider {provider_name!r} has no string id",
+                    code="model_catalogue_unrecognised",
+                )
+            model_id = model_id.strip()
+            model_provider = model.get("provider")
+            if not isinstance(model_provider, str) or model_provider != provider_name:
+                raise ModelCatalogueError(
+                    f"pi chat model {model_id!r} has invalid provider {model_provider!r}",
+                    code="model_catalogue_unrecognised",
+                )
+            entries.update({model_id, f"{provider_name}/{model_id}"})
+            if "thinkingLevelMap" in model:
+                level_map = model["thinkingLevelMap"]
+                if not isinstance(level_map, dict):
+                    raise ModelCatalogueError(
+                        f"pi model {model_id!r} has malformed thinkingLevelMap",
+                        code="model_catalogue_unrecognised",
+                    )
+                fixed_levels = (
+                    "off",
+                    "minimal",
+                    "low",
+                    "medium",
+                    "high",
+                    "xhigh",
+                    "max",
+                )
+                unknown = set(level_map) - set(fixed_levels)
+                if unknown:
+                    raise ModelCatalogueError(
+                        f"pi model {model_id!r} has unknown thinking levels: {sorted(unknown)!r}",
+                        code="model_catalogue_unrecognised",
+                    )
+                offered_levels: set[str] = set()
+                for level in fixed_levels:
+                    if level not in level_map:
+                        if level in ("xhigh", "max"):
+                            continue
+                        if level != "off":
+                            offered_levels.add(level)
+                        else:
+                            offered_levels.add(level)
+                        continue
+                    provider_level = level_map[level]
+                    if provider_level is None:
+                        continue
+                    if not isinstance(provider_level, str):
+                        raise ModelCatalogueError(
+                            f"pi model {model_id!r} has malformed thinking level {level!r}",
+                            code="model_catalogue_unrecognised",
+                        )
+                    offered_levels.add(level)
+                thinking_levels[model_id.casefold()] = frozenset(offered_levels)
+                thinking_levels[f"{provider_name}/{model_id}".casefold()] = frozenset(
+                    offered_levels
+                )
+    if not entries:
+        raise ModelCatalogueError(
+            f"pi model catalogue has no chat models for provider {provider!r}: {path}",
+            code="model_catalogue_unrecognised",
+        )
+    return ModelCatalogue(entries=frozenset(entries), thinking_levels=thinking_levels)
+
+
+def resolve_pi_provider(*, home: Path | None = None) -> str:
+    """Resolve pi's launch provider from its settings, fail loudly on drift."""
+    path = (home or Path.home()) / ".pi" / "agent" / "settings.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ModelCatalogueError(
+            f"pi settings are missing: {path}",
+            code="model_catalogue_missing",
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise ModelCatalogueError(
+            f"pi settings are invalid JSON: {path}: {exc}",
+            code="model_catalogue_unrecognised",
+        ) from exc
+    except OSError as exc:
+        raise ModelCatalogueError(
+            f"could not read pi settings {path}: {exc}",
+            code="model_catalogue_unreadable",
+        ) from exc
+    if not isinstance(settings, dict):
+        raise ModelCatalogueError(
+            f"pi settings have unrecognised shape: {path}",
+            code="model_catalogue_unrecognised",
+        )
+    provider = settings.get("defaultProvider")
+    if not isinstance(provider, str) or not provider.strip():
+        raise ModelCatalogueError(
+            f"pi settings have no defaultProvider: {path}",
+            code="model_catalogue_unrecognised",
+        )
+    return provider.strip()
+
+
+def validate_pinned_model(
+    kind: str,
+    model: str,
+    *,
+    provider: str | None = None,
+    home: Path | None = None,
+    run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+) -> None:
+    """Fail if a pinned launch model is absent or invalid for kind."""
+    wanted = model.strip()
+    if not wanted:
+        raise ModelCatalogueError(
+            f"--model for {kind} must not be empty",
+            code="model_not_in_catalogue",
+        )
+    if kind == "pi":
+        catalogue = load_pi_model_catalogue(home=home, provider=provider)
+    elif kind == "agy":
+        catalogue = load_agy_model_catalogue(run_command=run_command)
+    else:
+        return
+    status, base, suffix = match_model(
+        wanted,
+        catalogue,
+        thinking_suffix=(kind == "pi"),
+    )
+    if status == "model_missing":
+        nearest = nearest_model_ids(wanted, catalogue.entries)
+        raise ModelCatalogueError(
+            f"--model {model!r} is not in {kind}'s model catalogue; "
+            f"nearest listed ids: {nearest}",
+            code="model_not_in_catalogue",
+        )
+    if status == "suffix_invalid" and suffix is not None:
+        nearest = nearest_model_ids(wanted, catalogue.entries)
+        raise ModelCatalogueError(
+            f"--model {model!r} for pi has invalid thinking level "
+            f"{suffix!r}; nearest listed ids: {nearest}",
+            code="model_invalid_thinking_level",
+        )
+
+
+def match_model(
+    model: str,
+    catalogue: ModelCatalogue,
+    *,
+    thinking_suffix: bool = False,
+) -> tuple[Literal["matched", "model_missing", "suffix_invalid"], str, str | None]:
+    """Match an exact model id first, then an optional pi :thinking suffix."""
+    wanted = model.strip()
+    entries_folded = {entry.strip().casefold(): entry for entry in catalogue.entries}
+    if wanted.casefold() in entries_folded:
+        return "matched", entries_folded[wanted.casefold()], None
+    if not thinking_suffix:
+        return (
+            "matched" if wanted.casefold() in entries_folded else "model_missing",
+            wanted,
+            None,
+        )
+    base, sep, suffix = wanted.rpartition(":")
+    if not sep or not base or not suffix:
+        return "model_missing", wanted, None
+    base_entry = entries_folded.get(base.casefold())
+    if base_entry is None:
+        return "model_missing", base, suffix
+    levels = catalogue.thinking_levels.get(base.casefold())
+    if levels is not None and suffix.casefold() not in levels:
+        return "suffix_invalid", base_entry, suffix
+    return "matched", base_entry, suffix
+
+
+def nearest_model_ids(model: str, entries: frozenset[str], limit: int = 5) -> str:
+    """Render the closest catalogue ids for a model refusal."""
+    candidates = sorted(
+        {entry.rsplit("/", 1)[1] if "/" in entry else entry for entry in entries},
+        key=str.casefold,
+    )
+    matches = difflib.get_close_matches(
+        model.casefold(), [entry.casefold() for entry in candidates], n=limit
+    )
+    if not matches:
+        return ", ".join(candidates[:limit]) or "(none)"
+    folded_to_entry = {entry.casefold(): entry for entry in candidates}
+    return ", ".join(folded_to_entry[match] for match in matches)
 
 
 def add_verbosity_args(parser: argparse.ArgumentParser) -> None:

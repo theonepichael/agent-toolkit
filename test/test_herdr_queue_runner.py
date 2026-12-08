@@ -735,6 +735,417 @@ class LaunchTests(DelegateTests):
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
 
+    def test_launch_rejects_unknown_pi_model_before_tab_creation(self) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "glm-5.2",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                                "thinkingLevelMap": {
+                                    "high": "high",
+                                    "low": None,
+                                    "max": "max",
+                                },
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+        }
+        with mock.patch.object(
+            herdr_queue_runner,
+            "resolve_backlog_item",
+            return_value=item,
+        ):
+            code, _, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "pi", "--cwd", "/tmp", "--model", "unknown-model"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("unknown-model", err)
+        self.assertIn("glm-5.2", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_launch_rejects_invalid_pi_thinking_suffix_before_tab_creation(
+        self,
+    ) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "glm-5.2",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                                "thinkingLevelMap": {
+                                    "high": "high",
+                                    "low": None,
+                                    "max": "max",
+                                },
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+        }
+        with mock.patch.object(
+            herdr_queue_runner,
+            "resolve_backlog_item",
+            return_value=item,
+        ):
+            code, _, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "pi", "--cwd", "/tmp", "--model", "glm-5.2:low"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("glm-5.2:low", err)
+        self.assertIn("thinking", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_launch_missing_pi_registry_fails_before_tab_creation(self) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.unlink(missing_ok=True)
+        item = {
+            "id": "atk-example",
+            "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+        }
+        with mock.patch.object(
+            herdr_queue_runner,
+            "resolve_backlog_item",
+            return_value=item,
+        ):
+            code, _, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "pi", "--cwd", "/tmp", "--model", "glm-5.2"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("models-store.json", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_launch_rejects_unknown_agy_model_before_tab_creation(self) -> None:
+        completed = subprocess.CompletedProcess(
+            ["agy", "models"], 0, "gemini-4-neon-high\tGemini 4 Neon (High)\n", ""
+        )
+        with (
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/item",
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "codex_writable_roots",
+                return_value=[],
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "codex_writable_roots",
+                return_value=[],
+            ),
+            mock.patch.object(herdr_queue_runner, "check_agy_login"),
+            mock.patch.object(herdr_queue_runner, "prune_agy_trust_entries"),
+            mock.patch.object(herdr_queue_runner, "trust_agy_dir"),
+            mock.patch.object(
+                herdr_queue_runner.subprocess,
+                "run",
+                return_value=completed,
+            ),
+        ):
+            code, _, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "agy", "--model", "unknown-model"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("unknown-model", err)
+        self.assertIn("gemini-4-neon-high", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_real_pi_model_catalogue_accepts_valid_model_and_thinking_suffix(
+        self,
+    ) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "glm-5.2",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                                "reasoning": True,
+                                "thinkingLevelMap": {
+                                    "high": "high",
+                                    "low": None,
+                                },
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        herdr_queue_runner.cli_common.validate_pinned_model(
+            "pi",
+            "glm-5.2:high",
+            home=Path.home(),
+        )
+
+    def test_pi_colon_model_id_matches_exactly_first(self) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "gpt-oss:20b",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        herdr_queue_runner.cli_common.validate_pinned_model(
+            "pi",
+            "gpt-oss:20b",
+            home=Path.home(),
+        )
+
+    def test_pi_rejects_null_off_and_malformed_thinking_values(self) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "glm-5.2",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                                "thinkingLevelMap": {
+                                    "off": None,
+                                    "high": "high",
+                                },
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaises(herdr_queue_runner.cli_common.ModelCatalogueError):
+            herdr_queue_runner.cli_common.validate_pinned_model(
+                "pi",
+                "glm-5.2:off",
+                home=Path.home(),
+            )
+
+    def test_valid_pi_model_launches_unchanged(self) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": [
+                            {
+                                "id": "glm-5.2",
+                                "provider": "opencode-go",
+                                "type": "chat",
+                                "reasoning": True,
+                                "thinkingLevelMap": {"high": "high"},
+                            }
+                        ]
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(
+            herdr_queue_runner,
+            "resolve_backlog_item",
+            return_value={
+                "id": "atk-example",
+                "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+            },
+        ):
+            code, out, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "pi",
+                    "--cwd",
+                    "/tmp",
+                    "--model",
+                    "glm-5.2:high",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertIn('"tab": "w9:tN"', out)
+
+    def test_real_agy_model_catalogue_accepts_valid_model_and_colon_id(
+        self,
+    ) -> None:
+        completed = subprocess.CompletedProcess(
+            ["agy", "models"],
+            0,
+            "org:model\tModel Name\n",
+            "",
+        )
+        herdr_queue_runner.cli_common.validate_pinned_model(
+            "agy",
+            "org:model",
+            run_command=lambda *args, **kwargs: completed,
+        )
+
+    def test_launch_accepts_agy_display_name_before_tab_creation(self) -> None:
+        completed = subprocess.CompletedProcess(
+            ["agy", "models"],
+            0,
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n",
+            "",
+        )
+        with (
+            mock.patch.object(
+                herdr_queue_runner.subprocess,
+                "run",
+                return_value=completed,
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/item",
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_backlog_item",
+                return_value={
+                    "id": "atk-example",
+                    "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+                },
+            ),
+            mock.patch.object(herdr_queue_runner, "check_agy_login"),
+            mock.patch.object(herdr_queue_runner, "prune_agy_trust_entries"),
+            mock.patch.object(herdr_queue_runner, "trust_agy_dir"),
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "agy",
+                    "--model",
+                    "Gemini 4 Neon (High)",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.fake.named("tab", "create")), 1)
+
+    def test_copilot_codex_model_do_not_query_catalogue(self) -> None:
+        for kind in ("copilot", "codex"):
+            with self.subTest(kind=kind):
+                with (
+                    mock.patch.object(
+                        herdr_queue_runner.cli_common,
+                        "validate_pinned_model",
+                    ) as validate,
+                    mock.patch.object(
+                        herdr_queue_runner,
+                        "resolve_backlog_item",
+                        return_value={
+                            "id": "atk-example",
+                            "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+                        },
+                    ),
+                    mock.patch.object(
+                        herdr_queue_runner,
+                        "prepare_worker_worktree",
+                        return_value="/tmp/item",
+                    ),
+                    mock.patch.object(
+                        herdr_queue_runner,
+                        "codex_writable_roots",
+                        return_value=[],
+                    ),
+                ):
+                    code, _, err = self.run_main(
+                        [
+                            "launch",
+                            "--slug",
+                            "atk-example",
+                            "--kind",
+                            kind,
+                            "--model",
+                            "model-that-is-never-checked",
+                        ]
+                    )
+                self.assertEqual(code, 0, err)
+                validate.assert_not_called()
+
 
     def test_launch_slug_refuses_no_worker_item(self) -> None:
         with mock.patch.object(
@@ -1025,9 +1436,13 @@ class LaunchLogTests(DelegateTests):
         return [line for line in path.read_text().splitlines() if line.strip()]
 
     def test_launch_appends_exactly_one_well_formed_record(self) -> None:
-        code, _out, _err = self.run_main(
-            ["launch", "--slug", "atk-foo", "--cwd", "/tmp", "--model", "mimo-test"]
-        )
+        with mock.patch.object(
+            herdr_queue_runner.cli_common,
+            "validate_pinned_model",
+        ):
+            code, _out, _err = self.run_main(
+                ["launch", "--slug", "atk-foo", "--cwd", "/tmp", "--model", "mimo-test"]
+            )
         self.assertEqual(code, 0)
         lines = self._log_lines()
         self.assertEqual(len(lines), 1)

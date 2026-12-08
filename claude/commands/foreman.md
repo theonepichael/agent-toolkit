@@ -131,6 +131,10 @@ Launch one item per worker:
 python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy,copilot} [--model <model>] [--handoff]
 ```
 
+For pi and agy, `--model` is preflighted against the harness catalogue before
+any tab, worktree, pane, or trust mutation. An unknown model or invalid pi
+thinking suffix refuses with the nearest listed model ids.
+
 - **Use the result's `agent` field, not `<slug>`, for every later call** —
   `launch` derives the herdr agent name from the slug and truncates it to 32
   characters (`agent_name_for`: underscores become dashes, then `[:32]`), so a

@@ -475,7 +475,7 @@
     "arg launch --cwd: \u2014 working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)",
     "arg launch --handoff: \u2014 worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)",
     "arg launch --kind: \u2014 agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)",
-    "arg launch --model: \u2014 model passed through to harness after a bare --",
+    "arg launch --model: \u2014 pinned model; pi/agy are preflighted against their catalogues before launch",
     "arg launch --slug: \u2014 the backlog item the worker runs (required)",
     "arg probe --cwd: \u2014 scratch tab working directory",
     "arg probe --kind: \u2014 agent harness to probe (choices: pi, copilot, agy, codex; required)",

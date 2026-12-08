@@ -79,7 +79,7 @@ Subcommands
            ADVERSARIAL_REVIEW_<BACKEND>_MODEL, the pool's first entry for the
            backends whose runner consults one, or agy's built-in default)
            against that backend's own model catalogue — `agy models`,
-           `pi --list-models`, `opencode models` —
+           pi's `~/.pi/agent/models-store.json`, `opencode models` —
            reporting an absent id up front as that backend's round-1 failure
            instead of letting it surface as a raw subprocess error, as is a
            backend whose listing command ran and printed output this parser
@@ -363,7 +363,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import FrameType
 from typing import NoReturn, TextIO
@@ -4239,7 +4239,6 @@ _MODEL_LIST_TIMEOUT_SECONDS = 60
 # be reported as unverifiable — never silently presumed good.
 _MODEL_LIST_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy", "models"],
-    "pi": ["pi", "--list-models"],
     "opencode": ["opencode", "models"],
 }
 
@@ -4261,6 +4260,7 @@ class _ModelCatalogue:
     entries: frozenset[str] = frozenset()
     detail: str = ""
     unrecognised: bool = False
+    thinking_levels: dict[str, frozenset[str]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.entries and self.detail:
@@ -4278,8 +4278,8 @@ def _parse_model_catalogue(backend: str, output: str) -> _ModelCatalogue:
     """Parse one backend's listing output into matchable model identifiers.
 
     ``agy models`` prints ``id<TAB>Display Name`` and accepts either form as
-    ``--model``; ``pi --list-models`` prints a ``provider model …`` table and
-    the runner pins the provider; ``opencode models`` prints fully qualified
+    ``--model``; pi reads structured `~/.pi/agent/models-store.json` data and
+    the runner pins its provider; ``opencode models`` prints fully qualified
     ``provider/model`` ids, which ``opencode run -m`` requires.
 
     Unrecognized text is ignored rather than read as a model: a status line
@@ -4298,52 +4298,13 @@ def _parse_model_catalogue(backend: str, output: str) -> _ModelCatalogue:
     """
     lines = output.splitlines()
     if backend == "agy":
-        entries: set[str] = set()
-        for line in lines:
-            model_id, sep, display = line.partition("\t")
-            if not sep or not model_id.strip() or not display.strip():
-                continue
-            entries.update({model_id.strip(), display.strip()})
-        if entries:
-            return _ModelCatalogue(entries=frozenset(entries))
-        return _ModelCatalogue(
-            detail="no line matched the agy `id<TAB>display name` listing "
-            "this parser expects",
-            unrecognised=True,
-        )
+        try:
+            catalogue = cli_common.parse_agy_model_catalogue(output)
+        except cli_common.ModelCatalogueError as exc:
+            return _ModelCatalogue(detail=str(exc), unrecognised=True)
+        return _ModelCatalogue(entries=catalogue.entries)
     if backend == "pi":
-        pinned = str(
-            llm_backends.BACKEND_ISOLATION.get("pi", {}).get("_provider") or ""
-        )
-        entries = set()
-        header_width: int | None = None
-        row_matched = False
-        for line in lines:
-            columns = line.split()
-            if header_width is None:
-                if len(columns) >= 3 and columns[:2] == ["provider", "model"]:
-                    header_width = len(columns)
-                continue
-            if len(columns) != header_width or columns[0] == "provider":
-                continue
-            row_matched = True
-            provider, model = columns[0], columns[1]
-            if not pinned or provider != pinned:
-                continue
-            entries.add(f"{provider}/{model}")
-            entries.add(model)
-        if entries:
-            return _ModelCatalogue(entries=frozenset(entries))
-        if row_matched and pinned:
-            return _ModelCatalogue(
-                detail=f"no row for the pinned provider {pinned!r} in the pi listing",
-                unrecognised=True,
-            )
-        return _ModelCatalogue(
-            detail="no line matched the pi `provider model …` table this "
-            "parser expects",
-            unrecognised=True,
-        )
+        raise ValueError("pi uses cli_common.load_pi_model_catalogue, not table output")
     if backend == "opencode":
         entries = set()
         for line in lines:
@@ -4382,6 +4343,23 @@ def _available_models(
     a test can patch the boundary, the same shape
     :func:`cli_common.binary_version` uses.
     """
+    if backend == "pi":
+        try:
+            pinned = str(
+                llm_backends.BACKEND_ISOLATION.get("pi", {}).get("_provider") or ""
+            )
+            if not pinned:
+                return _ModelCatalogue(
+                    detail="pi has no pinned provider in the isolation descriptor",
+                    unrecognised=True,
+                )
+            catalogue = cli_common.load_pi_model_catalogue(provider=pinned)
+        except cli_common.ModelCatalogueError as exc:
+            return _ModelCatalogue(detail=str(exc), unrecognised=True)
+        return _ModelCatalogue(
+            entries=catalogue.entries,
+            thinking_levels=catalogue.thinking_levels,
+        )
     cmd = _MODEL_LIST_COMMANDS.get(backend)
     if cmd is None:
         return _ModelCatalogue()
@@ -4405,7 +4383,11 @@ def _available_models(
 
 
 def _model_in_catalogue(
-    model: str, catalogue: Set[str], *, thinking_suffix: bool = False
+    model: str,
+    catalogue: Set[str],
+    *,
+    thinking_suffix: bool = False,
+    thinking_levels: Mapping[str, frozenset[str]] | None = None,
 ) -> bool:
     """True when ``model`` names an entry of ``catalogue``.
 
@@ -4418,12 +4400,17 @@ def _model_in_catalogue(
     one and its listing never shows it. It is off for every other backend, whose
     CLI would reject the suffixed id rather than ignore the suffix.
     """
-    wanted = {model.strip().casefold()}
-    if thinking_suffix:
-        base, sep, _suffix = model.rpartition(":")
-        if sep and base.strip():
-            wanted.add(base.strip().casefold())
-    return bool(wanted & {entry.strip().casefold() for entry in catalogue})
+    entry_set = frozenset(catalogue)
+    shared_catalogue = cli_common.ModelCatalogue(
+        entries=entry_set,
+        thinking_levels=dict(thinking_levels or {}),
+    )
+    status, _base, _suffix = cli_common.match_model(
+        model,
+        shared_catalogue,
+        thinking_suffix=thinking_suffix,
+    )
+    return status == "matched"
 
 
 def _preflight_model_failures(
@@ -4488,7 +4475,10 @@ def _preflight_model_failures(
                 f"unverified; run `{' '.join(listing)}` by hand"
             )
         elif not _model_in_catalogue(
-            model, catalogue.entries, thinking_suffix=backend == "pi"
+            model,
+            catalogue.entries,
+            thinking_suffix=backend == "pi",
+            thinking_levels=catalogue.thinking_levels,
         ):
             pool_var, single_var = _POOL_ENV_VARS[backend]
             pin_var = pool_var if index is not None else single_var

@@ -384,11 +384,20 @@ Shared CLI helpers used across agent-toolkit scripts.
 - Environment: `AGENT_TOOLKIT_TIMING`, `NO_COLOR`, `TERM`, `XDG_STATE_HOME`
 - Depends on: `migration_lock.py`
 - Exceptions:
+  - `class ModelCatalogueError(ValueError)` — A model catalogue could not be read or did not have an expected shape.
   - `class JsonlWriteError(Exception)` — Raised by append_jsonl(..., on_error="raise") when the write fails.
   - `class VersionLookupError(RuntimeError)` — A backend binary's ``--version`` could not be read.
 - Public classes:
+  - `class ModelCatalogue` — A fail-loud model catalogue with optional per-model thinking levels.
   - `class Palette` — ANSI colorizer that no-ops when color isn't appropriate.
 - Public functions:
+  - `parse_agy_model_catalogue(output: str) -> ModelCatalogue` — Parse agy's ``id<TAB>Display Name`` model listing.
+  - `load_agy_model_catalogue(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout: int = 60) -> ModelCatalogue` — Read agy's model catalogue, raising instead of silently passing.
+  - `load_pi_model_catalogue(*, home: Path | None = None, provider: str | None = None) -> ModelCatalogue` — Read pi's structured models-store.json for one or all providers.
+  - `resolve_pi_provider(*, home: Path | None = None) -> str` — Resolve pi's launch provider from its settings, fail loudly on drift.
+  - `validate_pinned_model(kind: str, model: str, *, provider: str | None = None, home: Path | None = None, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> None` — Fail if a pinned launch model is absent or invalid for kind.
+  - `match_model(model: str, catalogue: ModelCatalogue, *, thinking_suffix: bool = False) -> tuple[Literal['matched', 'model_missing', 'suffix_invalid'], str, str | None]` — Match an exact model id first, then an optional pi :thinking suffix.
+  - `nearest_model_ids(model: str, entries: frozenset[str], limit: int = 5) -> str` — Render the closest catalogue ids for a model refusal.
   - `add_verbosity_args(parser: argparse.ArgumentParser) -> None` — Add mutually-exclusive --quiet/-q and --verbose/-v flags to a parser.
   - `vprint(msg: str, *, verbose: bool, file: TextIO | None = None) -> None` — Print a diagnostic message when verbose mode is enabled.
   - `qprint(msg: str, *, quiet: bool, file: TextIO | None = None) -> None` — Print a message unless quiet mode is enabled.
@@ -1408,7 +1417,7 @@ Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
   - `launch --slug <SLUG> [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
-    - `--model` — model passed through to harness after a bare --
+    - `--model` — pinned model; pi/agy are preflighted against their catalogues before launch
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)

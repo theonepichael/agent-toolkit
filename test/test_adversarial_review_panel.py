@@ -11,6 +11,7 @@ test calls a real backend.
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -1687,6 +1688,27 @@ def _pi_pinned_provider() -> str:
 class PreflightModelTests(_PanelTestCase):
     """The configured-model preflight: catalogue check, never a live probe."""
 
+    def _write_pi_registry(self, models: list[dict[str, object]]) -> None:
+        settings = Path.home() / ".pi" / "agent" / "settings.json"
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        settings.write_text(
+            json.dumps({"defaultProvider": "opencode-go"}),
+            encoding="utf-8",
+        )
+        registry = Path.home() / ".pi" / "agent" / "models-store.json"
+        registry.parent.mkdir(parents=True, exist_ok=True)
+        registry.write_text(
+            json.dumps(
+                {
+                    "opencode-go": {
+                        "models": models,
+                        "lastModified": 1,
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
     @pytest.mark.regression(
         "model-catalogue-unreadable-is-reported-not-skipped",
         "AssertionError: Items in the second set but not the first:",
@@ -1700,6 +1722,7 @@ class PreflightModelTests(_PanelTestCase):
         from a backend that publishes no listing at all, so the slot survives
         unverified.
         """
+        self._write_pi_registry([])
         listings = {
             # agy without its id<TAB>display-name shape.
             "agy": "gemini-4-neon-high  Gemini 4 Neon (High)\n",
@@ -1745,6 +1768,15 @@ class PreflightModelTests(_PanelTestCase):
     )
     def test_panel_drops_unreadable_catalogue_panelist_and_keeps_rest(self) -> None:
         """One unreadable listing costs that panelist, not the panel."""
+        self._write_pi_registry(
+            [
+                {
+                    "id": "glm-5.2",
+                    "provider": "opencode-go",
+                    "type": "chat",
+                }
+            ]
+        )
         listings = {
             "agy": "gemini-4-neon-high  Gemini 4 Neon (High)\n",
             "pi": (
@@ -1921,16 +1953,16 @@ class PreflightModelTests(_PanelTestCase):
             frozenset({"gemini-4-neon-high", "Gemini 4 Neon (High)"}),
         )
 
-        pi_out = (
-            "provider     model    context  max-out  thinking  images\n"
-            "opencode-go  glm-5.2  200K     16.4K    no        no\n"
-            "other        zai-x    1M       1K       no        no\n"
+        self._write_pi_registry(
+            [
+                {
+                    "id": "glm-5.2",
+                    "provider": "opencode-go",
+                    "type": "chat",
+                }
+            ]
         )
-        catalogue = _real_available_models(
-            "pi", run_command=lambda *a, **k: _completed(a[0], stdout=pi_out)
-        )
-        # The runner pins opencode-go, so a row under another provider is not
-        # reachable and must not count as available.
+        catalogue = _real_available_models("pi")
         self.assertEqual(
             catalogue.entries, frozenset({"opencode-go/glm-5.2", "glm-5.2"})
         )
@@ -1981,6 +2013,9 @@ class PreflightModelTests(_PanelTestCase):
         # perfectly good configured model as stale. It is also not silence —
         # the reason is reported so a format change cannot pass for "nothing
         # to check".
+        (Path.home() / ".pi" / "agent" / "models-store.json").unlink(
+            missing_ok=True
+        )
         status_pi = _real_available_models(
             "pi",
             run_command=lambda *a, **k: _completed(
@@ -2034,6 +2069,7 @@ class PreflightModelTests(_PanelTestCase):
 
     def test_unreadable_listing_names_the_empty_case(self) -> None:
         """The reason distinguishes a changed table from an absent pinned row."""
+        self._write_pi_registry([])
         # A row in another provider: the table is readable, the pinned
         # provider simply has no row.
         pinned = _pi_pinned_provider()
@@ -2058,21 +2094,14 @@ class PreflightModelTests(_PanelTestCase):
         )
         self.assertEqual(changed_pi.entries, frozenset())
         self.assertTrue(changed_pi.unrecognised)
-        self.assertIn("this parser expects", changed_pi.detail)
+        self.assertIn("no chat models", changed_pi.detail)
 
-        # No provider pinned: no row is reachable, so the table itself is the
-        # thing that could not be used.
-        with patch.dict(llm_backends.BACKEND_ISOLATION["pi"], {"_provider": None}):
-            unpinned = _real_available_models(
-                "pi",
-                run_command=lambda *a, **k: _completed(
-                    a[0],
-                    stdout=f"provider  model  context\n{pinned}  glm-5.2  200K\n",
-                ),
-            )
+        # Review dispatch pins opencode-go independently of launch settings.
+        self._write_pi_registry([])
+        unpinned = _real_available_models("pi")
         self.assertEqual(unpinned.entries, frozenset())
         self.assertTrue(unpinned.unrecognised)
-        self.assertIn("this parser expects", unpinned.detail)
+        self.assertIn("no chat models", unpinned.detail)
 
     def test_model_catalogue_refuses_entries_and_reason_together(self) -> None:
         with self.assertRaises(ValueError):
