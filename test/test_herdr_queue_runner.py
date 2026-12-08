@@ -593,9 +593,6 @@ class LaunchTests(DelegateTests):
         with (
             mock.patch.object(herdr_queue_runner, "resolve_backlog_item", return_value=item),
             mock.patch.object(
-                herdr_queue_runner, "resolve_item_repos", return_value={repo_root}
-            ),
-            mock.patch.object(
                 herdr_queue_runner,
                 "prepare_worker_worktree",
                 return_value="/tmp/copilot-item-worktree",
@@ -901,91 +898,86 @@ class CopilotKindTests(DelegateTests):
         self.assertEqual(argv[5:7], ["--pane", "w:p1"])
         sep = argv.index("--")
         passthrough = argv[sep + 1 :]
-        self.assertIn("--session-id", passthrough)
         self.assertEqual(
-            passthrough[passthrough.index("--session-id") + 1],
-            "123e4567-e89b-12d3-a456-426614174000",
+            passthrough,
+            [
+                "--session-id",
+                "123e4567-e89b-12d3-a456-426614174000",
+                "--allow-all-tools",
+                "--allow-all-paths",
+                "--model",
+                "gpt-5",
+            ],
         )
-        self.assertIn("--allow-all-tools", passthrough)
-        self.assertNotIn("--plugin-dir", passthrough)
-        self.assertIn("--model", passthrough)
-        self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-5")
-
-    def test_build_agent_start_argv_copilot_passes_add_dir_roots(self) -> None:
-        argv = herdr_queue_runner.build_agent_start_argv(
+        # Both grants describe an unattended worker: with allow_all_tools off,
+        # neither travels. No -- separator is emitted here (no session id, no
+        # model), so the whole argv is what gets inspected.
+        restricted = herdr_queue_runner.build_agent_start_argv(
             name="copilot-worker",
             pane="w:p1",
             model=None,
             kind="copilot",
-            writable_roots=["/tmp/agent-toolkit-atk-example", "/tmp/toolkit data"],
+            session_id=None,
+            allow_all_tools=False,
         )
-        passthrough = argv[argv.index("--") + 1 :]
         self.assertEqual(
-            passthrough,
-            [
-                "--allow-all-tools",
-                "--add-dir",
-                "/tmp/agent-toolkit-atk-example",
-                "--add-dir",
-                "/tmp/toolkit data",
-            ],
+            restricted,
+            ["agent", "start", "copilot-worker", "--kind", "copilot", "--pane", "w:p1"],
         )
-        # The wider grant is never the answer: it disables path verification.
-        self.assertNotIn("--allow-all-paths", passthrough)
+        # A caller-supplied root list is ignored: --allow-all-paths replaced
+        # the root grant entirely, so no --add-dir can leak back in.
+        with_root = herdr_queue_runner.build_agent_start_argv(
+            name="copilot-worker",
+            pane="w:p1",
+            model=None,
+            kind="copilot",
+            allow_all_tools=True,
+            writable_roots=["/tmp/root"],
+        )
+        self.assertEqual(
+            with_root[with_root.index("--") + 1 :],
+            ["--allow-all-tools", "--allow-all-paths"],
+        )
 
     @pytest.mark.regression(
-        "copilot-launch-omits-toolkit-data-add-dir",
-        "AssertionError: Lists differ: [] != ['/tmp/tmpopay58bi/data']",
+        "copilot-launch-passes-allow-all-paths",
+        "AssertionError: Lists differ: ['--add-dir'] != ['--allow-all-paths']",
     )
-    def test_launch_copilot_grants_toolkit_data_dir(self) -> None:
-        """A copilot launch starts in its worktree and grants the data dir."""
+    def test_launch_copilot_passes_allow_all_paths_without_add_dir(self) -> None:
+        """A copilot launch turns path verification off and grants no roots."""
         repo_root = Path(tempfile.gettempdir()) / "copilot-worktree-repo"
         item = {
             "id": "atk-example",
             "related_files": [{"path": str(repo_root / "f.py")}],
         }
         fake = FakeHerdr()
-        with tempfile.TemporaryDirectory() as toolkit_home:
-            with (
-                mock.patch.object(herdr_queue_runner, "herdr", fake),
-                mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
-                mock.patch.object(
-                    herdr_queue_runner, "resolve_backlog_item", return_value=item
-                ),
-                # Resolved by the pre-change launch path only; kept so a red run
-                # fails on the missing --add-dir rather than in setup.
-                mock.patch.object(
-                    herdr_queue_runner, "resolve_item_repos", return_value={repo_root}
-                ),
-                mock.patch.object(
-                    herdr_queue_runner,
-                    "prepare_worker_worktree",
-                    return_value="/tmp/copilot-item-worktree",
-                ) as prepare,
-                mock.patch.dict(
-                    os.environ,
-                    {"HERDR_ENV": "1", "AGENT_TOOLKIT_HOME": toolkit_home},
-                ),
-            ):
-                code, _out, err = self.run_main(
-                    ["launch", "--slug", "atk-example", "--kind", "copilot"]
-                )
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner, "resolve_backlog_item", return_value=item
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ) as prepare,
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _out, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "copilot"]
+            )
         self.assertEqual(code, 0, err)
 
         start = fake.named("agent", "start")[0]
         passthrough = start[start.index("--") + 1 :]
-        # Asserted before the mock call: on the pre-change code this is what
-        # fails, not an uncalled mock. The worktree needs no entry -- starting
-        # the tab there puts it inside the session's allowlist already.
+        # Path verification is off: no finite --add-dir list can cover every
+        # symlink target -- Copilot checks the resolved path, and
+        # ~/.agent-toolkit/scripts/* resolve into the main checkout.
         self.assertEqual(
-            [
-                passthrough[i + 1]
-                for i, arg in enumerate(passthrough)
-                if arg == "--add-dir"
-            ],
-            [str(Path(toolkit_home) / "data")],
+            [arg for arg in passthrough if arg in ("--allow-all-paths", "--add-dir")],
+            ["--allow-all-paths"],
         )
-        self.assertNotIn("--allow-all-paths", passthrough)
         prepare.assert_called_once_with("atk-example")
         # The agy/codex launch arrangement: the tab starts in the worktree.
         create = fake.named("tab", "create")[0]
@@ -1004,13 +996,6 @@ class CopilotKindTests(DelegateTests):
             mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.object(
                 herdr_queue_runner, "resolve_backlog_item", return_value=item
-            ),
-            # Resolved by the pre-change launch path only, so a red run reaches
-            # the code-0 assertion instead of refusing in setup.
-            mock.patch.object(
-                herdr_queue_runner,
-                "resolve_item_repos",
-                return_value={Path("/tmp/copilot-worktree-repo")},
             ),
             mock.patch.object(
                 herdr_queue_runner,

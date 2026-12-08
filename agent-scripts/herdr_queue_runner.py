@@ -560,8 +560,13 @@ def build_agent_start_argv(
             session_args += ["--session-id", session_id]
         if allow_all_tools:
             session_args += ["--allow-all-tools"]
-        for root in writable_roots or []:
-            session_args += ["--add-dir", root]
+            # Path verification is off on purpose. Copilot checks the resolved
+            # symlink target, so no finite --add-dir list can cover this setup:
+            # ~/.agent-toolkit/scripts/* resolve into the main checkout, and
+            # every extra root only moves the boundary. guard_rails.py (wired to
+            # Copilot's preToolUse hook) is the protection layer instead, as it
+            # is for pi workers -- see the foreman skill's Copilot limitations.
+            session_args += ["--allow-all-paths"]
         if model:
             session_args += ["--model", model]
         if session_args:
@@ -3884,14 +3889,6 @@ def cmd_launch(args: argparse.Namespace) -> None:
             trust_agy_dir(cwd)
         elif kind == "codex":
             writable_roots = codex_writable_roots()
-        elif kind == "copilot":
-            # Starting in the worktree puts it inside Copilot's session
-            # allowlist already, so the one path it still needs granted is the
-            # toolkit data dir its spec and critique files live under.
-            # --add-dir validates each entry at startup ("Directory does not
-            # exist or cannot be accessed"), and that dir exists by now: the
-            # worktree was just resolved out of the store under it.
-            writable_roots = [str(agent_toolkit_paths.path_for("work-items").parent)]
     elif args.cwd is None:
         cwd = resolve_worker_cwd(args.slug)
 

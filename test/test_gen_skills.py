@@ -1084,8 +1084,17 @@ class ForemanSendBackTests(unittest.TestCase):
             copilot_section = raw.split(
                 "### Known limitations: Copilot workers", 1
             )[1].split("## 2.", 1)[0]
+            copilot_flat = " ".join(copilot_section.split())
             self.assertIn("herdr_queue_runner.py answer", copilot_section, path)
             self.assertIn("ask_user", copilot_section, path)
+            # The launch arrangement the runner actually uses: path
+            # verification off, no --add-dir enumeration, and the guard's own
+            # reach named (which tools it covers, and the gaps that remain).
+            self.assertIn("with path verification off", copilot_flat, path)
+            self.assertIn("never given `--add-dir` roots", copilot_flat, path)
+            self.assertIn("apply_patch", copilot_flat, path)
+            self.assertIn("Accepted gaps", copilot_flat, path)
+            self.assertIn("Denied by preToolUse hook", copilot_flat, path)
             warning_lines = [
                 line
                 for line in copilot_section.splitlines()
