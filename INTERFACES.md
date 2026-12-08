@@ -1502,11 +1502,16 @@ Launch supported agents in herdr tabs to work backlog items.
   - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker') -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
   - `herdr(argv: list[str]) -> dict[str, object]` — Run a herdr command and return its parsed JSON result.
   - `read_pane_text(pane: str, *, source: str = 'visible') -> str` — Read a pane's terminal snapshot via `herdr pane read`.
-  - `trust_prompt_refusal(*, pane: str, kind: str, exc: RefusedError) -> RefusedError` — Upgrade an agy ``agent_not_ready`` refusal to a trust-prompt message.
-  - `check_agy_login(config_dir: Path | None = None) -> None` — Refuse launch if agy is not logged in.
+  - `trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedError` — Report an untrusted workspace as a *possible* cause of an agy startup block.
+  - `agy_history_path() -> Path` — agy's own record of submitted prompts (``AGY_CONFIG_DIR/history.jsonl``).
+  - `agy_history_baseline(path: Path | None = None) -> tuple[int, tuple[int, int] | None, int]` — ``(offset, (st_dev, st_ino) | None, in_flight_bytes)``, taken pre-send.
+  - `agy_prompt_delivered(prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], *, path: Path | None = None) -> bool` — Whether agy recorded ``prompt`` for ``workspace`` after ``baseline``.
+  - `probe_agy_login(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout_s: float = AGY_LOGIN_PROBE_TIMEOUT_S) -> None` — Refuse unless `agy usage` exits 0 -- exit status is the whole signal.
+  - `check_agy_login() -> None` — Refuse launch unless agy can authenticate (see :func:`probe_agy_login`).
   - `trust_agy_dir(dir_path: str) -> None` — Ensure agy's trustedWorkspaces lists ``dir_path`` before an agy launch.
   - `prune_agy_trust_entries() -> None` — Best-effort prune of vanished agy trusted-workspace entries.
   - `confirm_prompt_receipt(*, pane: str, tab: str, name: str, prompt: str, timeout_s: float = AGY_PROMPT_TIMEOUT_S, poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S, max_resends: int = 1) -> None` — Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing.
+  - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = AGY_PROMPT_TIMEOUT_S, poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
 - Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
 - Tested by: `test/test_copilot_author_model.py`, `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`
 

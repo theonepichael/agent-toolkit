@@ -36,7 +36,6 @@ TOOLKIT_DATA = "none"
 
 SETTINGS_DEFAULT = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 TRUST_KEY = "trustedWorkspaces"
-TRUST_PROMPT_TEXT = "Do you trust the contents of this project?"
 
 # Bounded re-read when the file changes under us between read and replace. The
 # final re-stat cannot be made atomic with the replace, so this is detect-and-

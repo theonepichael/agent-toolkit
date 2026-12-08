@@ -65,6 +65,11 @@ call cap, send-back, approve and close — as a pi worker does (drill of
   Approving one takes a single `herdr agent send-keys <pane> enter` with option 1
   highlighted, and only for commands the operator has authorized; never pick an
   "always allow" option.
+- **A refused prompt receipt means the prompt was already submitted.** agy
+  prompt delivery is confirmed from agy's own submission log, so an
+  unconfirmed launch fails with `prompt_unconfirmed` after exactly one
+  submission — the tab is left live with nothing re-sent. Inspect that tab
+  instead of relaunching, or the item gets two workers.
 
 ### Known limitations: Copilot workers
 

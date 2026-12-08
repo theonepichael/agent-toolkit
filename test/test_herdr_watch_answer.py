@@ -1349,6 +1349,11 @@ class HandoffTests(unittest.TestCase):
 
     def test_handoff_accepts_agy_kind(self) -> None:
         fake = AnswerFakeHerdr([], [])
+        agy_dir = Path.home() / ".gemini" / "antigravity-cli"
+        agy_dir.mkdir(parents=True, exist_ok=True)
+        history = agy_dir / "history.jsonl"
+        history.write_bytes(b"")
+        self.addCleanup(history.unlink, True)
 
         def fake_launch(argv: list[str]) -> dict[str, object]:
             if argv[0] == "tab" and argv[1] == "create":
@@ -1363,6 +1368,18 @@ class HandoffTests(unittest.TestCase):
                 return {"result": {}}
             if argv[0] == "agent" and argv[1] == "prompt":
                 fake.calls.append(list(argv))
+                # agy records the submission itself; that record is what the
+                # launch path confirms delivery from (never the pane echo).
+                create = next(
+                    c for c in fake.calls if c[0] == "tab" and c[1] == "create"
+                )
+                record = {
+                    "display": argv[3],
+                    "timestamp": 0,
+                    "workspace": create[create.index("--cwd") + 1],
+                }
+                with history.open("ab") as handle:
+                    handle.write(json.dumps(record).encode("utf-8") + b"\n")
                 return {"result": {}}
             if argv[0] == "pane" and argv[1] == "read":
                 prompts = [
@@ -1371,14 +1388,25 @@ class HandoffTests(unittest.TestCase):
                 return {"result": {"text": "\n".join(prompts)}}
             return {"result": {}}
 
-        agy_dir = Path.home() / ".gemini" / "antigravity-cli"
-        agy_dir.mkdir(parents=True, exist_ok=True)
         (agy_dir / "antigravity-oauth-token").write_text(
-            json.dumps({"token": "fake"}), encoding="utf-8"
+            json.dumps(
+                {
+                    "token": {
+                        "access_token": "fake-access",
+                        "refresh_token": "fake-refresh",
+                    }
+                }
+            ),
+            encoding="utf-8",
         )
 
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake_launch),
+            mock.patch.object(
+                herdr_queue_runner.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(["agy", "usage"], 0, "", ""),
+            ),
             mock.patch.object(
                 herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
             ),

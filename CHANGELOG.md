@@ -14,6 +14,24 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`herdr_queue_runner.py`'s agy launch checks read agy's own state, not its
+  screen:** three launch decisions were made from rendered or anecdotal text,
+  so a reflowed pane or a reworded log changed them. (1) Prompt delivery was
+  polled for in the pane snapshot and re-sent when agy had wrapped the echo;
+  it is now confirmed from `~/.gemini/antigravity-cli/history.jsonl` — the
+  record agy writes per submitted prompt, matched by append-after-baseline,
+  workspace and exact prompt — and there is no re-send path at all: an
+  unconfirmable delivery raises `prompt_unconfirmed` saying the prompt was
+  already submitted, leaving the tab for the operator. (2) `check_agy_login`
+  grepped `cli.log` for one English sentence and waved a reworded one through;
+  it now runs `agy usage` and decides from its exit status alone (any non-zero
+  refuses, carrying the exit code and a masked excerpt of agy's own output),
+  and no longer inspects the credential file. (3) The workspace-trust
+  diagnosis matched the dialog's on-screen wording; it now reads
+  `settings.json`'s `trustedWorkspaces` and reports a missing entry as a
+  *possible* cause under the original failure. An agy launch can therefore
+  now refuse where it used to proceed — by design, and loudly.
+
 - **`adversarial_review.py` refuses a routing mode as `--author-model`:**
   `--author-model auto` used to resolve to a model family literally named
   `auto` — one no reviewer has — so it excluded nobody while the critique

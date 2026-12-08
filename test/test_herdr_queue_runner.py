@@ -33,7 +33,14 @@ from pytest_shim import pytest  # noqa: E402
 
 
 class FakeHerdr:
-    """Stands in for the herdr binary: records argv, answers canned JSON."""
+    """Stands in for the herdr binary: records argv, answers canned JSON.
+
+    It also stands in for agy itself where the launch path reads agy's own
+    state: every `agent prompt` appends a record to agy's submission history,
+    in the workspace the tab was created for, exactly as agy does. That is an
+    external boundary (a file agy writes), not a helper this code owns, which
+    is what lets the launch tests exercise the real reader.
+    """
 
     def __init__(
         self,
@@ -42,6 +49,8 @@ class FakeHerdr:
         agent_list_script: list[list[dict[str, str]]] | None = None,
         pane_text: str | None = None,
         pane_read_script: list[str] | None = None,
+        record_history: bool = True,
+        on_prompt: Callable[[str], None] | None = None,
     ) -> None:
         self.tabs = list(tabs or [])
         self.agents = list(agents or [])
@@ -51,7 +60,24 @@ class FakeHerdr:
         self.pane_read_script = (
             list(pane_read_script) if pane_read_script is not None else None
         )
+        self.record_history = record_history
+        self.on_prompt = on_prompt
+        self.cwd: str | None = None
         self.calls: list[list[str]] = []
+
+    def write_history(self, prompt: str, workspace: str | None = None) -> None:
+        """Append one agy submission record (agy's own file, its own format)."""
+        record = {
+            "display": prompt,
+            "timestamp": 0,
+            "workspace": workspace if workspace is not None else (self.cwd or ""),
+        }
+        path = agy_history_file()
+        # agy creates its own config dir; a test class that skips the shared
+        # fixture reset must still get a writable history file.
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("ab") as handle:
+            handle.write(json.dumps(record).encode("utf-8") + b"\n")
 
     def __call__(self, argv: list[str]) -> dict[str, object]:
         self.calls.append(list(argv))
@@ -67,6 +93,7 @@ class FakeHerdr:
                 return {"result": {"agents": self.agent_list_script.pop(0)}}
             return {"result": {"agents": list(self.agents)}}
         if head == ("tab", "create"):
+            self.cwd = argv[argv.index("--cwd") + 1]
             return {
                 "result": {
                     "root_pane": {"pane_id": "w9:pN"},
@@ -76,6 +103,10 @@ class FakeHerdr:
         if head in (("agent", "start"), ("agent", "prompt")):
             if head == ("agent", "start"):
                 self.agents = [*self.agents, {"name": argv[2]}]
+            elif self.on_prompt is not None:
+                self.on_prompt(argv[3])
+            elif self.record_history:
+                self.write_history(argv[3])
             return {"result": {}}
         if head == ("pane", "read"):
             if self.pane_read_script is not None:
@@ -463,16 +494,77 @@ def _named(argvs: list[list[str]], command: str, subcommand: str) -> list[list[s
     return [a for a in argvs if a[0] == command and a[1] == subcommand]
 
 
+def agy_config_dir() -> Path:
+    """agy's own config dir under the sandbox HOME (what the code reads)."""
+    return Path.home() / ".gemini" / "antigravity-cli"
+
+
+def agy_history_file() -> Path:
+    return agy_config_dir() / "history.jsonl"
+
+
 class DelegateTests(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
-        agy_dir = Path.home() / ".gemini" / "antigravity-cli"
+        self.reset_agy_fixtures()
+        self.mock_agy_usage()
+
+    def mock_agy_usage(self) -> None:
+        """Answer `agy usage`; delegate every other argv to the real runner.
+
+        Pre-fix code calls nothing here, so it sees exactly today's behaviour —
+        which is what lets a login regression test be red for a behavioural
+        reason. The real runner stays wrapped by the conftest subprocess guard.
+        """
+        self.agy_usage_rc = 0
+        self.agy_usage_stderr = ""
+        self.agy_usage_stdout = ""
+        self.agy_usage_exc: BaseException | None = None
+        real_run = subprocess.run
+
+        def fake_run(argv, *args, **kwargs):
+            if list(argv)[:2] == ["agy", "usage"]:
+                if self.agy_usage_exc is not None:
+                    raise self.agy_usage_exc
+                return subprocess.CompletedProcess(
+                    list(argv),
+                    self.agy_usage_rc,
+                    self.agy_usage_stdout,
+                    self.agy_usage_stderr,
+                )
+            return real_run(argv, *args, **kwargs)
+
+        patcher = mock.patch.object(herdr_queue_runner.subprocess, "run", fake_run)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def reset_agy_fixtures(self) -> None:
+        """Fresh agy credential and history before every test.
+
+        The whole suite shares one sandbox HOME, so these are rewritten
+        unconditionally: a test that corrupts either file must not leak into the
+        next one.
+        """
+        agy_dir = agy_config_dir()
         agy_dir.mkdir(parents=True, exist_ok=True)
-        token_path = agy_dir / "antigravity-oauth-token"
-        if not token_path.exists():
-            token_path.write_text(
-                json.dumps({"token": "fake-test-token"}), encoding="utf-8"
-            )
+        (agy_dir / "antigravity-oauth-token").write_text(
+            json.dumps(
+                {
+                    "token": {
+                        "access_token": "fake-access",
+                        "refresh_token": "fake-refresh",
+                        "expiry": "2030-01-01T00:00:00+00:00",
+                        "expires_in": 3599,
+                        "token_type": "Bearer",
+                    },
+                    "auth_method": "consumer",
+                }
+            ),
+            encoding="utf-8",
+        )
+        agy_history_file().write_bytes(b"")
+        for path in (agy_dir / "antigravity-oauth-token", agy_history_file()):
+            self.addCleanup(path.unlink, True)
 
     def run_main(self, argv: list[str]) -> tuple[int, str, str]:
         """Run main() with the given argv, returning (exit_code, stdout, stderr)."""
@@ -525,6 +617,10 @@ class PromptContractTests(unittest.TestCase):
 @mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
 class LaunchTests(DelegateTests):
     def setUp(self) -> None:
+        # No super() call: this class replaces the parent's herdr fake, so it
+        # repeats the parent's fixture setup explicitly rather than inheriting it.
+        self.reset_agy_fixtures()
+        self.mock_agy_usage()
         self.fake = FakeHerdr()
         patcher = mock.patch.object(herdr_queue_runner, "herdr", self.fake)
         patcher.start()
@@ -1284,112 +1380,264 @@ class FakeClaimsLookup:
 
 
 class AgyPromptReceiptTests(DelegateTests):
-    """Confirm prompt receipt after launch for agy workers."""
+    """An agy launch confirms delivery from agy's own history, never from the pane."""
 
     def setUp(self) -> None:
         super().setUp()
         self.mock_agy_trust()
 
-    def test_agy_prompt_receipt_immediate(self) -> None:
+    def launch_agy(
+        self, fake: FakeHerdr
+    ) -> tuple[int, str, str]:
+        """Launch an agy worker against ``fake`` with a driven clock (no real waits)."""
+        clock = [100.0]
+
+        def sleep(_s: float) -> None:
+            clock[0] += 10.0
+
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
+            ),
+            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: clock[0]),
+            mock.patch.object(herdr_queue_runner.time, "sleep", sleep),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            return self.run_main(
+                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+            )
+
+    @pytest.mark.regression(
+        "agy-prompt-delivery-decided-from-pane-echo", "AssertionError: 1 != 0"
+    )
+    def test_delivered_prompt_confirmed_despite_wrapped_pane_echo(self) -> None:
+        # agy reflows the echo at the pane width; the history record is intact.
+        fake = FakeHerdr(
+            pane_text="banner line\n/backlog-item --auto iron-lb-\n   example\n"
+        )
+        code, _, _ = self.launch_agy(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        # No agy launch decision reads rendered text any more.
+        self.assertEqual(fake.named("pane", "read"), [])
+
+    @pytest.mark.regression(
+        "agy-prompt-delivery-unconfirmed-resends",
+        "AssertionError: 0 != 1",
+    )
+    def test_unconfirmed_delivery_refuses_without_resending(self) -> None:
+        # The pane still shows the prompt (so pre-fix code believed it landed);
+        # agy never recorded it, which is the only evidence that counts.
+        fake = FakeHerdr(
+            record_history=False,
+            pane_text="/backlog-item --auto iron-lb-example",
+        )
+        code, _, err = self.launch_agy(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertIn("history.jsonl", err)
+
+    @pytest.mark.regression(
+        "agy-prompt-delivery-workspace-mismatch",
+        "AssertionError: 0 != 1",
+    )
+    def test_record_for_another_workspace_is_ignored(self) -> None:
+        path = agy_history_file()
+
+        def on_prompt(prompt: str) -> None:
+            record = {
+                "display": prompt,
+                "timestamp": 0,
+                "workspace": "/tmp/somewhere-else",
+            }
+            with path.open("ab") as handle:
+                handle.write(json.dumps(record).encode("utf-8") + b"\n")
+
+        fake = FakeHerdr(
+            on_prompt=on_prompt,
+            pane_text="/backlog-item --auto iron-lb-example",
+        )
+        code, _, _ = self.launch_agy(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+
+    @pytest.mark.regression(
+        "agy-history-unparseable-line-passes",
+        "AssertionError: 0 != 1",
+    )
+    def test_unparseable_history_line_refuses(self) -> None:
+        path = agy_history_file()
+
+        def on_prompt(_prompt: str) -> None:
+            with path.open("ab") as handle:
+                handle.write(b"not json\n")
+
+        fake = FakeHerdr(
+            on_prompt=on_prompt,
+            pane_text="/backlog-item --auto iron-lb-example",
+        )
+        code, _, err = self.launch_agy(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+        self.assertIn("history.jsonl", err)
+
+    @pytest.mark.regression(
+        "agy-history-replaced-file-passes",
+        "AssertionError: 0 != 1",
+    )
+    def test_replaced_history_file_refuses(self) -> None:
+        path = agy_history_file()
+
+        def on_prompt(prompt: str) -> None:
+            replacement = path.with_suffix(".new")
+            replacement.write_text(
+                json.dumps(
+                    {"display": prompt, "timestamp": 0, "workspace": "/tmp/item"}
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            os.replace(replacement, path)
+
+        fake = FakeHerdr(
+            on_prompt=on_prompt,
+            pane_text="/backlog-item --auto iron-lb-example",
+        )
+        code, _, _ = self.launch_agy(fake)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+
+    @pytest.mark.regression(
+        "agy-in-flight-record-credited-as-delivery",
+        "AssertionError: 0 != 1",
+    )
+    def test_record_in_flight_at_baseline_is_not_credited(self) -> None:
+        path = agy_history_file()
+        path.write_bytes(
+            b'{"display": "/backlog-item --auto iron-lb-example", '
+            b'"workspace": "/tmp/item"'
+        )
+
+        def on_prompt(_prompt: str) -> None:
+            with path.open("ab") as handle:
+                handle.write(b"}\n")
+
+        fake = FakeHerdr(
+            on_prompt=on_prompt,
+            pane_text="/backlog-item --auto iron-lb-example",
+        )
+        code, _, _ = self.launch_agy(fake)
+        self.assertEqual(code, 1)
+
+    def test_in_flight_record_then_real_one_confirms(self) -> None:
+        """Control for the skip: the pre-send record is dropped, ours still counts.
+
+        The pre-send record carries a *different* prompt, so a pass cannot come
+        from crediting it; only the skip of exactly one record plus this
+        launch's own record explains it.
+        """
+        path = agy_history_file()
+        path.write_bytes(
+            b'{"display": "/backlog-item --auto some-earlier-item", '
+            b'"workspace": "/tmp/item"'
+        )
         fake = FakeHerdr()
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(
-                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
-            ),
-            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            code, out, err = self.run_main(
-                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
-            )
-            self.assertEqual(code, 0)
-            self.assertEqual(len(fake.named("agent", "prompt")), 1)
-            self.assertTrue(len(fake.named("pane", "read")) >= 1)
 
-    def test_agy_prompt_receipt_retried_after_initial_drop(self) -> None:
-        fake = FakeHerdr(
-            pane_read_script=[
-                "banner only: ✓ 3s · done",
+        def on_prompt(prompt: str) -> None:
+            with path.open("ab") as handle:
+                handle.write(b"}\n")
+            fake.write_history(prompt)
+
+        fake.on_prompt = on_prompt
+        code, _, _ = self.launch_agy(fake)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.named("agent", "prompt")), 1)
+
+    def test_unconfirmed_delivery_carries_the_unconfirmed_code(self) -> None:
+        """The refusal code is what callers and the foreman key on."""
+        baseline = herdr_queue_runner.agy_history_baseline()
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.confirm_agy_prompt_receipt(
+                pane="w9:pN",
+                tab="w9:tN",
+                prompt="/backlog-item --auto iron-lb-example",
+                workspace="/tmp/item",
+                baseline=baseline,
+                timeout_s=0.0,
+            )
+        self.assertEqual(ctx.exception.code, "prompt_unconfirmed")
+
+    def test_shrunk_history_file_refuses(self) -> None:
+        """Same inode, fewer bytes: growth is the only thing that can confirm."""
+        path = agy_history_file()
+        path.write_bytes(
+            b'{"display": "earlier", "workspace": "/tmp/item"}\n'
+        )
+        baseline = herdr_queue_runner.agy_history_baseline()
+        path.write_bytes(b"")
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.agy_prompt_delivered(
                 "/backlog-item --auto iron-lb-example",
-            ]
-        )
-        clock = [100.0]
-        def sleep(_s: float) -> None:
-            clock[0] += 10.0
-
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(
-                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
-            ),
-            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: clock[0]),
-            mock.patch.object(herdr_queue_runner.time, "sleep", sleep),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            code, out, err = self.run_main(
-                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+                "/tmp/item",
+                baseline,
             )
-            self.assertEqual(code, 0)
-            # Re-sent once when initial poll did not find prompt
-            self.assertEqual(len(fake.named("agent", "prompt")), 2)
-            self.assertEqual(len(fake.named("pane", "read")), 2)
+        self.assertIn("shrank", str(ctx.exception))
 
-    def test_agy_prompt_receipt_exhaustion_fails_loudly(self) -> None:
-        fake = FakeHerdr(
-            pane_read_script=[
-                "banner only: ✓ 3s · done",
-                "still no prompt here",
-            ]
-        )
-        clock = [100.0]
-        def sleep(_s: float) -> None:
-            clock[0] += 10.0
-
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(
-                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
-            ),
-            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: clock[0]),
-            mock.patch.object(herdr_queue_runner.time, "sleep", sleep),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            code, out, err = self.run_main(
-                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+    def test_line_that_terminates_into_garbage_refuses(self) -> None:
+        """Bytes arriving in pieces are fine; the completed line must still parse."""
+        path = agy_history_file()
+        baseline = herdr_queue_runner.agy_history_baseline()
+        with path.open("ab") as handle:
+            handle.write(b'{"display": "/backlog-item --auto iron-lb-example"')
+        # Undelivered at this point: nothing terminated, so nothing to judge.
+        self.assertFalse(
+            herdr_queue_runner.agy_prompt_delivered(
+                "/backlog-item --auto iron-lb-example", "/tmp/item", baseline
             )
-            self.assertEqual(code, 1)
-            self.assertIn("prompt was not received", err)
-            self.assertIn("tab w9:tN", err)
-            self.assertIn("pane w9:pN", err)
-            # Re-sent once before giving up
-            self.assertEqual(len(fake.named("agent", "prompt")), 2)
-
-    def test_agy_prompt_receipt_detects_working_status_without_resend(self) -> None:
-        fake = FakeHerdr(
-            pane_read_script=["banner only: ✓ 3s · done"],
-            agents=[{"name": "iron-lb-example", "agent_status": "working"}],
         )
-        clock = [100.0]
-        def sleep(_s: float) -> None:
-            clock[0] += 10.0
-
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(
-                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
-            ),
-            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: clock[0]),
-            mock.patch.object(herdr_queue_runner.time, "sleep", sleep),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            code, out, err = self.run_main(
-                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+        with path.open("ab") as handle:
+            handle.write(b" trailing garbage\n")
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.agy_prompt_delivered(
+                "/backlog-item --auto iron-lb-example", "/tmp/item", baseline
             )
-            self.assertEqual(code, 0)
-            # The agent is working, so no resend is performed
-            self.assertEqual(len(fake.named("agent", "prompt")), 1)
-            self.assertEqual(len(fake.named("agent", "list")), 1)
+        self.assertIn("non-JSON", str(ctx.exception))
+
+    def test_blank_line_in_history_refuses(self) -> None:
+        path = agy_history_file()
+        baseline = herdr_queue_runner.agy_history_baseline()
+        with path.open("ab") as handle:
+            handle.write(b"\n")
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.agy_prompt_delivered(
+                "/backlog-item --auto iron-lb-example",
+                "/tmp/item",
+                baseline,
+            )
+        self.assertIn("blank line", str(ctx.exception))
+
+    def test_record_after_a_match_is_still_validated(self) -> None:
+        path = agy_history_file()
+        baseline = herdr_queue_runner.agy_history_baseline()
+        with path.open("ab") as handle:
+            handle.write(
+                json.dumps(
+                    {
+                        "display": "/backlog-item --auto iron-lb-example",
+                        "workspace": "/tmp/item",
+                    }
+                ).encode("utf-8")
+                + b"\n"
+                + b'{"renamed": "field"}\n'
+            )
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            herdr_queue_runner.agy_prompt_delivered(
+                "/backlog-item --auto iron-lb-example",
+                "/tmp/item",
+                baseline,
+            )
+        self.assertIn("display", str(ctx.exception))
 
 
 class ProbeSubcommandTests(DelegateTests):
@@ -1451,14 +1699,20 @@ class ProbeSubcommandTests(DelegateTests):
                 self.assertEqual(len(fake.named("tab", "close")), 1)
                 self.assertEqual(fake.named("tab", "close")[0][2], "w9:tN")
 
+    @pytest.mark.regression(
+        "agy-probe-receipt-decided-from-pane-echo",
+        "AssertionError: 0 != 1",
+    )
     def test_probe_failure_reports_fail_and_closes_tab(self) -> None:
+        # agy never records the submission: nothing may be inferred from the pane.
         fake = FakeHerdr(
-            pane_read_script=[
-                "never received prompt",
-                "still never received",
-            ]
+            record_history=False,
+            # An exact pane echo: the pre-fix check read this and passed, which
+            # is the behaviour this test pins as no longer decisive.
+            pane_text=herdr_queue_runner.PROBE_PROMPT,
         )
         clock = [100.0]
+
         def sleep(_s: float) -> None:
             clock[0] += 10.0
 
@@ -1471,6 +1725,8 @@ class ProbeSubcommandTests(DelegateTests):
             code, out, err = self.run_main(["probe", "--kind", "agy"])
             self.assertEqual(code, 1)
             self.assertIn("probe agy: FAIL", err)
+            # One submission only: a probe never re-sends what it sent.
+            self.assertEqual(len(fake.named("agent", "prompt")), 1)
             # Tab is still closed on failure!
             self.assertEqual(len(fake.named("tab", "close")), 1)
             self.assertEqual(fake.named("tab", "close")[0][2], "w9:tN")
@@ -1630,180 +1886,320 @@ class AgyTrustWiringTests(DelegateTests):
             # ensure_trusted failed before any tab was created
             self.assertEqual(fake.calls, [])
 
-    def test_launch_surfaces_trust_prompt_as_distinct_refusal(self) -> None:
-        """The upgraded trust-prompt refusal actually reaches the CLI (integration)."""
+    @pytest.mark.regression(
+        "agy-trust-diagnosis-from-dialog-wording",
+        "AssertionError: 'trustedWorkspaces' not found in "
+        "'[herdr_queue_runner] blocked during startup\n'",
+    )
+    def test_launch_reports_untrusted_workspace_as_possible_cause(self) -> None:
+        """The settings fact reaches the CLI when the worktree was never trusted."""
+        fake = FakeHerdr()
+        with tempfile.TemporaryDirectory() as td:
+            settings = Path(td) / "settings.json"
+            settings.write_text(
+                json.dumps({"trustedWorkspaces": []}), encoding="utf-8"
+            )
+            with (
+                mock.patch.object(
+                    herdr_queue_runner,
+                    "herdr",
+                    side_effect=self._start_blocked(fake),
+                ),
+                mock.patch.object(
+                    herdr_queue_runner,
+                    "prepare_worker_worktree",
+                    return_value="/tmp/item worktree",
+                ),
+                mock.patch.object(
+                    herdr_queue_runner.agy_workspace_trust, "prune_trusted"
+                ),
+                mock.patch.object(herdr_queue_runner.agy_workspace_trust, "ensure_trusted"),
+                mock.patch.object(
+                    herdr_queue_runner.agy_workspace_trust,
+                    "settings_path",
+                    return_value=settings,
+                ),
+                mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            ):
+                code, _, err = self.run_main(
+                    ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("blocked during startup", err)
+        self.assertIn("trustedWorkspaces", err)
 
-        def fake(argv: list[str]) -> dict[str, object]:
-            if argv[0] == "tab" and argv[1] == "create":
-                return {
-                    "result": {
-                        "root_pane": {"pane_id": "w9:pN"},
-                        "tab": {"tab_id": "w9:tN"},
-                    }
-                }
-            if argv[0] == "agent" and argv[1] == "start":
+    @pytest.mark.regression(
+        "agy-trust-diagnosis-from-dialog-wording-probe",
+        "AssertionError: 'trustedWorkspaces' not found in 'probe agy: FAIL "
+        "(blocked during startup)\n'",
+    )
+    def test_probe_reports_untrusted_workspace_as_possible_cause(self) -> None:
+        fake = FakeHerdr()
+        with tempfile.TemporaryDirectory() as td:
+            settings = Path(td) / "settings.json"
+            settings.write_text(
+                json.dumps({"trustedWorkspaces": []}), encoding="utf-8"
+            )
+            with (
+                mock.patch.object(
+                    herdr_queue_runner,
+                    "herdr",
+                    side_effect=self._start_blocked(fake),
+                ),
+                mock.patch.object(
+                    herdr_queue_runner.agy_workspace_trust, "prune_trusted"
+                ),
+                mock.patch.object(herdr_queue_runner.agy_workspace_trust, "ensure_trusted"),
+                mock.patch.object(
+                    herdr_queue_runner.agy_workspace_trust, "remove_trusted"
+                ),
+                mock.patch.object(
+                    herdr_queue_runner.agy_workspace_trust,
+                    "settings_path",
+                    return_value=settings,
+                ),
+                mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            ):
+                code, _, err = self.run_main(["probe", "--kind", "agy"])
+        self.assertEqual(code, 1)
+        self.assertIn("probe agy: FAIL", err)
+        self.assertIn("trustedWorkspaces", err)
+
+    @staticmethod
+    def _start_blocked(fake: FakeHerdr) -> Callable[[list[str]], dict[str, object]]:
+        """``fake``, with ``agent start`` refusing as herdr does on a blocked pane."""
+
+        def herdr_call(argv: list[str]) -> dict[str, object]:
+            if argv[:2] == ["agent", "start"]:
                 raise herdr_queue_runner.RefusedError(
                     "blocked during startup", code="agent_not_ready"
                 )
-            if argv[0] == "pane" and argv[1] == "read":
-                return {
-                    "result": {
-                        "text": "Do you trust the contents of this project? (y/N)"
-                    }
-                }
-            return {"result": {}}
+            return fake(argv)
 
+        return herdr_call
+
+
+class AgyLoginCheckTests(unittest.TestCase):
+    """`agy usage`'s exit status is the whole login check; nothing parses log text."""
+
+    def run_probe(self, **kwargs: object) -> None:
+        herdr_queue_runner.probe_agy_login(**kwargs)  # type: ignore[arg-type]
+
+    def test_exit_zero_passes(self) -> None:
+        calls: list[list[str]] = []
+
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(list(argv), 0, "usage", "")
+
+        self.run_probe(run_command=run_command)
+        self.assertEqual(calls, [["agy", "usage"]])
+
+    def test_nonzero_exit_refuses_with_exit_code(self) -> None:
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(list(argv), 3, "", "gateway said no")
+
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self.run_probe(run_command=run_command)
+        self.assertIn("exited 3", str(ctx.exception))
+        self.assertIn("gateway said no", str(ctx.exception))
+
+    def test_empty_stderr_falls_back_to_stdout(self) -> None:
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(list(argv), 1, "Please sign in", "")
+
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self.run_probe(run_command=run_command)
+        self.assertIn("Please sign in", str(ctx.exception))
+
+    def test_stderr_is_redacted(self) -> None:
+        secret = "ya29.super-secret-access-token-value"
+
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                list(argv),
+                1,
+                "",
+                f"Authorization: Bearer {secret}; status: 401",
+            )
+
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self.run_probe(run_command=run_command)
+        self.assertNotIn(secret, str(ctx.exception))
+        # Control: the handler kept the diagnostic rather than dropping it.
+        self.assertIn("status: 401", str(ctx.exception))
+
+    def test_timeout_refuses(self) -> None:
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise subprocess.TimeoutExpired(cmd=list(argv), timeout=1)
+
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self.run_probe(run_command=run_command)
+        self.assertIn("did not finish within", str(ctx.exception))
+
+    def test_missing_binary_refuses(self) -> None:
+        def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            raise FileNotFoundError(2, "No such file or directory", "agy")
+
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self.run_probe(run_command=run_command)
+        self.assertIn("could not run", str(ctx.exception))
+
+
+class AgyLoginLaunchTests(DelegateTests):
+    """A logged-out agy is refused before a tab exists, whatever cli.log says."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.mock_agy_trust()
+        self.agy_usage_rc = 1
+        self.agy_usage_stderr = "Error: Please sign in to view account usage."
+        cli_log = agy_config_dir() / "cli.log"
+        # The reworded log an English-sentence check would have missed.
+        cli_log.write_text(
+            "Error: You must sign in to Antigravity before using the CLI\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(cli_log.unlink, True)
+
+    @pytest.mark.regression(
+        "agy-login-requires-cli-log-wording",
+        "AssertionError: 0 != 1",
+    )
+    def test_launch_refuses_before_creating_a_tab(self) -> None:
+        fake = FakeHerdr()
         with (
-            mock.patch.object(herdr_queue_runner, "herdr", side_effect=fake),
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.object(
-                herdr_queue_runner,
-                "prepare_worker_worktree",
-                return_value="/tmp/item worktree",
+                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
             ),
-            mock.patch.object(herdr_queue_runner.agy_workspace_trust, "prune_trusted"),
-            mock.patch.object(herdr_queue_runner.agy_workspace_trust, "ensure_trusted"),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             code, _, err = self.run_main(
                 ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
             )
-            self.assertEqual(code, 1)
-            self.assertIn("workspace-trust prompt", err)
-            # Wording test: agy's exact workspace-trust prompt is what the code detects.
-            self.assertIn("Do you trust the contents of this project?", err)
+        self.assertEqual(code, 1)
+        self.assertIn("account usage", err)
+        self.assertEqual(fake.named("tab", "create"), [])
 
-    def test_probe_surfaces_trust_prompt_as_distinct_failure(self) -> None:
-        """Probe's own agent-start path applies the same trust-prompt upgrade."""
-
-        def fake(argv: list[str]) -> dict[str, object]:
-            if argv[0] == "tab" and argv[1] == "create":
-                return {
-                    "result": {
-                        "root_pane": {"pane_id": "w9:pN"},
-                        "tab": {"tab_id": "w9:tN"},
-                    }
-                }
-            if argv[0] == "agent" and argv[1] == "start":
-                raise herdr_queue_runner.RefusedError(
-                    "blocked during startup", code="agent_not_ready"
-                )
-            if argv[0] == "pane" and argv[1] == "read":
-                return {
-                    "result": {
-                        "text": "Do you trust the contents of this project? (y/N)"
-                    }
-                }
-            return {"result": {}}
-
+    def test_launch_refuses_when_agy_cannot_run_at_all(self) -> None:
+        fake = FakeHerdr()
+        self.agy_usage_exc = FileNotFoundError(2, "No such file or directory", "agy")
         with (
-            mock.patch.object(herdr_queue_runner, "herdr", side_effect=fake),
-            mock.patch.object(herdr_queue_runner.agy_workspace_trust, "prune_trusted"),
-            mock.patch.object(herdr_queue_runner.agy_workspace_trust, "ensure_trusted"),
-            mock.patch.object(herdr_queue_runner.agy_workspace_trust, "remove_trusted"),
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/item"
+            ),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
-            code, _, err = self.run_main(["probe", "--kind", "agy"])
-            self.assertEqual(code, 1)
-            self.assertIn("probe agy: FAIL", err)
-            self.assertIn("workspace-trust prompt", err)
-            # Wording test: agy's exact workspace-trust prompt is what the code detects.
-            self.assertIn("Do you trust the contents of this project?", err)
+            code, _, err = self.run_main(
+                ["launch", "--slug", "iron-lb-example", "--kind", "agy"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("agy", err)
+        self.assertEqual(fake.named("tab", "create"), [])
+
+    @pytest.mark.regression(
+        "agy-login-requires-cli-log-wording-probe",
+        "AssertionError: 0 != 1",
+    )
+    def test_probe_refuses_before_creating_a_tab(self) -> None:
+        fake = FakeHerdr()
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, out, err = self.run_main(["probe", "--kind", "agy"])
+        self.assertEqual(code, 1)
+        self.assertIn("probe agy: FAIL", err)
+        self.assertEqual(fake.named("tab", "create"), [])
 
 
 class TrustPromptRefusalTests(unittest.TestCase):
-    """agent_not_ready + the trust dialog surfaces as a distinct refusal."""
-
-    def test_non_agent_not_ready_passes_through(self) -> None:
-        exc = herdr_queue_runner.RefusedError("blocked", code="timeout")
-        out = herdr_queue_runner.trust_prompt_refusal(pane="p", kind="agy", exc=exc)
-        self.assertIs(out, exc)
-
-    def test_non_agy_passes_through(self) -> None:
-        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
-        out = herdr_queue_runner.trust_prompt_refusal(pane="p", kind="pi", exc=exc)
-        self.assertIs(out, exc)
-
-    def test_trust_prompt_upgraded(self) -> None:
-        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
-        with mock.patch.object(
-            herdr_queue_runner,
-            "read_pane_text",
-            return_value="Do you trust the contents of this project? (y/n)",
-        ):
-            out = herdr_queue_runner.trust_prompt_refusal(pane="p", kind="agy", exc=exc)
-        self.assertIn("workspace-trust prompt", str(out))
-        self.assertEqual(out.code, "agent_not_ready")
-
-    def test_pane_without_prompt_passes_through(self) -> None:
-        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
-        with mock.patch.object(
-            herdr_queue_runner, "read_pane_text", return_value="some other startup error"
-        ):
-            out = herdr_queue_runner.trust_prompt_refusal(pane="p", kind="agy", exc=exc)
-        self.assertIs(out, exc)
-
-    def test_pane_read_failure_falls_through(self) -> None:
-        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
-        with mock.patch.object(
-            herdr_queue_runner,
-            "read_pane_text",
-            side_effect=herdr_queue_runner.RefusedError("pane read failed"),
-        ):
-            out = herdr_queue_runner.trust_prompt_refusal(pane="p", kind="agy", exc=exc)
-        self.assertIs(out, exc)
-
-
-class AgyLoginCheckTests(unittest.TestCase):
-    """check_agy_login enforces valid auth and catches logged-out cli.log state."""
+    """The trust diagnosis is decided by trustedWorkspaces, never by dialog wording."""
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.settings = self.tmp / "settings.json"
 
-    def test_missing_token_file_raises_refusal(self) -> None:
-        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
-            herdr_queue_runner.check_agy_login(config_dir=self.tmp)
-        self.assertIn("agy is not logged in", str(ctx.exception))
-        self.assertIn("antigravity-oauth-token missing", str(ctx.exception))
-
-    def test_empty_token_file_raises_refusal(self) -> None:
-        token_file = self.tmp / "antigravity-oauth-token"
-        token_file.write_text("{}", encoding="utf-8")
-        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
-            herdr_queue_runner.check_agy_login(config_dir=self.tmp)
-        self.assertIn("empty or invalid", str(ctx.exception))
-
-    def test_malformed_json_token_file_raises_refusal(self) -> None:
-        token_file = self.tmp / "antigravity-oauth-token"
-        token_file.write_text("not json", encoding="utf-8")
-        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
-            herdr_queue_runner.check_agy_login(config_dir=self.tmp)
-        self.assertIn("cannot read agy token file", str(ctx.exception))
-
-    def test_cli_log_unresolved_not_logged_in_raises_refusal(self) -> None:
-        token_file = self.tmp / "antigravity-oauth-token"
-        token_file.write_text(json.dumps({"token": "xyz"}), encoding="utf-8")
-        log_file = self.tmp / "cli.log"
-        log_file.write_text("Error: You are not logged into Antigravity\n", encoding="utf-8")
-        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
-            herdr_queue_runner.check_agy_login(config_dir=self.tmp)
-        self.assertIn("authentication failure", str(ctx.exception))
-
-    def test_cli_log_resolved_after_not_logged_in_passes(self) -> None:
-        token_file = self.tmp / "antigravity-oauth-token"
-        token_file.write_text(json.dumps({"token": "xyz"}), encoding="utf-8")
-        log_file = self.tmp / "cli.log"
-        log_file.write_text(
-            "Error: You are not logged into Antigravity\n"
-            "OAuth authenticated successfully\n",
-            encoding="utf-8",
+    def write_settings(self, trusted: list[str]) -> None:
+        self.settings.write_text(
+            json.dumps({"trustedWorkspaces": trusted}), encoding="utf-8"
         )
-        herdr_queue_runner.check_agy_login(config_dir=self.tmp)
 
-    def test_valid_token_and_no_errors_passes(self) -> None:
-        token_file = self.tmp / "antigravity-oauth-token"
-        token_file.write_text(json.dumps({"token": "xyz"}), encoding="utf-8")
-        herdr_queue_runner.check_agy_login(config_dir=self.tmp)
+    def refusal(self, cwd: Path) -> herdr_queue_runner.RefusedError:
+        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
+        with mock.patch.object(
+            herdr_queue_runner.agy_workspace_trust,
+            "settings_path",
+            return_value=self.settings,
+        ):
+            return herdr_queue_runner.trust_prompt_refusal(
+                cwd=str(cwd), kind="agy", exc=exc
+            )
+
+    def test_non_agent_not_ready_passes_through(self) -> None:
+        exc = herdr_queue_runner.RefusedError("blocked", code="timeout")
+        out = herdr_queue_runner.trust_prompt_refusal(
+            cwd="/tmp/x", kind="agy", exc=exc
+        )
+        self.assertIs(out, exc)
+
+    def test_non_agy_passes_through(self) -> None:
+        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
+        out = herdr_queue_runner.trust_prompt_refusal(
+            cwd="/tmp/x", kind="pi", exc=exc
+        )
+        self.assertIs(out, exc)
+
+    def test_untrusted_workspace_reported_as_possible_cause(self) -> None:
+        self.write_settings([])
+        worktree = self.tmp / "worktree"
+        worktree.mkdir()
+        out = self.refusal(worktree)
+        self.assertEqual(out.code, "agent_not_ready")
+        self.assertIn("blocked", str(out))
+        self.assertIn("trustedWorkspaces", str(out))
+        self.assertIn(str(worktree.resolve()), str(out))
+
+    def test_trusted_workspace_passes_the_original_failure_through(self) -> None:
+        worktree = self.tmp / "worktree"
+        worktree.mkdir()
+        self.write_settings([str(worktree.resolve())])
+        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
+        with mock.patch.object(
+            herdr_queue_runner.agy_workspace_trust,
+            "settings_path",
+            return_value=self.settings,
+        ):
+            out = herdr_queue_runner.trust_prompt_refusal(
+                cwd=str(worktree), kind="agy", exc=exc
+            )
+        self.assertIs(out, exc)
+
+    def test_symlinked_workspace_matches_the_stored_resolved_entry(self) -> None:
+        real = self.tmp / "real-worktree"
+        real.mkdir()
+        link = self.tmp / "link-worktree"
+        link.symlink_to(real, target_is_directory=True)
+        self.write_settings([str(real.resolve())])
+        exc = herdr_queue_runner.RefusedError("blocked", code="agent_not_ready")
+        with mock.patch.object(
+            herdr_queue_runner.agy_workspace_trust,
+            "settings_path",
+            return_value=self.settings,
+        ):
+            out = herdr_queue_runner.trust_prompt_refusal(
+                cwd=str(link), kind="agy", exc=exc
+            )
+        self.assertIs(out, exc)
+
+    def test_unreadable_settings_keeps_the_failure_and_names_the_gap(self) -> None:
+        out = self.refusal(self.tmp / "worktree")
+        self.assertEqual(out.code, "agent_not_ready")
+        self.assertIn("blocked", str(out))
+        self.assertIn("cannot read agy trust settings", str(out))
 
 
 if __name__ == "__main__":

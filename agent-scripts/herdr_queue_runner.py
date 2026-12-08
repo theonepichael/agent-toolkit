@@ -3616,7 +3616,7 @@ def spawn_in_new_tab(
                 )
             )
         except RefusedError as exc:
-            refusal = trust_prompt_refusal(pane=pane, kind=kind, exc=exc)
+            refusal = trust_prompt_refusal(cwd=cwd, kind=kind, exc=exc)
             # No agent is running in the freshly created tab, and herdr leaves
             # pane cleanup to the caller on this failure -- so if we do nothing,
             # the tab leaks as a contentless, unknown-status pane (seen after a
@@ -3646,9 +3646,30 @@ def spawn_in_new_tab(
         # Only reached after a successful `agent start`. A failed `agent
         # prompt` here means the agent DID start -- the tab holds a live
         # agent, closing it would kill it, and it must never be retried.
+        if kind == "agy":
+            # Taken here, in the same attempt as the send: a retried startup
+            # must baseline its own fresh tab, never reuse an earlier offset.
+            try:
+                baseline = agy_history_baseline()
+            except RefusedError as exc:
+                # Before the send: a live but unprompted tab, which is a
+                # different situation from an unconfirmed delivery.
+                raise RefusedError(
+                    f"cannot read agy's prompt history before submitting the "
+                    f"prompt to tab {tab} (pane {pane}), so this launch has "
+                    f"started an agent with no prompt: {exc}. Close that tab "
+                    "or prompt it by hand.",
+                    code=exc.code,
+                ) from exc
         herdr(["agent", "prompt", name, prompt])
         if kind == "agy":
-            confirm_prompt_receipt(pane=pane, tab=tab, name=name, prompt=prompt)
+            confirm_agy_prompt_receipt(
+                pane=pane,
+                tab=tab,
+                prompt=prompt,
+                workspace=cwd,
+                baseline=baseline,
+            )
         summary: dict[str, object] = {
             "tab": tab,
             "pane": pane,
@@ -3720,73 +3741,292 @@ def read_pane_text(pane: str, *, source: str = "visible") -> str:
     return ""
 
 
-def trust_prompt_refusal(*, pane: str, kind: str, exc: RefusedError) -> RefusedError:
-    """Upgrade an agy ``agent_not_ready`` refusal to a trust-prompt message.
+def trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedError:
+    """Report an untrusted workspace as a *possible* cause of an agy startup block.
 
-    Reads the pane *before* the caller closes the tab (the pane still shows
-    agy's startup text at that point) and, if it carries the workspace-trust
-    dialog, returns a distinct refusal so a future agy change surfaces as
-    "trust prompt" rather than a generic blocked startup. Best-effort: a
-    failed pane read falls through to ``exc`` unchanged and never masks it.
+    Decides from agy's own state -- ``cwd``'s membership in
+    ``settings.json``'s ``trustedWorkspaces`` -- never from the trust dialog's
+    on-screen wording, which agy is free to rewrap or reword. Both callers run
+    the fail-closed ``ensure_trusted`` for this directory immediately before
+    ``agent start``, so an *absent* entry is a settings fact (a concurrent
+    clobber, or trust bypassed) rather than proof of what the pane shows; a
+    present entry means this check has nothing to add and the original refusal
+    passes through. Best-effort: an unreadable or unrecognised settings file is
+    named in the returned message, so the diagnosis failure stays visible while
+    the launch failure is never masked.
     """
     if kind != "agy" or exc.code != "agent_not_ready":
         return exc
+    settings = agy_workspace_trust.settings_path()
     try:
-        text = read_pane_text(pane)
-    except RefusedError:
-        return exc
-    if agy_workspace_trust.TRUST_PROMPT_TEXT in text:
+        trusted = agy_workspace_trust.trusted_entries(settings)
+    except agy_workspace_trust.TrustSettingsError as settings_exc:
         return RefusedError(
-            "agy is blocked on its workspace-trust prompt "
-            f"({agy_workspace_trust.TRUST_PROMPT_TEXT!r}); auto-trust did not "
-            "take effect -- agy may have changed how it stores trust. Check "
-            "~/.gemini/antigravity-cli/settings.json trustedWorkspaces.",
+            f"{exc}; cannot read agy trust settings to diagnose: {settings_exc}",
             code=exc.code,
         )
-    return exc
+    resolved = str(Path(cwd).resolve())
+    if resolved in trusted:
+        return exc
+    return RefusedError(
+        f"{exc}; agy refused to start and {resolved!r} is not in {settings} "
+        "trustedWorkspaces, so its workspace-trust prompt is a possible cause "
+        "(auto-trust did not take effect); check that file, then retry",
+        code=exc.code,
+    )
 
 
 AGY_CONFIG_DIR = Path.home() / ".gemini" / "antigravity-cli"
+AGY_HISTORY_FILENAME = "history.jsonl"
+
+# A network RPC (measured 1-2.5 s against the real endpoint), so this bounds a
+# hung call without stalling a launch; it is not a local-command timeout.
+AGY_LOGIN_PROBE_TIMEOUT_S = 20.0
 
 
-def check_agy_login(config_dir: Path | None = None) -> None:
-    """Refuse launch if agy is not logged in."""
-    base = config_dir or AGY_CONFIG_DIR
-    token_file = base / "antigravity-oauth-token"
-    if not token_file.exists():
-        raise RefusedError(
-            f"agy is not logged in ({token_file} missing); run agy to authenticate"
-        )
+def agy_history_path() -> Path:
+    """agy's own record of submitted prompts (``AGY_CONFIG_DIR/history.jsonl``)."""
+    return AGY_CONFIG_DIR / AGY_HISTORY_FILENAME
+
+
+def _agy_history_baseline_at(
+    path: Path,
+) -> tuple[tuple[int, int], int, int]:
+    """``(identity, size, offset)`` for ``path``; ``offset`` follows the last newline.
+
+    One descriptor throughout: ``os.fstat`` sizes *that* file, and the backward
+    scan reads only bytes below that size, so a concurrent append cannot move
+    the record boundary. A window bigger than the file is never needed -- the
+    scan walks back until it finds a newline, or reaches the start.
+    """
+    with path.open("rb") as handle:
+        st = os.fstat(handle.fileno())
+        size = st.st_size
+        position = size
+        while position > 0:
+            step = min(65536, position)
+            position -= step
+            handle.seek(position)
+            chunk = handle.read(step)
+            if not chunk:
+                break
+            cut = chunk.rfind(b"\n")
+            if cut >= 0:
+                return (st.st_dev, st.st_ino), size, position + cut + 1
+    return (st.st_dev, st.st_ino), size, 0
+
+
+def agy_history_baseline(
+    path: Path | None = None,
+) -> tuple[int, tuple[int, int] | None, int]:
+    """``(offset, (st_dev, st_ino) | None, in_flight_bytes)``, taken pre-send.
+
+    ``offset`` sits after the last newline present at baseline, so a read never
+    starts mid-record on bytes agy was already writing; ``in_flight_bytes``
+    reports that trailing fragment, and the first complete line starting at
+    ``offset`` is that earlier record's completion -- skipped, never credited as
+    this launch's delivery. ``None`` identity means the file did not exist.
+    """
+    p = path or agy_history_path()
     try:
-        data = json.loads(token_file.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or not data.get("token"):
+        identity, size, offset = _agy_history_baseline_at(p)
+    except FileNotFoundError:
+        return (0, None, 0)
+    except OSError as exc:
+        raise RefusedError(f"cannot read agy history file {p}: {exc}") from exc
+    return (offset, identity, size - offset)
+
+
+def _agy_history_records(
+    data: bytes, *, anchor: int, path: Path
+) -> list[tuple[int, dict[str, object]]]:
+    """Terminated records in ``data`` with their absolute offsets.
+
+    Every terminated line is validated, not just the first matching one: a blank
+    line, undecodable bytes, non-JSON text or a non-object record is agy's
+    schema drifting, and that refuses rather than reading as "no submission".
+    """
+    records: list[tuple[int, dict[str, object]]] = []
+    pos = 0
+    while True:
+        cut = data.find(b"\n", pos)
+        if cut < 0:
+            break
+        raw = data[pos:cut]
+        where = anchor + pos
+        pos = cut + 1
+        if not raw.strip():
             raise RefusedError(
-                f"agy token file {token_file} is empty or invalid; run agy to authenticate"
+                f"agy history file {path} has a blank line at offset {where}; "
+                "refusing to guess agy's schema"
             )
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RefusedError(
-            f"cannot read agy token file {token_file}: {exc}; run agy to authenticate"
-        ) from exc
-    log_file = base / "cli.log"
-    if log_file.exists():
         try:
-            tail = log_file.read_text(encoding="utf-8", errors="replace")[-4096:]
-            if "You are not logged into Antigravity" in tail:
-                last_err = tail.rfind("You are not logged into Antigravity")
-                subsequent = tail[last_err:]
-                if not any(
-                    marker in subsequent
-                    for marker in (
-                        "OAuth authenticated successfully",
-                        "streamGenerateContent",
-                        "loadCodeAssist",
-                    )
-                ):
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise RefusedError(
+                f"agy history file {path} has non-UTF-8 bytes at offset {where}: {exc}"
+            ) from exc
+        try:
+            record = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise RefusedError(
+                f"agy history file {path} has a non-JSON line at offset {where}: {exc}"
+            ) from exc
+        if not isinstance(record, dict):
+            raise RefusedError(
+                f"agy history file {path} has a non-object record at offset {where}"
+            )
+        records.append((where, record))
+    return records
+
+
+def _agy_record_submission(
+    record: dict[str, object], *, path: Path, where: int
+) -> tuple[str, str]:
+    """``(display, workspace)`` of a history record, refusing an unknown shape."""
+    values: list[str] = []
+    for key in ("display", "workspace"):
+        value = record.get(key)
+        if not isinstance(value, str):
+            raise RefusedError(
+                f"agy history file {path} has a record at offset {where} whose "
+                f"{key!r} is not a string (keys: {', '.join(sorted(record))}); "
+                "refusing to guess agy's schema"
+            )
+        values.append(value)
+    return values[0], values[1]
+
+
+def agy_prompt_delivered(
+    prompt: str,
+    workspace: str,
+    baseline: tuple[int, tuple[int, int] | None, int],
+    *,
+    path: Path | None = None,
+) -> bool:
+    """Whether agy recorded ``prompt`` for ``workspace`` after ``baseline``.
+
+    The structured source is agy's own submission log: a record appended after
+    the baseline, in this workspace, carrying exactly this prompt text. Rendered
+    pane text is never consulted. Raises :class:`RefusedError` on a file that
+    disappeared, shrank or was replaced, or on a record this code cannot read.
+    """
+    offset, identity, in_flight = baseline
+    p = path or agy_history_path()
+    try:
+        try:
+            with p.open("rb") as handle:
+                st = os.fstat(handle.fileno())
+                if identity is not None and (st.st_dev, st.st_ino) != identity:
                     raise RefusedError(
-                        "agy log indicates authentication failure ('You are not logged into Antigravity'); run agy to re-authenticate"
+                        f"agy history file {p} was replaced during the prompt "
+                        "check; cannot confirm delivery"
                     )
-        except OSError:
-            pass
+                if st.st_size < offset:
+                    raise RefusedError(
+                        f"agy history file {p} shrank during the prompt check "
+                        f"({st.st_size} bytes, baseline at {offset}); cannot "
+                        "confirm delivery"
+                    )
+                handle.seek(offset)
+                data = handle.read()
+        except FileNotFoundError:
+            if identity is None:
+                return False
+            raise RefusedError(
+                f"agy history file {p} disappeared during the prompt check; "
+                "cannot confirm delivery"
+            ) from None
+        target = str(Path(workspace).resolve())
+        matched = False
+        for index, (where, record) in enumerate(
+            _agy_history_records(data, anchor=offset, path=p)
+        ):
+            display, recorded_workspace = _agy_record_submission(
+                record, path=p, where=where
+            )
+            # The first complete line finished a record that was already being
+            # written before this launch sent anything -- validated like any
+            # other, but never credited as this launch's delivery.
+            if in_flight and index == 0:
+                continue
+            if display == prompt and str(Path(recorded_workspace).resolve()) == target:
+                matched = True
+        # Every record is validated before the answer is returned: a match
+        # followed by a record this code cannot read is agy's schema drifting,
+        # and a match elsewhere must not paper over that.
+    except RefusedError:
+        raise
+    except (OSError, RuntimeError, ValueError) as exc:
+        # A workspace string the filesystem cannot resolve (a NUL, a symlink
+        # loop) is a record this code cannot use, not a traceback out of a
+        # launch that already submitted its prompt.
+        raise RefusedError(f"cannot read agy history file {p}: {exc}") from exc
+    return matched
+
+
+def probe_agy_login(
+    *,
+    run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    timeout_s: float = AGY_LOGIN_PROBE_TIMEOUT_S,
+) -> None:
+    """Refuse unless `agy usage` exits 0 -- exit status is the whole signal.
+
+    An authenticated account read is the machine channel: ``agy usage`` exits 0
+    when agy itself can authenticate and non-zero otherwise. Exit status alone
+    cannot separate "logged out" from "endpoint unreachable", and neither may
+    pass silently, so every other outcome refuses with the exit code when there
+    is one plus a masked, bounded excerpt of agy's own output. The credential
+    file is deliberately not inspected: its shape is agy-private, and coupling
+    to it would refuse a launch agy itself would have accepted.
+    """
+    runner = run_command if run_command is not None else subprocess.run
+
+    def _excerpt(*chunks: object) -> str:
+        text = ""
+        for chunk in chunks:
+            if isinstance(chunk, str) and chunk.strip():
+                text = chunk.strip()
+                break
+            if isinstance(chunk, bytes) and chunk.strip():
+                text = chunk.decode("utf-8", errors="replace").strip()
+                break
+        return f": {cli_common.redacted_excerpt(text)}" if text else ""
+
+    try:
+        result = runner(
+            ["agy", "usage"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired as exc:
+        # A timeout still carries whatever agy managed to print before it hung.
+        raise RefusedError(
+            f"cannot confirm agy login: `agy usage` did not finish within "
+            f"{timeout_s:g}s{_excerpt(exc.stderr, exc.stdout)}"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        raise RefusedError(
+            f"cannot confirm agy login: `agy usage` exited {exc.returncode}"
+            f"{_excerpt(exc.stderr, exc.stdout)}"
+        ) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RefusedError(
+            f"cannot confirm agy login: `agy usage` could not run: {exc}"
+        ) from exc
+    if result.returncode == 0:
+        return
+    raise RefusedError(
+        f"cannot confirm agy login: `agy usage` exited {result.returncode}"
+        f"{_excerpt(result.stderr, result.stdout)}"
+    )
+
+
+def check_agy_login() -> None:
+    """Refuse launch unless agy can authenticate (see :func:`probe_agy_login`)."""
+    probe_agy_login()
 
 
 def trust_agy_dir(dir_path: str) -> None:
@@ -3828,7 +4068,12 @@ def confirm_prompt_receipt(
     poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S,
     max_resends: int = 1,
 ) -> None:
-    """Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing."""
+    """Poll pane for the echoed prompt line; resend if absent, fail loudly if still missing.
+
+    The non-agy probe path only: an agy launch confirms receipt from agy's own
+    submission log instead (:func:`confirm_agy_prompt_receipt`), because pane
+    text is rendered state agy may wrap or reflow.
+    """
     target = prompt.strip()
     resends_left = max_resends
     while True:
@@ -3854,6 +4099,66 @@ def confirm_prompt_receipt(
         raise RefusedError(
             f"prompt was not received in tab {tab} (pane {pane}); check `herdr pane read {pane}`"
         )
+
+
+def confirm_agy_prompt_receipt(
+    *,
+    pane: str,
+    tab: str,
+    prompt: str,
+    workspace: str,
+    baseline: tuple[int, tuple[int, int] | None, int],
+    timeout_s: float = AGY_PROMPT_TIMEOUT_S,
+    poll_interval_s: float = AGY_PROMPT_POLL_INTERVAL_S,
+    history_path: Path | None = None,
+) -> None:
+    """Wait for agy to record the prompt it was handed; never re-send it.
+
+    Confirmation comes from agy's own submission log (see
+    :func:`agy_prompt_delivered`), so a wrapped, recoloured or reflowed pane
+    echo cannot change the outcome -- and no rendered text is read at all. A
+    delivery that cannot be confirmed is a distinct refusal
+    (``code="prompt_unconfirmed"``) that says the prompt was already submitted
+    and is not being re-sent: a second submission is impossible by construction,
+    not by configuration.
+    """
+    path = history_path or agy_history_path()
+    try:
+        confirmed = _poll_until(
+            lambda: agy_prompt_delivered(prompt, workspace, baseline, path=path),
+            timeout_s,
+            poll_interval_s,
+        )
+    except RefusedError as exc:
+        # A history read that fails (replaced, shrunk, unrecognised shape) is
+        # still a delivery that cannot be confirmed, so it carries the same
+        # operator context as a timeout: the prompt was already submitted.
+        raise RefusedError(
+            f"prompt delivery to tab {tab} (pane {pane}) cannot be confirmed: "
+            f"{exc}. The prompt was already submitted and is not being re-sent "
+            "here; inspect the tab before relaunching (prompt_unconfirmed).",
+            code="prompt_unconfirmed",
+        ) from exc
+    if confirmed:
+        return
+    gained = 0
+    complete = 0
+    try:
+        with path.open("rb") as handle:
+            gained = max(0, os.fstat(handle.fileno()).st_size - baseline[0])
+            handle.seek(baseline[0])
+            complete = handle.read().count(b"\n")
+    except OSError:
+        pass
+    raise RefusedError(
+        f"prompt delivery to tab {tab} (pane {pane}) could not be confirmed: "
+        f"agy history {path} gained {gained} byte(s) / {complete} complete "
+        f"record(s) for {str(Path(workspace).resolve())!r} since byte "
+        f"{baseline[0]}, none matching. The prompt was already submitted and is "
+        "not being re-sent here; inspect the tab before relaunching "
+        "(prompt_unconfirmed).",
+        code="prompt_unconfirmed",
+    )
 
 
 def _looks_like_json_object(text: str) -> bool:
@@ -3961,14 +4266,27 @@ def cmd_probe(args: argparse.Namespace) -> None:
             # Same upgrade as spawn_in_new_tab: an agy startup blocked on the
             # trust dialog surfaces as a distinct reason rather than a generic
             # startup failure.
-            raise trust_prompt_refusal(pane=pane, kind=kind, exc=exc)
+            raise trust_prompt_refusal(cwd=cwd, kind=kind, exc=exc)
+        if kind == "agy":
+            baseline = agy_history_baseline()
         herdr(["agent", "prompt", name, trivial_prompt])
-        confirm_prompt_receipt(
-            pane=pane,
-            tab=tab_id,
-            name=name,
-            prompt=trivial_prompt,
-        )
+        if kind == "agy":
+            confirm_agy_prompt_receipt(
+                pane=pane,
+                tab=tab_id,
+                prompt=trivial_prompt,
+                workspace=cwd,
+                baseline=baseline,
+            )
+        else:
+            # pi/copilot/codex probes keep the pane-echo receipt check: only
+            # agy launches are in scope for the structured-source change.
+            confirm_prompt_receipt(
+                pane=pane,
+                tab=tab_id,
+                name=name,
+                prompt=trivial_prompt,
+            )
         print(f"probe {kind}: PASS")
     except Exception as exc:
         print(f"probe {kind}: FAIL ({exc})", file=sys.stderr)
