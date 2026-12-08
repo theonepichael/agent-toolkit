@@ -88,6 +88,7 @@ it never rebuilds one from the slug.
 
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
+                             [--reasoning-effort <level>]
                              [--kind {pi,copilot,agy,codex}] [--handoff]
     herdr_queue_runner.py watch <agent>... [--prefix <prefix>] --state <file>
                              [--ack <name>=<seq>]... [--ack-gone <name>]...
@@ -172,6 +173,17 @@ TOOLKIT_DATA_VIA = ("dev_status_storage",)
 
 UNATTENDED_ENV = "PI_AGENT_UNATTENDED=1"
 """Set on the tab so it is in pi's environment before pi starts."""
+
+COPILOT_REASONING_EFFORTS = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+)
+COPILOT_DEFAULT_REASONING_EFFORT = "high"
 
 
 def _foreman_capture_dir() -> Path:
@@ -544,6 +556,20 @@ def build_agent_list_argv() -> list[str]:
     return ["agent", "list"]
 
 
+def _validate_reasoning_effort(kind: str, reasoning_effort: str | None) -> str | None:
+    """Validate a Copilot reasoning-effort override before launch side effects."""
+    if reasoning_effort is None:
+        return None
+    if kind != "copilot":
+        raise RefusedError(f"--reasoning-effort requires --kind copilot; kind={kind}")
+    if reasoning_effort not in COPILOT_REASONING_EFFORTS:
+        raise RefusedError(
+            f"invalid Copilot reasoning effort {reasoning_effort!r}; "
+            f"choices: {', '.join(COPILOT_REASONING_EFFORTS)}"
+        )
+    return reasoning_effort
+
+
 def build_agent_start_argv(
     *,
     name: str,
@@ -553,10 +579,12 @@ def build_agent_start_argv(
     session_id: str | None = None,
     allow_all_tools: bool = True,
     writable_roots: list[str] | None = None,
+    reasoning_effort: str | None = None,
 ) -> list[str]:
     """`herdr agent start` argv, with flags passed through after a bare ``--``."""
     argv = ["agent", "start", name, "--kind", kind, "--pane", pane]
     if kind == "copilot":
+        effective_effort = reasoning_effort or COPILOT_DEFAULT_REASONING_EFFORT
         session_args: list[str] = []
         if session_id:
             session_args += ["--session-id", session_id]
@@ -569,10 +597,10 @@ def build_agent_start_argv(
             # Copilot's preToolUse hook) is the protection layer instead, as it
             # is for pi workers -- see the foreman skill's Copilot limitations.
             session_args += ["--allow-all-paths"]
+        session_args += ["--reasoning-effort", effective_effort]
         if model:
             session_args += ["--model", model]
-        if session_args:
-            argv += ["--", *session_args]
+        argv += ["--", *session_args]
         return argv
 
     if kind == "agy":
@@ -3620,6 +3648,7 @@ def spawn_in_new_tab(
     handoff_slug: str | None = None,
     launch_slug: str | None = None,
     launch_kind: str = "worker",
+    reasoning_effort: str | None = None,
 ) -> dict[str, object]:
     """Create a tab, start an agent in it, and hand it its prompt.
 
@@ -3651,6 +3680,7 @@ def spawn_in_new_tab(
                     session_id=session_id,
                     allow_all_tools=allow_all_tools,
                     writable_roots=writable_roots,
+                    reasoning_effort=reasoning_effort,
                 )
             )
         except RefusedError as exc:
@@ -4476,6 +4506,8 @@ def cmd_launch(args: argparse.Namespace) -> None:
     """Create a tab, start a single-item worker, and hand it its prompt."""
     require_herdr_env(os.environ)
     kind = getattr(args, "kind", "pi")
+    reasoning_effort = getattr(args, "reasoning_effort", None)
+    _validate_reasoning_effort(kind, reasoning_effort)
     if args.model and kind in ("pi", "agy"):
         try:
             cli_common.validate_pinned_model(kind, args.model)
@@ -4526,6 +4558,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
                 handoff_slug=handoff_slug,
                 launch_slug=args.slug,
                 launch_kind="worker",
+                reasoning_effort=reasoning_effort,
             )
         )
     )
@@ -4641,6 +4674,11 @@ def main() -> None:
     launch.add_argument(
         "--model",
         help="pinned model; pi/agy are preflighted against their catalogues before launch",
+    )
+    launch.add_argument(
+        "--reasoning-effort",
+        choices=COPILOT_REASONING_EFFORTS,
+        help="Copilot reasoning effort (default: high)",
     )
     launch.add_argument(
         "--cwd",

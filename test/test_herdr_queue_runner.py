@@ -12,6 +12,7 @@ cleanup and agent-start retry, and prompt-contract exact-match.
 """
 
 import io
+import argparse
 import json
 import os
 import re
@@ -1510,6 +1511,7 @@ class CopilotKindTests(DelegateTests):
             kind="copilot",
             session_id="123e4567-e89b-12d3-a456-426614174000",
             allow_all_tools=True,
+            reasoning_effort="medium",
         )
         self.assertEqual(argv[:5], ["agent", "start", "copilot-worker", "--kind", "copilot"])
         self.assertEqual(argv[5:7], ["--pane", "w:p1"])
@@ -1522,13 +1524,14 @@ class CopilotKindTests(DelegateTests):
                 "123e4567-e89b-12d3-a456-426614174000",
                 "--allow-all-tools",
                 "--allow-all-paths",
+                "--reasoning-effort",
+                "medium",
                 "--model",
                 "gpt-5",
             ],
         )
-        # Both grants describe an unattended worker: with allow_all_tools off,
-        # neither travels. No -- separator is emitted here (no session id, no
-        # model), so the whole argv is what gets inspected.
+        # With tools off, session/model omitted, the effort flag is still the
+        # passthrough argument that makes this Copilot argv non-empty.
         restricted = herdr_queue_runner.build_agent_start_argv(
             name="copilot-worker",
             pane="w:p1",
@@ -1538,8 +1541,8 @@ class CopilotKindTests(DelegateTests):
             allow_all_tools=False,
         )
         self.assertEqual(
-            restricted,
-            ["agent", "start", "copilot-worker", "--kind", "copilot", "--pane", "w:p1"],
+            restricted[restricted.index("--") + 1 :],
+            ["--reasoning-effort", "high"],
         )
         # A caller-supplied root list is ignored: --allow-all-paths replaced
         # the root grant entirely, so no --add-dir can leak back in.
@@ -1553,8 +1556,84 @@ class CopilotKindTests(DelegateTests):
         )
         self.assertEqual(
             with_root[with_root.index("--") + 1 :],
-            ["--allow-all-tools", "--allow-all-paths"],
+            ["--allow-all-tools", "--allow-all-paths", "--reasoning-effort", "high"],
         )
+
+    def test_cmd_launch_rejects_invalid_effort_before_worktree_setup(self) -> None:
+        args = argparse.Namespace(
+            kind="copilot",
+            model=None,
+            reasoning_effort="turbo",
+            slug="atk-example",
+            cwd=None,
+            handoff=True,
+        )
+        with (
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            mock.patch.object(herdr_queue_runner, "check_launchable") as check,
+            mock.patch.object(herdr_queue_runner, "prepare_worker_worktree") as prepare,
+            mock.patch.object(herdr_queue_runner, "_clear_foreman_capture") as clear,
+        ):
+            with self.assertRaises(herdr_queue_runner.RefusedError):
+                herdr_queue_runner.cmd_launch(args)
+        check.assert_not_called()
+        prepare.assert_not_called()
+        clear.assert_not_called()
+
+    def test_build_agent_start_argv_accepts_copilot_effort_values(self) -> None:
+        accepted = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+        self.assertEqual(herdr_queue_runner.COPILOT_REASONING_EFFORTS, accepted)
+        for effort in accepted:
+            argv = herdr_queue_runner.build_agent_start_argv(
+                name="copilot-worker",
+                pane="w:p1",
+                model=None,
+                kind="copilot",
+                reasoning_effort=effort,
+            )
+            passthrough = argv[argv.index("--") + 1 :]
+            self.assertEqual(
+                passthrough[passthrough.index("--reasoning-effort") + 1],
+                effort,
+            )
+
+    def test_launch_rejects_reasoning_effort_for_non_copilot(self) -> None:
+        for kind in ("pi", "agy", "codex"):
+            code, _, err = self.run_main([
+                "launch",
+                "--slug",
+                "atk-example",
+                "--kind",
+                kind,
+                "--reasoning-effort",
+                "low",
+            ])
+            self.assertEqual(code, 1)
+            self.assertIn("--reasoning-effort", err)
+            self.assertIn("copilot", err)
+
+    def test_launch_rejects_invalid_copilot_reasoning_effort_before_side_effects(self) -> None:
+        fake = FakeHerdr()
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner, "check_launchable") as check,
+            mock.patch.object(herdr_queue_runner, "prepare_worker_worktree") as prepare,
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _, err = self.run_main([
+                "launch",
+                "--slug",
+                "atk-example",
+                "--kind",
+                "copilot",
+                "--reasoning-effort",
+                "turbo",
+            ])
+        self.assertEqual(code, 2)
+        self.assertIn("invalid choice", err)
+        check.assert_not_called()
+        prepare.assert_not_called()
+        self.assertEqual(fake.calls, [])
 
     @pytest.mark.regression(
         "copilot-launch-passes-allow-all-paths",
@@ -1738,6 +1817,11 @@ class CopilotKindTests(DelegateTests):
             self.assertNotIn("--plugin-dir", passthrough)
             self.assertIn("--model", passthrough)
             self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-5")
+            self.assertIn("--reasoning-effort", passthrough)
+            self.assertEqual(
+                passthrough[passthrough.index("--reasoning-effort") + 1],
+                "high",
+            )
 
             # Every copilot `agent start` carries --session-id so the launch
             # is nameable for a later --resume=<id>.
@@ -1760,6 +1844,35 @@ class CopilotKindTests(DelegateTests):
 
             summary = json.loads(out)
             self.assertEqual(summary["session_id"], session_id)
+
+    def test_launch_copilot_passes_reasoning_effort_override(self) -> None:
+        fake = FakeHerdr()
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _, _ = self.run_main([
+                "launch",
+                "--slug",
+                "atk-example",
+                "--kind",
+                "copilot",
+                "--reasoning-effort",
+                "medium",
+            ])
+            self.assertEqual(code, 0)
+            start = fake.named("agent", "start")[0]
+            passthrough = start[start.index("--") + 1 :]
+            self.assertEqual(
+                passthrough[passthrough.index("--reasoning-effort") + 1],
+                "medium",
+            )
 
     def test_launch_pi_omits_session_id(self) -> None:
         fake = FakeHerdr()
@@ -2318,6 +2431,15 @@ class ProbeSubcommandTests(DelegateTests):
                 self.assertEqual(len(fake.named("tab", "create")), 1)
                 self.assertEqual(len(fake.named("agent", "start")), 1)
                 self.assertEqual(len(fake.named("agent", "prompt")), 1)
+                if kind == "copilot":
+                    start = fake.named("agent", "start")[0]
+                    passthrough = start[start.index("--") + 1 :]
+                    self.assertEqual(
+                        passthrough[
+                            passthrough.index("--reasoning-effort") + 1
+                        ],
+                        "high",
+                    )
                 # Tab is always closed on completion
                 self.assertEqual(len(fake.named("tab", "close")), 1)
                 self.assertEqual(fake.named("tab", "close")[0][2], "w9:tN")

@@ -1200,6 +1200,7 @@ class ForemanSendBackTests(unittest.TestCase):
             raw = rendered[path]
             text = " ".join(raw.split())
             self.assertIn("--kind {pi,agy,copilot}", text, path)
+            self.assertIn("--reasoning-effort", text, path)
             self.assertIn("events.jsonl", text, path)
             self.assertIn("including AgY and Copilot workers", text, path)
             self.assertIn("### Known limitations: Copilot workers", raw, path)

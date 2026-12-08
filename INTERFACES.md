@@ -1415,9 +1415,10 @@ Launch supported agents in herdr tabs to work backlog items.
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
-  - `launch --slug <SLUG> [--model <MODEL>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
+  - `launch --slug <SLUG> [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
     - `--model` — pinned model; pi/agy are preflighted against their catalogues before launch
+    - `--reasoning-effort` — Copilot reasoning effort (default: high) (choices computed at runtime)
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
@@ -1487,7 +1488,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.
   - `build_tab_list_argv() -> list[str]` — `herdr tab list` argv.
   - `build_agent_list_argv() -> list[str]` — `herdr agent list` argv.
-  - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
+  - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, reasoning_effort: str | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
   - `worker_prompt(slug: str, kind: str = 'pi', handoff: bool = False, worktree: str | None = None) -> str` — One worker, one item, unattended.
   - `parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]` — Tabs out of a `herdr tab list` envelope; [] on anything unexpected.
   - `live_tab_ids_with_label(label: str) -> list[str]` — Ids of every live tab carrying exactly ``label``.
@@ -1510,7 +1511,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `resolve_worker_cwd(slug: str) -> str` — The item's repository main checkout, as a worker tab's starting cwd.
   - `prepare_worker_worktree(slug: str) -> str` — Validate one item and bootstrap its exact worktree before agent startup.
   - `codex_writable_roots() -> list[str]` — Runtime paths a backlog worker writes outside its worktree.
-  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker') -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
+  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker', reasoning_effort: str | None = None) -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
   - `herdr(argv: list[str]) -> dict[str, object]` — Run a herdr command and return its parsed JSON result.
   - `read_pane_text(pane: str, *, source: str = 'visible') -> str` — Read a pane's terminal snapshot via `herdr pane read`.
   - `trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedError` — Report an untrusted workspace as a *possible* cause of an agy startup block.

@@ -122,12 +122,15 @@ unsafe) is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy,copilot} [--model <model>] [--handoff]
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy,copilot} [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
 ```
 
 For pi and agy, `--model` is preflighted against the harness catalogue before
 any tab, worktree, pane, or trust mutation. An unknown model or invalid pi
 thinking suffix refuses with the nearest listed model ids.
+
+For Copilot, `--reasoning-effort` is optional and defaults to `high`; it is
+not valid with pi, agy, or codex.
 
 - **Use the result's `agent` field, not `<slug>`, for every later call** —
   `launch` derives the herdr agent name from the slug and truncates it to 32
