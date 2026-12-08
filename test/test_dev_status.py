@@ -6046,6 +6046,7 @@ _HARNESS_ENV_VARS = (
     "OPENCODE",
     "GITHUB_COPILOT",
     "COPILOT",
+    "COPILOT_CLI",
 )
 
 
@@ -6094,6 +6095,8 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             self.assertEqual(dev_status._detect_harness(), "copilot")
         with patch.dict(os.environ, _only_harness_env(COPILOT="1")):
             self.assertEqual(dev_status._detect_harness(), "copilot")
+        with patch.dict(os.environ, _only_harness_env(COPILOT_CLI="1")):
+            self.assertEqual(dev_status._detect_harness(), "copilot")
         # Keep the sandbox HOME: a cleared env would resolve data paths
         # under the real home instead.
         with patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True):
@@ -6121,6 +6124,45 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             self.assertEqual(dev_status._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(OPENCODE="1", COPILOT="1")):
             self.assertEqual(dev_status._detect_harness(), "opencode")
+        with patch.dict(
+            os.environ, _only_harness_env(OPENCODE="1", COPILOT_CLI="1")
+        ):
+            self.assertEqual(dev_status._detect_harness(), "opencode")
+
+    @pytest.mark.regression(
+        "copilot-cli-claim-harness-detected", "AssertionError: 'cli' != 'copilot'"
+    )
+    @patch("dev_status._check_worktree_guard")
+    def test_copilot_cli_claim_harness(self, mock_wt):
+        # A Copilot CLI shell exports COPILOT_CLI=1 but neither GITHUB_COPILOT
+        # nor COPILOT, so detection used to fall through to the cli default.
+        # HOME and PATH come from the sandbox; the guard is patched so the
+        # red assertion is about the claim, not a git spawn.
+        item = make_item("task-a", status="open")
+        self.write_items([item])
+        with patch.dict(
+            os.environ,
+            {
+                "HOME": os.environ["HOME"],
+                "PATH": os.environ["PATH"],
+                "COPILOT_CLI": "1",
+            },
+            clear=True,
+        ):
+            dev_status.cmd_start(_args(id="task-a", claimed_by=None, force=False))
+        claim = dev_status.load_items()[0]["claimed_by"]
+        self.assertEqual(claim["harness"], "copilot")
+
+    @patch("dev_status._check_worktree_guard")
+    def test_claimed_by_overrides_copilot_cli(self, mock_wt):
+        item = make_item("task-a", status="open")
+        self.write_items([item])
+        with patch.dict(os.environ, _only_harness_env(COPILOT_CLI="1")):
+            dev_status.cmd_start(
+                _args(id="task-a", claimed_by="my-env", force=False)
+            )
+        claim = dev_status.load_items()[0]["claimed_by"]
+        self.assertEqual(claim["harness"], "my-env")
 
     @patch("dev_status._check_worktree_guard")
     def test_claim_creation_on_start(self, mock_wt):

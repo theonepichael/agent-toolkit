@@ -1062,7 +1062,11 @@ def _detect_harness(explicit: str | None = None) -> str:
         return "agy"
     if os.environ.get("OPENCODE_GATEWAY") or os.environ.get("OPENCODE"):
         return "opencode"
-    if os.environ.get("GITHUB_COPILOT") or os.environ.get("COPILOT"):
+    if (
+        os.environ.get("GITHUB_COPILOT")
+        or os.environ.get("COPILOT")
+        or os.environ.get("COPILOT_CLI")
+    ):
         return "copilot"
     return "cli"
 
