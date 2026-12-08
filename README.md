@@ -264,6 +264,16 @@ export ADVERSARIAL_REVIEW_PI_MODEL_POOL="opencode-go/glm-5.2,opencode-go/glm-5.3
 | **Pi** | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/prompts/` | `~/.pi/agent/extensions/` |
 | **Codex CLI** | `~/.codex/AGENTS.md` | `~/.codex/skills/` | none provisioned |
 
+**Herdr integrations are not managed here.** Herdr installs its own agent-state
+hook into each harness it supports (`herdr integration install <harness>`), and
+that command — not this repo — is how they are added or updated. This toolkit
+seeds no herdr hook entry and treats a herdr-managed entry as herdr's own: the
+drift checks ignore it, `fix`/`--reseed` preserve it, and `sync-to-seed`/`--adopt`
+never copy it into a repo seed. The live hook configs this repo seeds
+(`claude/settings.json`, `agy/hooks.json`) are copy-once copies rather than
+symlinks for exactly this reason, so a third-party installer writes the live
+file and never a tracked one.
+
 **Codex notes.** Codex CLI (actively maintained tier — see [AGENTS.md](AGENTS.md)'s
 "Harness maintenance tiers") reads global instructions from `~/.codex/AGENTS.md`
 and USER-scope skills from `~/.codex/skills/` (sibling to the bundled

@@ -37,6 +37,7 @@ machinery goes through the sibling ``cli_common`` (``qprint``, the canonical
 ``PALETTE``, and ``preview``), exactly as it did inside install.py.
 """
 
+import copy
 import json
 import shutil
 import stat
@@ -109,6 +110,244 @@ def settings_drift_keys(seed: dict[str, object], live: dict[str, object]) -> lis
     return json_key_drift(seed_comparable, live_comparable)
 
 
+# ── herdr-managed hook entries ──────────────────────────────────────────────
+# Herdr owns its own agent-integration hook wiring: this toolkit seeds none of
+# it (harness_spec.RETIRED_HOOK_COMMANDS records what it used to) and
+# `herdr integration install <harness>` is the only writer. An entry is herdr's
+# when its command runs one of herdr's installed scripts — the script's path,
+# never the entry's matcher or wording, which herdr rewrites on release.
+
+HERDR_HOOK_SCRIPTS: tuple[str, ...] = (
+    "~/.claude/hooks/herdr-agent-state.sh",
+    "~/.copilot/hooks/herdr-agent-state.sh",
+    "~/.gemini/config/hooks/herdr-agent-state.sh",
+)
+
+
+def is_herdr_entry(entry: object, home: Path | None = None) -> bool:
+    """Whether a hook entry runs a script herdr installed and manages."""
+    if not isinstance(entry, dict):
+        return False
+    command = next(
+        (v for k in ("command", "bash") if isinstance(v := entry.get(k), str)), None
+    )
+    if command is None:
+        return False
+    base = home if home is not None else Path.home()
+    return any(
+        str(base / p[2:] if p.startswith("~/") else Path(p)) in command or p in command
+        for p in HERDR_HOOK_SCRIPTS
+    )
+
+
+def _split_groups(
+    groups: list[object], matches: Callable[[object], bool]
+) -> tuple[list[object], list[object], bool]:
+    """One event's groups as ``(kept, matched, changed)``; a mixed group keeps
+    its matcher.
+
+    ``changed`` is entry-level, not a group count: splitting a mixed group
+    yields one kept and one matched group from a single original group, so
+    comparing kept-group counts would read a real removal as no-change.
+    """
+    kept: list[object] = []
+    herdr: list[object] = []
+    changed = False
+    for group in groups:
+        nested = group.get("hooks") if isinstance(group, dict) else None
+        if not isinstance(nested, list):
+            if matches(group):
+                herdr.append(group)
+                changed = True
+            else:
+                kept.append(group)
+            continue
+        mine = [e for e in nested if not matches(e)]
+        theirs = [e for e in nested if matches(e)]
+        if theirs:
+            herdr.append({**group, "hooks": theirs})
+            changed = True
+        if mine or not theirs:
+            kept.append({**group, "hooks": mine} if theirs else group)
+    return kept, herdr, changed
+
+
+def split_hook_entries(
+    data: dict[str, object],
+    *,
+    layout: str,
+    home: Path | None = None,
+    matches: Callable[[object], bool] | None = None,
+) -> tuple[dict[str, object], dict[str | None, dict[str, list[object]]]]:
+    """Return ``(document without matched entries, the removed groups by section)``.
+
+    The one walker both directions use: the drift checks compare the first value
+    on each side, and a seed->live write appends the second to the seed.
+    ``layout`` is ``"settings"`` (claude's ``hooks``) or ``"agy"`` (one section
+    per top-level block). ``matches`` defaults to herdr's own entries
+    (``is_herdr_entry``); callers pruning something else — e.g. the installer
+    dropping this toolkit's retired seed command by exact string — pass their
+    own predicate. Only containers a removal emptied are dropped; a malformed
+    sub-value is left alone, so it still compares unequal (drift).
+    """
+    if matches is None:
+
+        def matches(entry: object) -> bool:
+            return is_herdr_entry(entry, home)
+
+    filtered = copy.deepcopy(data)
+    if layout == "settings":
+        hooks = filtered.get("hooks")
+        sections = {None: hooks} if isinstance(hooks, dict) else {}
+    elif layout == "agy":
+        sections = {k: v for k, v in filtered.items() if isinstance(v, dict)}
+    else:
+        raise ValueError(f"unknown hook layout: {layout!r}")
+    preserved: dict[str | None, dict[str, list[object]]] = {}
+    for key, section in sections.items():
+        removed = False
+        for event, groups in list(section.items()):
+            if not isinstance(groups, list):
+                continue
+            kept, herdr, changed = _split_groups(groups, matches)
+            if herdr:
+                preserved.setdefault(key, {})[event] = herdr
+            if not changed:
+                continue
+            removed = True
+            if kept:
+                section[event] = kept
+            else:
+                section.pop(event, None)
+        if removed and not section:
+            filtered.pop("hooks" if layout == "settings" else key, None)
+    return filtered, preserved
+
+
+def filter_hook_entries(
+    data: dict[str, object],
+    *,
+    layout: str,
+    home: Path | None = None,
+    matches: Callable[[object], bool] | None = None,
+) -> dict[str, object]:
+    """The document without the hook entries ``matches`` selects."""
+    return split_hook_entries(data, layout=layout, home=home, matches=matches)[0]
+
+
+def preserve_herdr_entries(
+    seed_text: str, live_text: str, *, layout: str, home: Path | None = None
+) -> str | None:
+    """Return ``seed_text`` carrying live's herdr entries — what a seed->live
+    write publishes, so a reseed refreshes our entries without deleting
+    herdr's. None when either side is not a JSON object (the caller then
+    refuses the write rather than overwriting a file it could not read)."""
+    try:
+        seed_data = json.loads(seed_text)
+        live_data = json.loads(live_text)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(seed_data, dict) or not isinstance(live_data, dict):
+        return None
+    merged = split_hook_entries(seed_data, layout=layout, home=home)[0]
+    preserved = split_hook_entries(live_data, layout=layout, home=home)[1]
+    for key, events in preserved.items():
+        section = merged.setdefault("hooks" if layout == "settings" else key, {})
+        if not isinstance(section, dict):
+            section = merged["hooks" if layout == "settings" else key] = {}
+        for event, groups in events.items():
+            existing = section.get(event)
+            section[event] = (
+                [*existing, *groups] if isinstance(existing, list) else list(groups)
+            )
+    if merged == seed_data:
+        return seed_text
+    return json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+
+
+def _describe_hook_texts(
+    seed_text: str, live_text: str, *, layout: str, home: Path | None
+) -> str:
+    """Describe hook drift between two payloads, herdr entries filtered out."""
+    if seed_text == live_text:
+        return ""
+    pair = _load_json_pair_text(seed_text, live_text)
+    if pair is None:
+        return "content differs from the repo copy (unreadable or invalid JSON)"
+    left = filter_hook_entries(pair[0], layout=layout, home=home)
+    right = filter_hook_entries(pair[1], layout=layout, home=home)
+    if left == right:
+        return ""
+    if layout == "settings":
+        return ", ".join(settings_drift_keys(left, right))
+    differing = sorted(k for k in set(left) | set(right) if left.get(k) != right.get(k))
+    return ", ".join(differing) or "content differs from the repo copy"
+
+
+def _describe_hook_drift(
+    seed: Path, live: Path, *, layout: str, home: Path | None
+) -> str:
+    """Describe a live hook config's drift from its seed (see above).
+
+    agy's file has no top-level ``hooks`` key, so ``describe_settings_drift``
+    cannot read it; this path-level wrapper serves both layouts.
+    """
+    if not seed.is_file() or not live.is_file():
+        return ""
+    try:
+        seed_text = seed.read_text(encoding="utf-8")
+        live_text = live.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "content differs from the repo copy (not valid UTF-8)"
+    except OSError:
+        return ""
+    return _describe_hook_texts(seed_text, live_text, layout=layout, home=home)
+
+
+def describe_agy_hooks_drift(
+    seed: Path, live: Path, *, home: Path | None = None
+) -> str:
+    """Describe how a live agy hooks.json diverged from its seed."""
+    return _describe_hook_drift(seed, live, layout="agy", home=home)
+
+
+def _describe_settings_text(
+    seed_text: str, live_text: str, *, home: Path | None = None
+) -> str:
+    """Describe settings drift, ignoring herdr's own hook entries."""
+    return _describe_hook_texts(seed_text, live_text, layout="settings", home=home)
+
+
+def _describe_agy_hooks_text(
+    seed_text: str, live_text: str, *, home: Path | None = None
+) -> str:
+    """Describe agy hooks drift, ignoring herdr's own hook entries."""
+    return _describe_hook_texts(seed_text, live_text, layout="agy", home=home)
+
+
+def _bash_permissions(config: dict[str, object]) -> dict[str, object]:
+    """Return ``permission.bash`` from an opencode config, or ``{}``."""
+    permission = config.get("permission")
+    if not isinstance(permission, dict):
+        return {}
+    bash = permission.get("bash")
+    return bash if isinstance(bash, dict) else {}
+
+
+def _load_json_pair_text(
+    seed_text: str, live_text: str
+) -> tuple[dict[str, object], dict[str, object]] | None:
+    """Load a JSON object pair from already-read text."""
+    try:
+        seed_data = json.loads(seed_text)
+        live_data = json.loads(live_text)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    if not isinstance(seed_data, dict) or not isinstance(live_data, dict):
+        return None
+    return seed_data, live_data
+
+
 _BYPASS_BASH_PATTERNS = (
     # Take an arbitrary command as their own argument (awk via
     # ``system()``), so their presence isn't "individually risky command
@@ -178,39 +417,6 @@ def opencode_bypass_drift(
     return [k for k in _BYPASS_BASH_PATTERNS if k in live_bash and k not in seed_bash]
 
 
-def _bash_permissions(config: dict[str, object]) -> dict[str, object]:
-    """Return ``permission.bash`` from an opencode config, or ``{}``."""
-    permission = config.get("permission")
-    if not isinstance(permission, dict):
-        return {}
-    bash = permission.get("bash")
-    return bash if isinstance(bash, dict) else {}
-
-
-def _load_json_pair_text(
-    seed_text: str, live_text: str
-) -> tuple[dict[str, object], dict[str, object]] | None:
-    """Load a JSON object pair from already-read text."""
-    try:
-        seed_data = json.loads(seed_text)
-        live_data = json.loads(live_text)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    if not isinstance(seed_data, dict) or not isinstance(live_data, dict):
-        return None
-    return seed_data, live_data
-
-
-def _describe_settings_text(seed_text: str, live_text: str) -> str:
-    """Describe settings drift without rereading either side."""
-    if seed_text == live_text:
-        return ""
-    pair = _load_json_pair_text(seed_text, live_text)
-    if pair is None:
-        return "content differs from the repo copy (unreadable or invalid JSON)"
-    return ", ".join(settings_drift_keys(*pair))
-
-
 def _describe_opencode_text(
     seed_text: str, live_text: str, *, adopt: bool = False
 ) -> str:
@@ -255,20 +461,10 @@ def _describe_vscode_text(seed_text: str, live_text: str) -> str:
     return "content differs from the repo copy"
 
 
-def describe_settings_drift(seed: Path, live: Path) -> str:
-    """Describe how a live settings.json diverged from its seed.
-
-    Text equality is checked first, before any JSON parsing is attempted —
-    see ``describe_vscode_drift``'s docstring for why (this mirrors its
-    exact shape). Only once text has already proven to differ does an
-    unparseable live file get its own non-empty fallback, so a corrupted
-    live settings.json is no longer invisible to drift reporting.
-    """
-    if not seed.is_file() or not live.is_file():
-        return ""
-    return _describe_settings_text(
-        seed.read_text(encoding="utf-8"), live.read_text(encoding="utf-8")
-    )
+def describe_settings_drift(seed: Path, live: Path, *, home: Path | None = None) -> str:
+    """Describe how a live settings.json diverged from its seed, ignoring
+    herdr's own hook entries."""
+    return _describe_hook_drift(seed, live, layout="settings", home=home)
 
 
 def describe_opencode_drift(seed: Path, live: Path) -> str:
@@ -330,6 +526,7 @@ def seed_file(
     drift: Callable[[Path, Path], str],
     adopt_drift: Callable[[str, str], str] | None = None,
     adopt_blocker: Callable[[Context, Path, Path, str, str], str | None] | None = None,
+    hook_layout: str | None = None,
     run_command: Callable[..., CommandOutcome],
 ) -> str:
     """Copy ``seed`` to ``dest`` once, or report drift if it's already there.
@@ -348,6 +545,10 @@ def seed_file(
         dest: Live destination path.
         skip_label: Step name used if the copy fails.
         drift: Callback describing divergence when ``dest`` already exists.
+        hook_layout: ``"settings"``/``"agy"`` when this seed is a hook config.
+            Adopt then drops herdr's entries from what it writes into the repo
+            (and refuses unparseable live text), and reseed publishes the seed
+            plus the live file's herdr entries instead of deleting them.
         run_command: The installer's subprocess wrapper, injected by the
             caller so the adoption git-cleanliness check stays steerable
             from install.py's namespace (tests stub it there). Required —
@@ -365,6 +566,7 @@ def seed_file(
             skip_label=skip_label,
             drift=adopt_drift,
             blocker=adopt_blocker,
+            hook_layout=hook_layout,
             run_command=run_command,
         )
 
@@ -391,7 +593,14 @@ def seed_file(
     drift_desc = drift(seed, dest)
     if not drift_desc or not ctx.opts.reseed:
         return drift_desc
-    return _reseed_file(ctx, seed, dest, skip_label=skip_label, drift_desc=drift_desc)
+    return _reseed_file(
+        ctx,
+        seed,
+        dest,
+        skip_label=skip_label,
+        drift_desc=drift_desc,
+        hook_layout=hook_layout,
+    )
 
 
 def _adopt_seed(
@@ -402,6 +611,7 @@ def _adopt_seed(
     skip_label: str,
     drift: Callable[[str, str], str] | None,
     blocker: Callable[[Context, Path, Path, str, str], str | None] | None,
+    hook_layout: str | None,
     run_command: Callable[..., CommandOutcome],
 ) -> str:
     """Validate one live snapshot, then adopt it into a clean repo seed."""
@@ -442,6 +652,25 @@ def _adopt_seed(
 
     normalized_seed = _normalize_seed_text(seed_text)
     normalized_live = _normalize_seed_text(live_text)
+    if hook_layout is not None:
+        # A hook config: adopt what the toolkit owns, never herdr's entries,
+        # and never a payload that does not parse (the seed is tracked).
+        try:
+            parsed = json.loads(normalized_live)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            parsed = None
+        if not isinstance(parsed, dict):
+            ctx.reporter.skip(
+                skip_label,
+                f"live hook config {ctx.display(dest)} is not a JSON object — "
+                "resolve it manually before adopting",
+            )
+            return "content differs from the repo copy (unreadable or invalid JSON)"
+        filtered = split_hook_entries(parsed, layout=hook_layout, home=ctx.home)[0]
+        if filtered != parsed:
+            # Re-serialize only when something was dropped, so adopting a file
+            # with no herdr entry keeps its exact bytes.
+            normalized_live = json.dumps(filtered, indent=2, ensure_ascii=False) + "\n"
     if normalized_seed == normalized_live:
         return ""
 
@@ -581,7 +810,13 @@ def _opencode_adopt_blocker(
 
 
 def _reseed_file(
-    ctx: Context, seed: Path, dest: Path, *, skip_label: str, drift_desc: str
+    ctx: Context,
+    seed: Path,
+    dest: Path,
+    *,
+    skip_label: str,
+    drift_desc: str,
+    hook_layout: str | None = None,
 ) -> str:
     """Back up and overwrite a drifted copy-once seed with the repo's version.
 
@@ -592,10 +827,43 @@ def _reseed_file(
     blocks the reseed entirely rather than risking either file, and a
     recorded backup whose ``.bak`` was since deleted is treated as if no
     backup had ever been taken.
+
+    ``hook_layout`` (when given) turns the payload into the seed plus the live
+    file's herdr entries instead of a plain copy, so a reseed refreshes the
+    toolkit's own entries without deleting herdr's. The live text is read
+    *before* the backup move, and a side that does not parse refuses the
+    reseed: an unreadable file must never be overwritten.
     """
     backup = dest.with_name(dest.name + ".bak")
     has_backup = ctx.manifest.has_backup(dest)
     backup_exists = backup.exists()
+
+    payload: str | None = None
+    payload_mode: int | None = None
+    if hook_layout is not None:
+        try:
+            payload = preserve_herdr_entries(
+                seed.read_text(encoding="utf-8"),
+                dest.read_text(encoding="utf-8"),
+                layout=hook_layout,
+                home=ctx.home,
+            )
+            payload_mode = stat.S_IMODE(dest.stat().st_mode)
+        except (OSError, UnicodeDecodeError):
+            payload = None
+        if payload is None:
+            if ctx.opts.dry_run:
+                cli_common.preview(
+                    f"would skip reseeding {ctx.display(dest)} — the live file or "
+                    "the seed does not parse, resolve manually",
+                    quiet=ctx.opts.quiet,
+                )
+                return drift_desc
+            ctx.reporter.skip(
+                skip_label,
+                "live file or seed does not parse — refusing to reseed over it",
+            )
+            return drift_desc
 
     # A .bak this tool never recorded — don't touch either file.
     if not has_backup and backup_exists:
@@ -639,7 +907,10 @@ def _reseed_file(
         cli_common.qprint(f"  Backing up {dest} → {backup}", quiet=ctx.opts.quiet)
 
     try:
-        shutil.copy(seed, dest)
+        if payload is not None:
+            cli_common.atomic_write_text(dest, payload, mode=payload_mode)
+        else:
+            shutil.copy(seed, dest)
     except OSError:
         ctx.reporter.skip(skip_label, "copy failed")
         if needs_backup:

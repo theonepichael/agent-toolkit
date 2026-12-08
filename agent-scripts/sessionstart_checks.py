@@ -13,10 +13,11 @@ semantics keep them verbatim. A hang-guard caps entries that lack one, so a
 hung check delays the session by its cap instead of forever — strictly
 better than the serial status quo, where a hang blocked everything.
 
-Deliberately NOT here: the herdr-agent-state hook. It runs on every
-SessionStart event (matcher '*', including resume/clear), not just startup,
-so it keeps its own settings.json entry rather than joining this
-startup-only fan-out.
+Deliberately NOT here: herdr's agent-state hook. Herdr owns that wiring —
+`herdr integration install claude` writes its own SessionStart entry
+(matcher `^(startup|resume|clear|compact|fork)$`) into the live
+settings.json, and this toolkit no longer seeds a copy of it — so it must
+not join this startup-only fan-out either.
 
 Failures never abort the chain: each entry runs in its own subprocess and
 thread; a crash prints whatever it produced and the remaining results still

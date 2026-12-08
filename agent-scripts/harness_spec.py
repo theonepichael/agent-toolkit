@@ -488,6 +488,17 @@ def assert_feature_coverage(repo_root: Path | None = None) -> None:
 # wrapper sees the drift notice automatically while one whose wrapper already
 # dangles needs the manual --check-links → install.py path.
 
+# Herdr's agent integrations are NOT seeded by this toolkit: herdr owns that
+# wiring, and `herdr integration install <harness>` is the only writer of it.
+# These are the commands this manifest used to seed, kept so the installer can
+# recognise and prune a stale copy from an already-installed machine. Exact
+# strings, because they are this toolkit's own former output rather than a
+# format owned by someone else. Herdr's own entries are recognised separately
+# and structurally (the managed script they run) — never by their wording.
+RETIRED_HOOK_COMMANDS: tuple[str, ...] = (
+    "[ ! -f ~/.claude/hooks/herdr-agent-state.sh ] || bash ~/.claude/hooks/herdr-agent-state.sh session",
+)
+
 LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
     "PreToolUse": {
         "claude": {
@@ -565,16 +576,6 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
                     }
                 ]
             },
-            {
-                "matcher": "*",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": "[ ! -f ~/.claude/hooks/herdr-agent-state.sh ] || bash ~/.claude/hooks/herdr-agent-state.sh session",
-                        "timeout": 10,
-                    }
-                ],
-            },
         ],
         "claude-work": [
             {
@@ -608,14 +609,6 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
             ),
             "timeoutSec": 45,
         },
-    },
-    "PreInvocation": {
-        "agy": {
-            "block": "herdr",
-            "command": "[ ! -f ~/.gemini/config/hooks/herdr-agent-state.sh ] || bash ~/.gemini/config/hooks/herdr-agent-state.sh session",
-            "timeout": 10,
-            "type": "command",
-        }
     },
     "Notification": {
         "claude": {

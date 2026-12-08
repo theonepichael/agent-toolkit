@@ -135,8 +135,9 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
         + "\n"
     )
 
-    # 2. AGY hooks
-    pre_inv = manifest["PreInvocation"]["agy"]
+    # 2. AGY hooks. Herdr's own agent integration is deliberately absent: it
+    # owns that block and `herdr integration install antigravity-cli` writes it
+    # into the live copy (see harness_spec.RETIRED_HOOK_COMMANDS).
     stop_agy = manifest["Stop"]["agy"]
     post_agy = manifest["PostToolUse"]["agy"]
     pre_agy = manifest["PreToolUse"]["agy"]
@@ -144,15 +145,6 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
     outputs[repo_root / "agy/hooks.json"] = (
         json.dumps(
             {
-                "herdr": {
-                    "PreInvocation": [
-                        {
-                            "command": pre_inv["command"],
-                            "timeout": pre_inv["timeout"],
-                            "type": pre_inv["type"],
-                        }
-                    ]
-                },
                 "notify-on-stop": {
                     "Stop": [
                         {

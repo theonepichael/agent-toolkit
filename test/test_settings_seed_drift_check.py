@@ -343,8 +343,21 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.assertNotIn("theme", out)  # cosmetic — not reported
 
     def test_check_reports_hooks_drift(self) -> None:
+        # A hook-less event key carries no meaning (the comparison normalizes
+        # those away), so the drift fixture uses a real group.
         self.write_settings_seed(
-            {"permissions": {"allow": []}, "hooks": {"SessionStart": []}}
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "python3 seed.py"}
+                            ]
+                        }
+                    ]
+                },
+            }
         )
         self.write_live_settings({"permissions": {"allow": []}, "hooks": {}})
         out, _ = self.run_check()
@@ -1465,8 +1478,17 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.assertEqual(len(backups), 1)
 
     def test_sync_hooks_dropped_when_live_has_none(self) -> None:
+        # A hook-less event key is normalized away (it means nothing), so the
+        # stale value has to be a real group for the drop to be observable.
         self.write_settings_seed(
-            {"permissions": {"allow": []}, "hooks": {"StaleDrift": []}}
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "StaleDrift": [
+                        {"hooks": [{"type": "command", "command": "python3 stale.py"}]}
+                    ]
+                },
+            }
         )
         self.write_live_settings({"permissions": {"allow": []}})
         out, code = self.run_sync()
@@ -1476,7 +1498,9 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         self.assertIn("dropped from seed", out)
 
     def test_sync_is_no_op_when_hooks_already_match(self) -> None:
-        shared_hooks = {"SessionStart": []}
+        shared_hooks = {
+            "SessionStart": [{"hooks": [{"type": "command", "command": "python3 x.py"}]}]
+        }
         self.write_settings_seed({"permissions": {"allow": []}, "hooks": shared_hooks})
         self.write_live_settings({"permissions": {"allow": []}, "hooks": shared_hooks})
         out, code = self.run_sync()
@@ -1540,7 +1564,14 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
 
     def test_sync_creates_backup_before_write(self) -> None:
         self.write_settings_seed({"permissions": {"allow": []}, "hooks": {}})
-        self.write_live_settings({"permissions": {"allow": []}, "hooks": {"X": []}})
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "X": [{"hooks": [{"type": "command", "command": "python3 live.py"}]}]
+                },
+            }
+        )
         self.run_sync()
         backups = list(self.claude_dir.glob("settings.json.bak.*"))
         self.assertEqual(len(backups), 1)
@@ -1590,11 +1621,16 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         (custom_root / "claude" / "settings.json").write_text(
             json.dumps({"permissions": {"allow": []}})
         )
-        self.write_live_settings({"permissions": {"allow": []}, "hooks": {"X": []}})
+        live_hooks = {
+            "X": [{"hooks": [{"type": "command", "command": "python3 live.py"}]}]
+        }
+        self.write_live_settings(
+            {"permissions": {"allow": []}, "hooks": live_hooks}
+        )
         _out, code = self.run_sync(root=custom_root)
         self.assertEqual(code, 0)
         seed_after = json.loads((custom_root / "claude" / "settings.json").read_text())
-        self.assertEqual(seed_after["hooks"], {"X": []})
+        self.assertEqual(seed_after["hooks"], live_hooks)
         self.assertFalse((self.claude_dir / "settings.json").exists())
 
     def test_sync_rejects_missing_repo_root(self) -> None:
@@ -2163,6 +2199,219 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
             write_seed=self.write_opencode_seed,
             write_live=self.write_live_opencode,
         )
+
+
+    # ── herdr owns its hook wiring ─────────────────────────────────────
+
+    HERDR_COMMAND = "bash ~/.claude/hooks/herdr-agent-state.sh session"
+    TOOLKIT_GROUP = {
+        "hooks": [
+            {
+                "type": "command",
+                "command": "python3 ~/.agent-toolkit/scripts/sessionstart_checks.py",
+            }
+        ]
+    }
+
+    def install_herdr_script(self, relative: str = ".claude/hooks/herdr-agent-state.sh") -> None:
+        script = self.home / relative
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("# installed by herdr\n# HERDR_INTEGRATION_ID=claude\n")
+
+    def herdr_group(self, command: str | None = None) -> dict[str, object]:
+        return {
+            "matcher": "^(startup|resume)$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": command or self.HERDR_COMMAND,
+                    "timeout": 10,
+                }
+            ],
+        }
+
+    def test_check_silent_on_a_herdr_managed_hook_group(self) -> None:
+        self.install_herdr_script()
+        self.write_settings_seed(
+            {"permissions": {"allow": []}, "hooks": {"SessionStart": [self.TOOLKIT_GROUP]}}
+        )
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {"SessionStart": [self.TOOLKIT_GROUP, self.herdr_group()]},
+            }
+        )
+        out, code = self.run_check()
+        self.assertEqual((out, code), ("", 0))
+
+    def test_check_still_reports_a_changed_toolkit_hook(self) -> None:
+        """Positive control for the filter above: it must not excuse everything."""
+        self.install_herdr_script()
+        moved = {
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "python3 ~/.agent-toolkit/scripts/other.py",
+                }
+            ]
+        }
+        self.write_settings_seed(
+            {"permissions": {"allow": []}, "hooks": {"SessionStart": [self.TOOLKIT_GROUP]}}
+        )
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {"SessionStart": [moved, self.herdr_group()]},
+            }
+        )
+        out, code = self.run_check()
+        self.assertIn("hooks", out)
+        self.assertEqual(code, 1)
+
+    def test_check_ignores_the_retired_toolkit_herdr_command(self) -> None:
+        """It runs a herdr script, so it is herdr's wiring, not drift.
+
+        The one-time install migration removes the duplicate; the checks must
+        not keep alarming about it in the meantime.
+        """
+        self.install_herdr_script()
+        self.write_settings_seed(
+            {"permissions": {"allow": []}, "hooks": {"SessionStart": [self.TOOLKIT_GROUP]}}
+        )
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "SessionStart": [
+                        self.TOOLKIT_GROUP,
+                        self.herdr_group(harness_spec.RETIRED_HOOK_COMMANDS[0]),
+                    ]
+                },
+            }
+        )
+        out, code = self.run_check()
+        self.assertEqual((out, code), ("", 0))
+
+
+    def test_fix_keeps_every_herdr_script_entry_and_restores_ours(self) -> None:
+        """fix repairs the toolkit's hooks and carries herdr's wiring over."""
+        self.install_herdr_script()
+        seed_hooks = {"SessionStart": [self.TOOLKIT_GROUP]}
+        self.write_settings_seed({"permissions": {"allow": []}, "hooks": seed_hooks})
+        live_herdr = self.herdr_group()
+        legacy = self.herdr_group(harness_spec.RETIRED_HOOK_COMMANDS[0])
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": "python3 stale-but-ours.py",
+                                }
+                            ]
+                        },
+                        legacy,
+                        live_herdr,
+                    ]
+                },
+            }
+        )
+        out, code = self.run_fix()
+        self.assertEqual(code, 0)
+        live = self.load_live_settings()
+        self.assertEqual(
+            live["hooks"], {"SessionStart": [seed_hooks["SessionStart"][0], legacy, live_herdr]}
+        )
+        self.assertNotIn("REFUSING", out)
+
+    def test_fix_never_empties_live_hooks_when_the_seed_has_none(self) -> None:
+        self.install_herdr_script()
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {"SessionStart": [self.herdr_group()]},
+            }
+        )
+        self.run_fix()
+        live = self.load_live_settings()
+        self.assertEqual(live["hooks"], {"SessionStart": [self.herdr_group()]})
+
+    def test_sync_never_mirrors_herdr_or_retired_entries_into_the_seed(self) -> None:
+        self.install_herdr_script()
+        seed_hooks = {"SessionStart": [self.TOOLKIT_GROUP]}
+        self.write_settings_seed({"permissions": {"allow": []}, "hooks": seed_hooks})
+        self.write_live_settings(
+            {
+                "permissions": {"allow": []},
+                "hooks": {
+                    "SessionStart": [
+                        self.TOOLKIT_GROUP,
+                        self.herdr_group(),
+                        self.herdr_group(harness_spec.RETIRED_HOOK_COMMANDS[0]),
+                    ]
+                },
+            }
+        )
+        code = self.run_sync()[1]
+        self.assertEqual(code, 0)
+        self.assertEqual(self.load_settings_seed()["hooks"], seed_hooks)
+
+    def test_check_silent_on_a_herdr_block_in_agy_hooks(self) -> None:
+        script = self.home / ".gemini" / "config" / "hooks" / "herdr-agent-state.sh"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text("# installed by herdr\n# HERDR_INTEGRATION_ID=antigravity-cli\n")
+        seed = {
+            "notify-on-stop": {
+                "Stop": [
+                    {
+                        "command": "python3 ~/.agent-toolkit/scripts/notify.py",
+                        "type": "command",
+                    }
+                ]
+            }
+        }
+        agy_seed_dir = self.repo_root / "agy"
+        agy_seed_dir.mkdir(parents=True, exist_ok=True)
+        (agy_seed_dir / "hooks.json").write_text(json.dumps(seed, indent=2) + "\n")
+        live = dict(seed)
+        live["herdr"] = {
+            "PreInvocation": [
+                {
+                    "command": "bash ~/.gemini/config/hooks/herdr-agent-state.sh session",
+                    "type": "command",
+                }
+            ]
+        }
+        self.write_live_agy_hooks(live)
+        out, code = self.run_check()
+        self.assertEqual((out, code), ("", 0))
+
+        # Positive control: a real toolkit block change is still reported.
+        live["notify-on-stop"]["Stop"][0]["command"] = "python3 something-else.py"
+        self.write_live_agy_hooks(live)
+        out, code = self.run_check()
+        self.assertIn("agy hooks.json drifted", out)
+        self.assertIn("antigravity-cli", out)
+        self.assertEqual(code, 1)
+
+    def write_live_agy_hooks(self, body: dict[str, object]) -> None:
+        config_dir = self.home / ".gemini" / "config"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "hooks.json").write_text(json.dumps(body, indent=2) + "\n")
+
+
+
+    def test_fix_does_not_rewrite_live_when_neither_side_has_hooks(self) -> None:
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_live_settings({"permissions": {"allow": []}})
+        out, code = self.run_fix()
+        self.assertEqual(code, 0)
+        self.assertNotIn("hooks cleared", out)
+        self.assertEqual(list(self.claude_dir.glob("settings.json.bak.*")), [])
 
 
 class SettingsSeedDriftCheckDefaultRootTestCase(unittest.TestCase):

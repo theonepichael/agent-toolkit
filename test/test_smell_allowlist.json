@@ -701,6 +701,14 @@
     {
       "fingerprint": "✗ 'pi' CLI binary is not installed on PATH",
       "reason": "User-facing missing-binary message (stderr form); the binary name is data."
+    },
+    {
+      "fingerprint": "bash ~/.claude/hooks/herdr-agent-state.sh session",
+      "reason": "A hook command line captured as data (herdr's installed script path); the test asserts the plan's structure, not the wording."
+    },
+    {
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/sessionstart_checks.py",
+      "reason": "A hook command line captured as data (the toolkit's own SessionStart entry the retired herdr group shares a matcher with); the test asserts it survives the prune."
     }
   ],
   "test/test_link_drift_check.py": [

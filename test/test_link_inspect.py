@@ -202,6 +202,37 @@ class FindOrphanedLinksTests(unittest.TestCase):
         ]
         self.assertEqual(li.find_orphaned_links([], manifest_entries=entries), [])
 
+    def test_retired_dest_is_never_orphaned_for_cleanup(self) -> None:
+        """install.py must never unlink the retired agy hooks destination.
+
+        A live *regular file* there is the migrated state, and a live symlink is
+        the pre-migration state — deleting either would break the harness's
+        hook config, on any run, even one that did not select agy.
+        """
+        retired = li.expand_dest(li.RETIRED_LINK_DESTS[0], self.home)
+        retired.parent.mkdir(parents=True)
+        retired.write_text("{}")
+        entries = [
+            {
+                "kind": "symlink-created",
+                "dest": str(retired),
+                "src": str(self.repo / "agy" / "hooks.json"),
+            }
+        ]
+        self.assertEqual(
+            li.find_orphaned_links([], manifest_entries=entries, home=self.home), []
+        )
+        # Positive control: an ordinary destination in the same state still is.
+        plain = self.home / "plain"
+        plain.write_text("{}")
+        entries.append(
+            {"kind": "symlink-created", "dest": str(plain), "src": str(self.repo / "x")}
+        )
+        self.assertEqual(
+            li.find_orphaned_links([], manifest_entries=entries, home=self.home),
+            [plain],
+        )
+
     def test_gone_dest_needs_no_report(self) -> None:
         entries = [
             {

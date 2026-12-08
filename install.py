@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -1331,13 +1332,177 @@ def seed_claude_settings(ctx: Context) -> tuple[str, str]:
     name = "settings.work.json" if ctx.opts.profile == "work" else "settings.json"
     seed = ctx.repo_root / "claude" / name
     dest = ctx.home / ".claude" / "settings.json"
-    return name, seed_file(
+    drift = seed_file(
         ctx,
         seed,
         dest,
         skip_label="settings.json seed",
-        drift=describe_settings_drift,
-        adopt_drift=settings_seed._describe_settings_text,
+        drift=lambda seed_path, live_path: describe_settings_drift(
+            seed_path, live_path, home=ctx.home
+        ),
+        adopt_drift=lambda seed_text, live_text: settings_seed._describe_settings_text(
+            seed_text, live_text, home=ctx.home
+        ),
+        hook_layout="settings",
+        run_command=run_command,
+    )
+    return name, drift
+
+
+def _agy_hooks_paths(ctx: Context) -> tuple[Path, Path]:
+    """Return ``(repo seed, live destination)`` for agy's hook config."""
+    return ctx.repo_root / "agy" / "hooks.json", (
+        ctx.home / ".gemini" / "config" / "hooks.json"
+    )
+
+
+def migrate_herdr_hook_ownership(ctx: Context) -> None:
+    """Move already-installed machines to herdr-owned hook wiring, once.
+
+    Two independent, idempotent edits, both about live files this toolkit used
+    to write: agy's hooks config stops being a symlink into the checkout (so a
+    third-party installer writes a live copy, never a tracked file), and the
+    toolkit's retired herdr seed command is removed from claude's live settings
+    by exact-string match (it duplicated herdr's own entry).
+    """
+    if ctx.opts.adopt:
+        return
+    _migrate_agy_hooks_link(ctx)
+    _prune_retired_claude_hooks(ctx)
+
+
+def _migrate_agy_hooks_link(ctx: Context) -> None:
+    """Replace an owned ``~/.gemini/config/hooks.json`` symlink with a live
+    copy. Returns on any link this toolkit does not own — that refusal only
+    ever skips the agy migration, never the independent claude prune."""
+    seed, dest = _agy_hooks_paths(ctx)
+    if link_inspect.is_symlink(dest):
+        recorded = [
+            str(entry.get("src", ""))
+            for entry in ctx.manifest.entries()
+            if entry.get("kind") == "symlink-created"
+            and Path(str(entry.get("dest", ""))) == dest
+        ]
+        owned = any(link_inspect.is_orphan_owned(dest, src) for src in recorded)
+        if not owned and not recorded:
+            # No history on this machine: the link is ours only if it still
+            # resolves to this repo's own seed (relative to its own directory).
+            try:
+                target = Path(os.readlink(dest))
+            except OSError:
+                return
+            if not target.is_absolute():
+                target = dest.parent / target
+            owned = target.resolve() == seed.resolve()
+        if not owned:
+            return  # another tool's link — never touched
+    if link_inspect.is_symlink(dest) and ctx.opts.dry_run:
+        _preview(
+            f"would replace symlink {ctx.display(dest)} with a live copy of {seed.name}",
+            quiet=ctx.opts.quiet,
+        )
+    elif link_inspect.is_symlink(dest):
+        try:
+            payload = dest.read_text(encoding="utf-8")
+        except OSError:
+            payload = seed.read_text(encoding="utf-8")  # dangling: ours, rebuild it
+        try:
+            cli_common.atomic_write_text(
+                dest,
+                payload,
+                mode=stat.S_IMODE(seed.stat().st_mode),
+                follow_symlinks=False,
+            )
+        except OSError:
+            ctx.reporter.skip("agy hooks symlink migration", "could not write the copy")
+        else:
+            ctx.manifest.remove_symlink_entries({dest})
+            ctx.manifest.record_copy(dest)
+            cli_common.qprint(
+                cli_common.PALETTE.ok(
+                    f"  replaced {ctx.display(dest)} symlink with a live copy"
+                ),
+                quiet=ctx.opts.quiet,
+            )
+
+
+def _prune_retired_claude_hooks(ctx: Context) -> None:
+    """Drop this toolkit's retired herdr seed command from claude's live
+    settings, by exact-string match on ``RETIRED_HOOK_COMMANDS``."""
+    claude_live = ctx.home / ".claude" / "settings.json"
+    if not ctx.has_harness("claude") or not claude_live.is_file():
+        return
+    try:
+        data = json.loads(claude_live.read_text(encoding="utf-8"))
+        if not isinstance(data["hooks"], dict):
+            return
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    pruned = settings_seed.filter_hook_entries(
+        data,
+        layout="settings",
+        matches=lambda entry: (
+            isinstance(entry, dict)
+            and entry.get("command") in harness_spec.RETIRED_HOOK_COMMANDS
+        ),
+    )
+    if pruned == data:
+        return
+    if ctx.opts.dry_run:
+        _preview(
+            f"would prune this toolkit's retired herdr hook entry from "
+            f"{ctx.display(claude_live)} (herdr owns it now)",
+            quiet=ctx.opts.quiet,
+        )
+        return
+    data = pruned
+    backup = claude_live.with_name(claude_live.name + ".bak")
+    if not backup.exists() and not ctx.manifest.has_backup(claude_live):
+        shutil.copy2(claude_live, backup)
+        ctx.manifest.record_backup(claude_live, backup)
+    cli_common.atomic_write_text(
+        claude_live,
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+        mode=stat.S_IMODE(claude_live.stat().st_mode),
+    )
+    cli_common.qprint(
+        cli_common.PALETTE.ok(
+            f"  pruned this toolkit's retired herdr hook entry from "
+            f"{ctx.display(claude_live)} (herdr owns it now — "
+            "`herdr integration install claude`)"
+        ),
+        quiet=ctx.opts.quiet,
+    )
+
+
+def seed_agy_hooks(ctx: Context) -> tuple[str, str]:
+    """Seed ~/.gemini/config/hooks.json (agy), if agy was selected.
+
+    A copy-once seed like Claude Code's settings.json, for the same reason:
+    herdr's integration installer rewrites the live file, and a symlink would
+    make it rewrite the tracked repo copy instead.
+
+    Returns:
+        ``(seed filename, drift description)``; both empty when the harness
+        wasn't selected or our own symlink is still awaiting migration.
+    """
+    if not ctx.has_harness("agy"):
+        return "", ""
+    _seed, dest = _agy_hooks_paths(ctx)
+    if link_inspect.is_symlink(dest):
+        return "", ""
+    return "hooks.json", seed_file(
+        ctx,
+        _agy_hooks_paths(ctx)[0],
+        dest,
+        skip_label="agy hooks.json seed",
+        drift=lambda seed_path, live_path: settings_seed.describe_agy_hooks_drift(
+            seed_path, live_path, home=ctx.home
+        ),
+        adopt_drift=lambda seed_text, live_text: settings_seed._describe_agy_hooks_text(
+            seed_text, live_text, home=ctx.home
+        ),
+        hook_layout="agy",
         run_command=run_command,
     )
 
@@ -2420,6 +2585,7 @@ def print_summary(
     opencode: tuple[str, str],
     vscode: Sequence[tuple[str, tuple[str, str]]] = (),
     pi_settings: tuple[str, str] = ("", ""),
+    agy_hooks: tuple[str, str] = ("", ""),
 ) -> None:
     """Print the loud end-of-run summary: skips, drift, and next steps."""
     dry = ctx.opts.dry_run
@@ -2440,6 +2606,7 @@ def print_summary(
         ("~/.claude/settings.json", settings),
         ("~/.config/opencode/opencode.jsonc", opencode),
         ("~/.pi/agent/settings.json", pi_settings),
+        ("~/.gemini/config/hooks.json", agy_hooks),
         *vscode,
     ):
         if drift:
@@ -2536,7 +2703,7 @@ def _find_orphaned_links(
 ) -> list[Path]:
     """Adapter for link_inspect.find_orphaned_links; see it for detail."""
     return link_inspect.find_orphaned_links(
-        links, manifest_entries=ctx.manifest.entries()
+        links, manifest_entries=ctx.manifest.entries(), home=ctx.home
     )
 
 
@@ -2904,12 +3071,14 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
         )
 
     install_symlinks(ctx, links)
+    migrate_herdr_hook_ownership(ctx)
     _cleanup_orphaned_links(ctx, links)
     run_data_transforms(ctx)
     sync_codex_skills(ctx)
     opencode_drift = seed_opencode_config(ctx)
     merge_opencode_cli_config(ctx)
     settings_drift = seed_claude_settings(ctx)
+    agy_hooks_drift = seed_agy_hooks(ctx)
     pi_settings_drift = seed_pi_settings(ctx)
 
     capture_service_baseline(ctx)
@@ -2922,7 +3091,14 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
     if ctx.uninstall_baseline is not None:
         uninstall_state.save_baseline(ctx.state_dir, ctx.uninstall_baseline)
 
-    print_summary(ctx, settings_drift, opencode_drift, (), pi_settings_drift)
+    print_summary(
+        ctx,
+        settings_drift,
+        opencode_drift,
+        (),
+        pi_settings_drift,
+        agy_hooks_drift,
+    )
     return 1 if ctx.reporter.skipped else 0
 
 

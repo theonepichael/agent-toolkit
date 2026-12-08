@@ -75,6 +75,20 @@ class ManagedDirSpec:
 
 JUNK_SUFFIXES = ("~", ".swp", ".swo", ".tmp")
 
+# Destinations this repo used to symlink into the checkout and no longer does
+# (`~/.gemini/config/hooks.json` is a copy-once seed now). Retired, not
+# orphaned: generic orphan cleanup treats a non-symlink destination as ours to
+# remove, so without this exemption it would delete the migrated live copy (or
+# our own still-unmigrated link) on any run. Kept in this module rather than
+# install.py because the audit is also consumed by `link_drift_check.py`, which
+# cannot import the installer.
+RETIRED_LINK_DESTS: tuple[str, ...] = ("~/.gemini/config/hooks.json",)
+
+
+def retired_dest_paths(home: Path) -> set[Path]:
+    """Return :data:`RETIRED_LINK_DESTS` expanded against ``home``."""
+    return {expand_dest(dest, home) for dest in RETIRED_LINK_DESTS}
+
 
 def expand_dest(dest: str, home: Path) -> Path:
     """Expand a ``links.toml`` destination against ``home``.
@@ -1207,6 +1221,7 @@ def find_orphaned_links(
     links: Sequence[tuple[Path, Path, str, bool]],
     *,
     manifest_entries: Iterable[dict[str, object]],
+    home: Path | None = None,
 ) -> list[Path]:
     """Return manifest-recorded symlink destinations no current entry produces.
 
@@ -1234,7 +1249,12 @@ def find_orphaned_links(
     point a destination into its own checkout (``links.toml`` sources are
     repo-relative), so a target inside an agent-toolkit checkout is
     agent-toolkit's. A destination that cannot be read is skipped.
+
+    A :data:`RETIRED_LINK_DESTS` destination is never returned: this is the
+    unlink path, and a retired destination is a live file (the copy-once seed
+    now, or our own not-yet-migrated link) the installer must leave alone.
     """
+    retired = retired_dest_paths(home if home is not None else Path.home())
     known = {dest for _src, dest, _rel, _applicable in links}
     orphans: list[Path] = []
     seen: set[Path] = set()
@@ -1242,7 +1262,7 @@ def find_orphaned_links(
         if entry.get("kind") != "symlink-created":
             continue
         dest = Path(str(entry.get("dest", "")))
-        if dest in known or dest in seen:
+        if dest in known or dest in seen or dest in retired:
             continue
         # A dest that no longer exists needs no report: a past --rollback,
         # or the user, already cleaned it up.

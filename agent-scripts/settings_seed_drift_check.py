@@ -1,8 +1,20 @@
 #!/usr/bin/env python3
 """SessionStart hook + CLI: detect (and optionally fix) drift between the
 live ``~/.claude/settings.json`` / ``~/.config/opencode/opencode.jsonc`` /
-``~/.pi/agent/settings.json`` / (under WSL) the Windows-side VS Code
-``settings.json`` and ``keybindings.json`` and their seeds in this repo.
+``~/.pi/agent/settings.json`` / ``~/.gemini/config/hooks.json`` / (under WSL)
+the Windows-side VS Code ``settings.json`` and ``keybindings.json`` and their
+seeds in this repo.
+
+Herdr's agent-integration hook entries are not drift: herdr owns that wiring
+(``herdr integration install <harness>`` writes it into the same files) and
+the toolkit stopped seeding it, so every hook comparison here strips
+herdr-managed entries from both sides first. Recognition is structural — the
+managed script an entry runs, never its matcher or wording — see
+``settings_seed.is_herdr_entry``. This includes the toolkit's own retired
+herdr seed command (it runs herdr's script), which ``install.py``'s one-time
+migration prunes instead. ``fix`` splices live's herdr entries back onto the
+seed payload instead of deleting them, and ``sync-to-seed`` never copies them
+into the repo.
 
 Why this exists
 ---------------
@@ -137,7 +149,13 @@ Subcommands
               loud warning, and leaves live hooks unchanged. Intentional
               seed-side removals go through sync-to-seed (the live->seed
               direction) instead. The refusal is hooks-scoped: other
-              repairs proceed and the exit code stays 0.
+              repairs proceed and the exit code stays 0. Herdr's own hook
+              entries are spliced back onto the seed payload rather than
+              deleted (herdr installs them itself and owns them), and so is
+              this toolkit's retired herdr seed command — it runs herdr's
+              script, so it is herdr's wiring too; ``install.py``'s one-time
+              migration is what removes it. The group-count guard above
+              ignores both kinds entirely.
             * Any key that exists in both but differs in a way that isn't
               one of the above is *flag-and-skip*: printed, not touched.
 
@@ -161,7 +179,9 @@ Subcommands
 
             * ``hooks``: wholesale-mirrored live->seed (same rationale as
               fix()'s seed->live direction — hooks aren't live-modified by
-              approval flows, so any divergence is genuine drift).
+              approval flows, so any divergence is genuine drift) **minus**
+              herdr-managed entries and this toolkit's retired herdr seed
+              command: the repo must never carry either.
             * ``permissions`` / opencode's ``permission.*``: never
               written, only reported — live approvals are often
               profile-specific, so a live-only entry isn't necessarily
@@ -249,10 +269,13 @@ from pathlib import Path
 
 import cli_common
 from settings_seed import (
+    describe_agy_hooks_drift,
     describe_vscode_drift,
     json_key_drift,
     opencode_bypass_drift,
+    preserve_herdr_entries,
     settings_drift_keys,
+    split_hook_entries,
 )
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -320,9 +343,10 @@ class DriftCheckError(Exception):
 # multi-thousand-line installer into a leaf SessionStart hook meant any
 # import error there silently no-op'd the hook. That concern does not
 # transfer to settings_seed.py: it is small and stdlib-only, importing
-# only its cli_common sibling (already this hook's dependency), so the
-# failure surface of the import is the same directory of files that ship
-# together.
+# only its cli_common sibling (already this hook's dependency) plus — lazily,
+# and only to read the retired-command list — the equally stdlib-only
+# harness_spec, so the failure surface of the import is the same directory of
+# files that ship together.
 #
 # Scope note: only the check path uses the imported (wider) bypass
 # curation. The fix path keeps its own OPENCODE_BYPASS_PATTERNS strip list
@@ -468,6 +492,16 @@ def vscode_seed_path(name: str, root: Path | None = None) -> Path:
     return (root if root is not None else REPO_ROOT) / "vscode" / name
 
 
+def agy_hooks_seed_path(root: Path | None = None) -> Path:
+    """Return the agy hooks.json seed path under ``root``.
+
+    agy's hook config is a copy-once seed like Claude Code's settings.json —
+    herdr's integration installer rewrites the live file, so a symlink would
+    make it rewrite a tracked repo file.
+    """
+    return (root if root is not None else REPO_ROOT) / "agy" / "hooks.json"
+
+
 def pi_seed_path(root: Path | None = None) -> Path:
     """Return the pi settings.json seed path under ``root``.
 
@@ -522,6 +556,11 @@ def _non_cosmetic_drift(
     return [k for k in json_key_drift(seed, live) if k not in cosmetics]
 
 
+def _strip_settings(data: dict[str, object]) -> dict[str, object]:
+    """Drop herdr's hook entries, expanding ``~`` against this run's HOME."""
+    return split_hook_entries(data, layout="settings", home=HOME)[0]
+
+
 def settings_drift(seed: Path, live: Path) -> list[str]:
     """Return the non-cosmetic settings.json keys that diverged, or [] if
     either file is missing. Raise on a parse failure.
@@ -533,7 +572,14 @@ def settings_drift(seed: Path, live: Path) -> list[str]:
     pair = _load_json_pair(seed, live)
     if pair is None:
         return []
-    return [k for k in settings_drift_keys(*pair) if k not in SETTINGS_COSMETIC_KEYS]
+    seed_data, live_data = pair
+    stripped_seed = _strip_settings(seed_data)
+    stripped_live = _strip_settings(live_data)
+    return [
+        k
+        for k in settings_drift_keys(stripped_seed, stripped_live)
+        if k not in SETTINGS_COSMETIC_KEYS
+    ]
 
 
 def opencode_drift(seed: Path, live: Path) -> str:
@@ -658,6 +704,17 @@ def cmd_check(quiet: bool = False, hook: bool = False) -> int:
                 f"{', '.join(pi_drifted)} — missing from ~/.pi/agent/settings.json"
             )
 
+    agy_drift = describe_agy_hooks_drift(
+        agy_hooks_seed_path(), HOME / ".gemini" / "config" / "hooks.json", home=HOME
+    )
+    if agy_drift:
+        messages.append(
+            f"agy hooks.json drifted from seed ({agy_hooks_seed_path().name}) on: "
+            f"{agy_drift} — re-run install.py with --reseed to refresh the "
+            "toolkit's blocks (herdr's own block is left alone; refresh it with "
+            "`herdr integration install antigravity-cli`)"
+        )
+
     vscode_user_dir = _vscode_wsl_user_dir()
     if vscode_user_dir is not None:
         for name in ("settings.json", "keybindings.json"):
@@ -756,6 +813,13 @@ def _sessionstart_group_counts(config: dict[str, object]) -> dict[object, int] |
     # the same leaf-hook reason as the install.py block above: this module
     # is a SessionStart hook that must not gain import dependencies that
     # can silently no-op it.
+    #
+    # Callers strip herdr-managed entries (and this toolkit's retired herdr
+    # command) from both sides before counting: herdr installs its own group
+    # into the live file, and counting it here would read a healthy live file
+    # as "the seed lost a group" and block the repair. The commit-time guard
+    # deliberately still counts raw seed groups — a herdr group must never be
+    # committed into the seed in the first place.
 
     Return ``None`` when the structure isn't countable (``hooks`` or
     ``SessionStart`` missing or of the wrong type) — the caller treats
@@ -788,8 +852,8 @@ def _hooks_weakened_seed(seed: dict[str, object], live: dict[str, object]) -> li
     as seed_hook_subset_guard (wrapper-collapse refactors are an approved
     shape).
     """
-    seed_counts = _sessionstart_group_counts(seed) or {}
-    live_counts = _sessionstart_group_counts(live)
+    seed_counts = _sessionstart_group_counts(_strip_settings(seed)) or {}
+    live_counts = _sessionstart_group_counts(_strip_settings(live))
     if not live_counts:
         return []
     lost = []
@@ -807,27 +871,28 @@ def _hooks_fix(
 ) -> tuple[object | None, str]:
     """Decide the wholesale-overwrite action for ``hooks``.
 
-    Return ``(new_value, description)`` where ``new_value`` is ``None`` if
-    no change is needed. A ``new_value`` of ``{}`` means "drop live's
-    hooks" (seed has no hooks key or an empty hooks dict); any other dict
-    means "overwrite live's hooks with this from seed".
+    Return ``(new_value, description)``; ``None`` means no change is needed.
 
-    hooks are wholesale (not additive) because they are not live-modified
-    by approval flows — any divergence is genuine drift. The one
-    exception is decided by the caller (:func:`_hooks_weakened_seed` in
-    ``_fix_settings_file``): a seed that is *missing* SessionStart groups
-    live still has looks corrupted (a lossy rewrite), and overwriting
-    live from it would propagate the loss — see _fix_settings_file.
+    hooks are wholesale (not additive) because they are not live-modified by
+    approval flows — any divergence is genuine drift — but herdr's own entries
+    are carried over from live (herdr owns that wiring; it is never copied into
+    the repo seed, which is the sync-to-seed direction).
+
+    The seed-corruption guard is separate — see :func:`_hooks_weakened_seed`
+    and ``_fix_settings_file``.
     """
-    seed_has_hooks = "hooks" in seed
-    seed_hooks = seed.get("hooks")
-    if not seed_has_hooks:
-        if "hooks" in live:
-            return {}, "hooks dropped (seed has none) — wholesale overwrite"
+    payload = preserve_herdr_entries(
+        json.dumps({k: v for k, v in seed.items() if k == "hooks"}),
+        json.dumps(live),
+        layout="settings",
+        home=HOME,
+    )
+    new_hooks = json.loads(payload).get("hooks") if payload is not None else None
+    if new_hooks == live.get("hooks"):
         return None, ""
-    if live.get("hooks") != seed_hooks:
-        return seed_hooks, "hooks overwritten from seed"
-    return None, ""
+    if not new_hooks:
+        return {}, "hooks dropped (seed and live have none)"
+    return new_hooks, "hooks overwritten from seed (herdr's own entries kept)"
 
 
 def _hooks_reverse_sync(
@@ -836,21 +901,19 @@ def _hooks_reverse_sync(
     """Decide the wholesale live -> seed action for hooks (sync-to-seed's
     counterpart to :func:`_hooks_fix`).
 
-    Reuses ``_hooks_fix``'s value computation by calling it with live and
-    seed swapped — that part is genuinely symmetric (first arg is "source
-    of truth", second is "target to overwrite"). But ``_hooks_fix``'s
-    description strings are hardcoded for the seed->live direction
-    ("hooks overwritten from seed"); printing those verbatim here would
-    say "from seed" when the value actually came from live. This wrapper
-    keeps the value logic but supplies its own live->seed-worded
-    description.
+    Not a swapped call to ``_hooks_fix`` any more: the two directions differ in
+    what they do with a third-party tool's entries. seed->live *preserves* live's
+    herdr entries; live->seed must not copy them into the repo at all, so this
+    direction strips herdr-managed entries (and this toolkit's retired herdr
+    command) from the live payload and mirrors only what remains.
     """
-    new_value, _ = _hooks_fix(live, seed)
-    if new_value is None:
+    stripped_live = _strip_settings(live)
+    if stripped_live.get("hooks") == _strip_settings(seed).get("hooks"):
         return None, ""
-    if new_value == {}:
-        return new_value, "hooks dropped from seed (live has none)"
-    return new_value, "hooks mirrored from live"
+    new_value = stripped_live.get("hooks")
+    if new_value is None:
+        return {}, "hooks dropped from seed (live has none)"
+    return new_value, "hooks mirrored from live (herdr's own entries excluded)"
 
 
 def _settings_permissions_live_only(
@@ -1303,7 +1366,9 @@ def _sync_settings_to_seed(
         backup = seed_path.with_suffix(seed_path.suffix + f".bak.{stamp}")
         shutil.copy2(seed_path, backup)
         cli_common.atomic_write_text(
-            seed_path, json.dumps(seed, indent=2) + "\n", mode=0o600
+            seed_path,
+            json.dumps(seed, indent=2, ensure_ascii=False) + "\n",
+            mode=0o600,
         )
         cli_common.qprint(
             f"settings_seed_drift_check: synced {seed_path} "

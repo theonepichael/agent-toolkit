@@ -769,11 +769,6 @@ dest = "~/.gemini/antigravity-cli/skills/shunt-artifacts/SKILL.md"
 harness = "agy"
 
 [[link]]
-src = "agy/hooks.json"
-dest = "~/.gemini/config/hooks.json"
-harness = "agy"
-
-[[link]]
 src = "agy/hooks/agy-elapsed.js"
 dest = "~/.agent-toolkit/hooks/agy-elapsed.js"
 harness = "agy"

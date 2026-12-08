@@ -118,7 +118,9 @@ class CompileHooksTests(unittest.TestCase):
         self.assertIn("worktree-guard", data)
         self.assertIn("ruff-format-on-edit", data)
         self.assertIn("notify-on-stop", data)
-        self.assertIn("herdr", data)
+        # Herdr owns its own block (`herdr integration install antigravity-cli`
+        # writes it into the live copy); the toolkit must not seed it too.
+        self.assertNotIn("herdr", data)
 
 
 @pytest.mark.allow_real_subprocess

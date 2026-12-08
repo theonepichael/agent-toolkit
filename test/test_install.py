@@ -43,6 +43,7 @@ import cli_common  # noqa: E402
 import install  # noqa: E402 — must follow sys.path.insert above
 import agent_toolkit_paths  # noqa: E402 — must follow sys.path.insert above
 import link_inspect  # noqa: E402 — must follow sys.path.insert above
+import harness_spec  # noqa: E402
 import settings_seed  # noqa: E402 — must follow sys.path.insert above
 
 # ── fixtures ──────────────────────────────────────────────────────────────────
@@ -2018,7 +2019,9 @@ def test_reseed_copy_failure_restores_dest_from_backup(home, monkeypatch, capsys
     live = json.loads((REPO_ROOT / "claude" / "settings.json").read_text())
     live["model"] = "drifted-value"
     dest.write_text(json.dumps(live))
-    monkeypatch.setattr(install.shutil, "copy", _raise_oserror)
+    # Claude's seed resends through the herdr-preserving merge, so the write
+    # step is the atomic write rather than a plain shutil.copy.
+    monkeypatch.setattr(install.cli_common, "atomic_write_text", _raise_oserror)
 
     ctx = make_ctx(home, harnesses=("claude",), reseed=True)
     _, drift = install.seed_claude_settings(ctx)
@@ -6833,3 +6836,524 @@ def test_uninstall_completes_once_a_deferred_key_needs_nothing(
     assert code == 0, (
         "a deferral whose key needs nothing anymore still blocks completion"
     )
+
+
+# ── herdr owns its hook wiring ────────────────────────────────────────────────
+
+
+def _herdr_marked(path: Path) -> Path:
+    """Write a herdr-managed hook script (its own machine marker) at ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("# installed by herdr\n# HERDR_INTEGRATION_ID=claude\n")
+    return path
+
+
+def _agy_hook_script(home: Path) -> Path:
+    return _herdr_marked(home / ".gemini" / "config" / "hooks" / "herdr-agent-state.sh")
+
+
+def agy_seed_document() -> dict[str, object]:
+    """The repo's real agy seed, parsed (no herdr block — see harness_spec)."""
+    return json.loads((REPO_ROOT / "agy" / "hooks.json").read_text())
+
+
+def test_seed_agy_hooks_copies_a_seed_when_none_is_live(home):
+    ctx = make_ctx(home, harnesses=("agy",))
+    name, drift = install.seed_agy_hooks(ctx)
+    dest = home / ".gemini" / "config" / "hooks.json"
+    assert name == "hooks.json"
+    assert drift == ""
+    assert dest.read_text() == (REPO_ROOT / "agy" / "hooks.json").read_text()
+    assert kinds(ctx, "file-copied") == [{"kind": "file-copied", "dest": str(dest)}]
+
+
+def test_seed_agy_hooks_ignores_herdrs_own_block_in_the_live_copy(home):
+    _agy_hook_script(home)
+    live = agy_seed_document()
+    live["herdr"] = {
+        "PreInvocation": [
+            {
+                "command": "bash ~/.gemini/config/hooks/herdr-agent-state.sh session",
+                "type": "command",
+            }
+        ]
+    }
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(live, indent=2) + "\n")
+
+    ctx = make_ctx(home, harnesses=("agy",))
+    assert install.seed_agy_hooks(ctx)[1] == ""
+    assert json.loads(dest.read_text()) == live
+
+
+def test_seed_agy_hooks_reports_a_toolkit_block_difference(home):
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    live = agy_seed_document()
+    live["worktree-guard"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 other.py"
+    dest.write_text(json.dumps(live, indent=2) + "\n")
+
+    ctx = make_ctx(home, harnesses=("agy",))
+    drift = install.seed_agy_hooks(ctx)[1]
+    assert "worktree-guard" in drift
+
+
+def test_herdr_migration_leaves_a_foreign_symlink_alone(home):
+    """The migration only ever replaces this repo's own link."""
+    foreign = home / "other-tool" / "hooks.json"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_text("{}\n")
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.symlink_to(foreign)
+
+    ctx = make_ctx(home, harnesses=("agy",))
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert dest.is_symlink()
+    assert foreign.read_text() == "{}\n"
+    # And the seed step reports nothing rather than writing through it.
+    assert install.seed_agy_hooks(ctx) == ("", "")
+    assert kinds(ctx, "file-copied") == []
+
+
+
+def test_herdr_migration_does_not_write_through_a_dangling_foreign_symlink(home):
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    missing = home / "other-tool" / "gone.json"
+    dest.symlink_to(missing)
+
+    ctx = make_ctx(home, harnesses=("agy",))
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert dest.is_symlink()
+    assert not missing.exists()
+
+
+
+def test_herdr_migration_replaces_the_symlink_and_keeps_herdr_block(home):
+    """The live symlink into the checkout becomes a copy carrying herdr's block."""
+    _agy_hook_script(home)
+    seeded = (REPO_ROOT / "agy" / "hooks.json").read_text()
+    live_document = json.loads(seeded)
+    live_document["herdr"] = {
+        "PreInvocation": [
+            {
+                "command": "bash ~/.gemini/config/hooks/herdr-agent-state.sh session",
+                "type": "command",
+            }
+        ]
+    }
+    # In the reported incident herdr wrote *through* the symlink, so the live
+    # content (== the tracked file it pointed at) already carries the block.
+    repo_seed = home / "checkout" / "agy" / "hooks.json"
+    repo_seed.parent.mkdir(parents=True, exist_ok=True)
+    repo_seed.write_text(json.dumps(live_document, indent=2) + "\n")
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.symlink_to(repo_seed)
+
+    ctx = make_ctx(home, harnesses=("agy",), repo_root=home / "checkout")
+    ctx.manifest.record_symlink(dest, repo_seed)
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert not dest.is_symlink()
+    written = json.loads(dest.read_text())
+    assert written["herdr"] == live_document["herdr"]
+    assert kinds(ctx, "symlink-created") == []
+    assert kinds(ctx, "file-copied") == [{"kind": "file-copied", "dest": str(dest)}]
+
+
+
+def test_migration_prunes_only_the_retired_claude_entry(home):
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    keep = {
+        "matcher": "^(startup|resume)$",
+        "hooks": [
+            {
+                "type": "command",
+                "command": "bash ~/.claude/hooks/herdr-agent-state.sh session",
+            }
+        ],
+    }
+    retired = {
+        "matcher": "*",
+        "hooks": [
+            {"type": "command", "command": harness_spec.RETIRED_HOOK_COMMANDS[0]}
+        ],
+    }
+    dest.write_text(
+        json.dumps(
+            {"permissions": {"allow": []}, "hooks": {"SessionStart": [retired, keep]}}
+        )
+    )
+
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.migrate_herdr_hook_ownership(ctx)
+
+    written = json.loads(dest.read_text())
+    assert written["hooks"]["SessionStart"] == [keep]
+    assert (dest.parent / "settings.json.bak").exists()
+    assert kinds(ctx, "file-backed-up")
+
+
+
+def test_migration_is_a_no_op_under_adopt(home):
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": harness_spec.RETIRED_HOOK_COMMANDS[0],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    dest.write_text(json.dumps(body))
+    ctx = make_ctx(home, harnesses=("claude",), adopt=True)
+    install.migrate_herdr_hook_ownership(ctx)
+    assert json.loads(dest.read_text()) == body
+
+
+
+def test_migration_prunes_a_retired_entry_sharing_a_matcher_group(home):
+    """A retired command inside a mixed matcher group is dropped, not kept —
+
+    the walker must see the removal at entry level: a mixed group yields one
+    kept group and one removed group, so a group-count check reads it as
+    no-change and the duplicate survives.
+    """
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": (
+                                        "python3 "
+                                        "~/.agent-toolkit/scripts/sessionstart_checks.py"
+                                    ),
+                                },
+                                {
+                                    "type": "command",
+                                    "command": harness_spec.RETIRED_HOOK_COMMANDS[0],
+                                },
+                            ],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.migrate_herdr_hook_ownership(ctx)
+
+    written = json.loads(dest.read_text())
+    assert written["hooks"]["SessionStart"] == [
+        {
+            "matcher": "*",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "python3 ~/.agent-toolkit/scripts/sessionstart_checks.py",
+                }
+            ],
+        }
+    ]
+
+
+def test_agy_adopt_reports_a_toolkit_block_difference(tmp_path, home, monkeypatch):
+    """Adopting a live agy hooks.json with a changed toolkit block describes
+    the drift instead of crashing on the missing text-level helper."""
+    repo = tmp_path / "repo"
+    seed = repo / "agy" / "hooks.json"
+    seed.parent.mkdir(parents=True)
+    seed.write_text((REPO_ROOT / "agy" / "hooks.json").read_text())
+    _stub_clean_git(monkeypatch)
+    live = agy_seed_document()
+    live["worktree-guard"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 other.py"
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(live, indent=2) + "\n")
+
+    ctx = make_ctx(home, harnesses=("agy",), adopt=True, repo_root=repo)
+    _, drift = install.seed_agy_hooks(ctx)
+
+    assert drift == ""
+    adopted = json.loads(seed.read_text())
+    assert (
+        adopted["worktree-guard"]["PreToolUse"][0]["hooks"][0]["command"]
+        == "python3 other.py"
+    )
+
+
+def test_migration_never_overwrites_an_existing_backup(home):
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {
+                            "matcher": "*",
+                            "hooks": [
+                                {
+                                    "type": "command",
+                                    "command": harness_spec.RETIRED_HOOK_COMMANDS[0],
+                                }
+                            ],
+                        }
+                    ]
+                }
+            }
+        )
+    )
+    backup = dest.parent / "settings.json.bak"
+    backup.write_text("untracked original")
+
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert backup.read_text() == "untracked original"
+    assert kinds(ctx, "file-backed-up") == []
+
+
+
+def test_uninstall_owned_destinations_covers_agy_hooks_only_when_selected(home):
+    class _Ctx:
+        def __init__(self, harnesses):
+            self.home = home
+            self._harnesses = harnesses
+
+        def has_harness(self, name):
+            return name in self._harnesses
+
+    deps = install._uninstall_deps()
+    agy_dest = home / ".gemini" / "config" / "hooks.json"
+
+    with_agy = uninstall_exec._uninstall_owned_destinations(
+        deps, _Ctx(("agy",)), []
+    )
+    without_agy = uninstall_exec._uninstall_owned_destinations(
+        deps, _Ctx(("claude",)), []
+    )
+    assert agy_dest in with_agy
+    assert agy_dest not in without_agy
+
+
+def test_adopt_never_copies_a_herdr_hook_entry_into_the_seed(
+    tmp_path, home, monkeypatch
+):
+    """Adoption must not re-import the wiring this change removed."""
+    _herdr_marked(home / ".claude" / "hooks" / "herdr-agent-state.sh")
+    toolkit_entry = {
+        "type": "command",
+        "command": "python3 ~/.agent-toolkit/scripts/sessionstart_checks.py",
+    }
+    seed_body = {
+        "permissions": {"allow": []},
+        "hooks": {"SessionStart": [{"hooks": [toolkit_entry]}]},
+    }
+    repo, seed = _adopt_repo(
+        tmp_path, name="settings.json", content=json.dumps(seed_body, indent=2) + "\n"
+    )
+    live = json.loads(seed.read_text())
+    live["hooks"]["SessionStart"].append(
+        {
+            "matcher": "^(startup|resume)$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "bash ~/.claude/hooks/herdr-agent-state.sh session",
+                }
+            ],
+        }
+    )
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(live, indent=2) + "\n")
+    _stub_clean_git(monkeypatch)
+
+    ctx = make_ctx(home, harnesses=("claude",), adopt=True, repo_root=repo)
+    drift = install.seed_claude_settings(ctx)[1]
+
+    assert drift == ""
+    assert seed.read_text() == json.dumps(seed_body, indent=2) + "\n"
+
+
+def test_reseed_keeps_live_herdr_entries_and_unescaped_text(tmp_path, home):
+    _herdr_marked(home / ".claude" / "hooks" / "herdr-agent-state.sh")
+    # A non-ASCII seed value, so an escaping writer would fail this test.
+    repo = tmp_path / "seed-repo"
+    (repo / "claude").mkdir(parents=True)
+    seed_body = json.loads((REPO_ROOT / "claude" / "settings.json").read_text())
+    seed_body["permissions"]["allow"].append("Bash(echo —)")
+    (repo / "claude" / "settings.json").write_text(
+        json.dumps(seed_body, indent=2, ensure_ascii=False) + "\n"
+    )
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    live = json.loads((REPO_ROOT / "claude" / "settings.json").read_text())
+    live["model"] = "drifted — em dash stays literal"
+    live["hooks"]["SessionStart"].append(
+        {
+            "matcher": "^(startup|resume)$",
+            "hooks": [
+                {
+                    "type": "command",
+                    "command": "bash ~/.claude/hooks/herdr-agent-state.sh session",
+                }
+            ],
+        }
+    )
+    dest.write_text(json.dumps(live, indent=2, ensure_ascii=False) + "\n")
+
+    ctx = make_ctx(home, harnesses=("claude",), reseed=True, repo_root=repo)
+    drift = install.seed_claude_settings(ctx)[1]
+
+    assert drift == ""
+    written = dest.read_text()
+    assert "—" in written
+    assert "\\u2014" not in written
+    reseeded = json.loads(written)
+    assert reseeded["model"] != "drifted — em dash stays literal"
+    assert len(reseeded["hooks"]["SessionStart"]) == 2
+    assert (
+        reseeded["hooks"]["SessionStart"][1]["hooks"][0]["command"]
+        == "bash ~/.claude/hooks/herdr-agent-state.sh session"
+    )
+
+
+def test_reseed_refuses_when_the_live_file_does_not_parse(home):
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text("{ this is not json")
+
+    ctx = make_ctx(home, harnesses=("claude",), reseed=True)
+    drift = install.seed_claude_settings(ctx)[1]
+
+    assert drift
+    assert dest.read_text() == "{ this is not json"
+    assert kinds(ctx, "file-backed-up") == []
+
+
+def test_herdr_migration_leaves_the_link_and_history_on_write_failure(
+    home, monkeypatch
+):
+    """A failed write must not leave the live path missing or unowned."""
+    repo_seed = home / "checkout" / "agy" / "hooks.json"
+    repo_seed.parent.mkdir(parents=True, exist_ok=True)
+    repo_seed.write_text((REPO_ROOT / "agy" / "hooks.json").read_text())
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.symlink_to(repo_seed)
+
+    ctx = make_ctx(home, harnesses=("agy",), repo_root=home / "checkout")
+    ctx.manifest.record_symlink(dest, repo_seed)
+
+    def _raise(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(install.cli_common, "atomic_write_text", _raise)
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert dest.is_symlink()
+    assert len(kinds(ctx, "symlink-created")) == 1
+    assert kinds(ctx, "file-copied") == []
+    assert ctx.reporter.skipped
+
+
+def test_herdr_migration_resolves_a_relative_target_against_the_link(
+    home, monkeypatch
+):
+    """A relative link is relative to its own directory, not the process cwd."""
+    checkout = home / "checkout"
+    repo_seed = checkout / "agy" / "hooks.json"
+    repo_seed.parent.mkdir(parents=True, exist_ok=True)
+    repo_seed.write_text((REPO_ROOT / "agy" / "hooks.json").read_text())
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.symlink_to(Path("../../checkout/agy/hooks.json"))
+
+    ctx = make_ctx(home, harnesses=("agy",), repo_root=checkout)
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert not dest.is_symlink()
+    assert json.loads(dest.read_text()) == agy_seed_document()
+
+
+def test_migration_dry_run_previews_without_writing(home, capsys):
+    dest = home / ".claude" / "settings.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "hooks": {
+            "SessionStart": [
+                {
+                    "matcher": "*",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": harness_spec.RETIRED_HOOK_COMMANDS[0],
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+    dest.write_text(json.dumps(body, indent=2) + "\n")
+    ctx = make_ctx(home, harnesses=("claude",), dry_run=True)
+
+    install.migrate_herdr_hook_ownership(ctx)
+
+    assert json.loads(dest.read_text()) == body
+    assert "would prune" in capsys.readouterr().out
+
+def test_uninstall_removes_a_migrated_agy_hooks_copy(home):
+    """The fresh-install baseline captures the agy hooks copy for removal."""
+    class _Ctx:
+        def __init__(self, harnesses):
+            self.home = home
+            self._harnesses = harnesses
+
+        def has_harness(self, name):
+            return name in self._harnesses
+
+    deps = install._uninstall_deps()
+    dest = home / ".gemini" / "config" / "hooks.json"
+    assert dest in uninstall_exec._uninstall_owned_destinations(
+        deps, _Ctx(("agy",)), []
+    )
+
+    state_dir = home / ".local" / "state" / "agent-toolkit"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    records = uninstall_exec.capture_destination_records(
+        [dest], home=home, state_dir=state_dir, blob_dir=None
+    )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text((REPO_ROOT / "agy" / "hooks.json").read_text())
+
+    recorded = records[uninstall_state.file_key(dest)]
+    live = uninstall_state.capture_file(dest)
+    verdict = uninstall_state.classify_ownership_key(
+        uninstall_state.file_key(dest), recorded, live
+    )
+    assert verdict.bucket == uninstall_state.BUCKET_OWNED
+    assert verdict.action == uninstall_state.ACTION_REMOVE

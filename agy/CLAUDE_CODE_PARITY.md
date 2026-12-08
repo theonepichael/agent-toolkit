@@ -181,7 +181,8 @@ skills (including `spec`) are present at
     A hook that exits without emitting valid JSON was not tested for
     failure behavior — always emit `{}` regardless of which branch a
     handler script takes, don't rely on early `exit 0`.
-  - Wired at `agy/hooks.json` → `~/.gemini/config/hooks.json`:
+  - `agy/hooks.json` is a copy-once seed of `~/.gemini/config/hooks.json`
+    (copied, not symlinked, so a third-party installer writes the live file):
     - `PostToolUse`: runs `ruff format` + `ruff check --fix` on any `.py` file
       `write_to_file`/`replace_file_content` touches, inside a uv/ruff project
       (walks up for `pyproject.toml`) — ported from the same Claude Code/Copilot
@@ -190,6 +191,13 @@ skills (including `spec`) are present at
       auto-fixed it before the next tool call saw the file.
     - `Stop`: runs `notify-on-stop` invoking `~/.agent-toolkit/scripts/notify.py --harness AGY`
       to dispatch desktop toast notifications when agy stops.
+    - **`herdr` block: not seeded here.** Herdr's own integration owns it —
+      `herdr integration install antigravity-cli` writes the `PreInvocation`
+      entry into the live `~/.gemini/config/hooks.json`, and this repo
+      deliberately seeds nothing for it. That live file is a copy-once copy of
+      `agy/hooks.json` (not a symlink), so herdr rewrites the user's copy rather
+      than a tracked file in the checkout, and a `herdr integration` update is
+      never mistaken for toolkit drift.
 - **MCP config format differs**: `~/.gemini/config/mcp_config.json` with a
   `serverUrl` key, replacing inline `~/.gemini/settings.json` declarations
   from the Gemini CLI era. Not touched by this port; this repo doesn't
