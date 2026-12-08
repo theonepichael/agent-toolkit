@@ -109,6 +109,13 @@ IDENTITY_KEYS = frozenset({"app_exit", "session_new", "messages_copy"})
 VERSION_LINE_RE = re.compile(
     r"(?:opencode\s+)?v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?)"
 )
+# ECMA-48 CSI sequences: parameter bytes, intermediate bytes, final byte. The v2
+# CLI colours ``--version`` through an ANSI-aware colour library that honours
+# ``FORCE_COLOR`` even into a pipe, so a colour-forcing environment hands us
+# ``\x1b[1mopencode\x1b[0m \x1b[2mv\x1b[0m\x1b[1m2.4.4\x1b[0m``. The escapes are
+# invisible in a terminal, so without stripping they turn a perfectly ordinary
+# banner into a refusal. Not SGR-only: a cursor-move CSI is an escape too.
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 # Strict SemVer 2.0 without build metadata: what npm's ``latest`` tag holds
 # (npm strips ``+build`` on publish). Anything else is refused rather than packed.
 _SEMVER_NUM = r"(?:0|[1-9]\d*)"
@@ -147,6 +154,12 @@ def opencode_version(binary: Path) -> str:
     anything but an optional ``opencode`` name plus a version -- bare for v1,
     ``opencode v2.4.4`` for v2 -- is a refusal, not a degradation), so folding
     it into the shared lookup would loosen that check.
+
+    Colour is stripped before that match, not suppressed in the child: the
+    child is an external binary whose colour env protocol is not ours to
+    control (``FORCE_COLOR``/``CLICOLOR_FORCE``/``TERM`` each have their own
+    precedence, and wrappers can force colour outright). Stripping keeps the
+    match whole-line, so ``opencode rocks`` is still a refusal.
     """
     try:
         result = subprocess.run(
@@ -160,7 +173,11 @@ def opencode_version(binary: Path) -> str:
         raise KeybindExtractionError(
             f"could not run {binary} --version: {exc}"
         ) from exc
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    lines = [
+        clean
+        for line in result.stdout.splitlines()
+        if (clean := ANSI_ESCAPE_RE.sub("", line).strip())
+    ]
     match = VERSION_LINE_RE.fullmatch(lines[0]) if lines else None
     if result.returncode != 0 or match is None:
         raise KeybindExtractionError(

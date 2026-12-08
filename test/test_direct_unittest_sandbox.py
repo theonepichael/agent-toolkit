@@ -3,6 +3,7 @@
 
 import ast
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -660,6 +661,50 @@ def _unittest_main_entrypoints(root: Path = REPO_ROOT / "test") -> list[Path]:
     return paths
 
 
+# ECMA-48 CSI sequences: parameter bytes, intermediate bytes, final byte.
+# CPython 3.13+ colourises an uncaught traceback when ``FORCE_COLOR`` is set,
+# and ``-I`` does not stop it (it clears ``PYTHON*`` env handling, and
+# ``FORCE_COLOR`` is not a ``PYTHON*`` name), so the child's text can arrive as
+# ``ESC[1;35mModuleNotFoundErrorESC[0m: ESC[35mNo module named 'pytest'ESC[0m``.
+# Read it plain: the colour is decoration, the exception is the assertion.
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def _plain(text: str) -> str:
+    """``text`` with ANSI escape sequences removed."""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def _check_known_exceptions(names: set[str]) -> None:
+    """KNOWN_EXCEPTIONS must still fail to import without pytest, and must still
+    be discovered: a key naming a file discovery cannot find is as stale as the
+    hand-kept list this check replaced."""
+    for filename, reason in KNOWN_EXCEPTIONS.items():
+        assert filename in names, (
+            f"{filename} is listed as a KNOWN_EXCEPTION ({reason}) but is not a "
+            f"discovered direct-run entrypoint"
+        )
+        proc = _import_without_pytest(REPO_ROOT / "test" / filename)
+        assert proc.returncode != 0, (
+            f"{filename} imported cleanly without pytest, but is listed as a "
+            f"KNOWN_EXCEPTION ({reason}). The exception has disappeared -- "
+            f"either remove it from KNOWN_EXCEPTIONS or stop converting it."
+        )
+        # The exception must fail because pytest itself is missing, not with
+        # some other error that happens to carry that text earlier in its
+        # traceback (a caught ModuleNotFoundError re-raised as something else,
+        # for instance). The terminal exception is the one that counts.
+        stderr_lines = _plain(proc.stderr).strip().splitlines()
+        terminal = stderr_lines[-1] if stderr_lines else ""
+        assert terminal.startswith("ModuleNotFoundError: "), (
+            f"{filename} failed to import without pytest, but not on a missing "
+            f"pytest import:\n{proc.stderr}"
+        )
+        assert terminal.endswith("No module named 'pytest'"), (
+            f"{filename} failed on a different missing module:\n{proc.stderr}"
+        )
+
+
 @pytest.mark.allow_real_subprocess
 @pytest.mark.regression(
     "unittest-no-hard-pytest-import",
@@ -700,33 +745,62 @@ def test_every_direct_run_file_imports_without_pytest() -> None:
             failures.append(f"{path.name}:\n{proc.stderr}")
     assert not failures, "\n".join(failures)
 
-    # Known exceptions must still fail to import without pytest, and must still
-    # be discovered: a key naming a file discovery cannot find is as stale as
-    # the hand-kept list this check replaced.
-    for filename, reason in KNOWN_EXCEPTIONS.items():
-        assert filename in names, (
-            f"{filename} is listed as a KNOWN_EXCEPTION ({reason}) but is not a "
-            f"discovered direct-run entrypoint"
+    _check_known_exceptions(names)
+
+
+@pytest.mark.regression(
+    "direct-run-ansi-decorated-terminal-exception",
+    "test_settings_seed.py failed to import without pytest, but not on a missing "
+    "pytest import:\n"
+    "\x1b[1;35mModuleNotFoundError\x1b[0m: \x1b[35mNo module named 'pytest'\x1b[0m",
+)
+def test_known_exception_terminal_line_ignores_ansi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A colour-forcing environment decorates the traceback the check reads.
+
+    CPython 3.13+ colourises uncaught-traceback rendering from ``FORCE_COLOR``,
+    and ``-I`` does not stop it (it clears ``PYTHON*`` env handling;
+    ``FORCE_COLOR`` is not a ``PYTHON*`` name), so the child stderr arrives as
+    ``ESC[1;35mModuleNotFoundErrorESC[0m: ESC[35mNo module named 'pytest'ESC[0m``.
+    Comparing that with ``startswith("ModuleNotFoundError: ")`` refused a
+    perfectly valid exception.
+
+    The stderr here is synthetic, not a real ``FORCE_COLOR=1`` subprocess: only
+    3.13+ colourises, and CI runs a 3.12 job, where a subprocess-driven test
+    would pass pre-fix and prove nothing. It carries a trailing escape-only
+    line on purpose: the strip has to happen before the line split, or that
+    line becomes the terminal one and strips to nothing.
+    """
+    module = sys.modules[__name__]
+    # Drive the real entry list: a hardcoded one would break the moment an entry
+    # is added, and go vacuously green if the dict were emptied.
+    assert KNOWN_EXCEPTIONS, "no known exceptions to check"
+    names = set(KNOWN_EXCEPTIONS)
+
+    def pytest_missing(_path: Path) -> "subprocess.CompletedProcess[str]":
+        return subprocess.CompletedProcess(
+            [],
+            1,
+            "",
+            "\x1b[1;35mModuleNotFoundError\x1b[0m: "
+            "\x1b[35mNo module named 'pytest'\x1b[0m\n"
+            "\x1b[0m\n",
         )
-        proc = _import_without_pytest(REPO_ROOT / "test" / filename)
-        assert proc.returncode != 0, (
-            f"{filename} imported cleanly without pytest, but is listed as a "
-            f"KNOWN_EXCEPTION ({reason}). The exception has disappeared -- "
-            f"either remove it from KNOWN_EXCEPTIONS or stop converting it."
+
+    monkeypatch.setattr(module, "_import_without_pytest", pytest_missing)
+    _check_known_exceptions(names)
+
+    # Control: the same decoration around a *different* terminal exception is
+    # still refused. The colour is stripped, the check is not.
+    def other_error(_path: Path) -> "subprocess.CompletedProcess[str]":
+        return subprocess.CompletedProcess(
+            [], 1, "", "\x1b[1;31mSyntaxError\x1b[0m: invalid syntax\x1b[0m\n"
         )
-        # The exception must fail because pytest itself is missing, not with
-        # some other error that happens to carry that text earlier in its
-        # traceback (a caught ModuleNotFoundError re-raised as something else,
-        # for instance). The terminal exception is the one that counts.
-        stderr_lines = proc.stderr.strip().splitlines()
-        terminal = stderr_lines[-1] if stderr_lines else ""
-        assert terminal.startswith("ModuleNotFoundError: "), (
-            f"{filename} failed to import without pytest, but not on a missing "
-            f"pytest import:\n{proc.stderr}"
-        )
-        assert terminal.endswith("No module named 'pytest'"), (
-            f"{filename} failed on a different missing module:\n{proc.stderr}"
-        )
+
+    monkeypatch.setattr(module, "_import_without_pytest", other_error)
+    with pytest.raises(AssertionError, match="not on a missing pytest import"):
+        _check_known_exceptions(names)
 
 
 @pytest.mark.allow_real_subprocess
@@ -787,7 +861,7 @@ def test_planted_direct_run_files_are_probed_for_pytest(
 
     offender = _import_without_pytest(tmp_path / "test_planted_offender.py")
     assert offender.returncode != 0
-    assert "No module named 'pytest'" in offender.stderr
+    assert "No module named 'pytest'" in _plain(offender.stderr)
 
     clean = _import_without_pytest(tmp_path / "test_planted_clean.py")
     assert clean.returncode == 0, clean.stderr
@@ -806,7 +880,7 @@ def test_planted_direct_run_files_are_probed_for_pytest(
     monkeypatch.setenv("PYTHONPATH", str(fake_site))
     isolated = _import_without_pytest(tmp_path / "test_planted_offender.py")
     assert isolated.returncode != 0
-    assert "No module named 'pytest'" in isolated.stderr
+    assert "No module named 'pytest'" in _plain(isolated.stderr)
 
 
 @pytest.mark.regression(

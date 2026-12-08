@@ -216,27 +216,52 @@ def test_version_accepts_the_forms_the_sdk_pin_check_accepts(
 
 V2 = "2.4.4"
 V2_BANNER = f"opencode v{V2}"
+# What FORCE_COLOR makes the v2 CLI print even into a pipe: the escape sequences
+# wrap the name, the ``v`` and the version separately.
+COLOURED_V2_BANNER = "\x1b[1mopencode\x1b[0m \x1b[2mv\x1b[0m\x1b[1m2.4.4\x1b[0m"
+COLOURED_ROCKS = "\x1b[1mopencode\x1b[0m rocks"
 
 
 @pytest.mark.parametrize(
     ("line", "expected"),
-    [(V2_BANNER, V2), ("opencode 1.18.35", "1.18.35")],
+    [
+        (V2_BANNER, V2),
+        ("opencode 1.18.35", "1.18.35"),
+        (COLOURED_V2_BANNER, V2),
+        # A non-SGR CSI sequence is still an escape sequence.
+        ("\x1b[2Kopencode v2.4.4", V2),
+        # An escape-only line comes first; the banner is the line that counts.
+        ("\x1b[0m\nopencode v2.4.4", V2),
+    ],
 )
 def test_version_accepts_the_prefixed_banner(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, line: str, expected: str
 ) -> None:
     """v2 prints ``opencode v2.4.4``; v1 printed the bare version.
 
-    No regression marker here: the parametrization covers two different banners,
-    so a single verbatim pre-fix failure cannot describe both. The end-to-end
-    test below carries the marker for the real one.
+    The parametrization also covers the coloured forms and escape-only lines,
+    because one entry cannot describe them all: no single verbatim pre-fix
+    failure string covers more than one. The whole-path tests below carry the
+    regression markers.
     """
     monkeypatch.setattr(gk.subprocess, "run", _fake_run(line + "\n"))
     assert gk.opencode_version(tmp_path / "opencode") == expected
 
 
 @pytest.mark.parametrize(
-    ("stdout", "code"), [("1.18.32\n", 1), ("", 0), ("opencode rocks\n", 0)]
+    ("stdout", "code"),
+    [
+        ("1.18.32\n", 1),
+        ("", 0),
+        ("opencode rocks\n", 0),
+        # Colour stripped is not colour ignored: the line still has to be a
+        # banner, so a coloured non-version line is still refused, and so is a
+        # coloured line with trailing words (the match stays whole-line).
+        (f"{COLOURED_ROCKS}\n", 0),
+        ("\x1b[1mopencode\x1b[0m \x1b[1m2.4.4\x1b[0m extra\n", 0),
+        # Nothing but an escape sequence: no line to read, not an IndexError.
+        ("\x1b[0m\n", 0),
+    ],
 )
 def test_version_failure_raises(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stdout: str, code: int
@@ -459,6 +484,35 @@ def test_main_accepts_the_v2_banner_from_the_version_subprocess(
     fetched = _binary(repo, _table("H"), "fetched")
     monkeypatch.setattr(gk, "fetch_pinned_binary", lambda _v, _d: fetched)
     monkeypatch.setattr(gk.subprocess, "run", _fake_run(V2_BANNER + "\n"))
+    code = gk.main(["--check", "--fetch-pinned"])
+    assert code == 0, capsys.readouterr().err
+
+
+@pytest.mark.regression(
+    "gen-keybinds-rejects-the-coloured-v2-banner",
+    "--version exited 0 with '\\x1b[1mopencode\\x1b[0m \\x1b[2mv\\x1b[0m\\x1b[1m2.4.4\\x1b[0m'"
+    "; cannot tell which opencode this is",
+)
+def test_main_accepts_a_coloured_v2_banner(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The whole path under a colour-forcing environment.
+
+    ``opencode --version`` colours its banner when ``FORCE_COLOR`` is set, and
+    the escapes are invisible in a terminal -- the operator sees a perfectly
+    ordinary ``opencode v2.4.4`` while the whole-line match sees
+    ``ESC[1mopencode...``. The pin is rewritten to V2 because the ``repo``
+    fixture pins 1.18.32, which ``main()`` would compare the parsed 2.4.4
+    against and exit 2 before any banner handling was involved.
+    """
+    (repo / "package.json").write_text(
+        json.dumps(
+            {"devDependencies": {"@opencode/plugin": V2, "@opencode-ai/plugin": V2}}
+        )
+    )
+    fetched = _binary(repo, _table("H"), "fetched")
+    monkeypatch.setattr(gk, "fetch_pinned_binary", lambda _v, _d: fetched)
+    monkeypatch.setattr(gk.subprocess, "run", _fake_run(COLOURED_V2_BANNER + "\n"))
     code = gk.main(["--check", "--fetch-pinned"])
     assert code == 0, capsys.readouterr().err
 
