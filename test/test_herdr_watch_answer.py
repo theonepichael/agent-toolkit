@@ -954,6 +954,43 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["input_sent"], "none")
         self.assertEqual(fake.sent_keys(), [])
 
+    def test_untyped_oneof_schema_is_answered_by_schema_value(self) -> None:
+        # Copilot models (mai-code-2-flash) omit the schema's top-level "type".
+        self._load_events("ask-user-open-oneof-untyped.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--option", "keep")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            fake.prompts()[0][-1],
+            "Spec disposition?\nAnswer: Keep the spec (schema value: keep)",
+        )
+
+    def test_untyped_boolean_schema_is_answered_yes(self) -> None:
+        self._load_events("ask-user-open-boolean-untyped.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--option", "Yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes (schema value: true)"
+        )
+
+    def test_boolean_schema_index_two_is_no(self) -> None:
+        self._load_events("ask-user-open-boolean-untyped.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, _ = self._answer(fake, "--index", "2")
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            fake.prompts()[0][-1], "Approve commit?\nAnswer: No (schema value: false)"
+        )
+
+    def test_non_object_schema_type_is_refused_before_cancellation(self) -> None:
+        self._load_events("ask-user-open-array-schema.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(fake.sent_keys(), [])
+
     def test_unsupported_schema_is_refused_before_cancellation(self) -> None:
         self._load_events("ask-user-open-malformed-schema.jsonl")
         fake = CopilotAnswerFakeHerdr(self.events_path)

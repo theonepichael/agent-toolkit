@@ -1,0 +1,1 @@
+{"type":"tool.execution_start","toolCallId":"ask_4cc9","data":{"toolName":"ask_user","arguments":{"message":"Approve commit?","requestedSchema":{"properties":{"approve":{"type":"boolean","title":"Approve commit","description":"Commit only this staged tree. Recommended: true.","default":true}}}}}}

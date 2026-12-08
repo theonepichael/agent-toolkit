@@ -2554,16 +2554,23 @@ def _copilot_completion(path: Path, call_id: str) -> bool:
 def _copilot_choice_options(
     requested_schema: dict[str, object],
 ) -> list[_CopilotChoice]:
-    if requested_schema.get("type") != "object":
+    # Some Copilot models (mai-code-2-flash) omit the top-level "type"; a schema
+    # with "properties" is still an object. An explicit other type is refused.
+    if requested_schema.get("type", "object") != "object":
         return []
     properties = requested_schema.get("properties")
     if not isinstance(properties, dict) or len(properties) != 1:
         return []
     field = next(iter(properties.values()))
-    if not isinstance(field, dict) or field.get("type") != "string":
+    if not isinstance(field, dict):
         return []
     choices: list[tuple[str, str]] = []
-    if "oneOf" in field:
+    if field.get("type") == "boolean":
+        # Copilot's picker offers a boolean field as Yes, then No.
+        choices = [("Yes", "true"), ("No", "false")]
+    elif field.get("type") != "string":
+        return []
+    elif "oneOf" in field:
         one_of = field.get("oneOf")
         if not isinstance(one_of, list) or not one_of:
             return []

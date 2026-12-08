@@ -667,6 +667,18 @@
     {
       "fingerprint": "{\"agents\": {}, \"membership\": [], \"pending_gone\": []}",
       "reason": "Fixture data — the exact initial state file JSON content."
+    },
+    {
+      "fingerprint": "Approve commit? Answer: Yes (schema value: true)",
+      "reason": "Exact decision prompt _copilot_answer_text sends after cancelling the picker: the question, the chosen label and the schema value are the data under test, so a looser check would miss a wrong label or value."
+    },
+    {
+      "fingerprint": "Approve commit? Answer: No (schema value: false)",
+      "reason": "Exact decision prompt _copilot_answer_text sends after cancelling the picker: the question, the chosen label and the schema value are the data under test, so a looser check would miss a wrong label or value."
+    },
+    {
+      "fingerprint": "Spec disposition? Answer: Keep the spec (schema value: keep)",
+      "reason": "Exact decision prompt _copilot_answer_text sends after cancelling the picker: the question, the chosen label and the schema value are the data under test, so a looser check would miss a wrong label or value."
     }
   ],
   "test/test_install.py": [
