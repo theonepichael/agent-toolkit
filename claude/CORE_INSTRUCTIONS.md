@@ -72,6 +72,11 @@ counts. Where the codebase deliberately uses several approaches (e.g. test
 style chosen by what's under test), pick by which case the change belongs
 to, not by which instance is closest or newest.
 
+Build for the long haul: high cohesion and loose coupling, so a later
+addition (a new backend, pool, policy or status) is a local change rather
+than edits scattered across modules. In plans, name the seams: which module
+owns which concern, and where the next addition would plug in.
+
 ### Reading other programs' output
 
 Code that reads another program's data reads what that program writes for
@@ -621,6 +626,12 @@ used for backlog capture.
 - Committing itself always needs its own explicit confirmation — never
   commit, in any repo or worktree, without asking first and getting a yes,
   no exceptions for being mid-pipeline or in auto-mode.
+- Several sessions can land work against the same checkout's local `main`.
+  A `git push origin main` right after your merge that reports "Everything
+  up-to-date" usually means another session already pushed it: confirm
+  `origin/main` contains your merge (`git branch -r --contains <sha>`), and
+  treat it as normal, not a mystery. Push `main` by name, not a bare push
+  from a topic worktree.
 
 ## Test Hygiene
 
@@ -648,6 +659,11 @@ that can't be made to fail first isn't verifying anything.
   writer mid-run and abort it partway through mutating state — this has
   already happened and cost live symlinks. Redirect to a file and read the
   file instead.
+- Build a command line or a list of paths as an array, not a string:
+  `files=(a b); rm -- "${files[@]}"`. zsh does not word-split an unquoted
+  `$var`, so `cmd $list` passes one argument and the command silently does
+  nothing or fails; a trailing `| grep` hides it. After a destructive or
+  verifying loop, confirm the effect (list the files, see the pass/fail count).
 
 ## Scripts
 

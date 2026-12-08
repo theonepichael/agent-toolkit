@@ -279,8 +279,10 @@ failure's message), not the full stream — "should work" is not verification (C
 
 ## 10. Review
 Load `/skill:review-diff` with this item's worktree path and its spec (the
-`-spec.md` path in `related_files`, when there is one) — every item, no
-ask, `--auto` included. It reviews step 9's staged tree with a non-Claude
+`-spec.md` path in `related_files`, when there is one) — every item that
+changes code, scripts or skill text, no ask, `--auto` included; a plain-docs
+change skips it and the commit gate says "review-diff did not run
+(doc-only)". It reviews step 9's staged tree with a non-Claude
 reviewer (same-model subagent fallback), triages each finding fix or
 reject-with-reason, applies simplifications in round 1, fixes and
 re-verifies, max 2 rounds. Keep the report it
@@ -364,7 +366,8 @@ procedure below across the queue.
    trigger from CLAUDE.md that would otherwise fire mid-run (baseline-
    failure backlog offers, proactive backlog capture, pending-item
    tracking, rejected-idea capture) queues into the digest instead.
-8. **Step 10 (Review)** — runs for every item, no ask. Its triage/fix loop
+8. **Step 10 (Review)** — runs for every item that changes code, scripts or
+   skill text, no ask. Its triage/fix loop
    is agent-side; it retries within its own 2-round cap.
 9. **Step 11 (Land)** — its commit and merge/push gates are unchanged:
    always live, per item. Its close (`review`/`approve`/`gate_pass`) is

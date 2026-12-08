@@ -37,6 +37,11 @@ from pytest_shim import pytest
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
+def _section(text: str, start: str, end: str) -> str:
+    """The whitespace-normalised text between ``start`` and the next ``end``."""
+    return " ".join(text.split(start, 1)[1].split(end, 1)[0].split())
+
+
 class RenderBodyTests(unittest.TestCase):
     def test_substitutes_inline_and_whole_line_placeholders(self) -> None:
         template = "prose {{A}} more prose.\n\n{{B}}\n\nafter.\n"
@@ -232,29 +237,25 @@ class CapabilityFixtureTests(unittest.TestCase):
         rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
         seen: set[str] = set()
 
-        def section(path: Path, start: str, end: str) -> str:
-            body = rendered[path].split(start, 1)[1].split(end, 1)[0]
-            return " ".join(body.split())
-
         for (skill, _harness), path in gs.OUTPUT_PATHS.items():
             if skill == "backlog-item":
                 # In the spec-step paragraph itself, ahead of the delegation.
-                step5 = section(path, "## 5. Spec or plan", "### ")
+                step5 = _section(rendered[path], "## 5. Spec or plan", "### ")
                 self.assertIn("**Source:**", step5, path)
                 self.assertLess(
                     step5.index("**Source:**"), step5.index("topic slug"), path
                 )
-                step6 = section(path, "## 6. Critique", "## 7.")
+                step6 = _section(rendered[path], "## 6. Critique", "## 7.")
                 self.assertIn("written conventions; revise the plan", step6, path)
             elif skill == "review-diff":
-                step3 = section(path, "## 3. Triage", "## 4.")
+                step3 = _section(rendered[path], "## 3. Triage", "## 4.")
                 self.assertIn("counts as breaking this change", step3, path)
             elif skill == "foreman":
-                step2 = section(path, "## 2. Scheduling", "## 3.")
+                step2 = _section(rendered[path], "## 2. Scheduling", "## 3.")
                 self.assertIn("the failure mode the fix rules out", step2, path)
-                checklist = section(path, "## 4. Review checklist", "### ")
+                checklist = _section(rendered[path], "## 4. Review checklist", "### ")
                 self.assertIn("**Source of data**", checklist, path)
-                gate = section(path, "### Commit-gate review", "## 5.")
+                gate = _section(rendered[path], "### Commit-gate review", "## 5.")
                 self.assertIn("step 4's checklist", gate, path)
                 text = " ".join(rendered[path].split())
                 self.assertNotIn("the seam the fix changes", text, path)
@@ -274,6 +275,36 @@ class CapabilityFixtureTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIn("### Reading other programs' output", text)
+
+    def test_promoted_operator_rules_reach_every_copy(self) -> None:
+        # Rules that used to live only in one machine's Claude memory: each
+        # must sit at its own decision point in every generated copy.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen: set[str] = set()
+
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill == "foreman":
+                step2 = _section(rendered[path], "## 2. Scheduling", "## 3.")
+                self.assertIn("after each landing", step2, path)
+                checklist = _section(rendered[path], "## 4. Review checklist", "### ")
+                self.assertIn("**No detector evasion**", checklist, path)
+                step5 = _section(rendered[path], "## 5. Send-back", "## 6.")
+                self.assertIn("third send-back", step5, path)
+            elif skill == "backlog-item":
+                step10 = _section(rendered[path], "## 10. Review", "## 11.")
+                self.assertIn("(doc-only)", step10, path)
+            elif skill == "land":
+                gate = _section(rendered[path], "## 1. Gate: commit", "## 2.")
+                self.assertIn("with the reason", gate, path)
+            else:
+                continue
+            seen.add(skill)
+        self.assertEqual(seen, {"foreman", "backlog-item", "land"})
+        core = (REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md").read_text(
+            encoding="utf-8"
+        )
+        for marker in ("long haul", '"${files[@]}"', "git branch -r --contains"):
+            self.assertIn(marker, core)
 
     @pytest.mark.regression(
         "pi-worker-writes-aimed-at-main-checkout",

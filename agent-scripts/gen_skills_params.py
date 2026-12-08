@@ -682,8 +682,10 @@ def _review_step(harness: str) -> str:
     how = _DELEGATE_HOW[harness].format(skill="review-diff")
     return (
         f"Delegate to {how} with this item's worktree path and its spec (the "
-        "`-spec.md` path in `related_files`, when there is one) — every item, no "
-        "ask, `--auto` included. It reviews step 9's staged tree with a "
+        "`-spec.md` path in `related_files`, when there is one) — every item that "
+        "changes code, scripts or skill text, no ask, `--auto` included; a "
+        "plain-docs change skips it and the commit gate says "
+        '"review-diff did not run (doc-only)". It reviews step 9\'s staged tree with a '
         "non-Claude reviewer (same-model subagent fallback), triages each "
         "finding fix or reject-with-reason, applies simplifications in round 1, "
         "fixes and re-verifies, max 2 rounds. "

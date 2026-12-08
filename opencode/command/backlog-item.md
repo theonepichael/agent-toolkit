@@ -235,7 +235,7 @@ failure's message), not the full stream — "should work" is not verification
 (the shared instructions file).
 
 ## 10. Review
-Delegate to the `review-diff` skill via opencode's native skill tool (`skill({ name: "review-diff" })`) with this item's worktree path and its spec (the `-spec.md` path in `related_files`, when there is one) — every item, no ask, `--auto` included. It reviews step 9's staged tree with a non-Claude reviewer (same-model subagent fallback), triages each finding fix or reject-with-reason, applies simplifications in round 1, fixes and re-verifies, max 2 rounds. Keep the report it prints (reviewer, spec and rounds lines, triage table): step 11's commit gate shows it. Don't commit here.
+Delegate to the `review-diff` skill via opencode's native skill tool (`skill({ name: "review-diff" })`) with this item's worktree path and its spec (the `-spec.md` path in `related_files`, when there is one) — every item that changes code, scripts or skill text, no ask, `--auto` included; a plain-docs change skips it and the commit gate says "review-diff did not run (doc-only)". It reviews step 9's staged tree with a non-Claude reviewer (same-model subagent fallback), triages each finding fix or reject-with-reason, applies simplifications in round 1, fixes and re-verifies, max 2 rounds. Keep the report it prints (reviewer, spec and rounds lines, triage table): step 11's commit gate shows it. Don't commit here.
 
 ## 11. Land
 Delegate to the `land` skill via opencode's native skill tool (`skill({ name: "land" })`) with this item's worktree path and slug. It owns the commit gate (showing step 10's report), the merge/push/cleanup gate, and the close (`review` then `approve`, with `gate-pass` evidence when the item has a gate). Each of its gates stops for the user. Don't commit, merge, or close the item outside it.
@@ -309,7 +309,8 @@ procedure below across the queue.
    trigger from the shared instructions file that would otherwise fire mid-run (baseline-
    failure backlog offers, proactive backlog capture, pending-item
    tracking, rejected-idea capture) queues into the digest instead.
-8. **Step 10 (Review)** — runs for every item, no ask. Its triage/fix loop
+8. **Step 10 (Review)** — runs for every item that changes code, scripts or
+   skill text, no ask. Its triage/fix loop
    is agent-side; it retries within its own 2-round cap.
 9. **Step 11 (Land)** — its commit and merge/push gates are unchanged:
    always live, per item. Its close (`review`/`approve`/`gate-pass`) is

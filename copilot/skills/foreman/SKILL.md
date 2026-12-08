@@ -163,7 +163,9 @@ python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --ki
   sending code or frames to non-Claude providers) and write any into the
   item's acceptance criteria before launch.
 
-- **Unblocking and splitting blockers** — keep slots full. Unblock a
+- **Unblocking and splitting blockers** — keep slots full: after each
+  landing, launch the next eligible non-overlapping item straight away,
+  without waiting to be asked. Unblock a
   dependent by completing its blocker, then launch it. Split a blocker that
   is really several independent items into new backlog items (`dev_status.py
   add`), with rationale recorded.
@@ -353,6 +355,13 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   the run's own stdout, not re-derived.
 - **No slugs in tracked files, no `/tmp` provenance** — a backlog slug must
   not leak into a committed file, and ad hoc scripts live outside `/tmp`.
+- **No detector evasion** — a diff that clears a mechanical check (the smell
+  ratchet, a lint rule, a guard script) by allowlisting the finding,
+  shortening, splitting or hoisting the flagged literal, or loosening an exact
+  assert goes back via step 5: the check passes and the dependency or weak
+  test stays. For an item whose job is clearing detector hits, read a sample
+  of the diff hunks at the first status check after edits appear, and put
+  the not-allowed list in the acceptance criteria up front.
 - **Re-run the tests yourself** — run the suite (or the relevant subset)
   again rather than trusting the worker's report.
 
@@ -431,6 +440,22 @@ python3 ~/.agent-toolkit/scripts/dev_status.py sendback <slug> --feedback ~/.age
 A non-zero exit here means the send-back was **not** durably recorded: report it
 and stop — do not drive the worker. No feedback is ever delivered without a
 recorded send-back.
+
+**A third send-back on the same item relaunches it.** A worker gets at most
+two send-backs. On the third, record it as usual, then first check the
+run's escalation model (an operator decision, recorded in the handoff file) is
+set and still in the catalogue; if not, ask the operator and keep the current
+worker. Then stop that worker (decline its commit gate so its staged work stays
+in the worktree; a worker that already handed off has committed it, so there is
+no gate to decline), close its tab with `close --force` (the operator's
+relaunch decision), and confirm `dev_status.py show <slug>` reports the item
+`open` again (closing the tab ends the worker, and its dead claim is swept)
+before you `launch` the same slug on the escalation model. Send the handover
+note at once: the worktree already holds the reviewed work (staged, or
+committed on the branch, which the new worker amends on top of), what review
+accepted, and the one outstanding change. The launch prompt runs first, which
+is safe for staged work because `backlog-item` step 1 resumes at verification
+when the worktree holds implemented, uncommitted changes.
 
 Send-back depends on the worker's current state:
 
@@ -541,7 +566,9 @@ worker's session id there on first sight, keyed by pane, not the truncated
 agent name; keep the file if a link is unrecoverable (the worker's most
 recent launch-log entry for its pane is missing, still null, or carries a
 different session id than the watch state). Last,
-close the worker's tab — every time, unprompted:
+close the worker's tab — every time, unprompted (a leftover tab from this run
+whose item is closed, worktree removed and agent gone is closed without asking
+too, with `herdr tab close <tab_id>`: `close` needs a live agent):
 
 ```bash
 python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py close <agent> --expect-pane <pane>
@@ -589,7 +616,8 @@ are in front of the operator and copied into the handoff file below.
 When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `~/.agent-toolkit/data/foreman/<run>-handoff.md`.
 Required contents:
-- **Operator decisions and caps**: delegated authorities, active spend/call caps.
+- **Operator decisions and caps**: delegated authorities, active spend/call caps,
+  the worker model and the third-send-back escalation model.
 - **Open items**: each in-flight item's slug, worker agent name, pane, worktree,
   and current state.
 - **Watch command**: the exact `herdr_queue_runner.py watch` command line and state file.

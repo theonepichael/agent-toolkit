@@ -47,8 +47,8 @@ Show the staged diff with `git diff --cached` (`--stat` plus the files that need
 lines), not only an unstaged `git diff`, before
 requesting approval. Show the `review-diff` report (its reviewer, spec and rounds lines, and
 triage table) with the diff. `review-diff` did not run on this staged tree? Say so
-plainly at the gate — "review-diff did not run" — and do not run it
-silently from here.
+plainly at the gate — "review-diff did not run", with the reason, e.g.
+"(doc-only)" — and do not run it silently from here.
 
 **Contract-touch callout.** If the item's `acceptance` criteria cite contract
 files (`refs[].path`), check whether this staged tree touches any of them:

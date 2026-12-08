@@ -204,7 +204,8 @@ exactly as written above.
    trigger from {{INSTRUCTIONS_REF_BARE}} that would otherwise fire mid-run (baseline-
    failure backlog offers, proactive backlog capture, pending-item
    tracking, rejected-idea capture) queues into the digest instead.
-8. **Step 10 (Review)** — runs for every item, no ask. Its triage/fix loop
+8. **Step 10 (Review)** — runs for every item that changes code, scripts or
+   skill text, no ask. Its triage/fix loop
    is agent-side; it retries within its own 2-round cap.
 9. **Step 11 (Land)** — its commit and merge/push gates are unchanged:
    always live, per item. Its close (`review`/`approve`/`gate-pass`) is
