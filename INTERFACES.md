@@ -1478,7 +1478,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `build_tab_list_argv() -> list[str]` — `herdr tab list` argv.
   - `build_agent_list_argv() -> list[str]` — `herdr agent list` argv.
   - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
-  - `worker_prompt(slug: str, kind: str = 'pi', handoff: bool = False) -> str` — One worker, one item, unattended.
+  - `worker_prompt(slug: str, kind: str = 'pi', handoff: bool = False, worktree: str | None = None) -> str` — One worker, one item, unattended.
   - `parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]` — Tabs out of a `herdr tab list` envelope; [] on anything unexpected.
   - `live_tab_ids_with_label(label: str) -> list[str]` — Ids of every live tab carrying exactly ``label``.
   - `parse_agent_names(listing: dict[str, object]) -> list[str]` — Agent names out of a `herdr agent list` envelope; [] on anything unexpected.

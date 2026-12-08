@@ -1303,7 +1303,13 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(parsed.version, 4, session_id)
         self.assertEqual(str(parsed), session_id, session_id)
         prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
-        self.assertEqual(prompt[3], "/backlog-item --auto atk-ex --handoff")
+        # The invariant: unchanged invocation first, prepared worktree path
+        # last. The exact wording is pinned in
+        # test_herdr_queue_runner.CopilotKindTests.
+        self.assertTrue(prompt[3].startswith("/backlog-item --auto atk-ex --handoff"))
+        self.assertTrue(
+            prompt[3].endswith("Worktree: /tmp/copilot-item-worktree")
+        )
         records = [
             json.loads(line)
             for line in herdr_queue_runner.launch_log_file().read_text().splitlines()
@@ -1346,6 +1352,8 @@ class HandoffTests(unittest.TestCase):
         self.assertTrue(any(arg.startswith("PI_WORKER_CAPTURE_FILE=") for arg in create))
         prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
         self.assertEqual(prompt[3], "/backlog-item --auto atk-example --handoff")
+        # A pi worker keeps its main-checkout launch: no worktree in the prompt.
+        self.assertNotIn("Worktree:", prompt[3])
 
     def test_handoff_accepts_agy_kind(self) -> None:
         fake = AnswerFakeHerdr([], [])
@@ -1425,6 +1433,8 @@ class HandoffTests(unittest.TestCase):
         )
         prompt = next(c for c in fake.calls if c[0] == "agent" and c[1] == "prompt")
         self.assertEqual(prompt[3], "/backlog-item --auto atk-example --handoff")
+        # An agy worker resolves the worktree for its tab, not its prompt.
+        self.assertNotIn("Worktree:", prompt[3])
 
     def test_handoff_without_flag_omits_capture_env(self) -> None:
         argv = herdr_queue_runner.build_tab_argv(cwd="/tmp", label="x", kind="pi")

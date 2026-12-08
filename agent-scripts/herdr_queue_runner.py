@@ -83,7 +83,8 @@ wins for pi; if the item's repository cannot be resolved to exactly one
 repository, launch refuses rather than falling back to the caller's cwd.
 ``agy``, ``codex`` and ``copilot`` workers instead resolve the item's worktree
 with ``prepare_worker_worktree`` and start the tab there, so they refuse
-``--cwd``.
+``--cwd``. A ``copilot`` worker is also told that exact path in its prompt, so
+it never rebuilds one from the slug.
 
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
@@ -596,13 +597,35 @@ def build_agent_start_argv(
     return argv
 
 
-def worker_prompt(slug: str, kind: str = "pi", handoff: bool = False) -> str:
+def worker_prompt(
+    slug: str,
+    kind: str = "pi",
+    handoff: bool = False,
+    worktree: str | None = None,
+) -> str:
     """One worker, one item, unattended. ``handoff`` makes the worker stop after
     its commit gate and print the FOREMAN-HANDOFF line, leaving the landing to
-    the foreman."""
+    the foreman. ``worktree`` names the checkout the worker runs in (Copilot),
+    so it never rebuilds that path from the slug."""
     invoke = "$backlog-item" if kind == "codex" else "/backlog-item"
     suffix = " --handoff" if handoff else ""
-    return f"{invoke} --auto {slug}{suffix}"
+    prompt = f"{invoke} --auto {slug}{suffix}"
+    if not worktree:
+        return prompt
+    if "\n" in worktree or "\r" in worktree:
+        raise RefusedError(
+            f"worktree path {worktree!r} for {slug!r} spans more than one line; "
+            "the worker prompt is delivered as a single submission, so it "
+            "cannot carry that path",
+            code="bad_worktree_path",
+        )
+    # The path closes the line: a path may contain spaces or ``--``, so a
+    # trailing delimiter would leave its right-hand boundary ambiguous.
+    return (
+        f"{prompt} This item's worktree is already prepared; use this worktree "
+        "root verbatim instead of rebuilding one from the slug. It is also "
+        f"your working directory. Worktree: {worktree}"
+    )
 
 
 def parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]:
@@ -4179,10 +4202,6 @@ def cmd_launch(args: argparse.Namespace) -> None:
     session_id = str(uuid.uuid4()) if kind == "copilot" else None
     handoff_slug = args.slug if args.handoff else None
     check_launchable(slug=args.slug)
-    label, prompt = (
-        args.slug,
-        worker_prompt(args.slug, kind=kind, handoff=args.handoff),
-    )
 
     cwd = args.cwd or os.getcwd()
     writable_roots: list[str] | None = None
@@ -4196,6 +4215,16 @@ def cmd_launch(args: argparse.Namespace) -> None:
             writable_roots = codex_writable_roots()
     elif args.cwd is None:
         cwd = resolve_worker_cwd(args.slug)
+
+    # Built after the worktree resolution: Copilot is told the path launch
+    # prepared, so the worker never rebuilds it from the slug.
+    label = args.slug
+    prompt = worker_prompt(
+        args.slug,
+        kind=kind,
+        handoff=args.handoff,
+        worktree=cwd if kind == "copilot" else None,
+    )
 
     if handoff_slug:
         _clear_foreman_capture(handoff_slug)

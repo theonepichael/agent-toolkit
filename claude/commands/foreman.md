@@ -73,10 +73,12 @@ call cap, send-back, approve and close — as a pi worker does (drill of
 ### Known limitations: Copilot workers
 
 `launch --handoff --kind copilot` starts a Copilot worker with the same
-`/backlog-item --auto <slug> --handoff` prompt and capture file as pi and agy,
-and `handoff` answers from the worker's own session record — Copilot's
-per-session `events.jsonl` for the session id the launch assigned — before
-falling back to the pane. Four differences matter to the operator:
+`/backlog-item --auto <slug> --handoff` invocation and capture file as pi and
+agy, and appends the item's prepared worktree path to that prompt so the
+worker never rebuilds it from the slug. `handoff` answers from the worker's own
+session record — Copilot's per-session `events.jsonl` for the session id the
+launch assigned — before falling back to the pane. Four differences matter to
+the operator:
 
 - **Launch starts the tab in the item's worktree with path verification off.**
   Copilot checks every file path a tool touches against a session allowlist and

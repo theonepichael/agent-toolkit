@@ -613,6 +613,36 @@ class PromptContractTests(unittest.TestCase):
             "/backlog-item --auto atk-example",
         )
 
+    def test_worker_prompt_without_a_worktree_keeps_the_invocation_alone(self) -> None:
+        # An absent or empty path appends nothing: a caller with no worktree
+        # must not change the prompt's shape by accident.
+        self.assertEqual(
+            herdr_queue_runner.worker_prompt("atk-x", kind="copilot", worktree=None),
+            "/backlog-item --auto atk-x",
+        )
+        self.assertEqual(
+            herdr_queue_runner.worker_prompt("atk-x", kind="copilot", worktree=""),
+            "/backlog-item --auto atk-x",
+        )
+
+    def test_worker_prompt_states_the_worktree_last(self) -> None:
+        # The path closes the line: a path with a space and '--' in it must
+        # still have an unambiguous right-hand boundary, joined to the
+        # invocation by exactly one space.
+        prompt = herdr_queue_runner.worker_prompt("atk-x", worktree="/tmp/a b--c")
+        self.assertTrue(prompt.startswith("/backlog-item --auto atk-x"))
+        self.assertIn("atk-x This item's", prompt)
+        self.assertTrue(prompt.endswith("Worktree: /tmp/a b--c"))
+
+    def test_worker_prompt_refuses_a_multiline_worktree(self) -> None:
+        # The prompt is delivered as one submission, so a path that would break
+        # it out of a single line is refused rather than silently mangled.
+        for path in ("/tmp/a\nb", "/tmp/a\rb"):
+            with self.subTest(path=path):
+                with self.assertRaises(herdr_queue_runner.RefusedError) as raised:
+                    herdr_queue_runner.worker_prompt("atk-x", worktree=path)
+                self.assertEqual(raised.exception.code, "bad_worktree_path")
+
 
 @mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
 class LaunchTests(DelegateTests):
@@ -1081,6 +1111,63 @@ class CopilotKindTests(DelegateTests):
             create[create.index("--cwd") + 1], "/tmp/copilot-item-worktree"
         )
 
+    @pytest.mark.regression(
+        "copilot-launch-prompt-states-the-worktree",
+        "AssertionError: \"atk-ex --handoff This item's\" not found in "
+        "'/backlog-item --auto atk-ex --handoff'",
+    )
+    def test_launch_copilot_states_the_prepared_worktree(self) -> None:
+        """The worker is handed the path launch prepared, verbatim, at the end.
+
+        Structure, not prose: the invocation prefix is unchanged (exactly one
+        space before the note), the prepared path closes the line verbatim, and
+        the whole prompt stays on one line. The path carries a space and a
+        ``--`` so it cannot pass by accident.
+        """
+        fake = FakeHerdr()
+        worktree = "/tmp/copilot worktree -- v2"
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree", return_value=worktree
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _out, err = self.run_main(
+                ["launch", "--slug", "atk-ex", "--kind", "copilot", "--handoff"]
+            )
+        self.assertEqual(code, 0, err)
+        prompt = fake.named("agent", "prompt")[0][3]
+        self.assertTrue(prompt.startswith("/backlog-item --auto atk-ex --handoff"))
+        self.assertIn("atk-ex --handoff This item's", prompt)
+        self.assertTrue(prompt.endswith(f"Worktree: {worktree}"))
+        self.assertNotIn("\n", prompt)
+
+    @pytest.mark.regression(
+        "copilot-launch-refuses-multiline-worktree-path",
+        "AssertionError: 0 != 1",
+    )
+    def test_launch_copilot_refuses_a_multiline_worktree(self) -> None:
+        """A path that cannot sit on one line is refused before a tab exists."""
+        fake = FakeHerdr()
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot\nworktree",
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            code, _out, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "copilot"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("one line", err)
+        self.assertEqual(fake.named("tab", "create"), [])
+        self.assertEqual(fake.named("agent", "prompt"), [])
+
     def test_launch_copilot_refuses_before_creating_a_tab(self) -> None:
         """A preparation refusal aborts the launch with no tab left behind."""
         fake = FakeHerdr()
@@ -1168,7 +1255,17 @@ class CopilotKindTests(DelegateTests):
             self.assertEqual(uuid.UUID(session_id).version, 4)
 
             prompt = fake.named("agent", "prompt")[0]
-            self.assertEqual(prompt[3], "/backlog-item --auto atk-example")
+            # The exact prompt is pinned by
+            # test_launch_copilot_states_the_prepared_worktree. Here the
+            # boundaries matter: the invocation is unchanged, joined to the
+            # note by exactly one space, and the prepared worktree path ends
+            # the line.
+            self.assertIn("--auto atk-example This item's", prompt[3])
+            self.assertTrue(
+                prompt[3].endswith("Worktree: /tmp/copilot-item-worktree")
+            )
+            # A launch that omitted --handoff must not carry it anyway.
+            self.assertNotIn("--handoff", prompt[3])
 
             summary = json.loads(out)
             self.assertEqual(summary["session_id"], session_id)
@@ -1260,6 +1357,8 @@ class NewWorkerKindTests(DelegateTests):
                     fake.named("agent", "prompt")[0][3],
                     herdr_queue_runner.worker_prompt("iron-lb-example", kind),
                 )
+                # Only a Copilot worker is told its worktree path.
+                self.assertNotIn("Worktree:", fake.named("agent", "prompt")[0][3])
                 self.assertEqual(json.loads(out)["tab"], "w9:tN")
 
     def test_preparation_refuses_unknown_item_before_mutation(self) -> None:
