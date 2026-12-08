@@ -432,6 +432,8 @@ class Row:
     # Measurement units (sessions, plus session-less launches standing in for
     # the session they never recorded) that yielded no TTFW reading.
     first_write_minutes_unmeasured: int = 0
+    # Sessions that gave a real TTFW answer -- a reading or a real "no write".
+    first_write_minutes_answered: int = 0
     first_write_spend: list[float] = field(default_factory=list)
     first_write_spend_complete: bool = True
 
@@ -581,15 +583,21 @@ def compute_report(
         if info.readable:
             if info.minutes_to_first_write is not None:
                 row.first_write_minutes.append(info.minutes_to_first_write)
-            elif info.first_write_minutes_complete is False:
+            if info.first_write_minutes_complete is False:
                 row.first_write_minutes_unmeasured += 1
+            elif info.first_write_minutes_complete is True:
+                row.first_write_minutes_answered += 1
             if info.spend_to_first_write is not None:
                 row.first_write_spend.append(info.spend_to_first_write)
             if not info.first_write_complete:
                 row.first_write_spend_complete = False
         else:
             row.first_write_spend_complete = False  # a skipped session
-            if info.first_write_minutes_complete is False:
+            # Keyed on the harness, not on the session's own flag: the two
+            # readers open the log separately, so a spend read that failed
+            # while the TTFW read succeeded must still count as unmeasured
+            # rather than dropping the session between the two.
+            if own.harness in _TTFW_HARNESSES:
                 row.first_write_minutes_unmeasured += 1
         if own.slug is not None:
             landed = landing_launch.get(own.slug)
@@ -674,6 +682,12 @@ def compute_report(
             spend_per_landed["value"] = measured_sum / covered_items
         median_minutes = _median(row.first_write_minutes)
         median_spend = _median(row.first_write_spend)
+        unmeasured_minutes = row.first_write_minutes_unmeasured
+        minutes_complete: bool | None = (
+            unmeasured_minutes == 0
+            if unmeasured_minutes or row.first_write_minutes_answered
+            else None
+        )
         out.append(
             {
                 "harness": harness,
@@ -684,9 +698,9 @@ def compute_report(
                 "unjoined": row.unjoined,
                 "first_write": {
                     "median_minutes": median_minutes,
-                    "minutes_complete": row.first_write_minutes_unmeasured == 0,
+                    "minutes_complete": minutes_complete,
                     "minutes_measured_sessions": len(row.first_write_minutes),
-                    "unmeasured_sessions": row.first_write_minutes_unmeasured,
+                    "unmeasured_sessions": unmeasured_minutes,
                     "median_spend": median_spend,
                     "spend_unit": unit,
                     "spend_measured_sessions": len(row.first_write_spend),

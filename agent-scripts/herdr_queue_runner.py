@@ -2472,6 +2472,13 @@ def _copilot_write_names_path(tool: str, arguments: object) -> bool:
     real record's argument is a string starting ``*** Begin Patch``), and its
     paths come from ``guard_rails``' one patch-header reader -- reused rather
     than re-spelled, so a blank header is judged the same way there and here.
+
+    Any path counts, deliberately: this mirrors ``worker_run_metrics``' pi rows,
+    which measure the first write anywhere (``_pi_session_info`` passes
+    ``repo="/"``) because a worker edits a sibling worktree or a grill artifact
+    outside its launch cwd. Filtering Copilot to its own git root here would
+    make the two harnesses' medians incomparable in the one direction that
+    matters -- Copilot workers also write their spec file first.
     """
     if tool == "apply_patch":
         return isinstance(arguments, str) and bool(
@@ -2504,6 +2511,11 @@ def copilot_first_write(session_id: str | None) -> CopilotFirstWrite:
     as a comparable latency -- so the answer there is ``minutes=None`` with a
     named problem, never a number and never ``0``. Corruption *after* the first
     write is never read, so it cannot discard a sound reading.
+
+    "Write" is a write-family tool call naming any path, matching this
+    report's pi rows: ``_pi_session_info`` passes ``repo="/"`` so a pi worker's
+    first write is the first one anywhere, worktree or grill artifact. Narrowing
+    one harness to its own root would make the medians incomparable.
     """
     path = copilot_events_path(session_id)
     if path is None:

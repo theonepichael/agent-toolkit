@@ -1437,6 +1437,10 @@ class TestCopilotFirstWrite(unittest.TestCase):
             self._ttfw_cell([by_harness["copilot"]]), "unmeasured"
         )
         self.assertEqual(by_harness["agy"]["first_write"]["unmeasured_sessions"], 0)
+        # A harness that does not measure TTFW reports no verdict at all, not a
+        # clean one: JSON consumers must be able to tell it from "measured, no
+        # write yet".
+        self.assertIsNone(by_harness["agy"]["first_write"]["minutes_complete"])
         self.assertEqual(self._ttfw_cell([by_harness["agy"]]), "-")
 
     def test_partial_median_footnote_printed(self) -> None:
@@ -1485,6 +1489,35 @@ class TestCopilotFirstWrite(unittest.TestCase):
         self.assertEqual(self._ttfw_cell([row]), "unmeasured")
         # No glyph on the table needs explaining.
         self.assertEqual(lines[-1].split()[0], "copilot")
+
+    def test_copilot_first_write_counts_a_write_outside_cwd(self) -> None:
+        # Mirrors pi's worker rule (worker_run_metrics passes repo="/" to the pi
+        # milestone): a worker writes its spec file to the grill dir, or edits a
+        # sibling worktree, before touching the launch cwd. The first write is
+        # the first one anywhere -- filtering Copilot to its own root would make
+        # the two harnesses' medians incomparable.
+        session_id = "123e4567-e89b-12d3-a456-426614174500"
+        self._events(
+            session_id,
+            [
+                self._start(session_id),
+                self._tool(
+                    "apply_patch",
+                    "2026-01-01T00:02:00Z",
+                    "*** Begin Patch\n"
+                    "*** Add File: /home/yanil/.agent-toolkit/data/grill/spec.md\n"
+                    "*** End Patch\n",
+                ),
+                self._tool(
+                    "create", "2026-01-01T00:15:00Z", {"path": "/repo/test/x.py"}
+                ),
+            ],
+        )
+
+        result = herdr_queue_runner.copilot_first_write(session_id)
+
+        self.assertEqual(result.minutes, 2.0)
+        self.assertTrue(result.complete)
 
     def test_copilot_mixed_row_marks_partial_median(self) -> None:
         measured = "123e4567-e89b-12d3-a456-426614174105"
