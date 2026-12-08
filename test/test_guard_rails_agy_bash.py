@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""agy's shell tool (``run_command``) is now bash-family in guard_rails.py:
+"""agy's shell tool (``run_command``) is bash-family in guard_rails.py:
 the same no-commit-on-main hook-defeat checks Claude Code's Bash tool gets,
-plus agy-only ``sudo`` and ``rm -rf`` deny matching pi's guard-rails.ts.
+plus the ``sudo`` and ``rm -rf`` deny matching pi's guard-rails.ts (Copilot's
+``bash`` tool gets the same treatment; see test_guard_rails_copilot_bash.py).
 
 Tests feed stdin fixtures in agy's hook contract (``{toolCall:{name,args}}``)
 through ``guard_rails.main(["--harness","agy"])`` with mocked stdin/stdout,

@@ -5,9 +5,9 @@ a write under a repo-declared, gitignored provenance root -- see
 ``.guard-rails.json`` and the module's ``_declared_provenance_roots``), warn
 when the current worktree's base has fallen behind ``origin/main`` (or
 ``origin/<integration_branch>`` for an item that declares one), (Bash,
-Claude Code and agy) deny the git-native ways to defeat the no-commit-on-main
-git hook (``githooks/pre-commit`` / ``githooks-global/pre-commit``), and
-require an active backlog-item claim before a write that points at an
+Claude Code, agy and Copilot) deny the git-native ways to defeat the
+no-commit-on-main git hook (``githooks/pre-commit`` / ``githooks-global/pre-commit``),
+and require an active backlog-item claim before a write that points at an
 in-progress item.
 
 Claude Code, agy and Copilot pipe their native hook payload in on stdin and
@@ -24,13 +24,15 @@ which sees the fully shell-resolved state. What Bash *is* checked for is the
 git-native ways to defeat that hook on a protected branch: ``--no-verify``,
 overriding or redirecting ``core.hooksPath`` (``-c``, ``GIT_CONFIG_*`` env
 vars, a plain ``git config`` mutation), and a direct write to
-``.git/config``. agy now gets the same hook-defeat checks as Claude's Bash
-tool, plus agy-only ``sudo`` and ``rm -rf`` deny (mirroring pi's
-guard-rails.ts, whose interactive confirm agy's ``--mode accept-edits``
-workers cannot answer). Copilot still gets no bash-family wiring; its Bash
-calls fall through unrecognized. The Bash claim check -- a shell write into
-another session's claimed worktree -- is write-family only and does not apply
-to any harness's Bash calls.
+``.git/config``. agy and Copilot get the same hook-defeat checks as Claude's
+Bash tool, plus agy's and Copilot's ``sudo`` and ``rm -rf`` deny (mirroring
+pi's guard-rails.ts, whose interactive confirm agy's ``--mode accept-edits``
+workers cannot answer, and Copilot's workers have no equivalent for). Copilot
+writes through ``apply_patch`` as well as ``create``/``edit``, so an
+``apply_patch`` is a write to every path its patch body names and the whole
+call is denied if any one of them is. The Bash claim check -- a shell write
+into another session's claimed worktree -- is write-family only and does not
+apply to any harness's Bash calls.
 
 R4, the claim check: a write "points at" an in-progress backlog item when it
 targets exactly one of the item's ``related_files`` paths, or lands in a
@@ -61,6 +63,13 @@ shows up, since it sees resolved state and leaves reads alone. Also, a harness
 running inside a container/other PID namespace sees every claim as
 foreign and is denied (kill-based liveness, as in dev_status.py itself, also
 tolerates PID reuse).
+
+Two narrower gaps are accepted around a multi-path ``apply_patch``: the
+one-time stale-base warning already remembered for an earlier path of the
+same call is not withdrawn when a later path denies that call (so that
+worktree's next write is suppressed as a repeat, without ever having shown the
+warning), and the audit record names the first path rather than the one that
+denied. Both are warning- or telemetry-only; no deny is missed either way.
 
 Usage:
     guard_rails.py --harness claude|agy|copilot        read stdin, write that harness's verdict
@@ -135,6 +144,7 @@ WRITE_TOOLS = {
     "replace_file_content",
     "create",
     "str_replace_editor",
+    "apply_patch",
 }
 
 
@@ -247,8 +257,9 @@ def bash_trigger_free(command: str) -> bool:
     return not any(trigger in squashed for trigger in _BASH_TRIGGERS)
 
 
-# ``sudo`` is denied for agy's shell tool, matching pi's guard-rails.ts
-# ``/\bsudo\b/i`` (word-boundary, case-insensitive).
+# ``sudo`` is denied for the harnesses with no layer between the hook and the
+# shell that can ask -- agy's and Copilot's shell tools -- matching pi's
+# guard-rails.ts ``/\bsudo\b/i`` (word-boundary, case-insensitive).
 _SUDO_RE = re.compile(r"\bsudo\b", re.IGNORECASE)
 # An ``rm`` invocation and its argument run, up to a shell control operator or
 # a newline -- the same boundary pi's guard-rails.ts uses, plus the newline so
@@ -278,6 +289,87 @@ def _is_dangerous_rm(command: str) -> bool:
         if has_r and has_f:
             return True
     return False
+
+
+# ── Copilot payload decoding, shared by the fast path and parse_payload ──────
+# Copilot nests its tool arguments in the hook payload as a JSON *string*, and
+# ``apply_patch``'s whole argument is a bare patch body rather than an object.
+# Both live here, above the fast-path boundary, so the two callers cannot
+# disagree about what a payload means.
+_PATCH_PATH_RE = re.compile(
+    r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$",
+    re.MULTILINE,
+)
+
+
+def _is_apply_patch(name: object) -> bool:
+    """Whether ``name`` is Copilot's ``apply_patch`` tool, whose argument is a
+    bare patch body rather than an argument object."""
+    return isinstance(name, str) and name.strip().lower() == "apply_patch"
+
+
+def _copilot_args(name: object, raw: object) -> dict[str, object] | str | None:
+    """Decode Copilot's ``toolArgs``. Returns the argument dict, the patch
+    body (``apply_patch`` only), or None for a malformed payload -- which the
+    caller turns into an allow, like every other shape it cannot attribute."""
+    if isinstance(raw, str):
+        try:
+            decoded: object = json.loads(raw)
+        except ValueError:
+            return raw if _is_apply_patch(name) else None
+    elif isinstance(raw, dict):
+        return raw
+    else:
+        # Falsy non-dicts used to fall through ``raw or {}`` to an empty
+        # argument set; a truthy non-dict raised on ``.get`` and allowed.
+        return {} if not raw else None
+    if isinstance(decoded, str):
+        # Only apply_patch's argument is a bare string; for every other tool a
+        # string is as malformed as it always was.
+        return decoded if _is_apply_patch(name) else None
+    if isinstance(decoded, dict):
+        return decoded
+    return None
+
+
+def _copilot_fields(
+    payload: dict[str, object],
+) -> tuple[object, dict[str, object] | str | None, str] | None:
+    """The three things every Copilot payload must yield: the tool name, its
+    decoded arguments, and the session directory. None when the payload cannot
+    be attributed (malformed args, a non-string directory).
+
+    The directory comes from ``cwd``, falling back to ``workingDirectory`` --
+    the name GitHub's hook reference documents -- when ``cwd`` is missing or
+    empty. A non-string ``cwd`` stays malformed rather than falling back."""
+    name = payload.get("toolName")
+    args = _copilot_args(name, payload.get("toolArgs"))
+    if args is None:
+        return None
+    raw_cwd = payload.get("cwd")
+    if raw_cwd is None or raw_cwd == "":
+        raw_cwd = payload.get("workingDirectory")
+    if raw_cwd is not None and not isinstance(raw_cwd, str):
+        return None
+    return name, args, raw_cwd or ""
+
+
+def _patch_paths(patch_text: str, cwd: str) -> tuple[str, ...]:
+    """Every file path a Copilot ``apply_patch`` body names, in the order it
+    names them. A relative path resolves against the session directory, a
+    header naming nothing is dropped, and a repeated path is kept once. No
+    ``realpath``: the repository walk above relies on the lexical ``dirname``
+    so an escape symlink still reaches the main-checkout check."""
+    paths: list[str] = []
+    for match in _PATCH_PATH_RE.finditer(patch_text):
+        path = (match.group(1) or match.group(2) or "").strip()
+        if not path:
+            continue
+        path = os.path.expanduser(path)
+        if cwd and not os.path.isabs(path):
+            path = os.path.join(cwd, path)
+        paths.append(path)
+    return tuple(dict.fromkeys(paths))
 
 
 def _fast_decide(
@@ -329,15 +421,29 @@ def _fast_decide(
         if family == "write":
             return None
         out = _HARNESS_ALLOW[harness]
-        if family == "bash" and harness in ("claude", "agy"):
-            raw_command = (
-                args.get("CommandLine") if harness == "agy" else args.get("command")
-            )
+        if family == "bash" and harness in ("claude", "agy", "copilot"):
+            if harness == "copilot":
+                # Decoded here, not before the family dispatch: a non-bash
+                # Copilot tool with malformed args is still a fast-path allow.
+                fields = _copilot_fields(payload)
+                if fields is None:
+                    return None
+                _, decoded, _ = fields
+                if not isinstance(decoded, dict):
+                    return None
+                target_path = decoded.get("path") or decoded.get("file_path") or ""
+                if not isinstance(target_path, str):
+                    return None
+                raw_command = decoded.get("command")
+            else:
+                raw_command = (
+                    args.get("CommandLine") if harness == "agy" else args.get("command")
+                )
             if raw_command is not None and not isinstance(raw_command, str):
                 return None
             command = raw_command or ""
             if (
-                harness == "agy"
+                harness in ("agy", "copilot")
                 and not off
                 and (_SUDO_RE.search(command) or _is_dangerous_rm(command))
             ):
@@ -346,7 +452,7 @@ def _fast_decide(
                 return None
             tool, target = "bash", command
             rule = "GUARD_RAILS_OFF" if off else "default-allow"
-        else:  # unrecognised, including bash on a harness with no bash wiring
+        else:  # a tool family no bash or write rule acts on
             tool, target, rule = "", "", "default-allow"
     if not off and _layout_error_reason() is not None:
         return None
@@ -428,12 +534,17 @@ _CONTROL_OPERATORS = {"&&", "||", "|", ";", ">", ">>", "<", "\n"}
 @dataclass(frozen=True)
 class Request:
     """A normalized tool call: what family, from where, against which path
-    (write-family) or command (bash-family)."""
+    (write-family) or command (bash-family).
+
+    ``paths`` carries every target of a multi-target write -- a Copilot
+    ``apply_patch`` names one path per hunk -- and is empty for every
+    single-target call, which uses ``path`` alone."""
 
     tool: str
     cwd: str
     path: str
     command: str = ""
+    paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1615,11 +1726,12 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
 
 
 def evaluate_bash_destructive(command: str) -> Verdict:
-    """Deny ``sudo`` and ``rm -rf`` for agy's shell tool, mirroring pi's
-    guard-rails.ts. Scoped to agy -- the one harness with no layer between
-    the hook and the shell that can ask -- so pi's TypeScript confirm and
-    Claude Code's native permission flow are untouched. Fails open (allow)
-    on anything it does not recognise, same posture as every other check."""
+    """Deny ``sudo`` and ``rm -rf`` for agy's and Copilot's shell tools,
+    mirroring pi's guard-rails.ts. Scoped to the harnesses with no layer
+    between the hook and the shell that can ask -- so pi's TypeScript confirm
+    and Claude Code's native permission flow are untouched. Fails open
+    (allow) on anything it does not recognise, same posture as every other
+    check."""
     if _SUDO_RE.search(command):
         return Verdict(
             "deny",
@@ -1636,9 +1748,11 @@ def evaluate_bash_destructive(command: str) -> Verdict:
 
 
 def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
-    """Apply R2 then R3 to write-family calls, and R4's claim check to any
-    checkout they land in, plus the bash-family override check to Bash
-    calls. Fails open on anything it cannot answer.
+    """Dispatch a normalized call: Bash calls to the hook-defeat check,
+    write-family calls to :func:`_evaluate_write` once per target path. A deny
+    on any one path decides the call; otherwise the first warn is returned, else
+    the first allow that carries a rule (a suppressed repeat stale-base warning
+    must keep its rule rather than report as a plain default allow).
 
     ``claims`` is a read-only ``BacklogClaimLookup``; it is the only path to
     the backlog store here and must not be mutated."""
@@ -1648,7 +1762,29 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
         return evaluate_bash_override(req.command, req.cwd)
     if req.tool != "write":
         return Verdict("allow")
+    first_warn: Verdict | None = None
+    first_ruled_allow: Verdict | None = None
+    for path in req.paths or (req.path,):
+        verdict = _evaluate_write(
+            Request(tool=req.tool, cwd=req.cwd, path=path, command=req.command),
+            claims,
+        )
+        if verdict.decision == "deny":
+            return verdict
+        if verdict.decision == "warn":
+            if first_warn is None:
+                first_warn = verdict
+        elif verdict.rule and first_ruled_allow is None:
+            first_ruled_allow = verdict
+    return first_warn or first_ruled_allow or Verdict("allow")
 
+
+def _evaluate_write(req: Request, claims: BacklogClaimLookup) -> Verdict:
+    """Apply R2 then R3 to one write-family path, and R4's claim check to the
+    checkout it lands in. Fails open on anything it cannot answer.
+
+    ``claims`` is a read-only ``BacklogClaimLookup``; it is the only path to
+    the backlog store here and must not be mutated."""
     directory = os.path.dirname(req.path) or req.cwd
     info = _repo_info_at_or_above(directory)
     if info is None or info.is_bare:
@@ -1722,13 +1858,25 @@ def parse_payload(harness: str, payload: object) -> Request | None:
             command = raw_command or ""
             raw_cwd = args.get("Cwd") or payload.get("cwd")
         elif harness == "copilot":
-            name = payload.get("toolName")
-            raw = payload.get("toolArgs")
-            # Copilot nests its arguments as a JSON *string*.
-            args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            fields = _copilot_fields(payload)
+            if fields is None:
+                return None
+            name, decoded, cwd = fields
+            if isinstance(decoded, str):
+                # apply_patch: the whole argument is the patch body, and every
+                # path it names is a target of this one write call.
+                paths = _patch_paths(decoded, cwd)
+                return Request(
+                    tool="write",
+                    cwd=cwd,
+                    path=paths[0] if paths else "",
+                    paths=paths,
+                )
+            args = decoded
             path = args.get("path") or args.get("file_path") or ""
-            command = ""
-            raw_cwd = payload.get("cwd")
+            raw_command = args.get("command")
+            command = raw_command or ""
+            raw_cwd = cwd
         else:
             return None
     except (AttributeError, ValueError):
@@ -1746,11 +1894,6 @@ def parse_payload(harness: str, payload: object) -> Request | None:
     if not isinstance(args, dict) or not isinstance(path, str):
         return None
     family = tool_family(name)
-    # Bash-family wiring is Claude Code and agy only; Copilot gets none,
-    # regardless of what its own tool names happen to be -- see the module
-    # docstring.
-    if family == "bash" and harness == "copilot":
-        family = ""
     if not family:
         return None
     return Request(tool=family, cwd=cwd, path=path, command=command)
@@ -1895,10 +2038,12 @@ def main(argv: list[str] | None = None) -> int:
             print(out)
             _audit_verdict(stdin_harness, None, Verdict("allow"))
             return code
-        if not off and stdin_harness == "agy" and req.tool == "bash":
+        if not off and stdin_harness in ("agy", "copilot") and req.tool == "bash":
             destructive = evaluate_bash_destructive(req.command)
             if destructive.decision == "deny":
                 out, code = render(stdin_harness, destructive)
+                if stdin_harness == "copilot" and destructive.reason:
+                    print(destructive.reason, file=sys.stderr)
                 print(out)
                 _audit_verdict(stdin_harness, req, destructive)
                 return code

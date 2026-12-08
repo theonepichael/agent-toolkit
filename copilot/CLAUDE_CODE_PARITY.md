@@ -444,3 +444,44 @@ stderr, the model sees exactly `Denied by preToolUse hook: hook exited with
 code 2` — confirmed in run 3. So on Copilot the guard stops the write but
 cannot say why, and cannot suggest the worktree remedy. Every other harness
 surfaces the reason in full.
+
+**Covered tool set (2026-12-08).** The `preToolUse` matcher is
+`create|edit|apply_patch|bash`: the four tools a Copilot worker actually writes
+files and runs commands with. It was `create|edit` before, which missed the two
+that matter most — a worker session's `events.jsonl` records every call it
+makes, and the tool census over 417 recorded sessions is 1084 `bash`, 266
+`apply_patch`, 75 `edit`, 34 `create`, so the matcher was covering roughly a
+tenth of the writes and none of the shell. A worker whose writes go through
+`apply_patch` gets the same main-checkout and claim checks `edit` gets (the
+call is a write to every path its patch body names, and a deny on any one
+denies the call), and `bash` gets agy's treatment: the no-commit-on-main
+hook-defeat checks plus the `sudo` / `rm -rf` deny. The matcher is the regex
+GitHub's hooks reference documents, anchored `^(?:PATTERN)$`, so a distinct
+`read_bash` / `stop_bash` / `list_bash` call is not matched by the `bash`
+term; a shell-input tool the reference does not list (there is none in the
+recorded census) would need its own name added. Note `apply_patch` is itself
+absent from GitHub's documented built-in tool list for Copilot
+(`ask_user`/`bash`/`create`/`edit`/`glob`/`grep`/`powershell`/`task`/`view`/
+`web_fetch`), yet it is the most common write tool in the recorded sessions
+(266 calls) — the documented list is not the tool set to match on. A
+`write_bash`-style tool that injects input into a running shell does not
+appear in that list or in the census; if a release adds one it needs its own
+matcher term and family, and is deliberately not handled here.
+
+**`apply_patch`'s `toolArgs` is the patch body, not an object.** Every other
+Copilot tool nests an argument object in `toolArgs` as a JSON string (probed
+2026-08-13, above); `apply_patch`'s sole argument is a bare string, so the
+hook payload carries the patch text itself — `*** Begin Patch`,
+`*** Add File:` / `*** Update File:` / `*** Delete File:` / `*** Move to:`
+headers, `*** End Patch`. Both the JSON-encoded and the raw form are accepted
+(the guard decodes `toolArgs` when it parses as JSON and uses it verbatim
+otherwise), because the recorded evidence is the `events.jsonl` `arguments`
+string rather than a live `preToolUse` dump for this tool. Paths in that body
+are usually absolute (317 of 320 in the recorded corpus) but can be relative,
+in which case they resolve against the session directory — read from `cwd`,
+falling back to `workingDirectory` when `cwd` is missing or empty, since the
+hooks reference documents the latter name and the guard previously read only
+the former. Which key a live `preToolUse` actually sends, and the guard
+end-to-end against a real worker, stays open: this coverage is established by
+source inspection, the recorded payload corpus and the guard's own tests, not
+by a live hook run.

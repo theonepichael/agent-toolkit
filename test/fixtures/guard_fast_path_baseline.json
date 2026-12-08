@@ -409,6 +409,19 @@
     "exit": 0,
     "stdout": "{\"hookSpecificOutput\": {\"hookEventName\": \"PreToolUse\"}}\n"
   },
+  "copilot-apply-patch": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "<REPO>/README.md",
+        "tool": "write"
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
   "copilot-bad-args": {
     "audit": [
       {
@@ -417,6 +430,136 @@
         "rule": "default-allow",
         "target": "",
         "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-bad-args": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "",
+        "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-destructive": {
+    "audit": [
+      {
+        "decision": "deny",
+        "harness": "copilot",
+        "rule": "rm-rf",
+        "target": "rm -rf /tmp/x",
+        "tool": "bash"
+      }
+    ],
+    "exit": 2,
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it\"}\n"
+  },
+  "copilot-bash-ls": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "ls",
+        "tool": "bash"
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-no-verify": {
+    "audit": [
+      {
+        "decision": "deny",
+        "harness": "copilot",
+        "rule": "no-verify",
+        "target": "git commit --no-verify -m x",
+        "tool": "bash"
+      }
+    ],
+    "exit": 2,
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"git --no-verify is blocked on a protected branch -- it would skip the no-commit-on-main hook entirely.\"}\n"
+  },
+  "copilot-bash-nonstr-command": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "",
+        "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-nonstr-cwd": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "",
+        "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-nonstr-path": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "",
+        "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-string-args": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "",
+        "tool": ""
+      }
+    ],
+    "exit": 0,
+    "stdout": "{\"decision\": \"allow\"}\n"
+  },
+  "copilot-bash-sudo": {
+    "audit": [
+      {
+        "decision": "deny",
+        "harness": "copilot",
+        "rule": "sudo",
+        "target": "sudo ls",
+        "tool": "bash"
+      }
+    ],
+    "exit": 2,
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"sudo blocked: no human is watching this session to confirm it\"}\n"
+  },
+  "copilot-bash-working-directory": {
+    "audit": [
+      {
+        "decision": "allow",
+        "harness": "copilot",
+        "rule": "default-allow",
+        "target": "ls",
+        "tool": "bash"
       }
     ],
     "exit": 0,

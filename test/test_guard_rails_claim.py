@@ -10,12 +10,14 @@ every store is a throwaway injected as ``LocalClaimLookup(store_path=...)``
 backlog_claim_lookup.py.
 """
 
+import io
 import json
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
@@ -619,6 +621,51 @@ class TestRealSessionIdentity:
             assert json.loads(out)["decision"] == "deny"
         finally:
             _kill(foreign)
+
+
+class TestMultiPathPatchClaim:
+    """A Copilot ``apply_patch`` naming several paths is one write tool call:
+    any path pointing at an in-progress item this session does not hold decides
+    the whole call. Driven in process through ``main()`` -- the pre-change tree
+    parses no apply_patch at all, so it allows and exits 0."""
+
+    def _run(
+        self, payload: dict, store: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[int, str, str]:
+        monkeypatch.setenv("GUARD_RAILS_STORE", str(store))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))):
+            with mock.patch.object(sys, "stdout", out):
+                with mock.patch.object(sys, "stderr", err):
+                    code = guard_rails.main(["--harness", "copilot"])
+        return code, out.getvalue(), err.getvalue()
+
+    @pytest.mark.regression(
+        "copilot-apply-patch-claim-deny",
+        "assert 0 == 2",
+    )
+    def test_a_later_related_path_denies_the_patch(
+        self, repo_pair, store, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        repo = repo_pair["repo"]
+        _set_store(store, [_item("demo-slug", [str(repo / "tracked.txt")], None)])
+        body = (
+            "*** Begin Patch\n"
+            f"*** Update File: {repo / 'other.txt'}\n@@\n-a\n+b\n"
+            f"*** Update File: {repo / 'tracked.txt'}\n@@\n-a\n+b\n"
+            "*** End Patch"
+        )
+        code, out, err = self._run(
+            {
+                "toolName": "apply_patch",
+                "toolArgs": json.dumps(body),
+                "cwd": str(repo),
+            },
+            store,
+            monkeypatch,
+        )
+        assert code == 2, (out, err)
+        assert "demo-slug" in err
 
 
 class TestBrokenMachineId:

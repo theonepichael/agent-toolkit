@@ -150,6 +150,8 @@ FAST_CASES = {
     "agy-run-command-ls",
     "copilot-view",
     "copilot-bad-args",
+    "copilot-bash-ls",
+    "copilot-bash-working-directory",
     "neutral-bash-ls",
     "neutral-bash-empty",
     "pi-bash-ls",

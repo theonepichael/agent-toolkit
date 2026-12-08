@@ -226,8 +226,9 @@ without confirming against the actual installed binary's
 `run_command` (command arg `CommandLine`, cwd arg `Cwd`), so shell commands
 now get the same hook-defeat checks Claude Code's Bash tool gets
 (`evaluate_bash_override`: `--no-verify`, `core.hooksPath` override/
-mutation, direct `.git/config` writes) plus agy-only `sudo` and `rm -rf`
-denies mirroring pi's guard-rails.ts. A shell write into another session's
+mutation, direct `.git/config` writes) plus the `sudo` and `rm -rf` denies
+mirroring pi's guard-rails.ts (Copilot's `bash` tool gets those too — see
+`copilot/CLAUDE_CODE_PARITY.md`). A shell write into another session's
 claimed worktree is still **not** refused — that Bash claim check is
 write-family only.
 

@@ -47,7 +47,17 @@ def test_copilot_declares_a_pretooluse_guard() -> None:
     path = REPO_ROOT / "copilot/hooks/pre-tool-use.json"
     assert path.exists(), "copilot preToolUse hook file is missing"
     handlers = json.loads(path.read_text())["hooks"]["preToolUse"]
-    assert any(SCRIPT in h["bash"] for h in handlers), handlers
+    guards = [h for h in handlers if SCRIPT in h["bash"]]
+    assert guards, handlers
+    # Copilot writes through apply_patch and runs commands through bash; a
+    # matcher that omits either leaves those calls unguarded. Each guarding
+    # handler's alternation is checked on its own -- joining several handlers'
+    # matchers would merge the last tool of one with the first of the next.
+    matched: set[str] = set()
+    for handler in guards:
+        matched |= {t.strip() for t in handler.get("matcher", "").split("|")}
+    for tool in ("create", "edit", "apply_patch", "bash"):
+        assert tool in matched, (tool, sorted(matched))
 
 
 def test_opencode_plugin_exists_and_uses_the_before_hook() -> None:

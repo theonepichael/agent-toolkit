@@ -497,7 +497,7 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
         },
         "copilot": {
             "type": "command",
-            "matcher": "create|edit",
+            "matcher": "create|edit|apply_patch|bash",
             "bash": "python3 ~/.agent-toolkit/scripts/guard_rails.py --harness copilot",
             "timeoutSec": 10,
         },

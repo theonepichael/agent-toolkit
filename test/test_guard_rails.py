@@ -180,21 +180,22 @@ class PayloadParsingTests(unittest.TestCase):
         self.assertEqual(req.command, "git commit --no-verify -m x")
         self.assertEqual(req.cwd, "/repo")
 
-    def test_agy_gets_bash_wiring_copilot_does_not(self) -> None:
-        """agy's run_command is bash-family now; Copilot still gets none,
-        whatever its own tool names happen to be."""
+    def test_agy_and_copilot_both_get_bash_wiring(self) -> None:
+        """agy's run_command and Copilot's bash are bash-family; a Copilot
+        worker runs its commands through that tool, so leaving it unrecognised
+        left its shell unchecked."""
         req = guard_rails.parse_payload(
             "agy",
             {"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}},
         )
         self.assertEqual(req.tool, "bash")
         self.assertEqual(req.command, "ls")
-        self.assertIsNone(
-            guard_rails.parse_payload(
-                "copilot",
-                {"toolName": "bash", "toolArgs": json.dumps({"command": "ls"})},
-            )
+        copilot = guard_rails.parse_payload(
+            "copilot",
+            {"toolName": "bash", "toolArgs": json.dumps({"command": "ls"})},
         )
+        self.assertEqual(copilot.tool, "bash")
+        self.assertEqual(copilot.command, "ls")
 
 
 class AgyQuotedCwdTests(unittest.TestCase):
@@ -585,6 +586,59 @@ _FEATURE_INFO = guard_rails.RepoInfo(
 )
 
 
+class MultiTargetWriteTests(unittest.TestCase):
+    """A write naming several paths (a Copilot ``apply_patch``) is one call:
+    a deny on any path decides it, and among non-deny verdicts a warning
+    outranks a ruled allow, which outranks a plain allow. Aggregation is
+    exercised with ``_evaluate_write`` mocked to a scripted per-path verdict,
+    so each precedence branch is pinned independently of git state."""
+
+    def _aggregate(self, verdicts: list[guard_rails.Verdict]):
+        paths = tuple(f"/repo/{i}.py" for i in range(len(verdicts)))
+        req = guard_rails.Request(
+            tool="write", cwd="/repo", path=paths[0], paths=paths
+        )
+        calls: list[str] = []
+
+        def fake(path_req: guard_rails.Request, _claims: object) -> object:
+            calls.append(path_req.path)
+            return verdicts[len(calls) - 1]
+
+        with mock.patch.object(guard_rails, "_evaluate_write", side_effect=fake):
+            verdict = guard_rails.evaluate(req, object())
+        return verdict, calls
+
+    def test_a_later_deny_decides_the_call_without_scanning_further(self) -> None:
+        allow = guard_rails.Verdict("allow")
+        deny = guard_rails.Verdict("deny", "no", rule="main-checkout-write")
+        verdict, calls = self._aggregate([allow, deny, allow])
+        self.assertEqual(verdict.decision, "deny")
+        # Stopped at the deny: the third path was never evaluated.
+        self.assertEqual(calls, ["/repo/0.py", "/repo/1.py"])
+
+    def test_a_warning_outranks_a_ruled_allow_whichever_comes_first(self) -> None:
+        warn = guard_rails.Verdict("warn", "behind", rule="stale-worktree-base")
+        repeat = guard_rails.Verdict(
+            "allow", rule="stale-worktree-base-repeat"
+        )
+        for order in ([warn, repeat], [repeat, warn]):
+            with self.subTest(order=[v.decision for v in order]):
+                verdict, _ = self._aggregate(order)
+                self.assertEqual(verdict.decision, "warn")
+                self.assertEqual(verdict.rule, "stale-worktree-base")
+
+    def test_a_ruled_allow_survives_instead_of_degrading_to_default_allow(
+        self,
+    ) -> None:
+        """A suppressed repeat stale-base warning is an ``allow`` that carries
+        its rule; returning a bare allow would audit it as default-allow."""
+        repeat = guard_rails.Verdict(
+            "allow", rule="stale-worktree-base-repeat"
+        )
+        verdict, _ = self._aggregate([guard_rails.Verdict("allow"), repeat])
+        self.assertEqual(verdict.rule, "stale-worktree-base-repeat")
+
+
 class BashOverrideTests(unittest.TestCase):
     """evaluate_bash_override's deny/allow logic, with repo_info mocked so
     these stay fast and branch-independent; the real end-to-end behaviour
@@ -814,9 +868,9 @@ class MainTests(unittest.TestCase):
         self.assertEqual(req, guard_rails.Request("write", "/wt", "/wt/a.py"))
 
     def test_agy_destructive_bash_call_denied_before_evaluate(self) -> None:
-        """agy is the one harness with no layer that can ask a human, so its
-        bash calls get the sudo/rm -rf check -- and a denial there ends the
-        call without reaching the rule engine."""
+        """agy is one of the two harnesses with no layer that can ask a human,
+        so its bash calls get the sudo/rm -rf check -- and a denial there ends
+        the call without reaching the rule engine."""
         payload = json.dumps(
             {"toolCall": {"name": "run_command", "args": {"CommandLine": "sudo ls"}}}
         )
@@ -826,9 +880,12 @@ class MainTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["decision"], "deny")
         ev.assert_not_called()
 
-    def test_destructive_check_is_agy_only(self) -> None:
+    def test_destructive_check_is_scoped_to_harnesses_without_a_confirm(
+        self,
+    ) -> None:
         """Claude Code has a native permission flow and pi confirms in its own
-        guard; only agy's bash calls get the sudo/rm -rf denial."""
+        guard; only agy's and Copilot's bash calls get the sudo/rm -rf
+        denial."""
         payload = json.dumps(
             {
                 "cwd": "/repo",
