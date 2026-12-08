@@ -5205,6 +5205,35 @@ class DiffReviewTests(unittest.TestCase):
                 )
                 self.assertIn("its symptom downstream", prompt)
 
+    def test_build_prompt_plan_critique_asks_for_the_data_source(self) -> None:
+        # Wording test: a plan that scrapes another program's display text is
+        # cheapest to catch before any code exists, in both modes.
+        for grounded in (True, False):
+            with self.subTest(grounded=grounded):
+                prompt = adversarial_review.build_prompt(
+                    "the plan", None, grounded=grounded
+                )
+                self.assertIn("most structured source", prompt)
+                self.assertIn("a machine channel", prompt)
+
+    def test_build_prompt_diff_looks_for_brittle_sources(self) -> None:
+        prompt = adversarial_review.build_prompt("+x\n", None, diff=True)
+        self.assertIn("brittle sources:", prompt)
+        self.assertIn("non-error\n  outcome from error text", prompt)
+        # The carve-out travels with the check, so failure-path error matching
+        # is not reported as a finding.
+        self.assertIn("is not a finding", prompt)
+
+    def test_build_prompt_diff_spec_checks_the_source_line(self) -> None:
+        with_spec = adversarial_review.build_prompt(
+            "+x\n", None, diff=True, spec_text="Export writes CSV.\n"
+        )
+        self.assertIn("five kinds", with_spec)
+        self.assertIn("'Source' line", with_spec)
+        # Negative control: the Source check lives only in the spec section.
+        without = adversarial_review.build_prompt("+x\n", None, diff=True)
+        self.assertNotIn("'Source' line", without)
+
     def test_cmd_review_spec_reaches_the_prompt(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             spec = Path(tmpdir) / "spec.md"

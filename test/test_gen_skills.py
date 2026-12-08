@@ -225,6 +225,56 @@ class CapabilityFixtureTests(unittest.TestCase):
                 self.assertIn(marker, step5, path)
                 self.assertLess(step5.index(marker), step5.index("topic slug"), path)
 
+    def test_source_of_data_rule_reaches_every_decision_point(self) -> None:
+        # The rule against parsing other programs' display text lives in the
+        # global instructions; each skill that chooses, specifies or reviews
+        # such code points at it at its own decision point.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen: set[str] = set()
+
+        def section(path: Path, start: str, end: str) -> str:
+            body = rendered[path].split(start, 1)[1].split(end, 1)[0]
+            return " ".join(body.split())
+
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill == "backlog-item":
+                # In the spec-step paragraph itself, ahead of the delegation.
+                step5 = section(path, "## 5. Spec or plan", "### ")
+                self.assertIn("**Source:**", step5, path)
+                self.assertLess(
+                    step5.index("**Source:**"), step5.index("topic slug"), path
+                )
+                step6 = section(path, "## 6. Critique", "## 7.")
+                self.assertIn("written conventions; revise the plan", step6, path)
+            elif skill == "review-diff":
+                step3 = section(path, "## 3. Triage", "## 4.")
+                self.assertIn("counts as breaking this change", step3, path)
+            elif skill == "foreman":
+                step2 = section(path, "## 2. Scheduling", "## 3.")
+                self.assertIn("the failure mode the fix rules out", step2, path)
+                checklist = section(path, "## 4. Review checklist", "### ")
+                self.assertIn("**Source of data**", checklist, path)
+                gate = section(path, "### Commit-gate review", "## 5.")
+                self.assertIn("step 4's checklist", gate, path)
+                text = " ".join(rendered[path].split())
+                self.assertNotIn("the seam the fix changes", text, path)
+            elif skill == "to-tickets":
+                text = " ".join(rendered[path].split())
+                self.assertIn("never a seam, parser", text, path)
+                self.assertIn("the failure mode the fix rules out", text, path)
+            else:
+                continue
+            seen.add(skill)
+        self.assertEqual(
+            seen, {"backlog-item", "review-diff", "foreman", "to-tickets"}
+        )
+
+    def test_global_instructions_carry_the_source_of_data_rule(self) -> None:
+        text = (REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("### Reading other programs' output", text)
+
     @pytest.mark.regression(
         "pi-worker-writes-aimed-at-main-checkout",
         "AssertionError: 'session cwd stays the main checkout' not found in",

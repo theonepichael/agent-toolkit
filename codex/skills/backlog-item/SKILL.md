@@ -100,6 +100,12 @@ and name the experiment tried and why it failed, or the missing
 prerequisite. **Simplest fix:** the smallest change that removes that cause,
 and, if the spec chooses something larger, what the smaller fix fails to
 do. For a feature, give only the second line, as the simplest approach.
+Either way, when the change reads data another program produces (command
+output, logs, files, binaries) or this repo's own display output, add a
+third line, **Source:** the surface read, who controls its format, why no
+machine interface serves (or which one is used), and what the code does
+when that format changes, to the bar in the shared instructions file's "Reading other
+programs' output" section.
 Before designing new code, list the analogous functions or modules found in
 the repo, what is reused, and a one-line reason for anything rebuilt (a
 disclosure, not a mandate). When the new code is a helper, grep
@@ -193,8 +199,9 @@ left the gate unset (all steps mechanical, no acceptance), skip this step;
 a critique adds nothing to a rote transformation.
 
 **Scope each finding.** A critique finding is in scope only if, left as is, it
-breaks one of the item's acceptance criteria or the change itself; revise the
-plan for those. Record every other finding (extra hardening, rare-input
+breaks one of the item's acceptance criteria, the change itself, or a rule in
+the shared instructions file or the repo's written conventions; revise the plan
+for those. Record every other finding (extra hardening, rare-input
 handling, an adjacent bug) as `deferred: out of scope` in the critique notes
 and offer it as a follow-up backlog item. The plan stays the smallest change
 that meets the item.

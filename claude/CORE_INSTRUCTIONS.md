@@ -72,6 +72,39 @@ counts. Where the codebase deliberately uses several approaches (e.g. test
 style chosen by what's under test), pick by which case the change belongs
 to, not by which instance is closest or newest.
 
+### Reading other programs' output
+
+Code that reads another program's data reads what that program writes for
+machines: an API; `--json`, `--format`, `--porcelain` or `-z` output; exit
+status; structured machine-written state (JSON, JSONL, SQLite, event logs),
+vendor-private or not. Where a tool has no such output, its plain line- or
+column-oriented listing comes next. Human display (TUI frames, panes,
+colours, layout, help, log or error prose) and compiled or minified program
+internals come last: that text changes in any release, and a parser keyed on
+it breaks silently.
+
+- **Own producers get a channel.** When the text comes from code you are
+  working in, add a machine channel to the producer rather than parsing its
+  display.
+- **Last resort, with safeguards.** Use display text or internals only when
+  no machine interface exists, and say why in the spec's **Source:** line.
+  Then match by structure rather than incidental wording or glyphs, check
+  floors and identity markers, prefer a generator or check over a runtime
+  path, and refuse on any doubt — agent-toolkit's `gen_keybinds.py` is the
+  model.
+- **Decisions fail loudly.** When code decides something from a format it
+  does not control, an unrecognised structure raises rather than reading as
+  empty or "nothing there". Well-formed input with zero matching records is
+  a real empty result. Output used only for display may be lenient.
+- **Error text stays on failure paths.** Matching a vendor's error wording
+  is fine on a call that already failed — to improve the message or try an
+  alternative — as long as the failure stays visible if the wording changes.
+  An expected outcome (such as "not a repository") comes from exit status or
+  a plumbing query, which hold across wording and locale.
+
+The spec's **Source:** line and review enforce this, not a detector: a
+detector gets satisfied by moving the literal, which keeps the dependency.
+
 ### Naming conflated states without over-building
 
 A label conflating two cases with different resumption costs (e.g. "not

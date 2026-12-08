@@ -73,7 +73,9 @@ diff is the blind spot this skill exists to remove.
 Read the cited lines, then decide each finding: **fix**, or **reject** with a
 one-line reason grounded in the code ("already handled at file:line", "this
 input cannot reach here"). Fix only what breaks this change or the item's
-acceptance criteria. A real issue outside that, including extra hardening of
+acceptance criteria. Code this diff adds that breaks a rule in
+the shared instructions file or the repo's written conventions counts as breaking
+this change. A real issue outside that, including extra hardening of
 code this diff adds against inputs the item never names, is a reject
 (reason `out of scope: <what>`) that also gets a backlog offer (the shared instructions file's proactive-capture rule).
 Add each item under the reviewer's "Simplifications:" to the table with

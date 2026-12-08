@@ -132,8 +132,12 @@ python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --kind {p
   — criteria drawn from the repo's written contract (AGENTS.md/README/
   PROJECT_PLAN.md), each citing the clause it covers. For a bug whose root
   cause the item's record already confirms, at least one criterion names
-  that mechanism and the seam the fix changes, not only the symptom — a
-  symptom-only criterion is met by a downstream catch. Criteria freeze when
+  the failure mode the fix rules out, as behaviour that must hold, not only
+  the symptom — a symptom-only criterion is met by a downstream catch.
+  Criteria name behaviour and any interface a written contract mandates,
+  never a seam, parser or workaround no contract names: "a worker's open
+  question is answered whatever its pane shows", not "teach answer the
+  picker frame". Criteria freeze when
   work starts, so leave an unconfirmed cause out; step 4's cause check
   covers it. `independent_verifier: true` when a non-worker verifier must
   gate-pass. The command prints the token-file path (`<data dir>/verifier/<slug>.token`). Keep that path
@@ -312,6 +316,14 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   Robustness the item needs — fail-closed paths, error handling a real input
   reaches — is not bloat. Apply or reject, with a reason, every review-diff
   `would-apply` simplification.
+- **Source of data** — a diff that reads human display text or compiled
+  internals (another program's, or the repo's own display output) goes back
+  via step 5 unless no machine interface exists and the parse follows the
+  safeguards in {{INSTRUCTIONS_REF}} "Reading other programs' output"
+  section. Check the spec's **Source:** line first; with none, check the diff
+  against that section directly. Matching error text on a call that already
+  failed, only to improve the message or try an alternative, is allowed
+  while that failure stays visible if the wording changes.
 - **Claims vs raw output** — a "verified"/"passing" claim is checked against
   the actual command output, not the worker's summary.
 - **Negative control present and non-circular** — a check that can only pass
@@ -332,7 +344,7 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
-contract and step 4's cause and size checks. Only the transport for approving
+contract and step 4's checklist. Only the transport for approving
 it depends on the worker's harness. When commit authority is delegated
 (step 7), approve a pi worker's commit by answering its picker with
 `--index 1`:

@@ -1091,6 +1091,10 @@ Be specific and concrete:
 - Is there a simpler approach?
 - Does the plan change the mechanism that causes the problem, or work around
   its symptom downstream?
+- Does the plan read data another program (or this repo) produces? Is it the
+  most structured source available; if this repo produces it, should the
+  producer get a machine channel instead; and does the parse fail loudly
+  when that format changes?
 
 Keep critiques focused and concise: do not emit full replacement implementations,
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
@@ -1119,6 +1123,10 @@ Be specific and concrete:
 - Is there a simpler approach?
 - Does the plan change the mechanism that causes the problem, or work around
   its symptom downstream?
+- Does the plan read data another program (or this repo) produces? Is it the
+  most structured source available; if this repo produces it, should the
+  producer get a machine channel instead; and does the parse fail loudly
+  when that format changes?
 
 Keep critiques focused and concise: do not emit full replacement implementations,
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
@@ -1182,6 +1190,16 @@ Look for:
   code), that sleeps or asserts real elapsed time, or that asserts a whole
   prose message instead of structure or a stable token
 - doc drift: docs, help text or comments the change makes wrong
+- brittle sources: code that parses another program's human display text
+  (screen or TUI output, colours, layout, log prose) or compiled internals,
+  or this repo's own display output, when a machine interface the program
+  actually offers, or one this repo could add to its own producer, would
+  serve; or a last-resort parse of such text keyed on incidental wording or
+  glyphs rather than structure; or that decides an expected, non-error
+  outcome from error text; or that decides something from a format it
+  does not control and silently returns empty when that format is not
+  recognised. Matching error text on a failed call, to improve the message
+  or try an alternative while the failure stays visible, is not a finding.
 
 Report numbered findings. Each finding gives: file:line, what breaks, a
 concrete failing scenario (input or state -> wrong result), and a severity
@@ -1207,11 +1225,13 @@ If you find no defects, answer "No findings." on the first line, then give the S
 DIFF_SPEC_SECTION = """
 Then add a section headed "Spec:". Check the diff against the spec below,
 which says what this change was asked to do. Report numbered findings of
-four kinds: a requirement that is missing or partial; behavior the diff
+five kinds: a requirement that is missing or partial; behavior the diff
 adds that the spec has not asked for; a requirement that looks implemented
 but is implemented wrongly; a mechanism the spec's "Root cause" line names
 that the diff leaves unchanged, adding a catch, retry, or special case
-downstream of it instead. Quote the spec line each finding rests on, or,
+downstream of it instead; a parse of display text or compiled internals
+without a 'Source' line justifying it, or lacking the safeguards that line
+names. Quote the spec line each finding rests on, or,
 for unrequested behavior, the diff hunk that adds it. Keep these
 apart from the bug findings above, and do not rank one list against the
 other. If the diff meets the spec, write "Spec: no findings."
@@ -5214,7 +5234,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="FILE",
         help="with --diff, the spec the change implements: the reviewer adds "
         "a separate Spec: section of missing, unrequested, or wrongly "
-        "implemented requirements, each quoting the spec line",
+        "implemented requirements, each quoting the spec line, plus any parse "
+        "of display text or compiled internals its Source line does not justify",
     )
     p.add_argument(
         "--focus-file",

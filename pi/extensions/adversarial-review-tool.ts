@@ -412,7 +412,7 @@ export default function (pi: ExtensionAPI) {
       spec: Type.Optional(
         Type.String({
           description:
-            "review: with diff: true, path to the spec the change implements. The reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line.",
+            "review: with diff: true, path to the spec the change implements. The reviewer adds a separate Spec: section of missing, unrequested, or wrongly implemented requirements, each quoting the spec line, plus any parse of display text or compiled internals its Source line does not justify.",
         }),
       ),
       excludeBackend: Type.Optional(
