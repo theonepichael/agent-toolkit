@@ -291,7 +291,7 @@ def _publish_new_machine_id(mid_file: Path) -> str | None:
 # progress: (id file, id). Journal entries and claims read it so one operation
 # always uses one identity, even when a caller passed explicit store paths.
 _OPERATION_IDENTITY: ContextVar[tuple[Path, str] | None] = ContextVar(
-    "dev_status_operation_identity", default=None
+    "work_tracker_operation_identity", default=None
 )
 
 

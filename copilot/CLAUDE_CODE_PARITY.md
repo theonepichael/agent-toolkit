@@ -84,7 +84,7 @@ the locally-installed CLI surface, except where noted.
   `.github/hooks/*.json`; `disableAllHooks` global toggle).
    This repo wires hooks under `copilot/hooks/` (symlinked to
    `~/.copilot/hooks/` via `links.toml` gated `platform = "mac"` / `"linux"`):
-   - `session-start.json` running `dev_status.py render` + `bundle_drift_check.py`
+   - `session-start.json` running `work_tracker.py render` + `bundle_drift_check.py`
      on session start.
    - `post-tool-use.json` for tool tracking.
    - `agent-stop.json` on `agentStop` running `~/.agent-toolkit/scripts/notify.py --harness Copilot`
@@ -205,7 +205,7 @@ backlog verbatim.
    `errorOccurred` / `agentStop`. `copilot/hooks/session-start.json` is
    symlinked into `~/.copilot/hooks/session-start.json` (via `links.toml`,
    macOS/Linux only)
-   and runs `dev_status.py render` + `bundle_drift_check.py` automatically
+   and runs `work_tracker.py render` + `bundle_drift_check.py` automatically
   at session open — the auto-render dashboard affordance agy and opencode
   can't replicate (agy's `hooks.md` lists only `PreToolUse`/`PostToolUse`/
   `PreInvocation`/`PostInvocation`/`Stop` — no `SessionStart`; opencode
@@ -396,7 +396,7 @@ environment artifact, not a repository baseline failure.
 
 What this section does **not** establish: whether `--fleet` subagents get
 isolated git worktrees outside the tested prompt/mode, and whether `--fleet`'s
-task-decomposition model could substitute for `dev_status.py`'s
+task-decomposition model could substitute for `work_tracker.py`'s
 backlog-queue scheduling, `worker_safe`/`serial_safe` classification, or
 resumable run-ids — `--fleet` has no visible concept of any of those; it
 decomposes one prompt inside one session, which is a different shape from
@@ -411,7 +411,7 @@ Operator decision: `copilot-work` grants `--add-dir` roots for
 link, `dev_status.py` before release-9; re-anchored so the grant survives the
 old name's removal). It does **not** use
 `--allow-all-paths`. This closes the headless failure where a skill command
-run from another cwd was refused at `~/.agent-toolkit/scripts/dev_status.py`
+run from another cwd was refused at `~/.agent-toolkit/scripts/work_tracker.py`
 with no approver: `--allow-tool` pre-approves command execution, not file
 paths. The work alias keeps its three `--allow-tool` lines unchanged; the
 grants are a prefix built at shell-load time in a zsh-only block. Re-source
@@ -489,7 +489,7 @@ handoff and landing (`7857a63`). Each point below was observed in that run's
   instruction" for `test/AGENTS.md`, `agent-scripts/AGENTS.md`,
   `pi/AGENTS.md`), as Claude Code does.
 - **Shell environment.** Copilot's shell sets `COPILOT_CLI=1` and
-  `COPILOT_AGENT_SESSION_ID` (live probe, 2026-12-08); `dev_status.py` claims
+  `COPILOT_AGENT_SESSION_ID` (live probe, 2026-12-08); `work_tracker.py` claims
   read `COPILOT_CLI` to label the harness (`ab14feb`).
 - **Model availability.** `mai-code-2` fails every interactive turn on Copilot
   Pro with 400 "no model endpoints available" (headless `-p` works); use

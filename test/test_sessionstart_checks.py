@@ -11,6 +11,7 @@ commands rather than the real CHECKS list — the real list mutates state
 (e.g. grill's --consume) and must never run under test.
 """
 
+import re
 import subprocess
 import sys
 import unittest
@@ -210,6 +211,28 @@ class EntryScriptGuardTestCase(unittest.TestCase):
                 self.assertIn("partial", res.stdout)
                 self.assertIn("boom", res.stderr)
                 self.assertNotIn(self.WARNING, res.stdout)
+
+
+class DashboardEntryCommandTestCase(unittest.TestCase):
+    """The SessionStart dashboard commands are shell strings, so no import
+    can follow them to the CLI they name. Point them at the retired-tool
+    forwarder and every session still renders, just through a path the docs
+    no longer describe and with a deprecation line on each render."""
+
+    def _cli_paths(self, command: str) -> set[str]:
+        return set(re.findall(r"agent-toolkit/scripts/([\w.-]+\.py)", command))
+
+    def _dashboard_commands(self) -> list[str]:
+        claude_work = harness_spec.LIFECYCLE_HOOKS["SessionStart"]["claude-work"]
+        return [
+            sessionstart_checks.CHECKS[0][0],
+            claude_work[0]["hooks"][0]["command"],
+        ]
+
+    def test_dashboard_entries_name_the_current_backlog_cli(self) -> None:
+        for command in self._dashboard_commands():
+            with self.subTest(command=command):
+                self.assertEqual(self._cli_paths(command), {"work_tracker.py"})
 
 
 if __name__ == "__main__":

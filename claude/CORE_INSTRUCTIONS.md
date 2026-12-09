@@ -200,7 +200,7 @@ turns that the outcome genuinely needs synthesis.
 When the user says "add this as a backlog item" or a variation of it, run:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py add '{"id": "<prefix-slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py add '{"id": "<prefix-slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
 ```
 
 The `id` field is **required**. Use a kebab-case slug whose prefix names the
@@ -209,12 +209,12 @@ prefix table, one entry per repo you track backlog items for, kept 1:1
 (each repo gets exactly one prefix, each prefix maps to exactly one repo)
 — e.g. a repo named `my-app` might use `myapp-`. This applies to whichever
 repo you're currently working in, including this toolkit itself: if you're
-tracking agent-toolkit's own backlog with `dev_status.py`, pick a prefix
+tracking agent-toolkit's own backlog with `work_tracker.py`, pick a prefix
 for it too, the same as any other repo — don't assume one is already
 defined for you.
 
 Why the repo and not the topic: whether an item may go to a worker is
-decided from its prefix (`dev_status.py ready` reports `worker_safe`, and
+decided from its prefix (`work_tracker.py ready` reports `worker_safe`, and
 `herdr_queue_runner.py launch` refuses an unsafe one), and queues are scoped
 by it (`ready --prefix`). So the prefix is load-bearing for safety. An item
 touching two repos at once is not made safe by any single prefix — pick one
@@ -223,7 +223,7 @@ table, and never hand those items to a worker.
 
 `add` prints a reminder when a new item's prefix disagrees with the repo its
 `related_files` live in. It never blocks the add, and — unlike the other
-reminders there — it is **not** silenced by `DEVSTATUS_AGENT=1`, since an agent
+reminders there — it is **not** silenced by `WORK_TRACKER_AGENT=1`, since an agent
 is the only caller that ever adds an item.
 
 Infer all fields from the current conversation.
@@ -248,9 +248,9 @@ cycle detection — it would silently clobber anything already set and skip
 and duplicate/cycle-safe:
 
 - An existing item should block the new one:
-  `python3 ~/.agent-toolkit/scripts/dev_status.py block <new-slug> <existing-slug>`
+  `python3 ~/.agent-toolkit/scripts/work_tracker.py block <new-slug> <existing-slug>`
 - The new item should block an existing one:
-  `python3 ~/.agent-toolkit/scripts/dev_status.py block <existing-slug> <new-slug>`
+  `python3 ~/.agent-toolkit/scripts/work_tracker.py block <existing-slug> <new-slug>`
 
 (`block`'s arguments are `<id> <blocker>` — the item being blocked comes
 first, the blocker second.)
@@ -263,8 +263,8 @@ risk as `update` above), so check the item's current `blocking` first and
 include it in the patch:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py show <new-slug>
-python3 ~/.agent-toolkit/scripts/dev_status.py pending update <new-slug> '{"blocking": ["<existing-slug>", ...already-present entries...]}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py show <new-slug>
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <new-slug> '{"blocking": ["<existing-slug>", ...already-present entries...]}'
 ```
 
 If nothing looks related, do nothing — this is a judgment call per add, not
@@ -273,11 +273,11 @@ a mandatory link.
 Never let a backlog slug leak into a file that ships in git history — code
 comments, README, AGENTS.md, and the like. Those ids only resolve inside this
 personal backlog
-store; a collaborator or anyone reading the repo without `dev_status.py`
+store; a collaborator or anyone reading the repo without `work_tracker.py`
 access hits a dangling reference to nothing. When a comment or doc needs to
 explain *why* something exists, describe the defect/rationale directly in
 prose — symptoms, mechanism, counts — instead of citing a backlog id as the
-explanation. Slugs are fine in conversation, `dev_status.py` calls, and
+explanation. Slugs are fine in conversation, `work_tracker.py` calls, and
 scratch notes; just not in anything that gets committed.
 
 #### Proactive capture
@@ -335,12 +335,12 @@ confirmation. At most one offer per distinct concept; if declined, don't
 re-offer it.
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope add <concept-slug> --reason-file <path> [--related-item <backlog-slug>]
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope list
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope show <concept-slug>
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope link <concept-slug> <backlog-slug>
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope unlink <concept-slug> <backlog-slug>
-python3 ~/.agent-toolkit/scripts/dev_status.py out-of-scope remove <concept-slug>
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope add <concept-slug> --reason-file <path> [--related-item <backlog-slug>]
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope list
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope show <concept-slug>
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope link <concept-slug> <backlog-slug>
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope unlink <concept-slug> <backlog-slug>
+python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope remove <concept-slug>
 ```
 
 `out-of-scope` is unrelated to `reject <id> <feedback>` below — `reject`
@@ -351,20 +351,20 @@ To update, start, or complete an item — pass the integer directly to the scrip
 **Do not look up the slug in your context; the script resolves numbers internally.**
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py start <slug|N>
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py done <slug|N>
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py reopen <slug|N>
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py update <slug|N> '{"field": "value"}'
-python3 ~/.agent-toolkit/scripts/dev_status.py show <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py start <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py done <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py reopen <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py update <slug|N> '{"field": "value"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>
 ```
 
 Once work is ready for review, submit it and let the review/approve/reject
 cycle replace a direct `done`:
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py review <slug|N>
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py approve <slug|N>
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py reject <slug|N> "<feedback>"
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py review <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py approve <slug|N>
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py reject <slug|N> "<feedback>"
 ```
 
 When passing a numeric position (not a slug) to `start`/`done`/`obe`/`reopen`/
@@ -374,7 +374,7 @@ When passing a numeric position (not a slug) to `start`/`done`/`obe`/`reopen`/
 the `item-map:` line of `render` (or `# rev=N` of `list`/`show`) output — in the
 same tool-call step immediately before the mutating call, and pass it as
 `--if-rev <N>`. This pre-mutation `render` must run **without**
-`DEVSTATUS_AGENT` (the mutating call itself still sets it) — the item-map is
+`WORK_TRACKER_AGENT` (the mutating call itself still sets it) — the item-map is
 the whole point of this step, and this call's output was never meant to be
 shown to the user anyway. The script refuses (no write) if `--if-rev` is
 missing or stale on a numeric call, so this is guidance for the fast path,
@@ -403,7 +403,7 @@ too: out-of-scope means the need still exists and was deliberately declined;
 OBE means the need itself is gone.
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py obe <slug|N> --reason-file <path> [--superseded-by <ref>]
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug|N> --reason-file <path> [--superseded-by <ref>]
 ```
 
 Pass `--superseded-by` (an item slug, commit, PR, or release) when something
@@ -438,7 +438,7 @@ starts. On such an item `gate-set` must include every acceptance criterion
 verbatim (it refuses to drop or reword any — workers can only append), and
 `done`/`approve` refuse unless the passed gate covers them. When
 `acceptance.independent_verifier` is true, `gate-pass` additionally requires
-`--verifier-token-file <path>` (or `DEVSTATUS_VERIFIER_TOKEN_FILE`) whose
+`--verifier-token-file <path>` (or `WORK_TRACKER_VERIFIER_TOKEN_FILE`) whose
 content hashes to the item's stored token: the verifier role is holding that
 0600 token file, whose path `acceptance-set` prints (never the token). A
 session that did not itself work the item is the verifier; a worker never
@@ -446,7 +446,7 @@ gate-passes its own acceptance. Keep the token path private;
 `verifier-check <id> --verifier-token-file <path>` exits 0 only for the
 matching token.
 
-Under `DEVSTATUS_AGENT=1`, mutating commands (`start`, `done`, `obe`, `reopen`,
+Under `WORK_TRACKER_AGENT=1`, mutating commands (`start`, `done`, `obe`, `reopen`,
 `update`, `review`, `approve`, `reject`, `add`, `acceptance-set`, `pending *`,
 `block`, `unblock`, `gate-*`, `rename`, `remove`) emit a single structured
 confirmation line on stdout: `[<cmd>] slug=<slug> status=<status> rev=<rev>
@@ -456,7 +456,7 @@ Verify against misresolution by checking that `slug`, `ref` (if numeric), and
 `detail` match the item intended; if they don't, revert (`reopen <slug>` or
 similar) and ask.
 
-Exit code 75 from any toolkit script (`dev_status.py`, `grill.py`,
+Exit code 75 from any toolkit script (`work_tracker.py`, `grill.py`,
 `adversarial_review.py`, `to_tickets_runner.py`, `decision_registry.py`, ...)
 means the machine-wide migration lock refused the write — nothing was
 written. Run `python3 ~/.agent-toolkit/scripts/migration_lock.py status`: if a
@@ -498,7 +498,7 @@ names ("work on 4", "let's pick up the truncation item", etc.), run `show` on it
 first and read the full record:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py show <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>
 ```
 
 Then, with that context in hand, actually act on it — e.g. open the listed
@@ -521,7 +521,7 @@ Follow the Git section's worktree-first policy below: before touching the repo
 under `related_files` or branching in main, run the worktree subcommand:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py worktree <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py worktree <slug|N>
 ```
 
 This resolves the target repository from the item's `related_files`, sets up
@@ -531,14 +531,14 @@ implementation detail now, not the entry point). Never create worktrees
 manually with bare `git worktree add` or invoke bootstrap scripts by hand
 when working a backlog item.
 
-`dev_status.py start` now enforces part of this itself, as a backstop: it
+`work_tracker.py start` now enforces part of this itself, as a backstop: it
 refuses to run from a main/master checkout of a git repository (exit 1,
 with a message telling you to create a worktree first), unless you pass
 `--allow-main`/`--no-worktree-check`. It also stamps a `claimed_by` marker
 (harness, machine id, PID, timestamps) on the item and refuses `start` if
 another live session already holds an active claim — pass `--force`/`-f`
 to take over. A dead process or an expired claim (idle past
-`DEVSTATUS_CLAIM_TTL_SECONDS`, default 2 hours) is taken over automatically,
+`WORK_TRACKER_CLAIM_TTL_SECONDS`, default 2 hours) is taken over automatically,
 no `--force` needed. `--claimed-by <harness>` overrides the auto-detected
 harness name if it's ever wrong. The claim clears itself when the item
 leaves `in-progress`. The dashboard's IN PROGRESS section shows the
@@ -552,7 +552,7 @@ approval), offer explicitly — never add silently: "want me to track this as
 a pending item?"
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py pending add '{"id": "<slug>", "description": "<what you are waiting on>", "kind": "<email|chat|approval>", "source_ref": {...}, "context": "<why>", "next_steps": ["..."], "sent_at": "<YYYY-MM-DD, optional>", "due": "<YYYY-MM-DD, optional>"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending add '{"id": "<slug>", "description": "<what you are waiting on>", "kind": "<email|chat|approval>", "source_ref": {...}, "context": "<why>", "next_steps": ["..."], "sent_at": "<YYYY-MM-DD, optional>", "due": "<YYYY-MM-DD, optional>"}'
 ```
 
 The dashboard counts the wait from `sent_at`, so record it: pass it on
@@ -567,8 +567,8 @@ Status moves one step at a time — `waiting_for_reply` → `reply_received` →
 needs a look, not that it's closed:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/dev_status.py pending update <slug|N> '{"status": "reply_received"}'
-python3 ~/.agent-toolkit/scripts/dev_status.py pending update <slug|N> '{"status": "resolved", "outcome": "<what happened>"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "reply_received"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "resolved", "outcome": "<what happened>"}'
 ```
 
 Same proactive-capture discipline as the backlog section above: if you catch
@@ -587,7 +587,7 @@ used for backlog capture.
   use the canonical automation entry point:
 
   ```bash
-  python3 ~/.agent-toolkit/scripts/dev_status.py worktree <slug|N>
+  python3 ~/.agent-toolkit/scripts/work_tracker.py worktree <slug|N>
   ```
 
   This delegates to `worktree.py` internally, which automatically resolves
@@ -652,7 +652,7 @@ that can't be made to fail first isn't verifying anything.
   apostrophe there terminates the quote early and breaks the command. Write
   the text to a heredoc or a temp file instead, and pass that to the
   command (`--body-file`, `< file`, or reading it back into the JSON payload
-  before calling `dev_status.py`).
+  before calling `work_tracker.py`).
 - Never pipe a long-running or destructive command (`install.sh --rollback`,
   a migration, anything that mutates real state) through `head`/`less`/`tail`
   to skim the output. A downstream reader closing early can SIGPIPE the

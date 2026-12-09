@@ -119,7 +119,7 @@ or `pi/test/` would start failing `format:check`. Leave them where they are.
   Skills with an entry in `gen_skills.py`'s `TEMPLATE_PATH_OVERRIDES` render
   from a dedicated `templates/{name}_pi_native.md.tmpl` file for both `pi`
   and `"pi-prompt"`, since both surfaces integrate pi-native extension tools
-  (`dev_status`, `grill`, `standup`, `question`, `delegate`) rather than CLI
+  (`work_tracker`, `grill`, `standup`, `question`, `delegate`) rather than CLI
   subprocesses — their markdown
   bodies are identical, differing only in frontmatter. A skill without an
   override (e.g. `make-skill`) has no native-tool content and reuses its

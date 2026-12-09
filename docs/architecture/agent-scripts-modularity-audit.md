@@ -37,15 +37,15 @@ function listing is an AST naming convention, not a stability guarantee.
 
 | Workflow / modules | Current shape | Classification | Audit result |
 | --- | --- | --- | --- |
-| `dev_status.py` → `dev_status_impl.py`, `dev_status_storage.py`, `dev_status_formatting.py` | Launcher plus a 5,526-line implementation; storage and rendering are already extracted | Needs design first | The best eventual API target and the highest-risk extraction. Command handlers still coordinate validation, ID/revision resolution, locking, mutation, journaling, reminders, rendering, process execution, and CLI exits. |
+| `work_tracker.py` → `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_formatting.py` | Launcher plus a 5,526-line implementation; storage and rendering are already extracted | Needs design first | The best eventual API target and the highest-risk extraction. Command handlers still coordinate validation, ID/revision resolution, locking, mutation, journaling, reminders, rendering, process execution, and CLI exits. |
 | `grill.py` | Single 1,235-line state CLI with typed records, locking, validation, rendering, and command handlers | Low-risk extraction | Its lifecycle is already a useful capability model: create/load session, record decision, revise, verdict, frontier, and attach plan. Separate state service from CLI rendering and `die()`. |
 | `standup.py` + `standup_adapters.py` | Small fetch orchestrator with explicit adapter protocols | Already suitable / low-risk | Source functions are already separate and adapters have clear contracts. Introduce a `StandupSources`/configuration object and `fetch_standup()` result rather than exposing `cmd_fetch()`. |
 | `analyze_sessions.py` | One large read-only analyzer with per-harness loaders and CLI render handlers | Low-risk extraction | `SessionRecord`, timestamp normalization, individual loaders, and `load_all_records()` are strong seams. Add a query/filter object and pure result builders; retain CLI output formatting separately. |
 | `adversarial_review.py` + `llm_backends.py` | One-shot review orchestration over a substantial shared backend/isolation library | Already suitable with a small facade | `llm_backends` is a real reusable boundary: isolation eligibility, command construction, fallback and response parsing. Keep the security contract centralized; expose `review_plan()` rather than backend-specific private helpers. |
-| `to_tickets_runner.py` + `dev_status` | Batch schema/order/resume logic invoking the backlog module | Needs design first | Batch validation and dependency ordering are good pure seams, but creation currently depends on `dev_status`'s module alias and command-shaped API. Stabilize backlog creation first. |
+| `to_tickets_runner.py` + `work_tracker` | Batch schema/order/resume logic invoking the backlog module | Needs design first | Batch validation and dependency ordering are good pure seams, but creation currently depends on `work_tracker`'s module alias and command-shaped API. Stabilize backlog creation first. |
 | `decision_registry.py` + `grill` data | Read/classify/promote/search workflow | Low-risk extraction | `matches_query`, `classify_decision`, `search_registry`, and report generation already separate useful concerns. Add result objects and depend on grill's formalized session-read API instead of reading its on-disk JSON directly. |
-| `guard_rails.py` (+ a few `dev_status_impl` pid/machine-identity helpers) | Guard evaluator with git, process, filesystem, and backlog-claim checks | Needs design first | `evaluate()` is a promising decision boundary, but it currently duplicates its own backlog-item read logic (`load_in_progress()`) instead of reusing `dev_status_storage`'s. Replace that duplicated read with a narrow read-only claim lookup protocol; its separate, narrower `dev_status_impl` import for pid/machine-identity helpers is a legitimate coupling to keep. |
-| `herdr_queue_runner.py` + `dev_status` | Swarm launch/resume orchestration over backlog selection | Needs design first | Command construction and state parsing are separable, but readiness/serial safety are coupled to the broad backlog module. Re-express readiness against a narrow read-only claim-lookup protocol, satisfied by a local adapter rather than a shared facade dependency. |
+| `guard_rails.py` (+ a few `work_tracker_impl` pid/machine-identity helpers) | Guard evaluator with git, process, filesystem, and backlog-claim checks | Needs design first | `evaluate()` is a promising decision boundary, but it currently duplicates its own backlog-item read logic (`load_in_progress()`) instead of reusing `work_tracker_storage`'s. Replace that duplicated read with a narrow read-only claim lookup protocol; its separate, narrower `work_tracker_impl` import for pid/machine-identity helpers is a legitimate coupling to keep. |
+| `herdr_queue_runner.py` + `work_tracker` | Swarm launch/resume orchestration over backlog selection | Needs design first | Command construction and state parsing are separable, but readiness/serial safety are coupled to the broad backlog module. Re-express readiness against a narrow read-only claim-lookup protocol, satisfied by a local adapter rather than a shared facade dependency. |
 | `settings_seed.py` + `settings_seed_drift_check.py` | Extracted seed library plus a drift/fix/sync CLI | Already suitable / low-risk | This is the clearest existing precedent: pure drift helpers and injected subprocess access sit below orchestration. Finish de-duplication by making drift-check consume its shared helpers. |
 | `link_inspect.py` + `link_drift_check.py` | Inspection library plus SessionStart/CLI wrapper | Already suitable | Clean library/adapter split. Keep its findings as immutable result records if a consumer API is wanted. |
 | `outlook_email.py`, `outlook_calendar.py`, `standup_adapters.py` | Platform adapters and protocol translation | Already suitable | Their direct-provider methods are the correct component boundary; callers should depend on the adapter protocols, not PowerShell details. |
@@ -60,10 +60,10 @@ function listing is an AST naming convention, not a stability guarantee.
 
 ### Existing seams worth preserving
 
-- **`dev_status` already splits persistence and formatting.** `dev_status.py` is
-  a deliberate compatibility launcher; `dev_status_storage.py` owns atomic
+- **`work_tracker` already splits persistence and formatting.** `work_tracker.py` is
+  a deliberate compatibility launcher; `work_tracker_storage.py` owns atomic
   writes, locks, revision data, journals, and run evidence; and
-  `dev_status_formatting.py` owns text presentation. Do not undo that split.
+  `work_tracker_formatting.py` owns text presentation. Do not undo that split.
 - **`llm_backends` centralizes the security-critical policy.** Its isolation
   descriptor, containment check, command construction, backend eligibility,
   and process lifecycle must remain one policy boundary. A caller must not
@@ -331,9 +331,9 @@ domain errors) that later waves reuse.
 - **Risk controls:** keep the SessionStart-hook-facing entrypoint's output
   format byte-for-byte identical; hook consumers are harder to test live.
 
-#### 6. `dev_status` read-only query facade
+#### 6. `work_tracker` read-only query facade
 
-- **Why wave 1:** `dev_status_impl.py` as a whole is the highest-risk
+- **Why wave 1:** `work_tracker_impl.py` as a whole is the highest-risk
   module, but a genuinely pure read over its on-disk store — as distinct
   from the existing `cmd_show`/`cmd_list`/`cmd_render` CLI paths, which are
   not actually pure (see Effect boundary below) — is low-risk to add. It is
@@ -369,7 +369,7 @@ domain errors) that later waves reuse.
   ) -> ClaimInfo | None: ...
 
 
-  class DevStatusClaimLookup(BacklogClaimLookup):
+  class WorkTrackerClaimLookup(BacklogClaimLookup):
       """Implements backlog_claim_lookup.py's protocol over this module's
       functions, so this facade can become a drop-in replacement for
       candidates 9 and 10's LocalClaimLookup without changing either
@@ -385,7 +385,7 @@ domain errors) that later waves reuse.
           return claim_info(slug_or_id)
   ```
   Every function's `items_path` defaults to `None`, matching
-  `dev_status_storage.load_items(path: Path | None = None)`'s own existing
+  `work_tracker_storage.load_items(path: Path | None = None)`'s own existing
   pattern (it falls back to the module's resolved default when omitted) —
   this candidate does not invent a new path-injection convention, it
   extends the one `load_items`/`save_items` already have.
@@ -398,8 +398,8 @@ domain errors) that later waves reuse.
   and, when a claim actually needs reverting, bumps `rev` and saves items
   before reading them, specifically so the printed `(items, rev)` pair
   stays self-consistent. There is no separate shared/read-only lock
-  anywhere in `dev_status_storage.py` today — `backlog_lock()` is always
-  `LOCK_EX`. This facade's functions call `dev_status_storage.load_items()`
+  anywhere in `work_tracker_storage.py` today — `backlog_lock()` is always
+  `LOCK_EX`. This facade's functions call `work_tracker_storage.load_items()`
   directly (a plain file read, no sweep, no write, no lock beyond a brief
   hold of the existing exclusive `backlog_lock()` — used the same way
   `cmd_render()` already does, purely to keep an `(items, rev)` snapshot
@@ -438,16 +438,16 @@ domain errors) that later waves reuse.
 #### 9. `guard_rails` evaluator facade
 
 - **Why wave 1:** `guard_rails.py` does not actually depend on
-  `dev_status_impl` for reading backlog items — `load_in_progress()` reads
+  `work_tracker_impl` for reading backlog items — `load_in_progress()` reads
   `backlog_items_path()` (its own `GUARD_RAILS_STORE`-overridable path
   resolution) and parses the JSON directly, duplicating rather than
-  reusing `dev_status_storage.load_items()`. It does import `dev_status_impl`
+  reusing `work_tracker_storage.load_items()`. It does import `work_tracker_impl`
   lazily for a few pid/machine-identity helpers (`_find_owner_pid()`,
   `machine_id()`, `_is_pid_alive()`, used by `_session_identity()`/
   `_claim_is_active()`/`_claim_holder_alive()`), which is a narrower,
   legitimate coupling this candidate keeps rather than removes. The
   candidate's own `BacklogClaimLookup` protocol replaces the *duplicated
-  item-reading logic*, not a dependency on `dev_status_impl`'s mutation
+  item-reading logic*, not a dependency on `work_tracker_impl`'s mutation
   surface — and only needs *an* implementation of the protocol, not
   candidate 6's shared, multi-consumer facade specifically, so it does not
   need to wait on that landing first.
@@ -461,7 +461,7 @@ domain errors) that later waves reuse.
   @dataclass(frozen=True)
   class ClaimInfo:
       machine_id: str
-      owner_pid: int  # the durable claim holder, per dev_status_impl._make_claim()
+      owner_pid: int  # the durable claim holder, per work_tracker_impl._make_claim()
       pid: int  # the short-lived invoking pid, distinct from owner_pid
       last_active: str | None = None
       claimed_at: str | None = None
@@ -503,7 +503,7 @@ domain errors) that later waves reuse.
 - **Effect boundary:** read-only; git/process/filesystem checks stay as
   today (`git()`, `repo_info()`, `_behind_origin_main()`), only the
   backlog-item-reading dependency changes shape. The narrower
-  `dev_status_impl` import for pid/machine-identity helpers stays as-is —
+  `work_tracker_impl` import for pid/machine-identity helpers stays as-is —
   this candidate does not attempt to remove it.
 - **Error/result model:** unchanged — `Verdict` stays the result type;
   `LocalClaimLookup.in_progress_items()` preserves `load_in_progress()`'s
@@ -513,7 +513,7 @@ domain errors) that later waves reuse.
   adapter can be swapped for candidate 6's facade once that lands, without
   changing `evaluate()`'s signature.
 - **Tests:** existing guard tests can inject a fake `BacklogClaimLookup`
-  instead of monkeypatching `dev_status_impl` internals directly — a
+  instead of monkeypatching `work_tracker_impl` internals directly — a
   strictly better test seam than today's.
 - **Dependencies:** none within this portfolio. Defines
   `backlog_claim_lookup.py` (`ClaimInfo`, `BacklogClaimLookup`,
@@ -525,7 +525,7 @@ domain errors) that later waves reuse.
   "whichever lands first" placement would create. Candidate 6 depends on
   this module once it lands (see its entry), not the reverse.
 - **Risk controls:** `evaluate()` must never gain a path back into
-  `dev_status_impl`'s mutation surface; the protocol is read-only by
+  `work_tracker_impl`'s mutation surface; the protocol is read-only by
   construction. `LocalClaimLookup` must not reach beyond the three
   read-only operations it wraps today, so swapping in candidate 6 later is
   a drop-in replacement, not a redesign.
@@ -769,7 +769,7 @@ before candidate 7's read API exists.
 
 ### Wave 3 — depends on wave 1 or 2 foundations, highest design/risk cost
 
-#### 12. `dev_status` mutation service
+#### 12. `work_tracker` mutation service
 
 - **Why wave 3:** the highest eventual value and the highest risk.
   Command handlers currently coordinate validation, ID/revision
@@ -850,7 +850,7 @@ before candidate 7's read API exists.
   # dict[str, object] payload is not an acceptable request shape for this
   # candidate, even for the least risky mutation — the whole point of the
   # extraction is to stop accepting untyped payloads at this boundary.
-  # `items_path` defaults to None, matching dev_status_storage.load_items()/
+  # `items_path` defaults to None, matching work_tracker_storage.load_items()/
   # save_items()'s own existing explicit-path parameter, per candidate 6.
 
 
@@ -891,7 +891,7 @@ before candidate 7's read API exists.
   `MutationResult` (or catching a `BacklogMutationError` subclass) into
   today's exact `[<cmd>] slug=... status=... rev=... detail="..."` line
   and exit code — this is the compatibility contract the
-  `DEVSTATUS_AGENT=1` structured-output format already documents.
+  `WORK_TRACKER_AGENT=1` structured-output format already documents.
 - **Tests:** this is the one candidate that needs new baseline tests
   before extraction begins, and CLI-output-line assertions alone are not
   enough for a module whose entire purpose is safe concurrent mutation.
@@ -900,13 +900,13 @@ before candidate 7's read API exists.
      output line and exit code, run against a temporary backlog store, so
      the extraction can be proven behavior-preserving function by function;
   2. lock-contention tests that assert a second mutation blocks/retries/
-     fails exactly as `dev_status_storage.py`'s existing flock behavior does
+     fails exactly as `work_tracker_storage.py`'s existing flock behavior does
      today, not merely that both eventually "succeed";
   3. tests characterizing this candidate's actual, verified crash-safety
      properties, not an invented recovery guarantee.
   Tier 1 alone would only catch a regression in the happy path; tiers 2 and
   3 are what actually verify the transaction/lock/journal guarantees this
-  candidate exists to preserve. For tier 2, `dev_status_storage.py`'s
+  candidate exists to preserve. For tier 2, `work_tracker_storage.py`'s
   functions already accept explicit paths and `fcntl.flock` is itself a
   patchable boundary — a bespoke new lock-injection seam is not a
   prerequisite for deterministic contention tests; use that existing
@@ -915,7 +915,7 @@ before candidate 7's read API exists.
   up-front work.
 
   For tier 3, this audit verified the actual behavior directly (source:
-  `dev_status_impl._backlog_mutation()` and `cmd_add()`, `dev_status_storage.
+  `work_tracker_impl._backlog_mutation()` and `cmd_add()`, `work_tracker_storage.
   append_journal_event()`): every mutation bumps `rev` **before** writing
   items, and writes items **before** appending the journal event — a
   deliberate ordering, documented in `_backlog_mutation()`'s own docstring,
@@ -934,7 +934,7 @@ before candidate 7's read API exists.
   mutations, the one reversed-order sweep exception, and journal-write
   best-effort/non-fatal-failure behavior) exactly as it exists today, not
   a from-scratch two-phase-commit guarantee this candidate does not add.
-- **Dependencies:** candidate 6 (`dev_status` read-only query facade), for
+- **Dependencies:** candidate 6 (`work_tracker` read-only query facade), for
   a consistent read/write API shape and the `ClaimInfo`/`BacklogItem`
   result types this service's own results build on; benefits from
   candidates 7 and 9 having already proven the "typed errors instead of
@@ -950,7 +950,7 @@ before candidate 7's read API exists.
   real re-entrancy risk under `flock`, not a theoretical one, and calling
   back into a second public API from inside a transaction is an
   unnecessary layering violation regardless. A mutation that needs to read
-  current state does so through `dev_status_storage.py`'s primitives
+  current state does so through `work_tracker_storage.py`'s primitives
   directly, inside its own already-held lock, the same way today's `cmd_*`
   handlers do — never by calling back out to candidate 6.
 
@@ -959,10 +959,10 @@ before candidate 7's read API exists.
 - **Why wave 3:** batch validation (`_validate_batch_schema`), dependency
   ordering (`compute_order`), and resume-state handling
   (`load_state`/`write_state`) are good pure seams already, but ticket
-  creation goes through `dev_status`'s module alias and command-shaped
+  creation goes through `work_tracker`'s module alias and command-shaped
   calls; this candidate is explicitly gated on candidate 12 existing so
   that creation happens through the stabilized mutation service rather
-  than by importing `dev_status_impl` internals or shelling out to the
+  than by importing `work_tracker_impl` internals or shelling out to the
   CLI.
 - **Proposed interface:** verified against `to_tickets_runner.run()`'s
   actual body (source: `to_tickets_runner.py:252-330`), which holds *one*
@@ -1004,7 +1004,7 @@ before candidate 7's read API exists.
   and its existing exit-1-on-collision behavior.
 - **Tests:** existing `test_to_tickets_runner.py` batch fixtures extend
   directly once `run_batch` takes an injected transaction factory (real or
-  fake) instead of importing `dev_status` as a module alias; add a test
+  fake) instead of importing `work_tracker` as a module alias; add a test
   asserting a mid-batch collision aborts the batch (raises) rather than
   recording a per-ticket failure and continuing.
 - **Dependencies:** candidate 12's `mutation_transaction()`/
@@ -1019,7 +1019,7 @@ before candidate 7's read API exists.
 1. **Wave 1:** candidates 1–6, 9, and 10 (`standup.fetch_standup`,
    `analyze_sessions.query_sessions`, `adversarial_review.review_plan`,
    `settings_seed`/drift-check consolidation, `link_inspect`/
-   `link_drift_check` result API, `dev_status` read-only query facade,
+   `link_drift_check` result API, `work_tracker` read-only query facade,
    `guard_rails` evaluator facade, `herdr_queue_runner`/swarm queue facade).
    This wave has one real ordering constraint, not "any order" for all
    eight: candidate 9 defines the shared `backlog_claim_lookup.py` module,
@@ -1028,7 +1028,7 @@ before candidate 7's read API exists.
    then `{6, 10}` in either order relative to each other, alongside 1–5 in
    any order. This is `9 → {6, 10}`, a same-wave ordering constraint, not a
    cross-wave one. Candidate 6 should still not be deferred to last in this
-   wave even though `dev_status_impl.py` is the largest module, because
+   wave even though `work_tracker_impl.py` is the largest module, because
    candidate 12 in wave 3 needs it.
 2. **Wave 2, after wave 1's conventions exist:** candidate 7 (`grill`
    session service) can start as soon as wave 1 begins, since it has no
@@ -1038,7 +1038,7 @@ before candidate 7's read API exists.
    specifically requires candidate 7's `all_sessions()` and must wait for
    it. Candidate 11 (`guidance_audit` audit service) has no hard
    dependency and can proceed whenever design time is available.
-3. **Wave 3, last:** candidate 12 (`dev_status` mutation service) should
+3. **Wave 3, last:** candidate 12 (`work_tracker` mutation service) should
    not start until wave 1 and at least the `grill`/`guard_rails` work has
    validated the typed-error and compatibility-adapter conventions at
    smaller scale, since it is the highest-risk extraction in the whole
@@ -1074,7 +1074,7 @@ candidate:
   multi-field operations) gets its own typed request dataclass, not just
   its identifier arguments. The one documented exception is a
   *partial-update patch* over an already-typed record's optional fields
-  (`grill`'s `DecisionPatch`, `dev_status update`'s equivalent) — those
+  (`grill`'s `DecisionPatch`, `work_tracker update`'s equivalent) — those
   stay a `TypedDict(total=False)` mirroring the target record's fields,
   which keeps the shape statically checked without forcing a
   present/absent sentinel onto every optional field of a full dataclass. A
@@ -1100,11 +1100,11 @@ candidate:
   spawn call for herdr, `standup_adapters`/`outlook_*` for external data
   sources. A new service must not open a second, parallel subprocess path.
 - **Lock/transaction handling is preserved, not reimplemented.** Any service
-  touching `dev_status_storage.py`-backed state reuses its existing
+  touching `work_tracker_storage.py`-backed state reuses its existing
   lock/revision/journal primitives; any service touching grill session
   files reuses `session_lock()`/`_new_session_lock()`. A service layer wraps
   these, it does not replace them with a new locking scheme — there is no
-  separate shared/read lock in `dev_status_storage.py` today (`backlog_lock()`
+  separate shared/read lock in `work_tracker_storage.py` today (`backlog_lock()`
   is always `LOCK_EX`), and no candidate here invents one. The concrete case
   this matters for in this portfolio: candidate 12's mutation functions
   hold the exclusive `backlog_lock()` for the duration of a mutation and
@@ -1113,7 +1113,7 @@ candidate:
   one, calling back into a second public API from inside an already-held
   lock is a real re-entrancy risk under `flock` and an unnecessary layering
   violation either way. A mutation reads current state through
-  `dev_status_storage.py`'s primitives directly, inside its own lock, the
+  `work_tracker_storage.py`'s primitives directly, inside its own lock, the
   same way today's `cmd_*` handlers already do.
 - **Skip/partial-failure diagnostics are typed, not ad hoc.** Where a
   read-only service tolerates a per-item failure inline, the diagnostic is
@@ -1140,7 +1140,7 @@ candidate:
 - **CLI adapters are the compatibility contract.** Every `cmd_*` handler's
   job becomes: parse argv into a typed request, call the service function,
   and render the typed result (or catch a domain error) into today's exact
-  stdout/stderr shape and exit code — including the `DEVSTATUS_AGENT=1`
+  stdout/stderr shape and exit code — including the `WORK_TRACKER_AGENT=1`
   structured confirmation line format, which downstream tooling already
   depends on. No candidate in this portfolio changes an existing CLI's
   observable output. `cmd_*` functions are not deprecated or removed by any
@@ -1151,7 +1151,7 @@ candidate:
 ## Explicit non-recommendations
 
 - Do not turn all top-level functions in `INTERFACES.md` into supported API.
-- Do not let an agent import `dev_status_impl` and assemble state mutations
+- Do not let an agent import `work_tracker_impl` and assemble state mutations
   around private helpers; that bypasses locking, revision guards, and journal
   behavior.
 - Do not split isolation checks from command construction in `llm_backends`.
@@ -1161,7 +1161,7 @@ candidate:
 - Do not introduce a framework, package restructuring, or plugin registry
   before one or two extracted services establish a real common contract.
 - Do not extract `to_tickets_runner` (candidate 13) or attempt any
-  standalone `dev_status` mutation-command extraction ahead of the unified
+  standalone `work_tracker` mutation-command extraction ahead of the unified
   mutation service (candidate 12); a piecemeal per-command extraction is
   exactly the pattern this audit recommends against for the highest-risk
   module.
@@ -1176,7 +1176,7 @@ candidate:
   JSON is the pattern; a later candidate should not reintroduce a direct
   cross-module file read as a shortcut.
 - Do not design candidate 12's mutation service for multi-process or
-  multi-machine concurrent writers beyond what `dev_status_storage.py`'s
+  multi-machine concurrent writers beyond what `work_tracker_storage.py`'s
   current single-filesystem `flock` already provides. Scaling the lock
   mechanism itself (a real transaction log, a lock service, etc.) is an
   explicit non-goal of this roadmap; it is out of scope unless a future
@@ -1192,7 +1192,8 @@ which returned exactly the 25 production runtime modules named in this
 report's inventory, plus the five maintenance generators and the colocated
 `test_*.py` files excluded per scope.
 
-Notable scale/coupling signals, re-run at report time: `dev_status_impl.py`
+Notable scale/coupling signals, re-run at report time and measured
+before the release-9 module rename (same code, old filenames): `work_tracker_impl.py`
 is 5,526 lines with 155 module-level function/async-function definitions
 (counted via `ast.parse` over top-level `FunctionDef`/`AsyncFunctionDef`
 nodes); `analyze_sessions.py` is 1,248 lines; `grill.py` is 1,235 lines;
@@ -1203,15 +1204,15 @@ assignments: `adversarial_review.py` 1,034; `guidance_audit.py` 1,393;
 856; `link_inspect.py` 925; `settings_seed.py` 628; `decision_registry.py`
 490; `outlook_email.py` 469; `notify.py` 442; `standup.py` 309;
 `outlook_calendar.py` 308; `link_drift_check.py` 335; `to_tickets_runner.py`
-370; `dev_status_storage.py` 682; `cli_common.py` 289; `standup_adapters.py`
-244; `dev_status_formatting.py` 223; `statusline.py` 206; `seed_hook_subset_guard.py`
-199; `sessionstart_checks.py` 116; `bundle_drift_check.py` 113; `dev_status.py`
+370; `work_tracker_storage.py` 682; `cli_common.py` 289; `standup_adapters.py`
+244; `work_tracker_formatting.py` 223; `statusline.py` 206; `seed_hook_subset_guard.py`
+199; `sessionstart_checks.py` 116; `bundle_drift_check.py` 113; `work_tracker.py`
 38. Line count is triage evidence, not by itself a refactor mandate.
 
 Candidate interface shapes and effect boundaries were grounded by reading
 each module's top-level `class`/`def`/`@dataclass` declarations directly
 (e.g. `grill.py`'s `Session`/`Decision`/`Verdict` TypedDicts and
-`session_lock`/`_new_session_lock` context managers; `dev_status_impl.py`'s
+`session_lock`/`_new_session_lock` context managers; `work_tracker_impl.py`'s
 `cmd_show`/`cmd_ready`/`cmd_list`/`cmd_render` read-path handlers versus its
 `cmd_add`/`cmd_update`/`cmd_start`/`cmd_done`/`cmd_approve`/`cmd_reject`/
 `cmd_block`/`cmd_unblock`/`cmd_gate_set`/`cmd_gate_pass`/`cmd_rename`/

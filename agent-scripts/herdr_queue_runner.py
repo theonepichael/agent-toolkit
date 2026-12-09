@@ -417,7 +417,7 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
 # point of the prefix scheme is one source of truth for "may a worker take
 # this?"; a second copy here would be the drift this design exists to avoid.
 
-DEV_STATUS = Path(__file__).parent / "work_tracker.py"
+WORK_TRACKER = Path(__file__).parent / "work_tracker.py"
 PROMPT_RECEIPT_TIMEOUT_S = 8.0
 PROMPT_RECEIPT_POLL_INTERVAL_S = 0.25
 PROBE_PROMPT = "Reply with exactly READY. Do not run any command or edit any file."
@@ -3764,7 +3764,7 @@ def prepare_worker_worktree(slug: str) -> str:
     except WorktreeError as exc:
         raise RefusedError(str(exc)) from exc
     result = subprocess.run(
-        [sys.executable, str(DEV_STATUS), "worktree", slug, "--json"],
+        [sys.executable, str(WORK_TRACKER), "worktree", slug, "--json"],
         cwd=str(config.repo),
         capture_output=True,
         text=True,

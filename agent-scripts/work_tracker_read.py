@@ -135,7 +135,7 @@ def claim_info(slug_or_id: str, *, items_path: Path | None = None) -> ClaimInfo 
     return BacklogSnapshot.from_path(items_path).claim_info(slug_or_id)
 
 
-class DevStatusClaimLookup:
+class WorkTrackerClaimLookup:
     """``BacklogClaimLookup`` implementation over one work_tracker snapshot."""
 
     def __init__(self, items_path: Path | None = None) -> None:
@@ -159,7 +159,7 @@ class DevStatusClaimLookup:
 
 
 # Static protocol check without instantiating against the real default store.
-_claim_lookup_protocol_check: type[BacklogClaimLookup] = DevStatusClaimLookup
+_claim_lookup_protocol_check: type[BacklogClaimLookup] = WorkTrackerClaimLookup
 
 
 def _build_index(items: Sequence[BacklogItem]) -> dict[str, BacklogItem]:

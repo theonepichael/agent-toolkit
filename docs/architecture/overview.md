@@ -42,19 +42,19 @@ The repository is structured into distinct functional layers:
                                    │
 ┌──────────────────────────────────▼─────────────────────────────────────┐
 │                         Core Backend Scripts                           │
-│  dev_status.py  │  grill.py  │  adversarial_review.py  │  guidance_audit   │
+│  work_tracker.py │  grill.py  │  adversarial_review.py │  guidance_audit   │
 └───────┬──────────────────────────┬───────────────────────────┬─────────┘
         │                          │                           │
 ┌───────▼──────────┐      ┌────────▼─────────┐        ┌────────▼─────────┐
 │ State & Backlog  │      │ Git & Worktrees  │        │ Remote / Bridge  │
-│  dev_status.json │      │  guard_rails.py  │        │   herdr_remote/  │
+│  backlog store   │      │  guard_rails.py  │        │   herdr_remote/  │
 │  grill data/logs │      │  githooks/       │        │   (Web PWA/SSE)  │
 └──────────────────┘      └──────────────────┘        └──────────────────┘
 ```
 
 ### Directory Roles
 
-- **`agent-scripts/`**: Standard-library-only Python tools implementing core workflow logic (`dev_status.py`, `grill.py`, `adversarial_review.py`, `guidance_audit.py`) and artifact generators (`gen_skills.py`, `gen_interfaces.py`, `gen_adversarial_review.py`). `dev_status.py`'s own backend is itself split across several modules (`dev_status_impl.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_formatting.py`, `dev_status_read.py`, `dev_status_types.py`) — see `agent-scripts/AGENTS.md`'s "dev_status stack: module map" for what each owns.
+- **`agent-scripts/`**: Standard-library-only Python tools implementing core workflow logic (`work_tracker.py`, `grill.py`, `adversarial_review.py`, `guidance_audit.py`) and artifact generators (`gen_skills.py`, `gen_interfaces.py`, `gen_adversarial_review.py`). `work_tracker.py`'s own backend is itself split across several modules (`work_tracker_impl.py`, `work_tracker_commands.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_formatting.py`, `work_tracker_read.py`, `work_tracker_types.py`) — see `agent-scripts/AGENTS.md`'s "work_tracker stack: module map" for what each owns.
 - **`claude/`**, **`copilot/`**, **`opencode/`**, **`agy/`**, **`pi/`**, **`codex/`**: Harness-specific configuration adapters, prompts, slash commands, and plugins mapped into user environments via [links.toml](../../links.toml).
 - **`pi/`**: TypeScript ecosystem for the Pi assistant, housing custom extensions (such as `question-tool.ts` and `permission-gate.ts`) with a dedicated Node test suite run through `node:test` + the `expect` package.
 - **`opencode/`**: Opencode's plugin/config port, with a separate npm toolchain and Node smoke suite that typechecks and loads each plugin factory against the exactly pinned `@opencode/plugin` v2 SDK (TUI plugins included).
@@ -73,7 +73,7 @@ flowchart TD
     Guard -->|Allow Execution| ToolCall[Tool Invocation]
     Guard -->|Refuse Unsafe Action| Block[Abort / Explain Guard Rule]
 
-    ToolCall --> CoreScripts[agent-scripts: dev_status / grill / adversarial_review]
+    ToolCall --> CoreScripts[agent-scripts: work_tracker / grill / adversarial_review]
     CoreScripts --> Backlog[(Backlog State Store)]
     CoreScripts --> GitOps[Git Worktrees & Repositories]
     CoreScripts --> Adversarial[LLM Backend Critique Pool]
@@ -104,10 +104,10 @@ flowchart TD
     TDD --> Verify[9. Stage Intended Files, Verify Staged Tree]
     Verify --> GateCommit[10. User Gate: Commit Approval]
     GateCommit --> GateLand[11. User Gate: Land / Push / Cleanup]
-    GateLand --> Close[12. Review & Approve in dev_status]
+    GateLand --> Close[12. Review & Approve in work_tracker]
 ```
 
-- **Resolution & Claim**: Loads the record via `dev_status.py show <slug>`. An item closed as OBE (overtaken by events) stops here until the user confirms it is still needed. Prevents conflicting concurrent execution by inspecting and claiming ownership.
+- **Resolution & Claim**: Loads the record via `work_tracker.py show <slug>`. An item closed as OBE (overtaken by events) stops here until the user confirms it is still needed. Prevents conflicting concurrent execution by inspecting and claiming ownership.
 - **Worktree Isolation**: Allocates a fresh worktree (`../<repo>-<slug>`) and bootstraps local dependencies (`bootstrap-worktree.sh`).
 - **Spec & Gate Classification**: Tasks involving design choices or requirement interpretation trigger gate criteria (`gate-set`) and require an adversarial critique pass (`adversarial_review.py`).
 - **Explicit Approval Gates**: Commits and repository merges require mandatory, separate user approval pauses.

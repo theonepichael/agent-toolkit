@@ -200,3 +200,19 @@ from `/review-diff`, which calls this script's `review --diff` and then
 triages the findings, and from the "adversarial review notes" heading, a
 process-scaffolding header the script strips from plans before sending
 them.
+
+## `work tracker` (`work_tracker.py`, Pi's `work_tracker` tool)
+
+The backlog store's CLI and library, formerly named `dev_status` — module
+family `work_tracker_{impl,commands,mutation,storage,formatting,read,types}.py`, Pi's
+native `work_tracker` tool, and the `WORK_TRACKER_*` environment family
+(as `DEVSTATUS_*`, still read as a fallback with a deprecation line until
+the transition window closes — released with the forwarder once every
+machine is switched, not on a fixed schedule; `agent-scripts/dev_status.py`
+also survives that long as a forwarder that warns and then runs the same
+CLI). Naming it apart from what it tracks is the point: **work tracker** is
+the tool, **backlog** is the thing tracked, so the store directory
+(`~/.agent-toolkit/data/backlog/`), the commands, and the skill names
+(`/dashboard`, `/backlog-item`) keep saying "backlog" and are not part of
+the rename. Distinct from `/dashboard` and `/recap`, which read the
+tracker's output rather than being it.

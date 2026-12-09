@@ -18,7 +18,7 @@ A modular, multi-harness platform for AI agent workflows and paired development 
 ## Features & Capabilities
 
 - **Unified Core Workflows**: Standardized slash commands and skills across harnesses (`/grill-me` for design alignment, `/adversarial-review` for architectural critique, `/spec` for structured specifications, `/backlog-item` for gated TDD lifecycle, `/review-diff` for a cross-model review of the staged diff, `/land` for the commit and merge gates, `/to-tickets` for splitting a plan into linked backlog items, `/standup` for daily progress synthesis, `/dashboard` and `/recap` for work tracking, `/obe-triage` for closing backlog items overtaken by events, `/retro` for turning a session's friction into environment fixes, `/shunt-artifacts` for moving untracked ticket artifacts out of a worktree, `/analyze-sessions` for cost and transcript search, `/guidance-audit` for doc staleness, `/make-skill` for authoring skills). `INTERFACES.md` lists which harnesses carry each one.
-- **Contract-Gated Backlog**: `dev_status.py` items can carry `acceptance` criteria cited from a repo's own contract docs, frozen once work starts; `done`/`approve` refuse until a passed gate covers them, and an `independent_verifier` item can only be gate-passed by a session holding its private verifier token file.
+- **Contract-Gated Backlog**: `work_tracker.py` items can carry `acceptance` criteria cited from a repo's own contract docs, frozen once work starts; `done`/`approve` refuse until a passed gate covers them, and an `independent_verifier` item can only be gate-passed by a session holding its private verifier token file.
 - **Worker Delegation in herdr**: `herdr_queue_runner.py` launches one backlog item at a time into a herdr tab, on a pi, copilot, agy or codex worker, and `/foreman` lets one interactive session schedule those workers, review their work (`watch`, `answer`), and land it (`--handoff`, pi, agy or copilot).
 - **Automated Guard Rails**: Pre-tool hooks and git pre-commit hooks that prevent committing directly to `main` and protect active task checkouts (see [Git hooks](#git-hooks)). A repo can let gitignored provenance folders through that main-checkout protection by listing them in a .guard-rails.json file at its root (`{"provenance_roots": ["reports/local"]}`).
 - **Seed Rewrite Guard**: A pre-commit check refuses a commit whose staged seed would lose SessionStart hook groups relative to HEAD — the lossy-rewrite race that once committed a seed without its matcher-`*` herdr group. Intentional drops use `SEED_HOOK_ALLOW_DROP=1`, never `--no-verify`.
@@ -76,7 +76,7 @@ run, and only reminds, while those paths have uncommitted changes.
 `githooks-global/pre-commit` (personal profile only; on a machine that
 also carries a personal-overlay checkout, only when run through that
 checkout's wrapper, which owns the setting there), which runs the same
-no-commit-on-main guard plus a `dev_status.py slug-check` scan: any staged
+no-commit-on-main guard plus a `work_tracker.py slug-check` scan: any staged
 added line containing a backlog-store slug refuses the commit, so a direct
 `git commit` made outside `land` is still checked. The hook never prompts,
 and fails closed on a missing or unreadable backlog store. Its bypass is
@@ -192,7 +192,7 @@ uninstalling the ones already in place.
 
 | Path | Status | What it holds |
 | :--- | :--- | :--- |
-| `~/.agent-toolkit/data/backlog/` | **Created on first use** by `dev_status.py` | The backlog/pending store (items.json, pending_items.json, _meta.json, journal.jsonl). Per-user by construction — it lives in your home, not in the repo. Resolved at each use by `agent_toolkit_paths.path_for("work-items")` (honors `AGENT_TOOLKIT_HOME`); there is no `XDG_DATA_HOME` support. Out-of-scope concepts live in the sibling `~/.agent-toolkit/data/backlog-out-of-scope/`, not nested under this path. |
+| `~/.agent-toolkit/data/backlog/` | **Created on first use** by `work_tracker.py` | The backlog/pending store (items.json, pending_items.json, _meta.json, journal.jsonl). Per-user by construction — it lives in your home, not in the repo. Resolved at each use by `agent_toolkit_paths.path_for("work-items")` (honors `AGENT_TOOLKIT_HOME`); there is no `XDG_DATA_HOME` support. Out-of-scope concepts live in the sibling `~/.agent-toolkit/data/backlog-out-of-scope/`, not nested under this path. |
 | `~/.agent-toolkit/data/grill/` | **Created on first use** by `grill.py` and `adversarial_review.py` | Spec, plan, and critique artifacts written by the `/spec`, `/grill-me`, and `/adversarial-review` skills. Resolved the same way, as `path_for("decisions")`. |
 | `~/.agent-toolkit/data/to-tickets/` | **Created on first use** by `to_tickets_runner.py` | Batch files drafted by the `/to-tickets` skill. |
 | `~/.secrets` (or wherever you keep shell env) | **Expected, user-supplied — never created by the installer** | This machine's `ADVERSARIAL_REVIEW_*` model pools live here. The toolkit itself never opens this file — it reads environment variables, however you set them. |
@@ -330,13 +330,13 @@ missing, and fails when a `node_modules` tree is (run
 ## Measuring skill latency
 
 Set `AGENT_TOOLKIT_TIMING=1` in the environment of the harness running your
-skills. Instrumented `dev_status.py` and `adversarial_review.py` calls append
+skills. Instrumented `work_tracker.py` and `adversarial_review.py` calls append
 JSONL to `$XDG_STATE_HOME/agent-toolkit/timing.jsonl`, defaulting to
 `~/.local/state/agent-toolkit/timing.jsonl`. Unset the variable to stop recording.
 For example, to measure a dashboard call:
 
 ```sh
-AGENT_TOOLKIT_TIMING=1 python3 ~/.agent-toolkit/scripts/dev_status.py render
+AGENT_TOOLKIT_TIMING=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render
 ```
 
 Each record has `name`, `started_at`, `duration_seconds`, `outcome`, `pid`,
@@ -346,7 +346,7 @@ order; subprocess attempt records include attempt number and exit code when
 available. Timeout attempts remain visible even when a retry succeeds. Records
 exclude arguments, prompts, outputs, item contents, and exception messages.
 Timing is opt-in and best-effort: it never changes an exit code. One output
-path does read it -- `dev_status.py render` takes a bounded, read-only tail of
+path does read it -- `work_tracker.py render` takes a bounded, read-only tail of
 this log and prints extra adversarial-review backend-health warnings from it: a
 review failure rate (so fast recap calls cannot mask review failures) and a
 p90 wall-time regression against that backend's own earlier attempts. Both

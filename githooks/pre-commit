@@ -2,7 +2,7 @@
 # Block a commit that leaves a generated skill/command doc stale relative to
 # its template (gen_skills.py: dashboard/grill-me/backlog-item/make-skill;
 # gen_adversarial_review.py: adversarial-review), or that lets a skill/command doc
-# drift from the backing script's real CLI contract (dev_status.py/grill.py/
+# drift from the backing script's real CLI contract (work_tracker.py/grill.py/
 # standup.py and any other script gen_interfaces.py discovers), or that
 # leaves INTERFACES.md itself stale. gen_skills.py/gen_adversarial_review.py run
 # first so a forgotten regeneration reports as that, not as a confusing

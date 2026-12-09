@@ -143,7 +143,7 @@ class TestDevStatusRead(unittest.TestCase):
         )
         import work_tracker_read
 
-        lookup = work_tracker_read.DevStatusClaimLookup(self.items_file)
+        lookup = work_tracker_read.WorkTrackerClaimLookup(self.items_file)
         self.assertIsInstance(lookup, backlog_claim_lookup.BacklogClaimLookup)
 
         self.write_items([make_item("replacement-item")])

@@ -518,7 +518,7 @@ system.
   declared in `opencode.json`
 
 **Not scoped in this doc**: whether to actually port the SessionStart
-backlog-dashboard hook (`dev_status.py` dashboard render) into an opencode
+backlog-dashboard hook (`work_tracker.py` dashboard render) into an opencode
 plugin. That's a real engineering task (TypeScript, not JSON config) and
 should be its own decision/backlog item once the keybind/command/agent
 parity work above is done and evaluated.

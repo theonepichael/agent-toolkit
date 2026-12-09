@@ -7,7 +7,7 @@ any other doc in this repo, and symlinked out unmodified to
 `~/.claude/CLAUDE.md`, `~/.copilot/copilot-instructions.md`,
 `~/.gemini/GEMINI.md`, `~/.pi/agent/AGENTS.md`, `~/.codex/AGENTS.md` (see
 `links.toml`), and read directly by opencode as its own global fallback.
-General workflow conventions (backlog via `dev_status.py`, git
+General workflow conventions (backlog via `work_tracker.py`, git
 worktree-first policy, verification standards, etc.) are already loaded from
 there — this file doesn't repeat them, only points at what's specific to
 this repo.

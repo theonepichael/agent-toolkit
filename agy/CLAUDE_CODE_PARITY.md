@@ -99,7 +99,7 @@ tool call involved, just prose reference (the same pattern `grill-me` and
 trivial single-command delegation, though — `backlog-item`'s delegation
 into `grill-me`/`adversarial-review`'s much longer, stateful Q&A loops is
 mitigated with explicit suspend-and-return framing (a printed checkpoint
-marker, a `next_steps` return pointer persisted via `dev_status.py` so it
+marker, a `next_steps` return pointer persisted via `work_tracker.py` so it
 survives context compaction, and an absolute-path re-read of the return
 step) rather than assumed to generalize untested. Full design record:
 `~/.agent-toolkit/data/grill/meta-backlog-item-port-agy-spec.md` and its

@@ -582,7 +582,7 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "python3 ~/.agent-toolkit/scripts/dev_status.py render 2>&1 || echo '[dev_status] render failed — run /dashboard to debug'",
+                        "command": "python3 ~/.agent-toolkit/scripts/work_tracker.py render 2>&1 || echo '[work_tracker] render failed — run /dashboard to debug'",
                     },
                     {
                         "type": "command",

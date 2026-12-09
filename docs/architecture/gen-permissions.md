@@ -15,7 +15,7 @@ bash allow / ask / deny policy for every harness's global seed.
 
 Before it existed, these lists were kept by hand and drifted apart. Claude
 had 3 allows where opencode had 86, and only Claude had the
-`dev_status.py prune` deny.
+`work_tracker.py prune` deny.
 
 ## Key interfaces
 
