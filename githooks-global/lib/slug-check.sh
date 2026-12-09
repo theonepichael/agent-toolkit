@@ -1,6 +1,6 @@
 # Sourced (never executed directly) by githooks-global/pre-commit. Refuses a
 # commit whose staged diff adds a line containing a backlog-store slug, by
-# shelling out to the same dev_status.py slug-check gate the land skill runs
+# shelling out to the same work_tracker.py slug-check gate the land skill runs
 # at its commit gate. Fails closed on any nonzero exit: exit 1 (un-overridden
 # findings) and exit 2 (store/git/parse error -- including a missing store)
 # both refuse the commit; only exit 0 (clean) lets it pass. There is no
@@ -9,13 +9,13 @@
 
 refuse_slug_leak() {
     # This lib lives at <repo>/githooks-global/lib/slug-check.sh, so the
-    # toolkit repo root -- and its agent-scripts/dev_status.py -- is two
+    # toolkit repo root -- and its agent-scripts/work_tracker.py -- is two
     # levels up. Resolve from BASH_SOURCE (this lib's own path), not $0 (the
     # sourcing hook), so it works however the lib is reached.
-    local lib_dir toolkit_root dev_status
+    local lib_dir toolkit_root work_tracker
     lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     toolkit_root="$(cd "$lib_dir/../.." && pwd)"
-    dev_status="$toolkit_root/agent-scripts/dev_status.py"
+    work_tracker="$toolkit_root/agent-scripts/work_tracker.py"
 
     local commit_repo
     commit_repo="$(git rev-parse --show-toplevel 2>/dev/null)"
@@ -27,7 +27,7 @@ refuse_slug_leak() {
     # Capture status from a plain assignment, never `local output="$(...)"`:
     # `local` returns its own success and would mask the command's failure.
     local output status
-    output="$(python3 "$dev_status" slug-check --repo "$commit_repo" 2>&1)"
+    output="$(python3 "$work_tracker" slug-check --repo "$commit_repo" 2>&1)"
     status=$?
     if [ "$status" -eq 0 ]; then
         return 0

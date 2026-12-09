@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the dev_status read-only facade."""
+"""Tests for the work_tracker read-only facade."""
 
 import importlib
 import json
@@ -14,8 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 
 import backlog_claim_lookup
-import dev_status_impl
-import dev_status_storage
+import work_tracker_impl
+import work_tracker_storage
 
 
 def make_item(slug, status="open", blocked_by=None, claim=None):
@@ -56,26 +56,26 @@ class TestDevStatusRead(unittest.TestCase):
             raise AssertionError("read facade must not mutate or sweep")
 
         with (
-            patch.object(dev_status_storage, "save_items", side_effect=fail),
-            patch.object(dev_status_storage, "bump_rev", side_effect=fail),
-            patch.object(dev_status_storage, "append_journal_event", side_effect=fail),
-            patch.object(dev_status_impl, "_sweep_dead_claims", side_effect=fail),
+            patch.object(work_tracker_storage, "save_items", side_effect=fail),
+            patch.object(work_tracker_storage, "bump_rev", side_effect=fail),
+            patch.object(work_tracker_storage, "append_journal_event", side_effect=fail),
+            patch.object(work_tracker_impl, "_sweep_dead_claims", side_effect=fail),
         ):
-            import dev_status_read
+            import work_tracker_read
 
-            dev_status_read = importlib.reload(dev_status_read)
+            work_tracker_read = importlib.reload(work_tracker_read)
             self.assertEqual(
-                dev_status_read.get_item("ready-one", items_path=self.items_file)[
+                work_tracker_read.get_item("ready-one", items_path=self.items_file)[
                     "id"
                 ],
                 "ready-one",
             )
             self.assertEqual(
-                [i["id"] for i in dev_status_read.ready_items(items_path=self.items_file)],
+                [i["id"] for i in work_tracker_read.ready_items(items_path=self.items_file)],
                 ["ready-one"],
             )
             self.assertEqual(
-                dev_status_read.item_status("ready-one", items_path=self.items_file),
+                work_tracker_read.item_status("ready-one", items_path=self.items_file),
                 "open",
             )
 
@@ -92,9 +92,9 @@ class TestDevStatusRead(unittest.TestCase):
                 make_item("progress-one", status="in-progress"),
             ]
         )
-        import dev_status_read
+        import work_tracker_read
 
-        ready = dev_status_read.ready_items(items_path=self.items_file)
+        ready = work_tracker_read.ready_items(items_path=self.items_file)
         self.assertEqual([item["id"] for item in ready], ["ready-plain", "ready-done-blocker"])
 
     def test_query_filters_status_and_prefix(self):
@@ -105,24 +105,24 @@ class TestDevStatusRead(unittest.TestCase):
                 make_item("atk-progress", status="in-progress"),
             ]
         )
-        import dev_status_read
+        import work_tracker_read
 
-        query = dev_status_read.BacklogQuery(prefix="atk-")
+        query = work_tracker_read.BacklogQuery(prefix="atk-")
         self.assertEqual(
-            [item["id"] for item in dev_status_read.ready_items(query, items_path=self.items_file)],
+            [item["id"] for item in work_tracker_read.ready_items(query, items_path=self.items_file)],
             ["atk-one"],
         )
-        no_ready = dev_status_read.BacklogQuery(status="in-progress")
-        self.assertEqual(dev_status_read.ready_items(no_ready, items_path=self.items_file), [])
+        no_ready = work_tracker_read.BacklogQuery(status="in-progress")
+        self.assertEqual(work_tracker_read.ready_items(no_ready, items_path=self.items_file), [])
 
     def test_get_item_status_and_numeric_string_are_exact_slug_only(self):
         self.write_items([make_item("123-item"), make_item("normal-item")])
-        import dev_status_read
+        import work_tracker_read
 
-        self.assertIsNone(dev_status_read.get_item("1", items_path=self.items_file))
-        self.assertIsNone(dev_status_read.item_status("1", items_path=self.items_file))
+        self.assertIsNone(work_tracker_read.get_item("1", items_path=self.items_file))
+        self.assertIsNone(work_tracker_read.item_status("1", items_path=self.items_file))
         self.assertEqual(
-            dev_status_read.get_item("123-item", items_path=self.items_file)["id"],
+            work_tracker_read.get_item("123-item", items_path=self.items_file)["id"],
             "123-item",
         )
 
@@ -141,9 +141,9 @@ class TestDevStatusRead(unittest.TestCase):
                 )
             ]
         )
-        import dev_status_read
+        import work_tracker_read
 
-        lookup = dev_status_read.DevStatusClaimLookup(self.items_file)
+        lookup = work_tracker_read.DevStatusClaimLookup(self.items_file)
         self.assertIsInstance(lookup, backlog_claim_lookup.BacklogClaimLookup)
 
         self.write_items([make_item("replacement-item")])
@@ -163,17 +163,17 @@ class TestDevStatusRead(unittest.TestCase):
 
     def test_standalone_functions_take_fresh_snapshots(self):
         self.write_items([make_item("first-item")])
-        import dev_status_read
+        import work_tracker_read
 
         self.assertEqual(
-            dev_status_read.item_status("first-item", items_path=self.items_file), "open"
+            work_tracker_read.item_status("first-item", items_path=self.items_file), "open"
         )
         self.write_items([make_item("second-item", status="in-progress")])
         self.assertIsNone(
-            dev_status_read.item_status("first-item", items_path=self.items_file)
+            work_tracker_read.item_status("first-item", items_path=self.items_file)
         )
         self.assertEqual(
-            dev_status_read.item_status("second-item", items_path=self.items_file),
+            work_tracker_read.item_status("second-item", items_path=self.items_file),
             "in-progress",
         )
 

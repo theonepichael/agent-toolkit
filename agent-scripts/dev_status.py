@@ -1,42 +1,45 @@
 #!/usr/bin/env python3
-"""dev_status.py — thin launcher; the implementation lives in dev_status_impl.
+"""dev_status.py — forwarder to work_tracker.py, removed once every machine is switched.
 
-Run as a script (`python3 ~/.agent-toolkit/scripts/dev_status.py <cmd>`), this
-imports ``dev_status_impl`` and calls its ``main()`` with argv untouched, so
-the CLI surface, output, and exit codes come entirely from the implementation
-module — whose ``.pyc`` the interpreter reuses across invocations instead of
-recompiling ~5k lines as ``__main__`` on every run.
+rename-transition: remove after the clean-break renames
 
-Imported as a module (``import dev_status``), it rebinds
-``sys.modules["dev_status"]`` to the impl module object, so consumers that
-patch module globals (``patch.object(dev_status, "RECAP_TTL_SECONDS", ...)``
-and friends) mutate the exact globals the implementation's functions read as
-their own.
+Instructions, generated skills, permission patterns and other checkouts still
+name the backlog CLI by this old path, so for the switch-over window it stays
+installed as a script that prints one line on stderr and then runs
+``work_tracker_impl.main()`` with argv untouched. Output, exit codes and
+``--if-rev`` behaviour therefore come entirely from the implementation module.
+Argparse derives its usage line from the entry point, so usage and help text
+name this path through the forwarder — the one promised difference.
 
-The ``_IMPL_MODULE`` assignment is load-bearing for ``gen_interfaces.py``,
-which follows it to extract INTERFACES.md's ``dev_status.py`` entry from the
-impl source and to keep the impl out of the inventory as a separate script.
+It forwards the CLI only: ``import dev_status`` is not supported, and every
+in-repo importer uses the ``work_tracker*`` names.
+
+It carries no ``_IMPL_MODULE`` marker on purpose: ``gen_interfaces.py`` follows
+that marker, so the forwarder would be inventoried as a second full CLI rather
+than a thin alias.
 
 Requires Python 3.12+.
 """
 
-import importlib
 import os
 import sys
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
-TOOLKIT_DATA_VIA = ("dev_status_impl",)
+TOOLKIT_DATA_VIA = ("work_tracker_impl",)
 
-_IMPL_MODULE = "dev_status_impl"
+_WARNING = (
+    "dev_status.py is now work_tracker.py; "
+    "this forwarder is removed once every machine is switched"
+)
 
 _HERE = os.path.realpath(os.path.dirname(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-_impl = importlib.import_module(_IMPL_MODULE)
 
 if __name__ == "__main__":
-    _impl.main()
-else:
-    sys.modules[__name__] = _impl
+    print(_WARNING, file=sys.stderr)
+    import work_tracker_impl
+
+    work_tracker_impl.main()

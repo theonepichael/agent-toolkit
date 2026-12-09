@@ -150,7 +150,7 @@ class DocSetConfig:
     `AGENT_TOOLKIT_PATH` convention the bundle-transfer installer on the
     origin machine already uses.
     Real, evidence-based need: post-cutover, the origin repo's own docs legitimately
-    cite `dev_status.py`/`adversarial_review.py`/etc. bare, meaning "the shared
+    cite `work_tracker.py`/`adversarial_review.py`/etc. bare, meaning "the shared
     tool, now hosted in agent-toolkit", as well as shared docs/templates
     like `MIGRATION.md`, `claude/commands/swarm.md`, or `agent-toolkit/README.md`
     -- without this, every one of those reads as a broken reference even though
@@ -1347,7 +1347,7 @@ def _add_doc_set_args(parser: argparse.ArgumentParser) -> None:
     Called once per leaf subcommand rather than shared via `parents=`, so
     `gen_interfaces.py`'s static extraction attaches these to each
     subcommand's own argument list (the same `_add_id_arg`-style helper
-    pattern `dev_status_impl.py` uses) -- a `parents=`-shared parser's
+    pattern `work_tracker_impl.py` uses) -- a `parents=`-shared parser's
     `add_argument` calls land on `CliSpec.options` (top-level) instead,
     which `validate_invocation` never consults once a subcommand path has
     matched, so a doc example combining a subcommand with one of these
@@ -1385,7 +1385,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     # --quiet/-v and --repo-root/--doc-set are defined once, on every leaf
     # subcommand parser only (via this shared `parents=` parser) -- never on
-    # `parser` itself. See dev_status_impl.py's build_parser() for the full
+    # `parser` itself. See work_tracker_impl.py's build_parser() for the full
     # rationale.
     verbosity_parent = argparse.ArgumentParser(add_help=False)
     cli_common.add_verbosity_args(verbosity_parent)

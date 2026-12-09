@@ -1,7 +1,7 @@
-"""Backlog data model — the on-disk shapes shared across the dev_status stack.
+"""Backlog data model — the on-disk shapes shared across the work_tracker stack.
 
 Single source of truth for ``Gate``, ``RunRecord``, ``BacklogItem``,
-``PendingItem``, and ``BacklogIndex``. Every other dev_status module imports
+``PendingItem``, and ``BacklogIndex``. Every other work_tracker module imports
 these rather than redefining them — two independent copies of the same
 schema can only drift, never help.
 """
@@ -169,7 +169,7 @@ class BacklogItem(TypedDict):
     ``resource_tags`` is absent unless the item declares exclusive resource
     claims a scheduler can read: a list of
     short identifier strings, each matching ``^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$``,
-    validated and de-duplicated on write by ``dev_status_mutation`` and
+    validated and de-duplicated on write by ``work_tracker_mutation`` and
     emitted verbatim in ``ready`` output so ``selectSchedulable`` can hold two
     items sharing a tag apart.
     """

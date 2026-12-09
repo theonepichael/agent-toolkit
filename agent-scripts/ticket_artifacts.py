@@ -3,7 +3,7 @@
 
 Personal, never-committed files (runbooks, demo decks, screenshots) collect
 as untracked files in ticket worktrees. Left there, they block
-``git worktree remove`` and dev_status's review/approve dirty check, or get
+``git worktree remove`` and work_tracker's review/approve dirty check, or get
 lost to ``--force``. This script finds them, proposes a label for each, and
 moves the ones the caller names into a per-ticket folder outside the repo.
 The shunt-artifacts skill owns the conversation; this script owns

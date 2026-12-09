@@ -17,10 +17,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
-import dev_status  # noqa: E402
+import work_tracker  # noqa: E402
 import migration_lock  # noqa: E402
 
-from test_dev_status import BacklogFixture, _args, make_item  # noqa: E402
+from test_work_tracker import BacklogFixture, _args, make_item  # noqa: E402
 
 
 def _hold_migration_lock(mode: int) -> int:
@@ -49,17 +49,17 @@ class ValidateStoreTestCase(BacklogFixture):
     def _run_validate(self) -> tuple[str, str]:
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_validate(_args())
+            work_tracker.cmd_validate(_args())
         return out.getvalue(), err.getvalue()
 
     def _write_dead_claim(self, slug: str) -> None:
         self.write_items(
             [make_item(slug, status="in-progress", summary=f"Summary of {slug}")]
         )
-        items = dev_status.load_items()
+        items = work_tracker.load_items()
         items[0]["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "owner_pid": 999999,
             "claimed_at": "2026-01-01T00:00:00Z",
@@ -77,7 +77,7 @@ class ValidateStoreTestCase(BacklogFixture):
         # A fixture of only unclaimed items passes either way, so the
         # meaningful case is in-progress items carrying dead claims.
         self._write_dead_claim("task-a")
-        with patch("dev_status._is_pid_alive", return_value=False):
+        with patch("work_tracker._is_pid_alive", return_value=False):
             self._run_validate()
         after = self.read_items()
         self.assertEqual(after[0]["status"], "in-progress")
@@ -112,7 +112,7 @@ class ValidateStoreTestCase(BacklogFixture):
         try:
             with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
                 with self.assertRaises(migration_lock.MigrationLockBusy):
-                    dev_status.cmd_render(_args())
+                    work_tracker.cmd_render(_args())
         finally:
             _release_migration_lock(fd)
 

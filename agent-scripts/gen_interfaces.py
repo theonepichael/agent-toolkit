@@ -2,7 +2,7 @@
 """gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
 
 INTERFACES.md used to be hand-written, and drifted: its "other shared
-scripts" section was guesswork (dev_status.py was described as "likely
+scripts" section was guesswork (work_tracker.py was described as "likely
 accepts CLI flags" when it is ~3.3k lines with ~20 subcommands). This
 script replaces the guessing with extraction. Every per-file fact in the
 generated document comes from the source tree: module docstrings, argparse
@@ -412,7 +412,7 @@ def is_parser_constructor(node: ast.expr, subclasses: set[str]) -> bool:
 def collect_parser_helpers(tree: ast.Module) -> dict[str, HelperSpec]:
     """Find functions whose first parameter is a parser they add arguments to.
 
-    ``dev_status.py``'s ``_add_id_arg``/``_add_if_rev_arg`` and ``grill.py``'s
+    ``work_tracker.py``'s ``_add_id_arg``/``_add_if_rev_arg`` and ``grill.py``'s
     nested ``add_session_flag`` add arguments on behalf of their caller. Without
     resolving them, roughly half of those two CLIs' arguments would be missing.
     """
@@ -1538,9 +1538,9 @@ def invocation_tokens(tokens: list[str], script_basename: str) -> list[str] | No
     Strips known shell-prompt/separator tokens, interpreter/runner prefixes,
     and ``NAME=VALUE`` environment assignments from the front, then requires
     the script's basename as the next token — rejecting lines where the
-    script name is not effectively first (``cp dev_status.py backup_dir``)
-    while still matching ``$ dev_status.py show 5`` or
-    ``python3 ~/.agent-toolkit/scripts/dev_status.py show 5``.
+    script name is not effectively first (``cp work_tracker.py backup_dir``)
+    while still matching ``$ work_tracker.py show 5`` or
+    ``python3 ~/.agent-toolkit/scripts/work_tracker.py show 5``.
     """
     for index, token in enumerate(tokens):
         if Path(token).name == script_basename:

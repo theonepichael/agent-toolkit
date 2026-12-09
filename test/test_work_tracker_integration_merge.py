@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration tests for dev_status.py integration-merge.
+"""Integration tests for work_tracker.py integration-merge.
 
 Tests that integration-branch work is merged through a temporary worktree,
 updating the target integration branch without touching the main checkout's
@@ -19,7 +19,7 @@ if sys_path not in sys.path:
     sys.path.insert(0, sys_path)
 
 import cli_common
-import dev_status_impl
+import work_tracker_impl
 import worktree
 import test_bootstrap
 
@@ -55,8 +55,8 @@ def _create_item(slug: str, integration_branch: str | None, related_path: Path, 
     }
     if integration_branch is not None:
         item["integration_branch"] = integration_branch
-    monkeypatch.setattr(dev_status_impl, "load_items", lambda: [item])
-    monkeypatch.setattr(dev_status_impl, "load_pending", lambda: [])
+    monkeypatch.setattr(work_tracker_impl, "load_items", lambda: [item])
+    monkeypatch.setattr(work_tracker_impl, "load_pending", lambda: [])
 
 
 class _Args:
@@ -90,7 +90,7 @@ def test_integration_merge_merges_without_touching_main_head(tmp_path: Path, mon
 
     # Run integration-merge
     args = _Args(id="atk-my-feature", repo=str(repo))
-    dev_status_impl.cmd_integration_merge(args)
+    work_tracker_impl.cmd_integration_merge(args)
 
     # Verify main checkout's branch and HEAD are UNTOUCHED
     assert _git("branch", "--show-current", cwd=repo) == main_branch_before
@@ -109,7 +109,7 @@ def test_integration_merge_refuses_when_no_integration_branch(tmp_path: Path, mo
 
     args = _Args(id="atk-no-int-branch", repo=str(repo))
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(args)
+        work_tracker_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
 
 
@@ -147,7 +147,7 @@ def test_integration_merge_fails_when_git_times_out(
     monkeypatch.setattr(subprocess, "run", fake_run)
     args = _Args(id="atk-timeout", repo=str(repo))
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(args)
+        work_tracker_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
     assert seen
     assert "not found" in capsys.readouterr().err
@@ -155,7 +155,7 @@ def test_integration_merge_fails_when_git_times_out(
     # Positive control: with git answering again the same merge completes, so
     # the error above was the timeout and not a broken fixture.
     monkeypatch.setattr(subprocess, "run", real_run)
-    dev_status_impl.cmd_integration_merge(_Args(id="atk-timeout", repo=str(repo)))
+    work_tracker_impl.cmd_integration_merge(_Args(id="atk-timeout", repo=str(repo)))
     assert "atk-timeout" in _git("log", "--oneline", "release-1", cwd=repo)
 
 
@@ -183,7 +183,7 @@ def test_integration_merge_with_push(tmp_path: Path, monkeypatch: pytest.MonkeyP
     _create_item("atk-push-feat", "release-1", repo / "f.txt", monkeypatch)
 
     args = _Args(id="atk-push-feat", repo=str(repo), push=True)
-    dev_status_impl.cmd_integration_merge(args)
+    work_tracker_impl.cmd_integration_merge(args)
 
     # Verify origin has the commit on release-1
     bare_log = _git("log", "--oneline", "release-1", cwd=bare)
@@ -196,7 +196,7 @@ def test_integration_merge_already_merged(tmp_path: Path, monkeypatch: pytest.Mo
     _create_item("atk-already", "release-1", repo / "f.txt", monkeypatch)
 
     args = _Args(id="atk-already", repo=str(repo), branch="main")
-    dev_status_impl.cmd_integration_merge(args)
+    work_tracker_impl.cmd_integration_merge(args)
     captured = capsys.readouterr()
     assert "already merged" in captured.out
 
@@ -226,7 +226,7 @@ def test_integration_merge_conflict_aborts_and_cleans_up(tmp_path: Path, monkeyp
 
     args = _Args(id="atk-conflict-feat", repo=str(repo))
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(args)
+        work_tracker_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
 
     # Check that no temporary worktrees remain
@@ -243,7 +243,7 @@ def test_integration_merge_resolves_repo_from_related_files(tmp_path: Path, monk
 
     # Note: repo is NOT passed in args, inferred from related_files
     args = _Args(id="atk-auto-repo")
-    dev_status_impl.cmd_integration_merge(args)
+    work_tracker_impl.cmd_integration_merge(args)
 
 
 def test_integration_merge_refuses_when_target_branch_checked_out_in_worktree(
@@ -261,7 +261,7 @@ def test_integration_merge_refuses_when_target_branch_checked_out_in_worktree(
 
     args = _Args(id="atk-feat", repo=str(repo))
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(args)
+        work_tracker_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
 
     captured = capsys.readouterr()
@@ -317,7 +317,7 @@ def test_integration_merge_fails_on_concurrent_ref_move(
 
     args = _Args(id="atk-concurrent-feat", repo=str(repo))
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(args)
+        work_tracker_impl.cmd_integration_merge(args)
     assert exc.value.code == 1
 
     captured = capsys.readouterr()
@@ -490,7 +490,7 @@ def test_integration_merge_fails_closed_when_source_branch_creation_fails(
         failing_cwd=repo,
     )
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+        work_tracker_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
 
     _assert_fails_closed(exc, calls, injected, capsys, token="git branch atk-x origin/atk-x")
     assert _ref_or_none(repo, "refs/heads/atk-x") is None
@@ -516,7 +516,7 @@ def test_integration_merge_fails_closed_when_target_branch_creation_fails(
         failing_cwd=repo,
     )
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+        work_tracker_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
 
     _assert_fails_closed(exc, calls, injected, capsys, token="git branch release-1 origin/release-1")
     assert _ref_or_none(repo, "refs/heads/release-1") is None
@@ -541,7 +541,7 @@ def test_integration_merge_fails_closed_when_worktree_list_fails(
         failing_cwd=repo,
     )
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+        work_tracker_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
 
     _assert_fails_closed(
         exc, calls, injected, capsys, token="git worktree list --porcelain"
@@ -567,7 +567,7 @@ def test_integration_merge_fails_closed_when_merge_base_fails(
         failing_cwd=repo,
     )
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+        work_tracker_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
 
     _assert_fails_closed(
         exc, calls, injected, capsys, token="git merge-base --is-ancestor"
@@ -593,7 +593,7 @@ def test_integration_merge_fails_closed_when_merged_head_is_unknown(
         match_tmp_worktree=True,
     )
     with pytest.raises(SystemExit) as exc:
-        dev_status_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
+        work_tracker_impl.cmd_integration_merge(_Args(id="atk-x", repo=str(repo)))
 
     err = _assert_fails_closed(
         exc, calls, injected, capsys, token="git rev-parse HEAD"

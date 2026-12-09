@@ -1456,7 +1456,7 @@ class LogBackendCallTests(_LogPathRedirected):
         # Set-and-hope would leak this caller into every later call in the
         # process; the scope has to unwind on the error path too.
         with self.assertRaises(RuntimeError):
-            with llm_backends.call_attribution("dev_status:recap", "r1"):
+            with llm_backends.call_attribution("work_tracker:recap", "r1"):
                 raise RuntimeError("dispatch blew up")
         llm_backends._log_backend_call("pi", "m", "success", 0.1, 1)
         record = _read_jsonl(self.log_path)[0]

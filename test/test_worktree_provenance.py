@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """worktree_provenance.py: the per-worktree provenance marker and the pure
-attribution predicates shared by guard_rails.py and dev_status_mutation.py.
+attribution predicates shared by guard_rails.py and work_tracker_mutation.py.
 
 Real subprocess here is bounded to `git` in tmp_path (plus one unrelated-CWD
 invocation to catch relative --git-dir resolution), which is why this file

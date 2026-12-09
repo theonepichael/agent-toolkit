@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dev_status.py v2 — slug IDs, structured dependency graph, pure render.
+"""work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
 
 Backs the personal task/pending-item dashboard shared by Claude Code and
 other harnesses that read and write the same on-disk JSON store. Every
@@ -66,14 +66,14 @@ from typing import NoReturn, TextIO, cast
 
 import agent_toolkit_paths
 import cli_common
-import dev_status_commands
-import dev_status_formatting
-import dev_status_storage
-import dev_status_types
 import llm_backends
 import migration_lock
 import rename_transition  # rename-transition: remove after the clean-break renames
-from dev_status_mutation import (
+import work_tracker_commands
+import work_tracker_formatting
+import work_tracker_storage
+import work_tracker_types
+from work_tracker_mutation import (
     BACKLOG_MUTABLE_FIELDS,
     KNOWN_PROJECT_PREFIXES,
     PENDING_MUTABLE_FIELDS,
@@ -134,93 +134,93 @@ from dev_status_mutation import (
     validate_slug,
     verifier_check,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     HARNESS_REPO as HARNESS_REPO,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     BacklogTransaction as BacklogTransaction,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     ClaimCollisionError as ClaimCollisionError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     CycleError as CycleError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     DuplicateSlugError as DuplicateSlugError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     GateUnmetError as GateUnmetError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     InvalidItemStateError as InvalidItemStateError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     NotFoundError as NotFoundError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     RunResult as RunResult,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     ValidationError as ValidationError,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _argv0_basename as _argv0_basename,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _check_claim_collision as _check_claim_collision,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _claim_ttl_seconds as _claim_ttl_seconds,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _detect_harness as _detect_harness,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _find_owner_pid as _find_owner_pid,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _gate_block_message as _gate_block_message,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _gate_pass_refusal as _gate_pass_refusal,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _is_ephemeral_shell as _is_ephemeral_shell,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _is_unanchored_claim as _is_unanchored_claim,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _make_claim as _make_claim,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _pid_namespace_identity as _pid_namespace_identity,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _priority_rank as _priority_rank,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _proc_info as _proc_info,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _repo_root_for_path as _repo_root_for_path,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     _validate_run_citation as _validate_run_citation,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     detect_cycle as detect_cycle,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     enforce_rev_guard as enforce_rev_guard,
 )
-from dev_status_mutation import (
+from work_tracker_mutation import (
     mutation_transaction as mutation_transaction,
 )
-from dev_status_types import BacklogIndex as BacklogIndex
-from dev_status_types import BacklogItem, PendingItem, RunRecord
-from dev_status_types import Gate as Gate
+from work_tracker_types import BacklogIndex as BacklogIndex
+from work_tracker_types import BacklogItem, PendingItem, RunRecord
+from work_tracker_types import Gate as Gate
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -235,11 +235,11 @@ def _env(var: str, default: str | None = None) -> str | None:
 def __getattr__(name: str) -> Path:
     """Serve the old upper-case store path names, resolved on every read.
 
-    Store paths are resolved at each use (see ``dev_status_storage``). Scripts
-    outside this repo still read names like ``dev_status.DATA_DIR``; each read
+    Store paths are resolved at each use (see ``work_tracker_storage``). Scripts
+    outside this repo still read names like ``work_tracker.DATA_DIR``; each read
     returns the path for the current layout. Nothing in this repo uses them.
     """
-    accessor = dev_status_storage.COMPAT_PATH_ATTRS.get(name)
+    accessor = work_tracker_storage.COMPAT_PATH_ATTRS.get(name)
     if accessor is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     return accessor()
@@ -280,7 +280,7 @@ RECAP_AGY_MODEL = _env("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)"
 # the next render anyway, so nothing observable is lost.
 RECAP_DEBOUNCE_SECONDS = float(_env("WORK_TRACKER_RECAP_DEBOUNCE_SECONDS", "300"))
 
-VALID_STATUSES = dev_status_types.STATUSES
+VALID_STATUSES = work_tracker_types.STATUSES
 VALID_PRIORITIES = {"high", "normal", "low"}
 
 
@@ -342,22 +342,22 @@ _PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
 
 VALID_PENDING_STATUSES = {"waiting_for_reply", "reply_received", "resolved"}
 VALID_PENDING_KINDS = {"email", "chat", "approval"}
-# PENDING_MUTABLE_FIELDS is imported from dev_status_mutation, like
+# PENDING_MUTABLE_FIELDS is imported from work_tracker_mutation, like
 # BACKLOG_MUTABLE_FIELDS below, so the CLI can't refuse a field the library
 # accepts.
 IMMUTABLE_FIELDS = {"id", "created", "completed_at"}
-# BACKLOG_MUTABLE_FIELDS is imported from dev_status_mutation -- the single
+# BACKLOG_MUTABLE_FIELDS is imported from work_tracker_mutation -- the single
 # definition that drives cmd_update's unknown-field admission, replacing the
 # duplicated set literal that used to live here and drift from its twin.
 # Lifecycle-bearing fields (status, claimed_by, gate, blocked_by) are
 # excluded there; cmd_update names each refused field with its own pointer
 # message before the generic unknown-field check can fire.
 DEFAULT_CLAIM_TTL_SECONDS = 2 * 60 * 60  # 2 hours
-# The canonical subcommand surface lives in dev_status_commands (single
-# source shared with dev_status_mutation's reserved-slug validation), so the
-# reserved list cannot drift from it. See dev_status_commands.SUBCOMMANDS for
+# The canonical subcommand surface lives in work_tracker_commands (single
+# source shared with work_tracker_mutation's reserved-slug validation), so the
+# reserved list cannot drift from it. See work_tracker_commands.SUBCOMMANDS for
 # the exact-match reservation rationale (2026-07-25 decision).
-SUBCOMMANDS = dev_status_commands.SUBCOMMANDS
+SUBCOMMANDS = work_tracker_commands.SUBCOMMANDS
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)+$")
 SLUG_MIN, SLUG_MAX = 3, 40
 
@@ -383,7 +383,7 @@ _COLORS = {
 # ── data model ───────────────────────────────────────────────────────────────
 #
 # Gate, RunRecord, BacklogItem, PendingItem, and BacklogIndex live in
-# dev_status_types — imported above, not redefined here.
+# work_tracker_types — imported above, not redefined here.
 
 
 type RenderOrder = tuple[
@@ -400,7 +400,7 @@ type RenderOrder = tuple[
 
 def machine_id() -> str:
     """Return this machine's stable short id, creating it on first use."""
-    return dev_status_storage.machine_id()
+    return work_tracker_storage.machine_id()
 
 
 _machine_id = machine_id
@@ -660,38 +660,38 @@ def _reject_null_fields(
 
 
 def load_items() -> list[BacklogItem]:
-    """Load all backlog items from :func:`dev_status_storage.items_file`."""
-    return dev_status_storage.load_items()
+    """Load all backlog items from :func:`work_tracker_storage.items_file`."""
+    return work_tracker_storage.load_items()
 
 
 def save_items(items: list[BacklogItem]) -> None:
-    """Atomically persist ``items`` to :func:`dev_status_storage.items_file`."""
-    dev_status_storage.save_items(items)
+    """Atomically persist ``items`` to :func:`work_tracker_storage.items_file`."""
+    work_tracker_storage.save_items(items)
 
 
 def load_pending() -> list[PendingItem]:
-    """Load all pending items from :func:`dev_status_storage.pending_file`."""
-    return dev_status_storage.load_pending()
+    """Load all pending items from :func:`work_tracker_storage.pending_file`."""
+    return work_tracker_storage.load_pending()
 
 
 def save_pending(pending_items: list[PendingItem]) -> None:
-    """Atomically persist ``pending_items`` to :func:`dev_status_storage.pending_file`."""
-    dev_status_storage.save_pending(pending_items)
+    """Atomically persist ``pending_items`` to :func:`work_tracker_storage.pending_file`."""
+    work_tracker_storage.save_pending(pending_items)
 
 
 def load_archive() -> list[BacklogItem]:
-    """Load all archived backlog items from :func:`dev_status_storage.archive_file`."""
-    return dev_status_storage.load_archive()
+    """Load all archived backlog items from :func:`work_tracker_storage.archive_file`."""
+    return work_tracker_storage.load_archive()
 
 
 def save_archive(items: list[BacklogItem]) -> None:
-    """Atomically persist ``items`` to :func:`dev_status_storage.archive_file`."""
-    dev_status_storage.save_archive(items)
+    """Atomically persist ``items`` to :func:`work_tracker_storage.archive_file`."""
+    work_tracker_storage.save_archive(items)
 
 
 def load_all_items() -> list[BacklogItem]:
     """Load all items across archive and live stores, with live items shadowing archive."""
-    return dev_status_storage.load_all_items()
+    return work_tracker_storage.load_all_items()
 
 
 @contextmanager
@@ -701,7 +701,7 @@ def backlog_lock(*, require_identity: bool = True) -> Iterator[None]:
     ``require_identity=False`` is for snapshot reads: no machine id is
     resolved, so a broken id file cannot stop them.
     """
-    with dev_status_storage.backlog_lock(require_identity=require_identity):
+    with work_tracker_storage.backlog_lock(require_identity=require_identity):
         yield
 
 
@@ -712,7 +712,7 @@ def _sweep_identity_problem() -> str | None:
     """Why the dead-claim sweep must be skipped, or None if it can run."""
     try:
         machine_id()
-    except dev_status_storage.MachineIdError as exc:
+    except work_tracker_storage.MachineIdError as exc:
         return f"warning: dead-claim sweep skipped -- {exc}"
     return None
 
@@ -720,23 +720,23 @@ def _sweep_identity_problem() -> str | None:
 @contextmanager
 def out_of_scope_lock() -> Iterator[None]:
     """Hold an exclusive lock over an out-of-scope command's read-modify-write cycle."""
-    with dev_status_storage.out_of_scope_lock():
+    with work_tracker_storage.out_of_scope_lock():
         yield
 
 
 def load_rev() -> int:
     """Read the current revision counter."""
-    return dev_status_storage.load_rev()
+    return work_tracker_storage.load_rev()
 
 
 def bump_rev() -> int:
     """Increment and persist the revision counter."""
-    return dev_status_storage.bump_rev()
+    return work_tracker_storage.bump_rev()
 
 
 def _backup_before_bulk_delete(path: Path) -> None:
     """Snapshot a data file before a filter-based bulk deletion."""
-    dev_status_storage.backup_before_bulk_delete(path)
+    work_tracker_storage.backup_before_bulk_delete(path)
 
 
 backup_before_bulk_delete = _backup_before_bulk_delete
@@ -762,17 +762,17 @@ def _priority_glyph(item: BacklogItem, color: bool) -> str:
 
 def _section_top(title: str, width: int = SECTION_WIDTH) -> str:
     """Render a section's top border with an embedded title."""
-    return dev_status_formatting.section_top(title, width)
+    return work_tracker_formatting.section_top(title, width)
 
 
 def _section_bottom(width: int = SECTION_WIDTH) -> str:
     """Render a section's bottom border."""
-    return dev_status_formatting.section_bottom(width)
+    return work_tracker_formatting.section_bottom(width)
 
 
 def _ellipsize(text: str, limit: int) -> str:
     """Truncate ``text`` to ``limit`` display chars with a trailing ``…``."""
-    return dev_status_formatting.ellipsize(text, limit)
+    return work_tracker_formatting.ellipsize(text, limit)
 
 
 def _project_prefix(slug: str) -> str:
@@ -782,7 +782,7 @@ def _project_prefix(slug: str) -> str:
     falling back to the first hyphen-separated segment if a hyphen exists,
     or the empty string for un-prefixed slugs.
     """
-    return dev_status_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
+    return work_tracker_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
 
 
 def _project_divider(
@@ -792,7 +792,7 @@ def _project_divider(
     color: bool = False,
 ) -> str:
     """Render a horizontal divider row for a project group within a section."""
-    line = dev_status_formatting.project_divider(project, count, width)
+    line = work_tracker_formatting.project_divider(project, count, width)
     return _colorize(line, _COLORS["dim"], color) if color else line
 
 
@@ -992,7 +992,7 @@ def _prefix_check_reminder(
         f"[{cmd}] {slug} carries the prefix '{actual}-', but its related_files "
         f"are in {repo}, whose prefix is '{expected}-'. A prefix names the "
         f"target repo so worker eligibility can be decided from it. Rename with: "
-        f"dev_status.py rename {slug} {expected}-<rest-of-slug>",
+        f"work_tracker.py rename {slug} {expected}-<rest-of-slug>",
         file=stream,
     )
 
@@ -1035,7 +1035,7 @@ def _blocker_check_reminder(
 
 def _load_out_of_scope_index() -> dict[str, dict[str, object]]:
     """Load the out-of-scope concept index, or ``{}`` if it doesn't exist yet."""
-    return dev_status_storage.load_out_of_scope_index()
+    return work_tracker_storage.load_out_of_scope_index()
 
 
 load_out_of_scope_index = _load_out_of_scope_index
@@ -1043,7 +1043,7 @@ load_out_of_scope_index = _load_out_of_scope_index
 
 def _save_out_of_scope_index(index: dict[str, dict[str, object]]) -> None:
     """Atomically persist the out-of-scope concept index."""
-    dev_status_storage.save_out_of_scope_index(index)
+    work_tracker_storage.save_out_of_scope_index(index)
 
 
 save_out_of_scope_index = _save_out_of_scope_index
@@ -1051,7 +1051,7 @@ save_out_of_scope_index = _save_out_of_scope_index
 
 def _out_of_scope_md_path(slug: str) -> Path:
     """Path to a concept's freeform-reason markdown file."""
-    return dev_status_storage.out_of_scope_md_path(slug)
+    return work_tracker_storage.out_of_scope_md_path(slug)
 
 
 out_of_scope_md_path = _out_of_scope_md_path
@@ -1284,7 +1284,7 @@ def _fresh_review_start(started: object, since: datetime) -> datetime | None:
     with a non-zero offset.
     """
     try:
-        parsed = dev_status_storage.parse_journal_ts(started)
+        parsed = work_tracker_storage.parse_journal_ts(started)
         fresh = parsed is not None and parsed >= since
     except Exception:  # noqa: BLE001 — an unusable timestamp is no evidence
         return None
@@ -1728,7 +1728,7 @@ def _journal_entry(
     round: int | None = None,
 ) -> dict[str, object]:
     """Build one journal entry: a fixed envelope plus structured optionals."""
-    return dev_status_storage.journal_entry(
+    return work_tracker_storage.journal_entry(
         cmd,
         kind,
         rev,
@@ -1751,12 +1751,12 @@ journal_entry = _journal_entry
 
 def append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None:
     """Append one event to the journal, best-effort."""
-    dev_status_storage.append_journal_event(entry, verbose=verbose)
+    work_tracker_storage.append_journal_event(entry, verbose=verbose)
 
 
 def _parse_journal_ts(raw: object) -> datetime | None:
     """Parse a journal entry's ``ts`` field into an aware UTC ``datetime``."""
-    return dev_status_storage.parse_journal_ts(raw)
+    return work_tracker_storage.parse_journal_ts(raw)
 
 
 parse_journal_ts = _parse_journal_ts
@@ -1766,30 +1766,30 @@ parse_journal_ts = _parse_journal_ts
 
 
 def load_runs(item: str | None = None) -> list[RunRecord]:
-    """Load run-evidence rows from :func:`dev_status_storage.runs_file`, optionally for one item."""
-    return dev_status_storage.load_runs(item)
+    """Load run-evidence rows from :func:`work_tracker_storage.runs_file`, optionally for one item."""
+    return work_tracker_storage.load_runs(item)
 
 
 def write_runs_file(runs: Sequence[RunRecord]) -> None:
-    """Atomically rewrite :func:`dev_status_storage.runs_file` with ``runs`` (one JSON line each)."""
-    dev_status_storage.write_runs_file(runs)
+    """Atomically rewrite :func:`work_tracker_storage.runs_file` with ``runs`` (one JSON line each)."""
+    work_tracker_storage.write_runs_file(runs)
 
 
 def append_run_record(record: RunRecord) -> bool:
-    """Append one run-evidence row to :func:`dev_status_storage.runs_file` (best-effort)."""
-    return dev_status_storage.append_run_record(record)
+    """Append one run-evidence row to :func:`work_tracker_storage.runs_file` (best-effort)."""
+    return work_tracker_storage.append_run_record(record)
 
 
 def read_journal_entries(
     within_hours: float | None = None, *, verbose: bool = False
 ) -> list[dict[str, object]]:
     """Read journal entries, optionally filtered to the last ``within_hours``."""
-    return dev_status_storage.read_journal_entries(within_hours, verbose=verbose)
+    return work_tracker_storage.read_journal_entries(within_hours, verbose=verbose)
 
 
 def _journal_last_entry_within(hours: float) -> bool:
     """Cheap pre-spawn check: does the journal's last entry fall within ``hours``?"""
-    return dev_status_storage.journal_last_entry_within(hours)
+    return work_tracker_storage.journal_last_entry_within(hours)
 
 
 journal_last_entry_within = _journal_last_entry_within
@@ -1797,7 +1797,7 @@ journal_last_entry_within = _journal_last_entry_within
 
 def _journal_last_entry_age_seconds() -> float | None:
     """Age in seconds of the journal's last entry (None if empty/unreadable)."""
-    return dev_status_storage.journal_last_entry_age_seconds()
+    return work_tracker_storage.journal_last_entry_age_seconds()
 
 
 journal_last_entry_age_seconds = _journal_last_entry_age_seconds
@@ -1813,7 +1813,7 @@ def _recap_disabled() -> bool:
 
 def _load_recap_cache() -> dict[str, object] | None:
     """Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed."""
-    return dev_status_storage.load_recap_cache()
+    return work_tracker_storage.load_recap_cache()
 
 
 load_recap_cache = _load_recap_cache
@@ -1821,7 +1821,7 @@ load_recap_cache = _load_recap_cache
 
 def _save_recap_cache(backend: str, text: str, board_fingerprint: str) -> None:
     """Atomically persist a recap result."""
-    dev_status_storage.save_recap_cache(backend, text, board_fingerprint)
+    work_tracker_storage.save_recap_cache(backend, text, board_fingerprint)
 
 
 save_recap_cache = _save_recap_cache
@@ -1845,7 +1845,7 @@ def _format_age(seconds: float) -> str:
 
 @contextmanager
 def _regen_lock(*, blocking: bool) -> Iterator[bool]:
-    """Hold :func:`dev_status_storage.recap_regen_lock_file`, yielding whether it was acquired.
+    """Hold :func:`work_tracker_storage.recap_regen_lock_file`, yielding whether it was acquired.
 
     Non-blocking mode (used by the detached regen child) yields ``False``
     immediately if another regen is already in flight instead of waiting —
@@ -1854,7 +1854,7 @@ def _regen_lock(*, blocking: bool) -> Iterator[bool]:
     for that in-flight regen to finish and always yields ``True``.
     """
     with migration_lock.shared("recap"):
-        regen_lock = dev_status_storage.recap_regen_lock_file()
+        regen_lock = work_tracker_storage.recap_regen_lock_file()
         regen_lock.parent.mkdir(parents=True, exist_ok=True)
         with open(regen_lock, "w") as f:
             try:
@@ -1980,7 +1980,7 @@ def _recap_section_lines(color: bool, current_fingerprint: str) -> list[str] | N
 
 # ── recap: prompt + normalization ───────────────────────────────────────────
 
-RECAP_PROMPT = dev_status_formatting.RECAP_PROMPT
+RECAP_PROMPT = work_tracker_formatting.RECAP_PROMPT
 
 
 def _render_changelog(entries: list[dict[str, object]]) -> str:
@@ -2012,12 +2012,12 @@ def _render_changelog(entries: list[dict[str, object]]) -> str:
     text can't be safely scrubbed without risking mangled prose, and field
     names are code-controlled, not user data.
     """
-    return dev_status_formatting.render_changelog(entries, _parse_journal_ts)
+    return work_tracker_formatting.render_changelog(entries, _parse_journal_ts)
 
 
 def _render_done_facts(items: list[BacklogItem]) -> str:
     """Render selected completed items as dated, slug-free prompt facts."""
-    return dev_status_formatting.render_done_facts(items, _done_selection_stamp)
+    return work_tracker_formatting.render_done_facts(items, _done_selection_stamp)
 
 
 def _bucket_summary(
@@ -2032,7 +2032,7 @@ def _bucket_summary(
     every count unchanged), so counts alone would be too weak a staleness
     signal even though they're the right level of detail for the prompt.
     """
-    return dev_status_formatting.bucket_summary(
+    return work_tracker_formatting.bucket_summary(
         in_progress, ready, blocked, in_review, done, pending
     )
 
@@ -2136,7 +2136,7 @@ def _current_board_fingerprint() -> str:
 
 def _build_recap_prompt(changelog: str, buckets: str, completed: str) -> str:
     """Build the recap prompt from activity, selected completions, and counts."""
-    return dev_status_formatting.build_recap_prompt(
+    return work_tracker_formatting.build_recap_prompt(
         changelog, buckets, completed, RECAP_PROMPT
     )
 
@@ -2145,7 +2145,7 @@ def _build_recap_prompt(changelog: str, buckets: str, completed: str) -> str:
 # initials. Heuristic by design -- when in doubt, we do not cut.
 def _recap_is_abbrev_boundary(text: str, dot: int) -> bool:
     """True when the '.' at *dot* is abbreviation/initial, not a sentence end."""
-    return dev_status_formatting.recap_is_abbrev_boundary(text, dot)
+    return work_tracker_formatting.recap_is_abbrev_boundary(text, dot)
 
 
 def _recap_last_sentence_cut(text: str, budget: int, min_keep: int) -> int | None:
@@ -2158,7 +2158,7 @@ def _recap_last_sentence_cut(text: str, budget: int, min_keep: int) -> int | Non
     *min_keep* characters is rejected as degenerate. Returns ``None`` when no
     acceptable boundary exists (CJK, run-on text, all-degenerate boundaries).
     """
-    return dev_status_formatting.recap_last_sentence_cut(
+    return work_tracker_formatting.recap_last_sentence_cut(
         text, budget, min_keep, _recap_is_abbrev_boundary
     )
 
@@ -2174,7 +2174,7 @@ def _normalize_recap_text(raw: str) -> str:
     normalization is a legitimate outcome, cached by the caller (see
     :func:`_save_recap_cache`), not an error.
     """
-    return dev_status_formatting.normalize_recap_text(
+    return work_tracker_formatting.normalize_recap_text(
         raw, RECAP_MAX_CHARS, RECAP_MIN_KEEP, _recap_last_sentence_cut
     )
 
@@ -2382,7 +2382,7 @@ def cmd_worktree(args: argparse.Namespace) -> None:
 
     if not args.item and not args.repo:
         print(
-            "[dev_status] error: either a backlog item slug/id or --repo must be provided",
+            "[work_tracker] error: either a backlog item slug/id or --repo must be provided",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -3209,11 +3209,11 @@ def _load_store_readonly(
 def _validate_out_of_scope_store() -> list[str]:
     """Schema-check the out-of-scope concept index as a pure read."""
     problems: list[str] = []
-    index_file = dev_status_storage.out_of_scope_index_file()
+    index_file = work_tracker_storage.out_of_scope_index_file()
     if not index_file.exists():
         return problems
     try:
-        dev_status_storage.load_out_of_scope_index()
+        work_tracker_storage.load_out_of_scope_index()
     except (json.JSONDecodeError, ValueError) as e:
         problems.append(f"out-of-scope index at {index_file} is not valid JSON ({e})")
     return problems
@@ -3264,7 +3264,7 @@ def _validate_ticket_batches() -> list[str]:
 def _validate_item_lifecycle(items: list[BacklogItem]) -> list[str]:
     """Report items whose status or OBE record breaks the lifecycle invariants.
 
-    Every status must be one of :data:`dev_status_types.STATUSES`, and the
+    Every status must be one of :data:`work_tracker_types.STATUSES`, and the
     ``obe`` record must be present exactly while ``status == "obe"``, with
     non-empty string ``reason``/``at``/``by``, an optional non-empty string
     ``superseded_by``, and no ``completed_at`` beside it.
@@ -3273,7 +3273,7 @@ def _validate_item_lifecycle(items: list[BacklogItem]) -> list[str]:
     for item in items:
         slug = item.get("id", "?")
         status = item.get("status")
-        if status not in dev_status_types.STATUSES:
+        if status not in work_tracker_types.STATUSES:
             problems.append(f"item {slug}: unknown status {status!r}")
         obe = item.get("obe")
         if (obe is not None) != (status == "obe"):
@@ -3955,7 +3955,7 @@ def cmd_acceptance_set(args: argparse.Namespace) -> None:
     if isinstance(acc, dict) and acc.get("verifier_token_sha256"):
         print(
             f"[acceptance-set] verifier token: "
-            f"{dev_status_storage.verifier_token_path(res.slug)}",
+            f"{work_tracker_storage.verifier_token_path(res.slug)}",
             file=sys.stderr,
         )
 
@@ -4087,7 +4087,7 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
     candidates = [str(p) for p in getattr(args, "paths", None) or []]
     if not candidates:
         print(
-            "[cited-by] no paths given -- usage: dev_status cited-by <path>...",
+            "[cited-by] no paths given -- usage: work_tracker cited-by <path>...",
             file=sys.stderr,
         )
         sys.exit(2)
@@ -4111,7 +4111,7 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
                 cited = rf.get("path")
                 if isinstance(cited, str) and cited and _path_cites(candidate, cited):
                     rows.append((slug, status, cited))
-                    if status not in dev_status_types.TERMINAL_STATUSES:
+                    if status not in work_tracker_types.TERMINAL_STATUSES:
                         open_cited = True
         if rows:
             print(candidate)
@@ -4147,7 +4147,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     command = list(args.command or [])
     if not command:
         print(
-            "[run] no command given -- usage: dev_status run <id> -- <command...>",
+            "[run] no command given -- usage: work_tracker run <id> -- <command...>",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -4190,10 +4190,10 @@ def cmd_machine_id(args: argparse.Namespace) -> None:
     """
     if not args.repair:
         current = machine_id()
-        print(f"{current}  {dev_status_storage.machine_id_file()}")
+        print(f"{current}  {work_tracker_storage.machine_id_file()}")
         return
-    result = dev_status_storage.repair_machine_id()
-    mid_file = dev_status_storage.machine_id_file()
+    result = work_tracker_storage.repair_machine_id()
+    mid_file = work_tracker_storage.machine_id_file()
     if result.action == "unchanged":
         print(
             f"[machine-id] {result.machine_id} is valid; nothing changed ({mid_file})"
@@ -4804,7 +4804,7 @@ def cmd_prune(args: argparse.Namespace) -> None:
         keep: list[BacklogItem] = []
         pruned_slugs: set[str] = set()
         for item in items:
-            if item.get("status") in dev_status_types.TERMINAL_STATUSES:
+            if item.get("status") in work_tracker_types.TERMINAL_STATUSES:
                 age = _age_days(_closed_stamp(item))
                 if age is None:
                     print(
@@ -4839,9 +4839,9 @@ def cmd_prune(args: argparse.Namespace) -> None:
         total_removed = len(pruned_slugs) + len(pending_pruned_slugs)
         if total_removed:
             if pruned_slugs:
-                _backup_before_bulk_delete(dev_status_storage.items_file())
+                _backup_before_bulk_delete(work_tracker_storage.items_file())
             if pending_pruned_slugs:
-                _backup_before_bulk_delete(dev_status_storage.pending_file())
+                _backup_before_bulk_delete(work_tracker_storage.pending_file())
 
             # Purge inbound refs from the surviving records before either
             # write. `blocked_by` values can be backlog slugs *or* pending
@@ -4865,8 +4865,8 @@ def cmd_prune(args: argparse.Namespace) -> None:
                 save_pending(pending_keep)
             for pruned_slug in pruned_slugs:
                 for token_path in (
-                    dev_status_storage.verifier_token_path(pruned_slug),
-                    dev_status_storage.verifier_token_new_path(pruned_slug),
+                    work_tracker_storage.verifier_token_path(pruned_slug),
+                    work_tracker_storage.verifier_token_new_path(pruned_slug),
                 ):
                     with suppress(OSError):
                         token_path.unlink()
@@ -4877,7 +4877,7 @@ def cmd_prune(args: argparse.Namespace) -> None:
             cli_common.qprint(
                 f"[prune] removed {len(pruned_slugs)} backlog item(s), "
                 f"{len(pending_pruned_slugs)} pending item(s) — "
-                f"backup written to {dev_status_storage.data_dir()}",
+                f"backup written to {work_tracker_storage.data_dir()}",
                 quiet=args.quiet,
             )
             # Match every other mutator: render prints the dashboard and the
@@ -4906,7 +4906,7 @@ def _archive_selection(items: list[BacklogItem], cutoff_days: int) -> list[Backl
     """
     selected: list[BacklogItem] = []
     for item in items:
-        if item["status"] in dev_status_types.TERMINAL_STATUSES:
+        if item["status"] in work_tracker_types.TERMINAL_STATUSES:
             age = _age_days(_closed_stamp(item))
             if age is not None and age >= cutoff_days:
                 selected.append(item)
@@ -4963,7 +4963,7 @@ def cmd_archive(args: argparse.Namespace) -> None:
             return
 
         _purge_inbound_refs(moved, keep, pending_items)
-        new_rev = dev_status_storage.bump_rev()
+        new_rev = work_tracker_storage.bump_rev()
         save_archive(new_archive)
         if pending_changed:
             save_pending(pending_items)
@@ -5074,7 +5074,7 @@ dispatch: dict[str, Callable[[argparse.Namespace], None]] = {
 
 if __name__ == "__main__" and set(dispatch) != set(SUBCOMMANDS):
     print(
-        f"[dev_status] dispatch/SUBCOMMANDS drift: {set(dispatch) ^ set(SUBCOMMANDS)}",
+        f"[work_tracker] dispatch/SUBCOMMANDS drift: {set(dispatch) ^ set(SUBCOMMANDS)}",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -5820,7 +5820,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-@cli_common.timing_span("script", script="dev_status")
+@cli_common.timing_span("script", script="work_tracker")
 def main() -> None:
     """Parse argv and dispatch to the matching subcommand handler.
 
@@ -5833,9 +5833,9 @@ def main() -> None:
         # Attributed to the recap re-exec target, not to whatever command
         # spawned it: this child is the call's actual caller.
         with (
-            llm_backends.call_attribution("dev_status:_internal-regen"),
+            llm_backends.call_attribution("work_tracker:_internal-regen"),
             cli_common.timing_span(
-                "command", script="dev_status", command="_internal-regen"
+                "command", script="work_tracker", command="_internal-regen"
             ),
         ):
             cmd_internal_regen()
@@ -5845,10 +5845,10 @@ def main() -> None:
     args = parser.parse_args()
     # Every backend call this invocation makes is attributed to its subcommand
     # at the single write site; a detached recap child sets its own (above).
-    with llm_backends.call_attribution(f"dev_status:{args.cmd}"):
+    with llm_backends.call_attribution(f"work_tracker:{args.cmd}"):
         try:
             _dispatch_command(parser, args)
-        except dev_status_storage.MachineIdError as exc:
+        except work_tracker_storage.MachineIdError as exc:
             print(f"[{args.cmd}] {exc}", file=sys.stderr)
             sys.exit(MACHINE_ID_EXIT_CODE)
         except migration_lock.MigrationLockBusy as exc:
@@ -5869,7 +5869,7 @@ def _dispatch_command(
         if args.pending_cmd in pending_dispatch:
             with cli_common.timing_span(
                 "command",
-                script="dev_status",
+                script="work_tracker",
                 command=args.cmd,
                 subcommand=args.pending_cmd,
             ):
@@ -5889,7 +5889,7 @@ def _dispatch_command(
         if args.oos_cmd in oos_dispatch:
             with cli_common.timing_span(
                 "command",
-                script="dev_status",
+                script="work_tracker",
                 command=args.cmd,
                 subcommand=args.oos_cmd,
             ):
@@ -5898,7 +5898,7 @@ def _dispatch_command(
             parser.out_of_scope_parser.print_help()  # type: ignore[attr-defined]
             sys.exit(1)
     elif args.cmd in dispatch:
-        with cli_common.timing_span("command", script="dev_status", command=args.cmd):
+        with cli_common.timing_span("command", script="work_tracker", command=args.cmd):
             dispatch[args.cmd](args)
     else:
         parser.print_help()

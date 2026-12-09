@@ -313,7 +313,7 @@ class FailurePostureTests(unittest.TestCase):
     def test_worktree_pointing_nowhere_skips_the_session_walk(self) -> None:
         """R4's fast path: a worktree whose write points at no in-progress
         item may read the (cheap JSON) backlog, but must never walk /proc or
-        import dev_status_impl."""
+        import work_tracker_impl."""
         info = guard_rails.RepoInfo(
             toplevel="/wt",
             common_dir="/repo/.git",

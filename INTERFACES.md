@@ -44,13 +44,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`cli_common.py`](#agentscriptsclicommonpy) | Shared CLI helpers used across agent-toolkit scripts. |
 | [`copilot_author_model.py`](#agentscriptscopilotauthormodelpy) | copilot_author_model.py — the model a Copilot CLI session is routed to. |
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
-| [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py v2 — slug IDs, structured dependency graph, pure render. |
-| [`dev_status_commands.py`](#agentscriptsdevstatuscommandspy) | Canonical dev_status subcommand names, shared by CLI dispatch and slug validation. |
-| [`dev_status_formatting.py`](#agentscriptsdevstatusformattingpy) | Pure text-formatting helpers shared by the backlog dashboard and recap. |
-| [`dev_status_mutation.py`](#agentscriptsdevstatusmutationpy) | Typed mutation service and transaction manager for dev_status (Candidate 12). |
-| [`dev_status_read.py`](#agentscriptsdevstatusreadpy) | Pure read-only facade over the dev_status backlog store. |
-| [`dev_status_storage.py`](#agentscriptsdevstatusstoragepy) | Backlog persistence, lock coordination, and journal primitives. |
-| [`dev_status_types.py`](#agentscriptsdevstatustypespy) | Backlog data model — the on-disk shapes shared across the dev_status stack. |
+| [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py — forwarder to work_tracker.py, removed once every machine is switched. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
 | [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
@@ -70,7 +64,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items. |
 | [`link_drift_check.py`](#agentscriptslinkdriftcheckpy) | SessionStart hook + CLI: flag when a managed symlink on this machine no longer points where links.toml says it should. |
 | [`link_inspect.py`](#agentscriptslinkinspectpy) | link_inspect.py — link inspection, path classification, drift finding, and the self-contained audit assembly for install.py's ``--check-links`` audit and link_drift_check.py's SessionStart hook. |
-| [`llm_backends.py`](#agentscriptsllmbackendspy) | llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it. |
+| [`llm_backends.py`](#agentscriptsllmbackendspy) | llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so work_tracker.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it. |
 | [`migration_lock.py`](#agentscriptsmigrationlockpy) | Machine-wide migration lock: writers share it, the toolkit-home migrator owns it. |
 | [`notify.py`](#agentscriptsnotifypy) | Cross-platform agent notification dispatcher. |
 | [`opencode_trust.py`](#agentscriptsopencodetrustpy) | Control per-session trust for the supported OpenCode permission plugin. |
@@ -86,8 +80,15 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`standup_adapters.py`](#agentscriptsstandupadapterspy) | standup_adapters.py — provider-agnostic adapter interfaces for /standup. |
 | [`statusline.py`](#agentscriptsstatuslinepy) | Claude Code status line: render the model name and a color-coded context window usage bar with the used percentage, from the JSON session payload Claude Code pipes to this script on stdin. |
 | [`ticket_artifacts.py`](#agentscriptsticketartifactspy) | ticket_artifacts.py — find and file away untracked files in a ticket worktree. |
-| [`to_tickets_runner.py`](#agentscriptstoticketsrunnerpy) | to_tickets_runner.py — create a linked batch of dev_status.py backlog items from a confirmed vertical-slice/tracer-bullet ticket breakdown. |
+| [`to_tickets_runner.py`](#agentscriptstoticketsrunnerpy) | to_tickets_runner.py — create a linked batch of work_tracker.py backlog items from a confirmed vertical-slice/tracer-bullet ticket breakdown. |
 | [`toolkit_checkout.py`](#agentscriptstoolkitcheckoutpy) | Locate the agent-toolkit source checkout. |
+| [`work_tracker.py`](#agentscriptsworktrackerpy) | work_tracker.py v2 — slug IDs, structured dependency graph, pure render. |
+| [`work_tracker_commands.py`](#agentscriptsworktrackercommandspy) | Canonical work_tracker subcommand names, shared by CLI dispatch and slug validation. |
+| [`work_tracker_formatting.py`](#agentscriptsworktrackerformattingpy) | Pure text-formatting helpers shared by the backlog dashboard and recap. |
+| [`work_tracker_mutation.py`](#agentscriptsworktrackermutationpy) | Typed mutation service and transaction manager for work_tracker (Candidate 12). |
+| [`work_tracker_read.py`](#agentscriptsworktrackerreadpy) | Pure read-only facade over the work_tracker backlog store. |
+| [`work_tracker_storage.py`](#agentscriptsworktrackerstoragepy) | Backlog persistence, lock coordination, and journal primitives. |
+| [`work_tracker_types.py`](#agentscriptsworktrackertypespy) | Backlog data model — the on-disk shapes shared across the work_tracker stack. |
 | [`worker_invariant_audit.py`](#agentscriptsworkerinvariantauditpy) | worker_invariant_audit.py — read-only audit of real pi worker runs. |
 | [`worker_run_metrics.py`](#agentscriptsworkerrunmetricspy) | worker_run_metrics.py — read-only worker-run metrics report. |
 | [`worktree.py`](#agentscriptsworktreepy) | worktree.py — automated worktree creation and dependency bootstrapping. |
@@ -203,7 +204,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root() -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -340,7 +341,7 @@ Read-only snapshot lookup over the backlog store for guard consumers.
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `GUARD_RAILS_STORE`
-- Depends on: `agent_toolkit_paths.py`, `dev_status_storage.py`
+- Depends on: `agent_toolkit_paths.py`, `work_tracker_storage.py`
 - Public classes:
   - `class ClaimInfo` — The fields of a claim record the guard's verdict logic reads.
   - `class BacklogClaimLookup(Protocol)` — Read-only view of the backlog store, as guard consumers need it.
@@ -348,7 +349,7 @@ Read-only snapshot lookup over the backlog store for guard consumers.
 - Public functions:
   - `layout_error() -> agent_toolkit_paths.LayoutError | None` — The layout error that stops the backlog store resolving now, if any.
   - `backlog_items_path() -> Path` — Where the backlog store lives.
-- Tested by: `test/test_backlog_claim_lookup.py`, `test/test_dev_status_read.py`, `test/test_guard_rails.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_stale_base.py`
+- Tested by: `test/test_backlog_claim_lookup.py`, `test/test_guard_rails.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_stale_base.py`, `test/test_work_tracker_read.py`
 
 ### `agent-scripts/bundle_drift_check.py`
 
@@ -415,7 +416,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_dev_status.py`, `test/test_dev_status_integration_merge.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/copilot_author_model.py`
 
@@ -475,362 +476,12 @@ decision_registry.py — promote settled grill decisions into the decision regis
 
 ### `agent-scripts/dev_status.py`
 
-dev_status.py v2 — slug IDs, structured dependency graph, pure render.
+dev_status.py — forwarder to work_tracker.py, removed once every machine is switched.
 
 - Installed at: `~/.agent-toolkit/scripts/dev_status.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): deterministic backlog dashboard v2
-  - `--quiet/-q`
-  - `--verbose/-v`
-  - `--compact` — single-line structured confirmation on stdout instead of full dashboard (default: False)
-  - `--full/--no-compact` — force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)
-- Subcommands:
-  - `render` — render dashboard (pure — no side effects)
-  - `list [--status <STATUS>] [--raw]` — grouped backlog table (--raw for tab-separated output)
-    - `--status` — only show items with this status (choices computed at runtime)
-    - `--raw` — machine-readable TSV (id\tstatus\tsummary) instead of the table
-  - `ready [--prefix <PREFIX>]` — print the READY bucket as JSON (open, unblocked, full records)
-    - `--prefix` — only items whose slug starts with this (e.g. meta-)
-  - `show <slug|N>` — print full JSON for an item
-  - `validate` — read-only store validation: load, parse, schema-check every store, render the dashboard without the claim sweep, list grill sessions, validate ticket batches, and resolve related_files paths -- no writes, no migration scope
-  - `add '{"id": "my-slug", "summary": "...", "priority": "high"}'` — append a new item (id required in JSON)
-  - `update <slug|N> '{"field": "value", "priority": "high"}' [--if-rev <N>]` — merge JSON patch into an item
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `start <slug|N> [--if-rev <N>] [--force] [--no-worktree-check] [--claimed-by HARNESS]` — mark item in-progress
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-    - `--force/-f` — force start even if item is actively claimed by another session
-    - `--allow-main/--no-worktree-check` — allow starting item from the main/master repository checkout
-    - `--claimed-by` — override claimed harness/session identifier
-  - `done <slug|N> [--if-rev <N>]` — mark item done
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `obe <slug|N> [--reason TEXT] [--reason-file <path>] [--superseded-by REF] [--if-rev <N>] [--force]` — close an open item as overtaken by events (its need went away without this item doing the work)
-    - `--reason` — why the need went away
-    - `--reason-file` — read the reason from a file (use from shells: no quoting hazards)
-    - `--superseded-by` — what delivered the need instead: an item slug, commit, PR, or release
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-    - `--force/-f` — take over a live foreign claim on the item (audited, as reopen does)
-  - `reopen <slug|N> [--if-rev <N>] [--force]` — return an in-progress, done, or obe item to open (releases claim)
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-    - `--force/-f` — release the claim even while another session actively holds it
-  - `review <slug|N> [--if-rev <N>]` — submit (or re-submit) an item for review
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `approve <slug|N> [--if-rev <N>]` — approve an in-review item, marking it done
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `reject <slug|N> <feedback> [--if-rev <N>]` — reject an in-review item, sending it back to in-progress
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `sendback <slug|N> --feedback <path> --round <n> [--if-rev <N>]` — record a durable send-back event (feedback path + round) without changing the item's status/claim/gate
-    - `--feedback` — the feedback file path (required)
-    - `--round` — the send-back round number (an integer >= 1) (required)
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `gate-set <slug|N> '{"required": true, "criteria": ["..."]}' [--if-rev <N>]` — classify an item's judgment-verification gate
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `gate-pass <slug|N> ['{"coverage": {"1": "run:<run_id>" | "manual:<note>"}}'] [--verifier-token-file PATH] [--if-rev <N>]` — record that an item's gate criteria are satisfied
-    - `json` — per-criterion coverage: run evidence or a manual note per criterion (nargs: ?)
-    - `--verifier-token-file` — path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to WORK_TRACKER_VERIFIER_TOKEN_FILE)
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `acceptance-set <slug|N> '{"criteria": [{"text": "...", "refs": [{"repo": "...", "path": "...", "clause": "..."}]}], "independent_verifier": false}' [--if-rev <N>] [--operator-override] [--rotate-token]` — set or replace an item's contract-derived acceptance criteria
-    - `--if-rev` — required even for a slug id; get the current value from render/list/show immediately before this call
-    - `--operator-override` — lift the freeze on a worked item (records an override history entry and invalidates the gate); operator only
-    - `--rotate-token` — regenerate the verifier token for unchanged acceptance (recovers a lost token file); records a rotate history entry
-  - `verifier-check <slug|N> --verifier-token-file PATH` — exit 0 iff the token file holds this item's verifier token
-    - `--verifier-token-file` — path to the verifier token file (never the token value) (required)
-  - `contract-touch <slug|N> [--repo PATH] [--commit <rev>] [--range <base>..<head>]` — list acceptance contract refs touched by a diff, as JSON
-    - `--repo` — git repository to inspect (may name a subdirectory, worktree, or symlink)
-    - `--commit` — inspect one commit's diff instead of the staged diff
-    - `--range` — inspect every commit on the branch instead of the staged diff
-  - `slug-check [--slug <slug|N>] --repo PATH [--allow <ALLOW>]` — refuse a staged diff that adds a backlog slug (commit-gate guard)
-    - `--slug` — the landing item; its resolved slug joins the scan universe
-    - `--repo` — git repository to scan (normalized to the worktree root) (required)
-    - `--allow` — override exactly one finding with a recorded reason (repeatable; no blanket bypass)
-  - `cited-by <path>` — report items whose related_files cites each path (read-only; exit 0/1/2)
-    - `paths` — candidate path(s) to check for citations (files or directories) (nargs: +)
-  - `run <slug|N> [--if-rev <N>] [--timeout SECONDS] [--cwd PATH] -- <command...>` — execute a command and record it as run evidence for an item
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-    - `--timeout` — kill the command after this many seconds (default: 1800) (default: 1800.0)
-    - `--cwd` — working directory for the command (default: the item's own worktree; else a related repo's main checkout only when it is on the item's merge target with the work merged; else refuse. With no related repo, the session cwd)
-    - `command` — command to execute and record (everything after --; no shell) (nargs: *)
-  - `runs <slug|N>` — list recorded run evidence for an item
-  - `machine-id [--repair]` — print this machine's id; --repair fixes a missing or invalid id file
-    - `--repair` — create a missing id, or back up and replace an invalid one; never changes a valid id or an unreadable file
-  - `backfill-gate [--apply]` — stamp an explicit inert gate on legacy items
-    - `--apply` — write changes (default: dry run)
-  - `rename <slug|N> <new_slug> [--if-rev <N>]` — rename slug (rewrites all references)
-    - `--if-rev` — required when <old_slug> is numeric; get the current value from render/list/show immediately before this call
-  - `remove <slug|N> [--if-rev <N>]` — permanently remove one item by slug or number
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `block <slug|N> <blocker-slug> [--if-rev <N>]` — add a blocker to an item
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `unblock <slug|N> <blocker-slug> [--if-rev <N>]` — remove a blocker from an item
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `prune --force` — permanently remove closed (done/obe) and resolved items past 14 days
-    - `--force` — required to prevent accidental prune (required)
-  - `archive [--older-than <days>] [--dry-run]` — move closed (done/obe) items past the cutoff to items-archive.json
-    - `--older-than` — close-date age threshold in whole days, N or Nd, at least 1 (default: 14d) (default: 14d)
-    - `--dry-run` — preview items to archive without moving them
-  - `recap [--refresh] [--backend <BACKEND>]` — print a friendly prose recap of recent activity
-    - `--refresh` — bypass the freshness cache and regenerate the recap now
-    - `--backend` — force this backend instead of priority-order fallback (choices computed at runtime)
-  - `worktree [<item>] [--repo <REPO>] [--branch <BRANCH>] [--dest <DEST>] [--base <BASE>] [--skip-bootstrap] [--force] [--json]` — create or reuse a git worktree and bootstrap dependencies
-    - `item` — Backlog item slug, numeric position, or branch name (nargs: ?)
-    - `--repo` — Path to git repository
-    - `--branch` — Branch name for worktree
-    - `--dest` — Explicit destination path for the worktree
-    - `--base` — Start point for a newly created branch (default: the item's integration_branch, else HEAD)
-    - `--skip-bootstrap` — Skip dependency bootstrapping (default: False)
-    - `--force/-f` — Pass --force to git worktree add (default: False)
-    - `--json` — Emit structured result as JSON (default: False)
-  - `integration-merge <slug|N> [--push] [--repo <REPO>] [--branch <BRANCH>]` — merge an integration-branch item through a temporary worktree without touching main checkout HEAD
-    - `--push` — push to remote after merging (default: False)
-    - `--repo` — Path to git repository
-    - `--branch` — Source branch to merge (default: item slug)
-  - `pending` — manage pending (waiting-on-reply) items
-  - `pending add '{"id", "description", "kind", ["source_ref"], ["context"], ["next_steps"], ["blocking"], ["sent_at"], ["due"]}'` — track a new pending item
-  - `pending update <slug|N> '{"status": "reply_received", ...}' [--if-rev <N>]` — merge a JSON patch into an existing pending item
-    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `pending list` — list pending items as JSON lines
-  - `out-of-scope` — record/browse rejected feature concepts (distinct from 'reject', which sends an in-review item back for rework)
-  - `out-of-scope add <concept-slug> --reason-file <path> [--related-item <backlog-slug>]` — record a rejected concept
-    - `--reason-file` (required)
-  - `out-of-scope link <concept-slug> <backlog-slug>` — reference a backlog item from a rejected concept
-  - `out-of-scope unlink <concept-slug> <backlog-slug>` — remove a backlog-item reference from a rejected concept
-  - `out-of-scope remove <concept-slug>` — delete a rejected concept's record
-  - `out-of-scope list` — list rejected concepts, newest-first
-  - `out-of-scope show <concept-slug>` — print a rejected concept's full record
-- Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
-- Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_types.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `worktree.py`
-- Public functions:
-  - `format_compact_confirmation(cmd: str, slug: str, status: str, rev: int, ref: str | int | None = None, detail: str = '') -> str` — Format a single-line structured confirmation for mutating commands under compact mode.
-  - `machine_id() -> str` — Return this machine's stable short id, creating it on first use.
-  - `load_items() -> list[BacklogItem]` — Load all backlog items from :func:`dev_status_storage.items_file`.
-  - `save_items(items: list[BacklogItem]) -> None` — Atomically persist ``items`` to :func:`dev_status_storage.items_file`.
-  - `load_pending() -> list[PendingItem]` — Load all pending items from :func:`dev_status_storage.pending_file`.
-  - `save_pending(pending_items: list[PendingItem]) -> None` — Atomically persist ``pending_items`` to :func:`dev_status_storage.pending_file`.
-  - `load_archive() -> list[BacklogItem]` — Load all archived backlog items from :func:`dev_status_storage.archive_file`.
-  - `save_archive(items: list[BacklogItem]) -> None` — Atomically persist ``items`` to :func:`dev_status_storage.archive_file`.
-  - `load_all_items() -> list[BacklogItem]` — Load all items across archive and live stores, with live items shadowing archive.
-  - `backlog_lock(*, require_identity: bool = True) -> Iterator[None]` — Hold an exclusive lock over a mutating command's full read-modify-write cycle.
-  - `out_of_scope_lock() -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's read-modify-write cycle.
-  - `load_rev() -> int` — Read the current revision counter.
-  - `bump_rev() -> int` — Increment and persist the revision counter.
-  - `serial_safety(item: BacklogItem) -> tuple[bool, str | None]` — Whether one READY item is safe for isolated serial delegation.
-  - `render(items: list[BacklogItem] | None = None, pending_items: list[PendingItem] | None = None, *, out: TextIO | None = None, err: TextIO | None = None, rev: int | None = None, dispatch: bool = False) -> None` — Render the full dashboard: pending items, then the five backlog sections.
-  - `append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None` — Append one event to the journal, best-effort.
-  - `load_runs(item: str | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`dev_status_storage.runs_file`, optionally for one item.
-  - `write_runs_file(runs: Sequence[RunRecord]) -> None` — Atomically rewrite :func:`dev_status_storage.runs_file` with ``runs`` (one JSON line each).
-  - `append_run_record(record: RunRecord) -> bool` — Append one run-evidence row to :func:`dev_status_storage.runs_file` (best-effort).
-  - `read_journal_entries(within_hours: float | None = None, *, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
-  - `confirm_resolution(cmd: str, arg: str | int, item: BacklogItem | PendingItem, summary_key: str = 'summary', *, quiet: bool = False) -> None` — Echo what a mutating command resolved to, so misresolution is visible.
-  - `format_run_rows(runs: list[RunRecord]) -> list[str]` — One ``runs`` listing line per record, naming the commit and checkout.
-  - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
-- Subcommand handlers: `cmd_internal_regen`, `cmd_recap`, `cmd_worktree`, `cmd_integration_merge`, `cmd_render`, `cmd_ready`, `cmd_list`, `cmd_show`, `cmd_validate`, `cmd_add`, `cmd_update`, `cmd_start`, `cmd_done`, `cmd_obe`, `cmd_reopen`, `cmd_review`, `cmd_approve`, `cmd_reject`, `cmd_sendback`, `cmd_gate_set`, `cmd_gate_pass`, `cmd_acceptance_set`, `cmd_verifier_check`, `cmd_contract_touch`, `cmd_slug_check`, `cmd_cited_by`, `cmd_run`, `cmd_machine_id`, `cmd_runs`, `cmd_backfill_gate`, `cmd_rename`, `cmd_block`, `cmd_unblock`, `cmd_out_of_scope_add`, `cmd_out_of_scope_link`, `cmd_out_of_scope_unlink`, `cmd_out_of_scope_remove`, `cmd_out_of_scope_list`, `cmd_out_of_scope_show`, `cmd_pending_add`, `cmd_pending_update`, `cmd_pending_list`, `cmd_remove`, `cmd_prune`, `cmd_archive`
-- Tested by: `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_dev_status_storage.py`, `test/test_dev_status_validate.py`, `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`
-
-### `agent-scripts/dev_status_commands.py`
-
-Canonical dev_status subcommand names, shared by CLI dispatch and slug validation.
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_commands.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
-- Tested by: nothing
-
-### `agent-scripts/dev_status_formatting.py`
-
-Pure text-formatting helpers shared by the backlog dashboard and recap.
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_formatting.py` (all harnesses)
-- Entrypoint: not executable, no shebang
-- CLI: none (library module).
-- Public functions:
-  - `section_top(title: str, width: int) -> str` — Render a section's top border with an embedded title.
-  - `section_bottom(width: int) -> str` — Render a section's bottom border.
-  - `ellipsize(text: str, limit: int) -> str` — Truncate ``text`` to ``limit`` display chars with a trailing ``…``.
-  - `project_prefix(slug: str, known_prefixes: Sequence[str]) -> str` — Extract a canonical project prefix, with a generic slug fallback.
-  - `project_divider(project: str, count: int, width: int) -> str` — Render an uncolored divider row for a project group.
-  - `format_age(seconds: float) -> str` — Render an age in seconds as a short marker: ``45m`` or ``3h``.
-  - `render_changelog(entries: list[dict[str, object]], parse_timestamp: Callable[[object], datetime | None], max_lines: int = 60) -> str` — Pre-render non-completion journal entries into dense, per-item prompt facts.
-  - `render_done_facts(items: list[dict[str, object]], done_stamp: Callable[[dict[str, object]], datetime | None]) -> str` — Render selected completed items as dated, slug-free prompt facts.
-  - `bucket_summary(in_progress: int, ready: int, blocked: int, in_review: int, done: int, pending: int) -> str` — Render bucket section counts as a compact recap-prompt fact.
-  - `build_recap_prompt(changelog: str, buckets: str, completed: str, template: str = RECAP_PROMPT) -> str` — Build the recap prompt from activity, selected completions, and counts.
-  - `recap_is_abbrev_boundary(text: str, dot: int) -> bool` — True when the dot at ``dot`` is an abbreviation or initial.
-  - `recap_last_sentence_cut(text: str, budget: int, min_keep: int, is_abbrev_boundary: Callable[[str, int], bool] = recap_is_abbrev_boundary) -> int | None` — Return the last acceptable sentence boundary within ``budget``.
-  - `normalize_recap_text(raw: str, max_chars: int, min_keep: int, last_sentence_cut: Callable[[str, int, int], int | None] = recap_last_sentence_cut) -> str` — Strip presentation noise and fit backend recap prose within a budget.
-- Tested by: `test/test_dev_status_formatting.py`
-
-### `agent-scripts/dev_status_mutation.py`
-
-Typed mutation service and transaction manager for dev_status (Candidate 12).
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_mutation.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI: none (library module).
-- Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `COPILOT_CLI`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`, `WORK_TRACKER_CLAIM_TTL_SECONDS`, `WORK_TRACKER_HARNESS`, `WORK_TRACKER_VERIFIER_TOKEN_FILE`
-- Depends on: `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_storage.py`, `dev_status_types.py`, `harness_spec.py`, `rename_transition.py`, `worktree_provenance.py`
-- Exceptions:
-  - `class BacklogMutationError(Exception)` — Base class for all typed mutation refusals.
-  - `class RevisionConflictError(BacklogMutationError)` — Refusal when --if-rev is missing or stale on numeric position mutations.
-  - `class GateUnmetError(BacklogMutationError)` — Refusal when completing an item whose verification gate is unmet.
-  - `class NotFoundError(BacklogMutationError)` — Refusal when a slug or numeric position cannot be found.
-  - `class ClaimCollisionError(BacklogMutationError)` — Refusal when start is attempted on an item actively claimed elsewhere.
-  - `class DuplicateSlugError(BacklogMutationError)` — Refusal when a proposed slug collides with an existing item or pool.
-  - `class InvalidItemStateError(BacklogMutationError)` — Refusal when an item's current state forbids the requested transition.
-  - `class ValidationError(BacklogMutationError)` — Refusal when request payload fails semantic validation rules.
-  - `class CycleError(ValidationError)` — Refusal when adding a dependency would create a cycle.
-- Public classes:
-  - `class MutationResult` — Carries post-mutation snapshot and metadata for the adapter to render.
-  - `class RunResult` — Distinct result shape for cmd_run execution and evidence recording.
-  - `class SendbackResult` — Result shape for cmd_sendback: a journaled event with no item mutation.
-  - `class NewItemRequest`
-  - `class ItemUpdateRequest` — Content-field update; lifecycle fields are not requestable here.
-  - `class GateSetRequest`
-  - `class GatePassRequest`
-  - `class AcceptanceSetRequest`
-  - `class PendingAddRequest`
-  - `class PendingUpdateRequest`
-  - `class SlugFinding` — One staged added line (or staged blob line) containing a backlog id.
-  - `class SlugCheckResult` — Outcome of :func:`slug_check`: findings, applied overrides, diff hash.
-  - `class BacklogTransaction(Protocol)` — Transaction interface providing single-lock fail-fast batch adds.
-- Public functions:
-  - `today() -> str` — Return today's date as an ISO-8601 string (``YYYY-MM-DD``).
-  - `validate_slug(slug: str, context: str = '') -> str | None` — Validate a candidate item slug.
-  - `build_index(items: list[BacklogItem]) -> BacklogIndex` — Build a slug -> item lookup for ``items``.
-  - `effective_blockers(item: BacklogItem, index: BacklogIndex) -> list[str]` — Return ``item``'s ``blocked_by`` slugs whose referent isn't terminal.
-  - `detect_cycle(start: str, new_dep: str, index: BacklogIndex) -> bool` — Check whether adding ``new_dep`` as a blocker of ``start`` would cycle.
-  - `prefix_of(slug: str) -> str` — The slug's prefix, preferring the longest known one.
-  - `is_worker_safe(prefix: str) -> bool` — Whether a worker may be handed items under this prefix.
-  - `resolve_id(arg: str, items: list[BacklogItem], pending_items: list[PendingItem]) -> tuple[str, str]` — Resolve a display number or slug to a ``(kind, slug)`` pair.
-  - `require_kind(cmd: str, arg: str, kind: str, expected: str) -> None` — Raise ValidationError if ``kind`` doesn't match ``expected``.
-  - `enforce_rev_guard(cmd: str, id_arg: str, if_rev_arg: int | None, current_rev: int, items: list[BacklogItem], pending_items: list[PendingItem]) -> None` — Refuse a numeric-id mutation that lacks a fresh --if-rev.
-  - `add_item(request: NewItemRequest, *, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Append a new backlog item.
-  - `update_item(slug_or_id: str, request: ItemUpdateRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Merge an update request into a backlog item.
-  - `start_item(slug_or_id: str, *, if_rev: int | None = None, claimed_by: str | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Mark a backlog item in-progress.
-  - `done_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Mark a backlog item done.
-  - `obe_item(slug_or_id: str, *, reason: str, superseded_by: str | None = None, if_rev: int | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Close an open item as overtaken by events (its need went away).
-  - `review_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Submit (or re-submit) an item for review.
-  - `approve_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Accept an in-review item, marking it done.
-  - `reject_item(slug_or_id: str, feedback: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Send an in-review item back to in-progress with feedback.
-  - `sendback_item(slug_or_id: str, feedback_path: str, round_num: int, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> SendbackResult` — Append one durable ``sendback`` journal event for a rework feedback round.
-  - `reopen_item(slug_or_id: str, *, if_rev: int | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Return an in-progress, done, or obe item to ``open``, releasing its claim.
-  - `block_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Add a blocker to a backlog item.
-  - `unblock_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Remove a blocker from a backlog item.
-  - `set_gate(slug_or_id: str, request: GateSetRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Classify an item's judgment-step verification gate.
-  - `set_acceptance(slug_or_id: str, request: AcceptanceSetRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Set or replace an item's contract-derived acceptance record.
-  - `pass_gate(slug_or_id: str, request: GatePassRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None, verifier_token_file: str | None = None) -> MutationResult` — Record that an item's gate criteria are satisfied.
-  - `verifier_check(slug_or_id: str, token_file: str, *, items_path: Path | None = None) -> str` — Return ``"valid"`` when ``token_file`` hashes to the item's stored token.
-  - `contract_touch(slug_or_id: str, *, repo: str | None = None, commit: str | None = None, range_spec: str | None = None, items_path: Path | None = None) -> list[dict[str, object]]` — List acceptance contract refs touched by a staged diff, commit, or range.
-  - `slug_check(slug_or_id: str | None = None, *, repo: str, overrides: Sequence[tuple[str, str]] | None = None, items_path: Path | None = None) -> SlugCheckResult` — Scan a staged diff for added lines containing a backlog-store id.
-  - `rename_item(old_slug_or_id: str, new_slug: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Rename a slug and rewrite every reference to it across both pools.
-  - `remove_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Permanently delete one backlog item.
-  - `run_item(slug_or_id: str, command: Sequence[str], *, if_rev: int | None = None, timeout: float | None = None, cwd: str | None = None, items_path: Path | None = None) -> RunResult` — Execute a command and record it as run evidence.
-  - `add_pending_item(request: PendingAddRequest, *, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Track a new waiting-on-someone-else item.
-  - `update_pending_item(slug_or_id: str, request: PendingUpdateRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Merge an update request into a pending item.
-  - `mutation_transaction(*, items_path: Path | None = None, verbose: bool = False) -> Iterator[BacklogTransaction]` — Hold backlog_lock once for batch operations; yields BacklogTransaction.
-- Tested by: `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_dev_status_run_cwd.py`, `test/test_harness_spec.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_slug_check.py`
-
-### `agent-scripts/dev_status_read.py`
-
-Pure read-only facade over the dev_status backlog store.
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_read.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI: none (library module).
-- Depends on: `backlog_claim_lookup.py`, `dev_status_storage.py`, `dev_status_types.py`
-- Public classes:
-  - `class BacklogQuery` — Optional filters for facade item queries.
-  - `class BacklogSnapshot` — In-memory read-only view over one backlog item snapshot.
-  - `class DevStatusClaimLookup` — ``BacklogClaimLookup`` implementation over one dev_status snapshot.
-- Public functions:
-  - `get_item(slug_or_id: str, *, items_path: Path | None = None) -> BacklogItem | None` — Load a fresh snapshot and return one exact stored-id match.
-  - `ready_items(query: BacklogQuery | None = None, *, items_path: Path | None = None) -> list[BacklogItem]` — Load a fresh snapshot and return its transitive READY items.
-  - `in_progress_items(*, items_path: Path | None = None) -> list[BacklogItem]` — Load a fresh snapshot and return its in-progress items.
-  - `item_status(slug_or_id: str, *, items_path: Path | None = None) -> str | None` — Load a fresh snapshot and return one item's status.
-  - `claim_info(slug_or_id: str, *, items_path: Path | None = None) -> ClaimInfo | None` — Load a fresh snapshot and return one item's claim info.
-- Tested by: `test/test_dev_status_mutation.py`, `test/test_dev_status_read.py`
-
-### `agent-scripts/dev_status_storage.py`
-
-Backlog persistence, lock coordination, and journal primitives.
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_storage.py` (all harnesses)
-- Entrypoint: not executable, no shebang
-- CLI: none (library module).
-- Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status_types.py`, `fault_checkpoint.py`, `migration_lock.py`
-- Exceptions:
-  - `class MachineIdError(RuntimeError)` — This machine's id file cannot be read, is invalid, or cannot be created.
-  - `class BacklogLockStoreMismatch(RuntimeError)` — A nested backlog operation targeted a different store than the outer one.
-- Public classes:
-  - `class MachineIdRepair` — What ``repair_machine_id`` did.
-- Public functions:
-  - `data_dir() -> Path` — The backlog store directory for the current layout.
-  - `items_file() -> Path`
-  - `archive_file() -> Path`
-  - `pending_file() -> Path`
-  - `meta_file() -> Path`
-  - `lock_file() -> Path`
-  - `journal_file() -> Path`
-  - `runs_file() -> Path`
-  - `slug_overrides_file() -> Path` — Sidecar recording every slug-check override with its reason.
-  - `machine_id_file() -> Path`
-  - `verifier_dir() -> Path` — Directory holding per-item verifier-token plaintext files.
-  - `verifier_token_path(slug: str) -> Path` — The published token path for ``slug`` (``<slug>.token``).
-  - `verifier_token_new_path(slug: str) -> Path` — The in-flight publication path for ``slug`` (``<slug>.token.new``).
-  - `recap_cache_file() -> Path`
-  - `recap_regen_lock_file() -> Path`
-  - `out_of_scope_dir() -> Path` — The out-of-scope concept store directory for the current layout.
-  - `out_of_scope_index_file() -> Path`
-  - `out_of_scope_lock_file() -> Path`
-  - `operation_machine_id() -> str | None` — The id resolved for the backlog operation in progress, if any.
-  - `machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> str` — Return this machine's stable short id, creating it once if missing.
-  - `repair_machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> MachineIdRepair` — Create a missing id or replace a readable-but-invalid one; never touch a valid one.
-  - `backup_before_bulk_delete(path: Path) -> None` — Snapshot a data file before a filter-based bulk deletion.
-  - `load_items(path: Path | None = None) -> list[BacklogItem]` — Load all backlog items from ``path`` (defaults to :func:`items_file`).
-  - `save_items(items: list[BacklogItem], path: Path | None = None) -> None` — Atomically persist ``items`` to ``path`` (defaults to :func:`items_file`).
-  - `load_archive(path: Path | None = None) -> list[BacklogItem]` — Load all archived backlog items from ``path`` (defaults to :func:`archive_file`).
-  - `save_archive(items: list[BacklogItem], path: Path | None = None) -> None` — Atomically persist ``items`` to ``path`` (defaults to :func:`archive_file`).
-  - `archived_ids(path: Path | None = None) -> set[str]` — Return the slugs held in the archive store, which no new item may reuse.
-  - `load_all_items(items_path: Path | None = None, archive_path: Path | None = None) -> list[BacklogItem]` — Load all items across archive and live stores, with live items shadowing archive.
-  - `load_pending(path: Path | None = None) -> list[PendingItem]` — Load all pending items from ``path`` (defaults to :func:`pending_file`).
-  - `save_pending(pending_items: list[PendingItem], path: Path | None = None) -> None` — Atomically persist ``pending_items`` to ``path`` (defaults to :func:`pending_file`).
-  - `load_rev(meta_file: Path | None = None) -> int` — Read the current revision counter.
-  - `bump_rev(meta_file: Path | None = None) -> int` — Increment and persist the revision counter.
-  - `backlog_lock(data_dir: Path | None = None, lock_file: Path | None = None, *, require_identity: bool = True, machine_id_file: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over a mutating command's full read-modify-write cycle.
-  - `out_of_scope_lock(out_of_scope_dir: Path | None = None, lock_file: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's cycle.
-  - `load_out_of_scope_index(path: Path | None = None) -> dict[str, dict[str, object]]` — Load the out-of-scope concept index, or ``{}`` if it doesn't exist yet.
-  - `save_out_of_scope_index(index: dict[str, dict[str, object]], path: Path | None = None) -> None` — Atomically persist the out-of-scope concept index.
-  - `out_of_scope_md_path(slug: str, out_of_scope_dir: Path | None = None) -> Path` — Path to a concept's freeform-reason markdown file.
-  - `journal_entry(cmd: str, kind: str, rev: int, *, slug: str | None = None, summary: str | None = None, from_status: str | None = None, to_status: str | None = None, fields: list[str] | None = None, feedback: str | None = None, reason: str | None = None, count: int | None = None, wait_seconds: float | None = None, detail: str | None = None, diagnostic: bool | None = None, round: int | None = None) -> dict[str, object]` — Build one journal entry: a fixed envelope plus structured optionals.
-  - `append_journal_event(entry: dict[str, object], *, journal_file: Path | None = None, data_dir: Path | None = None, verbose: bool = False) -> bool` — Append one event to the journal, durably.
-  - `parse_journal_ts(raw: object) -> datetime | None` — Parse a journal entry's ``ts`` field into an aware UTC ``datetime``.
-  - `read_journal_entries(within_hours: float | None = None, *, journal_file: Path | None = None, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
-  - `journal_last_entry_within(hours: float, *, journal_file: Path | None = None) -> bool` — Cheap pre-spawn check: does the journal's last entry fall within ``hours``?
-  - `journal_last_entry_age_seconds(*, journal_file: Path | None = None) -> float | None` — Age in seconds of the journal's last entry, or None if empty/unreadable.
-  - `load_runs(item: str | None = None, *, runs_file: Path | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`runs_file`, optionally for one item.
-  - `write_runs_file(runs: Sequence[RunRecord], *, runs_file: Path | None = None) -> None` — Atomically rewrite :func:`runs_file` with ``runs``.
-  - `append_run_record(record: RunRecord, *, runs_file: Path | None = None, data_dir: Path | None = None) -> bool` — Append one run-evidence row to :func:`runs_file` (best-effort).
-  - `load_recap_cache(path: Path | None = None) -> dict[str, object] | None` — Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed.
-  - `save_recap_cache(backend: str, text: str, board_fingerprint: str, path: Path | None = None) -> None` — Atomically persist a recap result.
-- Tested by: `test/test_dev_status.py`, `test/test_dev_status_acceptance.py`, `test/test_dev_status_mutation.py`, `test/test_dev_status_read.py`, `test/test_dev_status_storage.py`, `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`
-
-### `agent-scripts/dev_status_types.py`
-
-Backlog data model — the on-disk shapes shared across the dev_status stack.
-
-- Installed at: `~/.agent-toolkit/scripts/dev_status_types.py` (all harnesses)
-- Entrypoint: not executable, no shebang
-- CLI: none (library module).
-- Public classes:
-  - `class Gate(TypedDict)` — A judgment-step verification checkpoint on a backlog item.
-  - `class ContractRef(TypedDict)` — One contract clause a criterion cites.
-  - `class AcceptanceCriterion(TypedDict)` — One acceptance criterion plus the contract clauses it cites.
-  - `class Acceptance(TypedDict)` — Contract-derived acceptance criteria locked against worker weakening.
-  - `class RunRecord(TypedDict)` — One recorded command execution — a row of the ``runs.jsonl`` sidecar.
-  - `class ObeRecord(TypedDict)` — Why an item was closed as overtaken by events.
-  - `class BacklogItem(TypedDict)` — A single backlog item as stored in ``items.json`` (schema v2).
-  - `class PendingItem(TypedDict)` — A single waiting-on-someone-else item as stored in ``pending_items.json``.
-- Public functions:
-  - `blocker_resolved(dep: BacklogItem | None) -> bool` — Whether a ``blocked_by`` referent no longer holds its dependent back.
+- Depends on: `work_tracker_impl.py`
 - Tested by: nothing
 
 ### `agent-scripts/fault_checkpoint.py`
@@ -982,7 +633,7 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
   - `render_shared_helpers_pointer(modules: Sequence[ModuleInterface]) -> str | None` — Render the one-line pointer to the shared-helpers module, if it is here.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
 - Subcommand handlers: `cmd_function_name`
-- Tested by: `test/test_dev_status_tool_action_coverage.py`, `test/test_gen_interfaces.py`, `test/test_harness_spec.py`
+- Tested by: `test/test_gen_interfaces.py`, `test/test_harness_spec.py`, `test/test_work_tracker_tool_action_coverage.py`
 
 ### `agent-scripts/gen_keybinds.py`
 
@@ -1152,7 +803,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `plan <path> [--session <SESSION>]` — record the path of the model-authored plan artifact
     - `--session/-s` — session slug or unique substring (default: most recent)
   - `mark-pending-execution [--backlog-slug <BACKLOG_SLUG>] [--session <SESSION>]` — flag a session's plan as ready for clear-and-go resume
-    - `--backlog-slug` — dev_status.py item this plan belongs to, if any
+    - `--backlog-slug` — work_tracker.py item this plan belongs to, if any
     - `--session/-s` — session slug or unique substring (default: most recent)
   - `pending-plan [--consume]` — print (and optionally consume) the most recent pending-execution plan
     - `--consume` — clear pending_execution on the printed session (one-shot)
@@ -1226,7 +877,7 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `--verbose/-v`
 - Environment: `GUARD_RAILS_LIVE_REPO`, `GUARD_RAILS_NO_FAST_PATH`, `GUARD_RAILS_OFF`
 - Explicit exit codes: `0`
-- Depends on: `agent_toolkit_paths.py`, `backlog_claim_lookup.py`, `cli_common.py`, `dev_status_impl.py`, `dev_status_storage.py`, `migration_lock.py`, `worktree_provenance.py`
+- Depends on: `agent_toolkit_paths.py`, `backlog_claim_lookup.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
 - Public classes:
   - `class Request` — A normalized tool call: what family, from where, against which path (write-family) or command (bash-family).
   - `class Verdict`
@@ -1466,10 +1117,10 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--model` — model passed through to harness after a bare --
     - `--cwd` — scratch tab working directory
 - Filesystem constants:
-  - `DEV_STATUS = Path(__file__).parent / 'dev_status.py'`
+  - `DEV_STATUS = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `dev_status.py`, `dev_status_impl.py`, `dev_status_storage.py`, `dev_status_types.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1531,7 +1182,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `confirm_session_prompt_receipt(*, kind: str, tab: str, prompt: str, baseline: PromptReceiptBaseline, timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S) -> None` — Wait for a structured receipt; never resend or read a pane.
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
 - Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
-- Tested by: `test/test_copilot_author_model.py`, `test/test_dev_status_mutation.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_run_metrics.py`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
 
@@ -1600,11 +1251,11 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]]) -> list[LinkFinding]` — Return typed findings for manifest-recorded symlinks that links.toml no longer produces.
   - `live_backup_paths(manifest_entries: Iterable[dict[str, object]]) -> set[Path]` — Return manifest-recorded backups that are still live ``--rollback`` payload.
   - `check_unmanaged_files(managed_dirs: Sequence[ManagedDirSpec], links: Sequence[tuple[Path, Path, str, bool]], *, home: Path, dir_applies: Callable[[ManagedDirSpec], bool], manifest_entries: Iterable[dict[str, object]] = ()) -> tuple[list[LinkFinding], int]` — Report foreign entries in directories ``links.toml`` owns exclusively.
-- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`
+- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_work_tracker_forwarder.py`
 
 ### `agent-scripts/llm_backends.py`
 
-llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so dev_status.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it.
+llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so work_tracker.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it.
 
 - Installed at: `~/.agent-toolkit/scripts/llm_backends.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
@@ -1645,7 +1296,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `run_copilot(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its text output.
   - `run_pi(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Pi's headless mode and return its text output.
   - `run_opencode(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None) -> str` — Run opencode's default agent (no ``--agent`` override) and return its text output.
-- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_panel.py`, `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_dev_status.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_panel.py`, `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`, `test/test_work_tracker.py`
 
 ### `agent-scripts/migration_lock.py`
 
@@ -1678,7 +1329,7 @@ Machine-wide migration lock: writers share it, the toolkit-home migrator owns it
   - `exclusive(site: str, *, blocking: bool = True) -> Iterator[None]` — Hold the lock exclusively (the migrator).
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_status`, `cmd_hold`, `cmd_observations`
-- Tested by: `test/test_dev_status_validate.py`, `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`, `test/test_work_tracker_validate.py`
 
 ### `agent-scripts/notify.py`
 
@@ -1971,7 +1622,7 @@ standup.py — /standup skill CLI and read-only fetch service.
   - `last_working_day(ref: date) -> date`
   - `find_previous_standup(before: date, standup_data_dir: Path | None = None) -> dict[str, str] | None`
   - `load_config(config_file: Path | None = None) -> dict[str, object]`
-  - `load_canonical_pending(pending_file: Path | None = None) -> list[dict[str, object]]` — Read-only view of dev_status.py's pending-items store.
+  - `load_canonical_pending(pending_file: Path | None = None) -> list[dict[str, object]]` — Read-only view of work_tracker.py's pending-items store.
   - `git_commits(repos: list[str], since_days: int) -> tuple[list[dict[str, str]], list[SkippedSource]]`
   - `backlog_items(prefixes: list[str], recent_done_days: int, backlog_file: Path | None = None) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]], list[SkippedSource]]`
   - `fetch_standup(config: StandupConfig, sources: StandupSources, *, paths: StandupPaths, reference_date: date | None = None) -> StandupReport`
@@ -2059,16 +1710,16 @@ ticket_artifacts.py — find and file away untracked files in a ticket worktree.
 
 ### `agent-scripts/to_tickets_runner.py`
 
-to_tickets_runner.py — create a linked batch of dev_status.py backlog items from a confirmed vertical-slice/tracer-bullet ticket breakdown.
+to_tickets_runner.py — create a linked batch of work_tracker.py backlog items from a confirmed vertical-slice/tracer-bullet ticket breakdown.
 
 - Installed at: `~/.agent-toolkit/scripts/to_tickets_runner.py` (all harnesses)
 - Entrypoint: executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): Create a linked batch of dev_status.py backlog items from a confirmed ticket breakdown.
+- CLI (`argparse`): Create a linked batch of work_tracker.py backlog items from a confirmed ticket breakdown.
 - Subcommands:
   - `run <batch_file>` — create every ticket in a batch file
     - `batch_file` — path to the batch JSON file
 - Explicit exit codes: `1`, `3`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`
 - Exceptions:
   - `class BatchError(Exception)` — A problem with the batch itself: bad schema, a cycle, an unknown slug.
   - `class SlugCollisionError(Exception)` — A drafted slug collides with an unrelated, pre-existing item.
@@ -2078,12 +1729,12 @@ to_tickets_runner.py — create a linked batch of dev_status.py backlog items fr
   - `ensure_data_dir() -> None` — Create the batch artifact directory if it is missing.
   - `load_batch(path: Path) -> list[Ticket]` — Load and validate the batch file at ``path``.
   - `validate_batch(path: Path) -> list[Ticket]` — Validate and load the batch file at ``path``.
-  - `compute_order(tickets: list[Ticket], index: dev_status.BacklogIndex) -> list[str]` — Compute a safe creation order for ``tickets`` from their ``blocked_by`` edges.
-  - `plan_order(tickets: list[Ticket], index: dev_status_storage.BacklogIndex) -> list[str]` — Compute a safe creation order for ``tickets`` given existing ``index``.
+  - `compute_order(tickets: list[Ticket], index: work_tracker.BacklogIndex) -> list[str]` — Compute a safe creation order for ``tickets`` from their ``blocked_by`` edges.
+  - `plan_order(tickets: list[Ticket], index: work_tracker_storage.BacklogIndex) -> list[str]` — Compute a safe creation order for ``tickets`` given existing ``index``.
   - `load_state(batch_path: Path) -> dict[str, object] | None` — Load the state file for ``batch_path``, or ``None`` if absent/unreadable.
   - `write_state(batch_path: Path, state: dict[str, object]) -> None` — Atomically write ``state`` to ``batch_path``'s state file.
   - `delete_state(batch_path: Path) -> None` — Remove ``batch_path``'s state file, if any.
-  - `run_batch(batch_path: Path, open_transaction: Callable[[], AbstractContextManager[dev_status_mutation.BacklogTransaction]] = dev_status_mutation.mutation_transaction) -> list[str]` — Run :func:`_run_batch_unlocked` inside ONE migration scope.
+  - `run_batch(batch_path: Path, open_transaction: Callable[[], AbstractContextManager[work_tracker_mutation.BacklogTransaction]] = work_tracker_mutation.mutation_transaction) -> list[str]` — Run :func:`_run_batch_unlocked` inside ONE migration scope.
   - `run(batch_path: Path) -> list[str]` — Create every ticket in ``batch_path``'s batch, resuming if interrupted before.
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_run`
@@ -2102,6 +1753,366 @@ Locate the agent-toolkit source checkout.
   - `is_toolkit_checkout(path: Path) -> bool` — True when ``path`` has install.py and links.toml files and an agent-scripts/ dir.
   - `toolkit_checkout(*, env: Mapping[str, str] | None = None, home: Path | None = None, self_path: Path | None = None) -> Path` — Return the agent-toolkit checkout, resolved.
 - Tested by: `test/test_toolkit_checkout.py`
+
+### `agent-scripts/work_tracker.py`
+
+work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): deterministic backlog dashboard v2
+  - `--quiet/-q`
+  - `--verbose/-v`
+  - `--compact` — single-line structured confirmation on stdout instead of full dashboard (default: False)
+  - `--full/--no-compact` — force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)
+- Subcommands:
+  - `render` — render dashboard (pure — no side effects)
+  - `list [--status <STATUS>] [--raw]` — grouped backlog table (--raw for tab-separated output)
+    - `--status` — only show items with this status (choices computed at runtime)
+    - `--raw` — machine-readable TSV (id\tstatus\tsummary) instead of the table
+  - `ready [--prefix <PREFIX>]` — print the READY bucket as JSON (open, unblocked, full records)
+    - `--prefix` — only items whose slug starts with this (e.g. meta-)
+  - `show <slug|N>` — print full JSON for an item
+  - `validate` — read-only store validation: load, parse, schema-check every store, render the dashboard without the claim sweep, list grill sessions, validate ticket batches, and resolve related_files paths -- no writes, no migration scope
+  - `add '{"id": "my-slug", "summary": "...", "priority": "high"}'` — append a new item (id required in JSON)
+  - `update <slug|N> '{"field": "value", "priority": "high"}' [--if-rev <N>]` — merge JSON patch into an item
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `start <slug|N> [--if-rev <N>] [--force] [--no-worktree-check] [--claimed-by HARNESS]` — mark item in-progress
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+    - `--force/-f` — force start even if item is actively claimed by another session
+    - `--allow-main/--no-worktree-check` — allow starting item from the main/master repository checkout
+    - `--claimed-by` — override claimed harness/session identifier
+  - `done <slug|N> [--if-rev <N>]` — mark item done
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `obe <slug|N> [--reason TEXT] [--reason-file <path>] [--superseded-by REF] [--if-rev <N>] [--force]` — close an open item as overtaken by events (its need went away without this item doing the work)
+    - `--reason` — why the need went away
+    - `--reason-file` — read the reason from a file (use from shells: no quoting hazards)
+    - `--superseded-by` — what delivered the need instead: an item slug, commit, PR, or release
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+    - `--force/-f` — take over a live foreign claim on the item (audited, as reopen does)
+  - `reopen <slug|N> [--if-rev <N>] [--force]` — return an in-progress, done, or obe item to open (releases claim)
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+    - `--force/-f` — release the claim even while another session actively holds it
+  - `review <slug|N> [--if-rev <N>]` — submit (or re-submit) an item for review
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `approve <slug|N> [--if-rev <N>]` — approve an in-review item, marking it done
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `reject <slug|N> <feedback> [--if-rev <N>]` — reject an in-review item, sending it back to in-progress
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `sendback <slug|N> --feedback <path> --round <n> [--if-rev <N>]` — record a durable send-back event (feedback path + round) without changing the item's status/claim/gate
+    - `--feedback` — the feedback file path (required)
+    - `--round` — the send-back round number (an integer >= 1) (required)
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `gate-set <slug|N> '{"required": true, "criteria": ["..."]}' [--if-rev <N>]` — classify an item's judgment-verification gate
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `gate-pass <slug|N> ['{"coverage": {"1": "run:<run_id>" | "manual:<note>"}}'] [--verifier-token-file PATH] [--if-rev <N>]` — record that an item's gate criteria are satisfied
+    - `json` — per-criterion coverage: run evidence or a manual note per criterion (nargs: ?)
+    - `--verifier-token-file` — path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to WORK_TRACKER_VERIFIER_TOKEN_FILE)
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `acceptance-set <slug|N> '{"criteria": [{"text": "...", "refs": [{"repo": "...", "path": "...", "clause": "..."}]}], "independent_verifier": false}' [--if-rev <N>] [--operator-override] [--rotate-token]` — set or replace an item's contract-derived acceptance criteria
+    - `--if-rev` — required even for a slug id; get the current value from render/list/show immediately before this call
+    - `--operator-override` — lift the freeze on a worked item (records an override history entry and invalidates the gate); operator only
+    - `--rotate-token` — regenerate the verifier token for unchanged acceptance (recovers a lost token file); records a rotate history entry
+  - `verifier-check <slug|N> --verifier-token-file PATH` — exit 0 iff the token file holds this item's verifier token
+    - `--verifier-token-file` — path to the verifier token file (never the token value) (required)
+  - `contract-touch <slug|N> [--repo PATH] [--commit <rev>] [--range <base>..<head>]` — list acceptance contract refs touched by a diff, as JSON
+    - `--repo` — git repository to inspect (may name a subdirectory, worktree, or symlink)
+    - `--commit` — inspect one commit's diff instead of the staged diff
+    - `--range` — inspect every commit on the branch instead of the staged diff
+  - `slug-check [--slug <slug|N>] --repo PATH [--allow <ALLOW>]` — refuse a staged diff that adds a backlog slug (commit-gate guard)
+    - `--slug` — the landing item; its resolved slug joins the scan universe
+    - `--repo` — git repository to scan (normalized to the worktree root) (required)
+    - `--allow` — override exactly one finding with a recorded reason (repeatable; no blanket bypass)
+  - `cited-by <path>` — report items whose related_files cites each path (read-only; exit 0/1/2)
+    - `paths` — candidate path(s) to check for citations (files or directories) (nargs: +)
+  - `run <slug|N> [--if-rev <N>] [--timeout SECONDS] [--cwd PATH] -- <command...>` — execute a command and record it as run evidence for an item
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+    - `--timeout` — kill the command after this many seconds (default: 1800) (default: 1800.0)
+    - `--cwd` — working directory for the command (default: the item's own worktree; else a related repo's main checkout only when it is on the item's merge target with the work merged; else refuse. With no related repo, the session cwd)
+    - `command` — command to execute and record (everything after --; no shell) (nargs: *)
+  - `runs <slug|N>` — list recorded run evidence for an item
+  - `machine-id [--repair]` — print this machine's id; --repair fixes a missing or invalid id file
+    - `--repair` — create a missing id, or back up and replace an invalid one; never changes a valid id or an unreadable file
+  - `backfill-gate [--apply]` — stamp an explicit inert gate on legacy items
+    - `--apply` — write changes (default: dry run)
+  - `rename <slug|N> <new_slug> [--if-rev <N>]` — rename slug (rewrites all references)
+    - `--if-rev` — required when <old_slug> is numeric; get the current value from render/list/show immediately before this call
+  - `remove <slug|N> [--if-rev <N>]` — permanently remove one item by slug or number
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `block <slug|N> <blocker-slug> [--if-rev <N>]` — add a blocker to an item
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `unblock <slug|N> <blocker-slug> [--if-rev <N>]` — remove a blocker from an item
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `prune --force` — permanently remove closed (done/obe) and resolved items past 14 days
+    - `--force` — required to prevent accidental prune (required)
+  - `archive [--older-than <days>] [--dry-run]` — move closed (done/obe) items past the cutoff to items-archive.json
+    - `--older-than` — close-date age threshold in whole days, N or Nd, at least 1 (default: 14d) (default: 14d)
+    - `--dry-run` — preview items to archive without moving them
+  - `recap [--refresh] [--backend <BACKEND>]` — print a friendly prose recap of recent activity
+    - `--refresh` — bypass the freshness cache and regenerate the recap now
+    - `--backend` — force this backend instead of priority-order fallback (choices computed at runtime)
+  - `worktree [<item>] [--repo <REPO>] [--branch <BRANCH>] [--dest <DEST>] [--base <BASE>] [--skip-bootstrap] [--force] [--json]` — create or reuse a git worktree and bootstrap dependencies
+    - `item` — Backlog item slug, numeric position, or branch name (nargs: ?)
+    - `--repo` — Path to git repository
+    - `--branch` — Branch name for worktree
+    - `--dest` — Explicit destination path for the worktree
+    - `--base` — Start point for a newly created branch (default: the item's integration_branch, else HEAD)
+    - `--skip-bootstrap` — Skip dependency bootstrapping (default: False)
+    - `--force/-f` — Pass --force to git worktree add (default: False)
+    - `--json` — Emit structured result as JSON (default: False)
+  - `integration-merge <slug|N> [--push] [--repo <REPO>] [--branch <BRANCH>]` — merge an integration-branch item through a temporary worktree without touching main checkout HEAD
+    - `--push` — push to remote after merging (default: False)
+    - `--repo` — Path to git repository
+    - `--branch` — Source branch to merge (default: item slug)
+  - `pending` — manage pending (waiting-on-reply) items
+  - `pending add '{"id", "description", "kind", ["source_ref"], ["context"], ["next_steps"], ["blocking"], ["sent_at"], ["due"]}'` — track a new pending item
+  - `pending update <slug|N> '{"status": "reply_received", ...}' [--if-rev <N>]` — merge a JSON patch into an existing pending item
+    - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
+  - `pending list` — list pending items as JSON lines
+  - `out-of-scope` — record/browse rejected feature concepts (distinct from 'reject', which sends an in-review item back for rework)
+  - `out-of-scope add <concept-slug> --reason-file <path> [--related-item <backlog-slug>]` — record a rejected concept
+    - `--reason-file` (required)
+  - `out-of-scope link <concept-slug> <backlog-slug>` — reference a backlog item from a rejected concept
+  - `out-of-scope unlink <concept-slug> <backlog-slug>` — remove a backlog-item reference from a rejected concept
+  - `out-of-scope remove <concept-slug>` — delete a rejected concept's record
+  - `out-of-scope list` — list rejected concepts, newest-first
+  - `out-of-scope show <concept-slug>` — print a rejected concept's full record
+- Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
+- Explicit exit codes: `1`, `2`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Public functions:
+  - `format_compact_confirmation(cmd: str, slug: str, status: str, rev: int, ref: str | int | None = None, detail: str = '') -> str` — Format a single-line structured confirmation for mutating commands under compact mode.
+  - `machine_id() -> str` — Return this machine's stable short id, creating it on first use.
+  - `load_items() -> list[BacklogItem]` — Load all backlog items from :func:`work_tracker_storage.items_file`.
+  - `save_items(items: list[BacklogItem]) -> None` — Atomically persist ``items`` to :func:`work_tracker_storage.items_file`.
+  - `load_pending() -> list[PendingItem]` — Load all pending items from :func:`work_tracker_storage.pending_file`.
+  - `save_pending(pending_items: list[PendingItem]) -> None` — Atomically persist ``pending_items`` to :func:`work_tracker_storage.pending_file`.
+  - `load_archive() -> list[BacklogItem]` — Load all archived backlog items from :func:`work_tracker_storage.archive_file`.
+  - `save_archive(items: list[BacklogItem]) -> None` — Atomically persist ``items`` to :func:`work_tracker_storage.archive_file`.
+  - `load_all_items() -> list[BacklogItem]` — Load all items across archive and live stores, with live items shadowing archive.
+  - `backlog_lock(*, require_identity: bool = True) -> Iterator[None]` — Hold an exclusive lock over a mutating command's full read-modify-write cycle.
+  - `out_of_scope_lock() -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's read-modify-write cycle.
+  - `load_rev() -> int` — Read the current revision counter.
+  - `bump_rev() -> int` — Increment and persist the revision counter.
+  - `serial_safety(item: BacklogItem) -> tuple[bool, str | None]` — Whether one READY item is safe for isolated serial delegation.
+  - `render(items: list[BacklogItem] | None = None, pending_items: list[PendingItem] | None = None, *, out: TextIO | None = None, err: TextIO | None = None, rev: int | None = None, dispatch: bool = False) -> None` — Render the full dashboard: pending items, then the five backlog sections.
+  - `append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None` — Append one event to the journal, best-effort.
+  - `load_runs(item: str | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`work_tracker_storage.runs_file`, optionally for one item.
+  - `write_runs_file(runs: Sequence[RunRecord]) -> None` — Atomically rewrite :func:`work_tracker_storage.runs_file` with ``runs`` (one JSON line each).
+  - `append_run_record(record: RunRecord) -> bool` — Append one run-evidence row to :func:`work_tracker_storage.runs_file` (best-effort).
+  - `read_journal_entries(within_hours: float | None = None, *, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
+  - `confirm_resolution(cmd: str, arg: str | int, item: BacklogItem | PendingItem, summary_key: str = 'summary', *, quiet: bool = False) -> None` — Echo what a mutating command resolved to, so misresolution is visible.
+  - `format_run_rows(runs: list[RunRecord]) -> list[str]` — One ``runs`` listing line per record, naming the commit and checkout.
+  - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
+- Subcommand handlers: `cmd_internal_regen`, `cmd_recap`, `cmd_worktree`, `cmd_integration_merge`, `cmd_render`, `cmd_ready`, `cmd_list`, `cmd_show`, `cmd_validate`, `cmd_add`, `cmd_update`, `cmd_start`, `cmd_done`, `cmd_obe`, `cmd_reopen`, `cmd_review`, `cmd_approve`, `cmd_reject`, `cmd_sendback`, `cmd_gate_set`, `cmd_gate_pass`, `cmd_acceptance_set`, `cmd_verifier_check`, `cmd_contract_touch`, `cmd_slug_check`, `cmd_cited_by`, `cmd_run`, `cmd_machine_id`, `cmd_runs`, `cmd_backfill_gate`, `cmd_rename`, `cmd_block`, `cmd_unblock`, `cmd_out_of_scope_add`, `cmd_out_of_scope_link`, `cmd_out_of_scope_unlink`, `cmd_out_of_scope_remove`, `cmd_out_of_scope_list`, `cmd_out_of_scope_show`, `cmd_pending_add`, `cmd_pending_update`, `cmd_pending_list`, `cmd_remove`, `cmd_prune`, `cmd_archive`
+- Tested by: `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_storage.py`, `test/test_work_tracker_validate.py`
+
+### `agent-scripts/work_tracker_commands.py`
+
+Canonical work_tracker subcommand names, shared by CLI dispatch and slug validation.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_commands.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Tested by: nothing
+
+### `agent-scripts/work_tracker_formatting.py`
+
+Pure text-formatting helpers shared by the backlog dashboard and recap.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_formatting.py` (all harnesses)
+- Entrypoint: not executable, no shebang
+- CLI: none (library module).
+- Public functions:
+  - `section_top(title: str, width: int) -> str` — Render a section's top border with an embedded title.
+  - `section_bottom(width: int) -> str` — Render a section's bottom border.
+  - `ellipsize(text: str, limit: int) -> str` — Truncate ``text`` to ``limit`` display chars with a trailing ``…``.
+  - `project_prefix(slug: str, known_prefixes: Sequence[str]) -> str` — Extract a canonical project prefix, with a generic slug fallback.
+  - `project_divider(project: str, count: int, width: int) -> str` — Render an uncolored divider row for a project group.
+  - `format_age(seconds: float) -> str` — Render an age in seconds as a short marker: ``45m`` or ``3h``.
+  - `render_changelog(entries: list[dict[str, object]], parse_timestamp: Callable[[object], datetime | None], max_lines: int = 60) -> str` — Pre-render non-completion journal entries into dense, per-item prompt facts.
+  - `render_done_facts(items: list[dict[str, object]], done_stamp: Callable[[dict[str, object]], datetime | None]) -> str` — Render selected completed items as dated, slug-free prompt facts.
+  - `bucket_summary(in_progress: int, ready: int, blocked: int, in_review: int, done: int, pending: int) -> str` — Render bucket section counts as a compact recap-prompt fact.
+  - `build_recap_prompt(changelog: str, buckets: str, completed: str, template: str = RECAP_PROMPT) -> str` — Build the recap prompt from activity, selected completions, and counts.
+  - `recap_is_abbrev_boundary(text: str, dot: int) -> bool` — True when the dot at ``dot`` is an abbreviation or initial.
+  - `recap_last_sentence_cut(text: str, budget: int, min_keep: int, is_abbrev_boundary: Callable[[str, int], bool] = recap_is_abbrev_boundary) -> int | None` — Return the last acceptable sentence boundary within ``budget``.
+  - `normalize_recap_text(raw: str, max_chars: int, min_keep: int, last_sentence_cut: Callable[[str, int, int], int | None] = recap_last_sentence_cut) -> str` — Strip presentation noise and fit backend recap prose within a budget.
+- Tested by: `test/test_work_tracker_formatting.py`
+
+### `agent-scripts/work_tracker_mutation.py`
+
+Typed mutation service and transaction manager for work_tracker (Candidate 12).
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_mutation.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `COPILOT_CLI`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`, `WORK_TRACKER_CLAIM_TTL_SECONDS`, `WORK_TRACKER_HARNESS`, `WORK_TRACKER_VERIFIER_TOKEN_FILE`
+- Depends on: `cli_common.py`, `harness_spec.py`, `rename_transition.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree_provenance.py`
+- Exceptions:
+  - `class BacklogMutationError(Exception)` — Base class for all typed mutation refusals.
+  - `class RevisionConflictError(BacklogMutationError)` — Refusal when --if-rev is missing or stale on numeric position mutations.
+  - `class GateUnmetError(BacklogMutationError)` — Refusal when completing an item whose verification gate is unmet.
+  - `class NotFoundError(BacklogMutationError)` — Refusal when a slug or numeric position cannot be found.
+  - `class ClaimCollisionError(BacklogMutationError)` — Refusal when start is attempted on an item actively claimed elsewhere.
+  - `class DuplicateSlugError(BacklogMutationError)` — Refusal when a proposed slug collides with an existing item or pool.
+  - `class InvalidItemStateError(BacklogMutationError)` — Refusal when an item's current state forbids the requested transition.
+  - `class ValidationError(BacklogMutationError)` — Refusal when request payload fails semantic validation rules.
+  - `class CycleError(ValidationError)` — Refusal when adding a dependency would create a cycle.
+- Public classes:
+  - `class MutationResult` — Carries post-mutation snapshot and metadata for the adapter to render.
+  - `class RunResult` — Distinct result shape for cmd_run execution and evidence recording.
+  - `class SendbackResult` — Result shape for cmd_sendback: a journaled event with no item mutation.
+  - `class NewItemRequest`
+  - `class ItemUpdateRequest` — Content-field update; lifecycle fields are not requestable here.
+  - `class GateSetRequest`
+  - `class GatePassRequest`
+  - `class AcceptanceSetRequest`
+  - `class PendingAddRequest`
+  - `class PendingUpdateRequest`
+  - `class SlugFinding` — One staged added line (or staged blob line) containing a backlog id.
+  - `class SlugCheckResult` — Outcome of :func:`slug_check`: findings, applied overrides, diff hash.
+  - `class BacklogTransaction(Protocol)` — Transaction interface providing single-lock fail-fast batch adds.
+- Public functions:
+  - `today() -> str` — Return today's date as an ISO-8601 string (``YYYY-MM-DD``).
+  - `validate_slug(slug: str, context: str = '') -> str | None` — Validate a candidate item slug.
+  - `build_index(items: list[BacklogItem]) -> BacklogIndex` — Build a slug -> item lookup for ``items``.
+  - `effective_blockers(item: BacklogItem, index: BacklogIndex) -> list[str]` — Return ``item``'s ``blocked_by`` slugs whose referent isn't terminal.
+  - `detect_cycle(start: str, new_dep: str, index: BacklogIndex) -> bool` — Check whether adding ``new_dep`` as a blocker of ``start`` would cycle.
+  - `prefix_of(slug: str) -> str` — The slug's prefix, preferring the longest known one.
+  - `is_worker_safe(prefix: str) -> bool` — Whether a worker may be handed items under this prefix.
+  - `resolve_id(arg: str, items: list[BacklogItem], pending_items: list[PendingItem]) -> tuple[str, str]` — Resolve a display number or slug to a ``(kind, slug)`` pair.
+  - `require_kind(cmd: str, arg: str, kind: str, expected: str) -> None` — Raise ValidationError if ``kind`` doesn't match ``expected``.
+  - `enforce_rev_guard(cmd: str, id_arg: str, if_rev_arg: int | None, current_rev: int, items: list[BacklogItem], pending_items: list[PendingItem]) -> None` — Refuse a numeric-id mutation that lacks a fresh --if-rev.
+  - `add_item(request: NewItemRequest, *, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Append a new backlog item.
+  - `update_item(slug_or_id: str, request: ItemUpdateRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Merge an update request into a backlog item.
+  - `start_item(slug_or_id: str, *, if_rev: int | None = None, claimed_by: str | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Mark a backlog item in-progress.
+  - `done_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Mark a backlog item done.
+  - `obe_item(slug_or_id: str, *, reason: str, superseded_by: str | None = None, if_rev: int | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Close an open item as overtaken by events (its need went away).
+  - `review_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Submit (or re-submit) an item for review.
+  - `approve_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Accept an in-review item, marking it done.
+  - `reject_item(slug_or_id: str, feedback: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Send an in-review item back to in-progress with feedback.
+  - `sendback_item(slug_or_id: str, feedback_path: str, round_num: int, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> SendbackResult` — Append one durable ``sendback`` journal event for a rework feedback round.
+  - `reopen_item(slug_or_id: str, *, if_rev: int | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Return an in-progress, done, or obe item to ``open``, releasing its claim.
+  - `block_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Add a blocker to a backlog item.
+  - `unblock_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Remove a blocker from a backlog item.
+  - `set_gate(slug_or_id: str, request: GateSetRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Classify an item's judgment-step verification gate.
+  - `set_acceptance(slug_or_id: str, request: AcceptanceSetRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Set or replace an item's contract-derived acceptance record.
+  - `pass_gate(slug_or_id: str, request: GatePassRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None, verifier_token_file: str | None = None) -> MutationResult` — Record that an item's gate criteria are satisfied.
+  - `verifier_check(slug_or_id: str, token_file: str, *, items_path: Path | None = None) -> str` — Return ``"valid"`` when ``token_file`` hashes to the item's stored token.
+  - `contract_touch(slug_or_id: str, *, repo: str | None = None, commit: str | None = None, range_spec: str | None = None, items_path: Path | None = None) -> list[dict[str, object]]` — List acceptance contract refs touched by a staged diff, commit, or range.
+  - `slug_check(slug_or_id: str | None = None, *, repo: str, overrides: Sequence[tuple[str, str]] | None = None, items_path: Path | None = None) -> SlugCheckResult` — Scan a staged diff for added lines containing a backlog-store id.
+  - `rename_item(old_slug_or_id: str, new_slug: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Rename a slug and rewrite every reference to it across both pools.
+  - `remove_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Permanently delete one backlog item.
+  - `run_item(slug_or_id: str, command: Sequence[str], *, if_rev: int | None = None, timeout: float | None = None, cwd: str | None = None, items_path: Path | None = None) -> RunResult` — Execute a command and record it as run evidence.
+  - `add_pending_item(request: PendingAddRequest, *, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Track a new waiting-on-someone-else item.
+  - `update_pending_item(slug_or_id: str, request: PendingUpdateRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Merge an update request into a pending item.
+  - `mutation_transaction(*, items_path: Path | None = None, verbose: bool = False) -> Iterator[BacklogTransaction]` — Hold backlog_lock once for batch operations; yields BacklogTransaction.
+- Tested by: `test/test_harness_spec.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_slug_check.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`
+
+### `agent-scripts/work_tracker_read.py`
+
+Pure read-only facade over the work_tracker backlog store.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_read.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Depends on: `backlog_claim_lookup.py`, `work_tracker_storage.py`, `work_tracker_types.py`
+- Public classes:
+  - `class BacklogQuery` — Optional filters for facade item queries.
+  - `class BacklogSnapshot` — In-memory read-only view over one backlog item snapshot.
+  - `class DevStatusClaimLookup` — ``BacklogClaimLookup`` implementation over one work_tracker snapshot.
+- Public functions:
+  - `get_item(slug_or_id: str, *, items_path: Path | None = None) -> BacklogItem | None` — Load a fresh snapshot and return one exact stored-id match.
+  - `ready_items(query: BacklogQuery | None = None, *, items_path: Path | None = None) -> list[BacklogItem]` — Load a fresh snapshot and return its transitive READY items.
+  - `in_progress_items(*, items_path: Path | None = None) -> list[BacklogItem]` — Load a fresh snapshot and return its in-progress items.
+  - `item_status(slug_or_id: str, *, items_path: Path | None = None) -> str | None` — Load a fresh snapshot and return one item's status.
+  - `claim_info(slug_or_id: str, *, items_path: Path | None = None) -> ClaimInfo | None` — Load a fresh snapshot and return one item's claim info.
+- Tested by: `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`
+
+### `agent-scripts/work_tracker_storage.py`
+
+Backlog persistence, lock coordination, and journal primitives.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_storage.py` (all harnesses)
+- Entrypoint: not executable, no shebang
+- CLI: none (library module).
+- Explicit exit codes: `1`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `fault_checkpoint.py`, `migration_lock.py`, `work_tracker_types.py`
+- Exceptions:
+  - `class MachineIdError(RuntimeError)` — This machine's id file cannot be read, is invalid, or cannot be created.
+  - `class BacklogLockStoreMismatch(RuntimeError)` — A nested backlog operation targeted a different store than the outer one.
+- Public classes:
+  - `class MachineIdRepair` — What ``repair_machine_id`` did.
+- Public functions:
+  - `data_dir() -> Path` — The backlog store directory for the current layout.
+  - `items_file() -> Path`
+  - `archive_file() -> Path`
+  - `pending_file() -> Path`
+  - `meta_file() -> Path`
+  - `lock_file() -> Path`
+  - `journal_file() -> Path`
+  - `runs_file() -> Path`
+  - `slug_overrides_file() -> Path` — Sidecar recording every slug-check override with its reason.
+  - `machine_id_file() -> Path`
+  - `verifier_dir() -> Path` — Directory holding per-item verifier-token plaintext files.
+  - `verifier_token_path(slug: str) -> Path` — The published token path for ``slug`` (``<slug>.token``).
+  - `verifier_token_new_path(slug: str) -> Path` — The in-flight publication path for ``slug`` (``<slug>.token.new``).
+  - `recap_cache_file() -> Path`
+  - `recap_regen_lock_file() -> Path`
+  - `out_of_scope_dir() -> Path` — The out-of-scope concept store directory for the current layout.
+  - `out_of_scope_index_file() -> Path`
+  - `out_of_scope_lock_file() -> Path`
+  - `operation_machine_id() -> str | None` — The id resolved for the backlog operation in progress, if any.
+  - `machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> str` — Return this machine's stable short id, creating it once if missing.
+  - `repair_machine_id(machine_id_file: Path | None = None, data_dir: Path | None = None) -> MachineIdRepair` — Create a missing id or replace a readable-but-invalid one; never touch a valid one.
+  - `backup_before_bulk_delete(path: Path) -> None` — Snapshot a data file before a filter-based bulk deletion.
+  - `load_items(path: Path | None = None) -> list[BacklogItem]` — Load all backlog items from ``path`` (defaults to :func:`items_file`).
+  - `save_items(items: list[BacklogItem], path: Path | None = None) -> None` — Atomically persist ``items`` to ``path`` (defaults to :func:`items_file`).
+  - `load_archive(path: Path | None = None) -> list[BacklogItem]` — Load all archived backlog items from ``path`` (defaults to :func:`archive_file`).
+  - `save_archive(items: list[BacklogItem], path: Path | None = None) -> None` — Atomically persist ``items`` to ``path`` (defaults to :func:`archive_file`).
+  - `archived_ids(path: Path | None = None) -> set[str]` — Return the slugs held in the archive store, which no new item may reuse.
+  - `load_all_items(items_path: Path | None = None, archive_path: Path | None = None) -> list[BacklogItem]` — Load all items across archive and live stores, with live items shadowing archive.
+  - `load_pending(path: Path | None = None) -> list[PendingItem]` — Load all pending items from ``path`` (defaults to :func:`pending_file`).
+  - `save_pending(pending_items: list[PendingItem], path: Path | None = None) -> None` — Atomically persist ``pending_items`` to ``path`` (defaults to :func:`pending_file`).
+  - `load_rev(meta_file: Path | None = None) -> int` — Read the current revision counter.
+  - `bump_rev(meta_file: Path | None = None) -> int` — Increment and persist the revision counter.
+  - `backlog_lock(data_dir: Path | None = None, lock_file: Path | None = None, *, require_identity: bool = True, machine_id_file: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over a mutating command's full read-modify-write cycle.
+  - `out_of_scope_lock(out_of_scope_dir: Path | None = None, lock_file: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's cycle.
+  - `load_out_of_scope_index(path: Path | None = None) -> dict[str, dict[str, object]]` — Load the out-of-scope concept index, or ``{}`` if it doesn't exist yet.
+  - `save_out_of_scope_index(index: dict[str, dict[str, object]], path: Path | None = None) -> None` — Atomically persist the out-of-scope concept index.
+  - `out_of_scope_md_path(slug: str, out_of_scope_dir: Path | None = None) -> Path` — Path to a concept's freeform-reason markdown file.
+  - `journal_entry(cmd: str, kind: str, rev: int, *, slug: str | None = None, summary: str | None = None, from_status: str | None = None, to_status: str | None = None, fields: list[str] | None = None, feedback: str | None = None, reason: str | None = None, count: int | None = None, wait_seconds: float | None = None, detail: str | None = None, diagnostic: bool | None = None, round: int | None = None) -> dict[str, object]` — Build one journal entry: a fixed envelope plus structured optionals.
+  - `append_journal_event(entry: dict[str, object], *, journal_file: Path | None = None, data_dir: Path | None = None, verbose: bool = False) -> bool` — Append one event to the journal, durably.
+  - `parse_journal_ts(raw: object) -> datetime | None` — Parse a journal entry's ``ts`` field into an aware UTC ``datetime``.
+  - `read_journal_entries(within_hours: float | None = None, *, journal_file: Path | None = None, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
+  - `journal_last_entry_within(hours: float, *, journal_file: Path | None = None) -> bool` — Cheap pre-spawn check: does the journal's last entry fall within ``hours``?
+  - `journal_last_entry_age_seconds(*, journal_file: Path | None = None) -> float | None` — Age in seconds of the journal's last entry, or None if empty/unreadable.
+  - `load_runs(item: str | None = None, *, runs_file: Path | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`runs_file`, optionally for one item.
+  - `write_runs_file(runs: Sequence[RunRecord], *, runs_file: Path | None = None) -> None` — Atomically rewrite :func:`runs_file` with ``runs``.
+  - `append_run_record(record: RunRecord, *, runs_file: Path | None = None, data_dir: Path | None = None) -> bool` — Append one run-evidence row to :func:`runs_file` (best-effort).
+  - `load_recap_cache(path: Path | None = None) -> dict[str, object] | None` — Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed.
+  - `save_recap_cache(backend: str, text: str, board_fingerprint: str, path: Path | None = None) -> None` — Atomically persist a recap result.
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`
+
+### `agent-scripts/work_tracker_types.py`
+
+Backlog data model — the on-disk shapes shared across the work_tracker stack.
+
+- Installed at: `~/.agent-toolkit/scripts/work_tracker_types.py` (all harnesses)
+- Entrypoint: not executable, no shebang
+- CLI: none (library module).
+- Public classes:
+  - `class Gate(TypedDict)` — A judgment-step verification checkpoint on a backlog item.
+  - `class ContractRef(TypedDict)` — One contract clause a criterion cites.
+  - `class AcceptanceCriterion(TypedDict)` — One acceptance criterion plus the contract clauses it cites.
+  - `class Acceptance(TypedDict)` — Contract-derived acceptance criteria locked against worker weakening.
+  - `class RunRecord(TypedDict)` — One recorded command execution — a row of the ``runs.jsonl`` sidecar.
+  - `class ObeRecord(TypedDict)` — Why an item was closed as overtaken by events.
+  - `class BacklogItem(TypedDict)` — A single backlog item as stored in ``items.json`` (schema v2).
+  - `class PendingItem(TypedDict)` — A single waiting-on-someone-else item as stored in ``pending_items.json``.
+- Public functions:
+  - `blocker_resolved(dep: BacklogItem | None) -> bool` — Whether a ``blocked_by`` referent no longer holds its dependent back.
+- Tested by: nothing
 
 ### `agent-scripts/worker_invariant_audit.py`
 
@@ -2174,7 +2185,7 @@ worktree.py — automated worktree creation and dependency bootstrapping.
   - `--force/-f` — Pass --force to git worktree add (default: False)
   - `--json` — Emit structured result as JSON (default: False)
 - Explicit exit codes: `1`
-- Depends on: `cli_common.py`, `dev_status_impl.py`, `dev_status_storage.py`, `worktree_provenance.py`
+- Depends on: `cli_common.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
 - Exceptions:
   - `class WorktreeError(Exception)` — Raised when worktree resolution, creation, or bootstrapping fails.
 - Public classes:
@@ -2183,13 +2194,13 @@ worktree.py — automated worktree creation and dependency bootstrapping.
 - Public functions:
   - `result_payload(result: WorktreeResult) -> dict[str, object]` — JSON payload for a worktree result, shared by both CLIs.
   - `find_repo_for_path(path: Path) -> Path | None` — Find the enclosing git repository's main checkout for a given path.
-  - `resolve_backlog_item(slug_or_id: str, items_path: Path | None = None) -> dict[str, object] | None` — Look up a backlog item by slug or numeric position using dev_status_storage.
+  - `resolve_backlog_item(slug_or_id: str, items_path: Path | None = None) -> dict[str, object] | None` — Look up a backlog item by slug or numeric position using work_tracker_storage.
   - `resolve_item_repos(item: Mapping[str, object]) -> set[Path]` — Distinct git repositories named by an item's ``related_files``.
   - `resolve_worktree_config(slug_or_id: str | None = None, *, repo: Path | str | None = None, branch: str | None = None, dest: Path | str | None = None, base: str | None = None, skip_bootstrap: bool = False, force: bool = False, quiet: bool = False, items_path: Path | None = None) -> WorktreeConfig` — Resolve worktree target repository, branch name, and destination path.
   - `bootstrap_worktree(worktree_path: Path, *, quiet: bool = False) -> tuple[bool, list[str] | None, list[str]]` — Execute dependency bootstrapping for the target worktree.
   - `create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult` — Create or reuse a git worktree and bootstrap dependencies.
   - `build_parser() -> argparse.ArgumentParser` — Build command-line parser for worktree.py.
-- Tested by: `test/test_dev_status_integration_merge.py`, `test/test_worktree.py`
+- Tested by: `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`
 
 ### `agent-scripts/worktree_provenance.py`
 
@@ -2214,7 +2225,7 @@ Per-worktree backlog provenance: one explicit marker, shared predicates.
   - `inspect_item_worktrees(*, related_files: object, slug: str, cwd: str | Path | None = None, target_branch: str | None = None, warnings: list[str] | None = None) -> list[WorktreeInspection]` — Read-only committed-work facts for every target attributable to ``slug``: linked worktrees marked for the item (marker wins over the branch heuristic), the caller's current checkout when its branch equals the slug, and — only when no attributed worktree exists — each discovered repository's surviving slug branch.
   - `resolve_run_checkout(*, related_files: object, slug: str, in_progress_ids: set[str], target_branch: str | None, cwd: Path | None = None) -> RunCheckout` — The checkout a run for ``slug`` should execute in, or why none may.
   - `read_head(directory: Path) -> tuple[str | None, str | None]` — (HEAD sha, problem) for ``directory``; (None, None) outside any repo.
-- Tested by: `test/test_dev_status.py`, `test/test_dev_status_mutation.py`, `test/test_dev_status_run_cwd.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_work_tracker.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
 
 ---
 
@@ -2738,69 +2749,6 @@ named doc, not regenerating this file.
 | `opencode/command/grill-me.md` | OK |
 | `opencode/skills/grill-me/SKILL.md` | OK |
 | `pi/skills/grill-me/SKILL.md` | OK |
-
-### `dev_status.py`
-
-| Doc | Status |
-| --- | --- |
-| `agy/skills/adversarial-review/SKILL.md` | OK |
-| `agy/skills/backlog-item/SKILL.md` | OK |
-| `agy/skills/dashboard/SKILL.md` | OK |
-| `agy/skills/land/SKILL.md` | OK |
-| `agy/skills/obe-triage/SKILL.md` | OK |
-| `agy/skills/recap/SKILL.md` | OK |
-| `agy/skills/shunt-artifacts/SKILL.md` | OK |
-| `agy/skills/standup/SKILL.md` | OK |
-| `agy/skills/to-tickets/SKILL.md` | OK |
-| `claude/commands/adversarial-review.md` | OK |
-| `claude/commands/backlog-item.md` | OK |
-| `claude/commands/dashboard.md` | OK |
-| `claude/commands/foreman.md` | OK |
-| `claude/commands/land.md` | OK |
-| `claude/commands/obe-triage.md` | OK |
-| `claude/commands/recap.md` | OK |
-| `claude/commands/shunt-artifacts.md` | OK |
-| `claude/commands/standup.md` | OK |
-| `claude/commands/to-tickets.md` | OK |
-| `codex/skills/adversarial-review/SKILL.md` | OK |
-| `codex/skills/backlog-item/SKILL.md` | OK |
-| `codex/skills/dashboard/SKILL.md` | OK |
-| `codex/skills/land/SKILL.md` | OK |
-| `codex/skills/obe-triage/SKILL.md` | OK |
-| `codex/skills/recap/SKILL.md` | OK |
-| `codex/skills/shunt-artifacts/SKILL.md` | OK |
-| `codex/skills/standup/SKILL.md` | OK |
-| `codex/skills/to-tickets/SKILL.md` | OK |
-| `copilot/skills/adversarial-review/SKILL.md` | OK |
-| `copilot/skills/backlog-item/SKILL.md` | OK |
-| `copilot/skills/dashboard/SKILL.md` | OK |
-| `copilot/skills/foreman/SKILL.md` | OK |
-| `copilot/skills/land/SKILL.md` | OK |
-| `copilot/skills/obe-triage/SKILL.md` | OK |
-| `copilot/skills/recap/SKILL.md` | OK |
-| `copilot/skills/shunt-artifacts/SKILL.md` | OK |
-| `copilot/skills/standup/SKILL.md` | OK |
-| `copilot/skills/to-tickets/SKILL.md` | OK |
-| `opencode/command/adversarial-review.md` | OK |
-| `opencode/command/backlog-item.md` | OK |
-| `opencode/command/dashboard.md` | OK |
-| `opencode/command/land.md` | OK |
-| `opencode/command/obe-triage.md` | OK |
-| `opencode/command/recap.md` | OK |
-| `opencode/command/shunt-artifacts.md` | OK |
-| `opencode/command/standup.md` | OK |
-| `opencode/command/to-tickets.md` | OK |
-| `opencode/skills/adversarial-review/SKILL.md` | OK |
-| `opencode/skills/land/SKILL.md` | OK |
-| `opencode/skills/shunt-artifacts/SKILL.md` | OK |
-| `pi/skills/adversarial-review/SKILL.md` | OK |
-| `pi/skills/backlog-item/SKILL.md` | OK |
-| `pi/skills/dashboard/SKILL.md` | OK |
-| `pi/skills/land/SKILL.md` | OK |
-| `pi/skills/obe-triage/SKILL.md` | OK |
-| `pi/skills/recap/SKILL.md` | OK |
-| `pi/skills/shunt-artifacts/SKILL.md` | OK |
-| `pi/skills/standup/SKILL.md` | OK |
 
 ### `gen_adversarial_review.py`
 

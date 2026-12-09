@@ -5,7 +5,7 @@ this repo, or sound related without being the same thing. Deliberately not
 comprehensive — most domain terms here (`backlog item` vs. `pending item`,
 `gate`/`gate-set`/`gate-pass`, `claim`/`claimed_by`, `out-of-scope`,
 `rev`/`--if-rev`, `worktree`) are already single-sourced and consistently
-documented in `agent-scripts/dev_status_impl.py`'s docstrings and in
+documented in `agent-scripts/work_tracker_impl.py`'s docstrings and in
 `claude/CORE_INSTRUCTIONS.md`, so a second definition here would just be
 one more place for that description to go stale. This file exists only
 for the terms where that single-sourcing doesn't hold.
@@ -45,7 +45,7 @@ Three unrelated things are called a contract here:
 
 - **Acceptance contract** — the repo's own written rules (its AGENTS.md,
   README, PROJECT_PLAN.md, ...) that an item's `acceptance` criteria cite
-  clause by clause. `dev_status.py contract-touch` lists which of those cited
+  clause by clause. `work_tracker.py contract-touch` lists which of those cited
   files a diff changes.
 - **CLI contract** — a script's real flags, subcommands, exit codes and env
   vars, fingerprinted in `agent-scripts/contract_fingerprints.json`.

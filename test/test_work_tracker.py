@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Tests for dev_status.py v2. Run with: python3 test_dev_status.py
+"""Tests for work_tracker.py v2. Run with: python3 test_work_tracker.py
 
-This is a CLI/integration characterization suite for dev_status_impl.py's
+This is a CLI/integration characterization suite for work_tracker_impl.py's
 command surface, not a collection of leftover unit tests for modules that
 were later extracted from it -- that's why it stayed large even after
-dev_status_storage.py, dev_status_formatting.py, dev_status_read.py, and
-dev_status_types.py were pulled out: those extractions moved pure logic
-out of dev_status_impl.py, and this file was never testing that logic in
+work_tracker_storage.py, work_tracker_formatting.py, work_tracker_read.py, and
+work_tracker_types.py were pulled out: those extractions moved pure logic
+out of work_tracker_impl.py, and this file was never testing that logic in
 isolation to begin with, only the CLI's end-to-end behavior. The one
 direct unit-test class for an extracted module that *had* stayed behind
-(BacklogStorageExtractionTestCase) moved to test_dev_status_storage.py on
-2026-09-18; dev_status_formatting.py got its own direct unit tests the
-same day, in test_dev_status_formatting.py.
+(BacklogStorageExtractionTestCase) moved to test_work_tracker_storage.py on
+2026-09-18; work_tracker_formatting.py got its own direct unit tests the
+same day, in test_work_tracker_formatting.py.
 """
 
 import errno
@@ -42,9 +42,9 @@ from pytest_shim import pytest
 import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
 import cli_common  # noqa: E402
-import dev_status
-import dev_status_mutation
-import dev_status_storage
+import work_tracker
+import work_tracker_mutation
+import work_tracker_storage
 import llm_backends
 import worktree_provenance
 
@@ -55,7 +55,7 @@ class _TtyStringIO(io.StringIO):
 
 
 class _FakeClock:
-    """Deterministic stand-in for the `time` module inside dev_status_storage.
+    """Deterministic stand-in for the `time` module inside work_tracker_storage.
 
     `monotonic()` returns a strictly increasing value; a test's patched
     flock drives `advance()`, so a simulated slow lock crosses the 0.5s
@@ -166,8 +166,8 @@ class BacklogFixture(unittest.TestCase):
         self.out_of_scope_dir = agent_toolkit_paths.path_for("out-of-scope")
         self.out_of_scope_index_file = self.out_of_scope_dir / "index.json"
         self.out_of_scope_lock_file = self.out_of_scope_dir / ".out-of-scope.lock"
-        # `_maybe_dispatch_recap_regen` spawns `dev_status.py _internal-regen` as a
-        # real, separate OS process — one that re-imports dev_status fresh and so
+        # `_maybe_dispatch_recap_regen` spawns `work_tracker.py _internal-regen` as a
+        # real, separate OS process — one that re-imports work_tracker fresh and so
         # does NOT see any of the patches above, meaning an unmocked Popen call
         # here would read/write the *real* ~/.claude/data/backlog/ instead of this
         # test's tmpdir (this happened once during development: a full test run
@@ -197,10 +197,10 @@ class BacklogFixture(unittest.TestCase):
         self.pending_file.write_text(json.dumps(data, indent=2))
 
     def read_items(self):
-        return dev_status.load_items()
+        return work_tracker.load_items()
 
     def read_rev(self):
-        return dev_status.load_rev()
+        return work_tracker.load_rev()
 
     def _item_by_id(self, slug):
         return {i["id"]: i for i in self.read_items()}[slug]
@@ -217,8 +217,8 @@ class BacklogTestCase(BacklogFixture):
 
         def worker():
             try:
-                with dev_status.backlog_lock():
-                    with dev_status.backlog_lock():
+                with work_tracker.backlog_lock():
+                    with work_tracker.backlog_lock():
                         seen["inner"] = True
             except Exception as e:  # pragma: no cover - defensive
                 seen["error"] = e
@@ -233,7 +233,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_01_add_valid_slug(self):
         args = _args(json='{"id": "my-feature", "summary": "Test feature"}')
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         items = self.read_items()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["id"], "my-feature")
@@ -245,7 +245,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(json='{"summary": "Fix the broken widget"}')
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertEqual(cm.exception.code, 1)
         msg = err.getvalue()
         self.assertIn("'id' is required", msg)
@@ -256,23 +256,23 @@ class BacklogTestCase(BacklogFixture):
     def test_03_add_uppercase_slug_rejected(self):
         args = _args(json='{"id": "My-Feature", "summary": "x"}')
         with self.assertRaises(SystemExit):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
 
     def test_03b_add_no_hyphen_slug_rejected(self):
         args = _args(json='{"id": "feature", "summary": "x"}')
         with self.assertRaises(SystemExit):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
 
     def test_03c_add_double_hyphen_slug_rejected(self):
         args = _args(json='{"id": "my--feature", "summary": "x"}')
         with self.assertRaises(SystemExit):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
 
     def test_03d_add_reserved_slug_rejected(self):
         args = _args(json='{"id": "render", "summary": "x"}')
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertIn("reserved", err.getvalue())
 
     def test_03e_add_hyphenated_reserved_prefix_accepted(self):
@@ -283,7 +283,7 @@ class BacklogTestCase(BacklogFixture):
         # refusal was considered and rejected (2026-07-25) to keep natural
         # slugs like `update-deps` addable.
         args = _args(json='{"id": "remove-probe", "summary": "x"}')
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         items = self.read_items()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0]["id"], "remove-probe")
@@ -295,7 +295,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(json='{"id": "my-feature", "summary": "Another one"}')
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertIn("duplicate", err.getvalue())
 
     # ── 5: add with blocked_by referencing nonexistent slug rejected ──────────
@@ -306,7 +306,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertIn("ghost-slug", err.getvalue())
 
     def test_05b_add_blocked_by_pending_slug_accepted(self):
@@ -329,7 +329,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(
             json='{"id": "my-feature", "summary": "x", "blocked_by": ["pend-wait"]}'
         )
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         items = self.read_items()
         self.assertEqual(items[0]["blocked_by"], ["pend-wait"])
 
@@ -345,7 +345,7 @@ class BacklogTestCase(BacklogFixture):
         # Render order: IN PROGRESS (alpha=1), READY (beta=2, gamma=3)
         # done 2 should resolve to beta-item
         args = _args(id="2", if_rev=0)
-        dev_status.cmd_done(args)
+        work_tracker.cmd_done(args)
         result = {i["id"]: i["status"] for i in self.read_items()}
         self.assertEqual(result["beta-item"], "done")
         self.assertEqual(result["alpha-item"], "in-progress")
@@ -356,7 +356,7 @@ class BacklogTestCase(BacklogFixture):
     def test_07_done_by_slug(self):
         self.write_items([make_item("my-task"), make_item("other-task")])
         args = _args(id="my-task")
-        dev_status.cmd_done(args)
+        work_tracker.cmd_done(args)
         result = {i["id"]: i["status"] for i in self.read_items()}
         self.assertEqual(result["my-task"], "done")
         self.assertEqual(result["other-task"], "open")
@@ -378,7 +378,7 @@ class BacklogTestCase(BacklogFixture):
         ]
         self.write_items(items)
         args = _args(old_slug="old-name", new_slug="new-name")
-        dev_status.cmd_rename(args)
+        work_tracker.cmd_rename(args)
         result = self.read_items()
         index = {i["id"]: i for i in result}
         self.assertIn("new-name", index)
@@ -396,7 +396,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(old_slug="old-name", new_slug="new-name")
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_rename(args)
+            work_tracker.cmd_rename(args)
         self.assertIn("collision", err.getvalue())
 
     # ── 10: rename refuses nonexistent source slug ────────────────────────────
@@ -406,7 +406,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(old_slug="ghost-slug", new_slug="new-name")
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_rename(args)
+            work_tracker.cmd_rename(args)
         self.assertIn("not found", err.getvalue())
 
     # ── 10b: rename accepts numeric id, guarded like other mutators ─────────
@@ -415,7 +415,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("old-name")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=None))
+            work_tracker.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=None))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("requires --if-rev", err.getvalue())
         self.assertEqual(self.read_rev(), 0)
@@ -423,10 +423,10 @@ class BacklogTestCase(BacklogFixture):
 
     def test_10c_rename_numeric_id_stale_if_rev_refused(self):
         self.write_items([make_item("old-name"), make_item("other-item")])
-        dev_status.cmd_done(_args(id="other-item"))  # bumps rev to 1
+        work_tracker.cmd_done(_args(id="other-item"))  # bumps rev to 1
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=0))
+            work_tracker.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=0))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("stale rev", err.getvalue())
         self.assertIn("old-name", {i["id"] for i in self.read_items()})
@@ -434,7 +434,7 @@ class BacklogTestCase(BacklogFixture):
     def test_10d_rename_numeric_id_matching_if_rev_succeeds(self):
         self.write_items([make_item("old-name")])
         cur_rev = self.read_rev()
-        dev_status.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=cur_rev))
+        work_tracker.cmd_rename(_args(old_slug="1", new_slug="new-name", if_rev=cur_rev))
         ids = {i["id"] for i in self.read_items()}
         self.assertIn("new-name", ids)
         self.assertNotIn("old-name", ids)
@@ -442,7 +442,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_10e_rename_slug_id_never_requires_if_rev(self):
         self.write_items([make_item("old-name")])
-        dev_status.cmd_rename(
+        work_tracker.cmd_rename(
             _args(old_slug="old-name", new_slug="new-name", if_rev=None)
         )
         ids = {i["id"] for i in self.read_items()}
@@ -454,7 +454,7 @@ class BacklogTestCase(BacklogFixture):
     def test_11a_block_adds_dep(self):
         self.write_items([make_item("item-a"), make_item("item-b")])
         args = _args(id="item-b", blocker="item-a")
-        dev_status.cmd_block(args)
+        work_tracker.cmd_block(args)
         index = {i["id"]: i for i in self.read_items()}
         self.assertIn("item-a", index["item-b"]["blocked_by"])
 
@@ -467,7 +467,7 @@ class BacklogTestCase(BacklogFixture):
         args = _args(id="item-b", blocker="item-a")
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_block(args)
+            work_tracker.cmd_block(args)
         self.assertIn("cycle", err.getvalue())
 
     def test_11c_block_accepts_pending_slug(self):
@@ -488,7 +488,7 @@ class BacklogTestCase(BacklogFixture):
                 }
             ]
         )
-        dev_status.cmd_block(_args(id="item-a", blocker="pend-block"))
+        work_tracker.cmd_block(_args(id="item-a", blocker="pend-block"))
         items = self.read_items()
         self.assertEqual(items[0]["blocked_by"], ["pend-block"])
 
@@ -496,7 +496,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_block(_args(id="item-a", blocker="ghost-slug"))
+            work_tracker.cmd_block(_args(id="item-a", blocker="ghost-slug"))
         self.assertIn("blocker not found", err.getvalue())
 
     # ── 12: done blocker promotes BLOCKED → READY ────────────────────────────
@@ -507,11 +507,11 @@ class BacklogTestCase(BacklogFixture):
             make_item("blocked-item", blocked_by=["blocker-item"]),
         ]
         self.write_items(items)
-        index = dev_status.build_index(items)
-        eff = dev_status.effective_blockers(items[1], index)
+        index = work_tracker.build_index(items)
+        eff = work_tracker.effective_blockers(items[1], index)
         self.assertEqual(eff, [])  # done blocker excluded
 
-        in_progress, ready, blocked, in_review, done = dev_status._render_order(items)
+        in_progress, ready, blocked, in_review, done = work_tracker._render_order(items)
         self.assertIn(items[1], ready)
         self.assertEqual(blocked, [])
         self.assertEqual(in_review, [])
@@ -535,12 +535,12 @@ class BacklogTestCase(BacklogFixture):
         self.write_items(items)
         self.write_pending(pending_items)
 
-        in_progress, ready, blocked, in_review, done = dev_status._render_order(items)
+        in_progress, ready, blocked, in_review, done = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in blocked], ["blocked-item"])
         self.assertEqual(ready, [])
 
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render(items, pending_items, out=out, err=err)
+        work_tracker.render(items, pending_items, out=out, err=err)
         blocked_by_lines = [
             line for line in out.getvalue().splitlines() if "↳ blocked by:" in line
         ]
@@ -564,7 +564,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items(items)
 
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render(items, [], out=out, err=err)
+        work_tracker.render(items, [], out=out, err=err)
 
         section = self._section_lines(out.getvalue(), "IN PROGRESS")
         blocked_by_lines = [line for line in section if "↳ blocked by:" in line]
@@ -576,7 +576,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items(items)
 
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render(items, [], out=out, err=err)
+        work_tracker.render(items, [], out=out, err=err)
 
         section = self._section_lines(out.getvalue(), "IN PROGRESS")
         blocked_by_lines = [line for line in section if "↳ blocked by:" in line]
@@ -594,7 +594,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items(items)
         out = io.StringIO()
         err = io.StringIO()
-        dev_status.render(items, out=out, err=err)
+        work_tracker.render(items, out=out, err=err)
         map_line = err.getvalue().strip()
         self.assertTrue(map_line.startswith("item-map:"))
         self.assertIn("rev=0", map_line)
@@ -629,7 +629,7 @@ class BacklogTestCase(BacklogFixture):
         ]
         self.write_items(items)
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render(items, pending_items, out=out, err=err)
+        work_tracker.render(items, pending_items, out=out, err=err)
         rendered = out.getvalue()
         pairs = err.getvalue().strip().replace("item-map: ", "").split(" ", 1)[1]
         for pair in pairs.split(","):
@@ -651,7 +651,7 @@ class BacklogTestCase(BacklogFixture):
         ]
         self.write_items(items)
         out = io.StringIO()
-        dev_status.render(items, [], out=out, err=io.StringIO())
+        work_tracker.render(items, [], out=out, err=io.StringIO())
         line = next(ln for ln in out.getvalue().splitlines() if "↳ blocked by:" in ln)
         self.assertRegex(line, r"#\d+ first-blocker \(First hint\)")
         self.assertRegex(line, r"#\d+ second-blocker")
@@ -663,7 +663,7 @@ class BacklogTestCase(BacklogFixture):
             make_item("map-ready", status="open"),
         ]
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render(items, [], out=out, err=err, rev=7)
+        work_tracker.render(items, [], out=out, err=err, rev=7)
         self.assertEqual(
             err.getvalue().strip(),
             "item-map: rev=7 1=backlog:map-active,2=backlog:map-ready",
@@ -681,7 +681,7 @@ class BacklogTestCase(BacklogFixture):
             patch("os.replace", side_effect=OSError("disk full")),
             self.assertRaises(OSError),
         ):
-            dev_status.save_items(items)
+            work_tracker.save_items(items)
 
         self.assertEqual(self.items_file.read_text(), original_content)
         # The whole directory entry set, not just "a temp with the expected
@@ -705,7 +705,7 @@ class BacklogTestCase(BacklogFixture):
             patch("os.replace", side_effect=OSError("disk full")),
             self.assertRaises(OSError),
         ):
-            dev_status.save_items(items)
+            work_tracker.save_items(items)
 
         # os.fsync should have been called for the temp file (and possibly
         # for the directory). We don't assert exact call args because FDs
@@ -733,7 +733,7 @@ class BacklogTestCase(BacklogFixture):
             manager.attach_mock(fsync_mock, "fsync")
             manager.attach_mock(replace_mock, "replace")
             manager.attach_mock(open_mock, "open")
-            dev_status.save_items([make_item("my-item")])
+            work_tracker.save_items([make_item("my-item")])
 
         call_strs = [str(c) for c in manager.mock_calls]
         fsync_positions = [
@@ -766,16 +766,16 @@ class BacklogTestCase(BacklogFixture):
         manager = unittest.mock.Mock()
         with (
             patch.object(
-                dev_status, "bump_rev", wraps=dev_status.bump_rev
+                work_tracker, "bump_rev", wraps=work_tracker.bump_rev
             ) as bump_mock,
             patch.object(
-                dev_status, "save_items", wraps=dev_status.save_items
+                work_tracker, "save_items", wraps=work_tracker.save_items
             ) as save_mock,
         ):
             manager.attach_mock(bump_mock, "bump_rev")
             manager.attach_mock(save_mock, "save_items")
-            dev_status_mutation.update_item(
-                "my-item", dev_status_mutation.ItemUpdateRequest(summary="new")
+            work_tracker_mutation.update_item(
+                "my-item", work_tracker_mutation.ItemUpdateRequest(summary="new")
             )
 
         call_strs = [str(c) for c in manager.mock_calls]
@@ -794,29 +794,29 @@ class BacklogTestCase(BacklogFixture):
 
         with (
             patch.object(
-                dev_status, "bump_rev", wraps=dev_status.bump_rev
+                work_tracker, "bump_rev", wraps=work_tracker.bump_rev
             ) as bump_mock,
             patch.object(
-                dev_status, "save_items", side_effect=RuntimeError("boom")
+                work_tracker, "save_items", side_effect=RuntimeError("boom")
             ) as save_mock,
             self.assertRaises(RuntimeError),
         ):
-            dev_status_mutation.update_item(
-                "my-item", dev_status_mutation.ItemUpdateRequest(summary="new")
+            work_tracker_mutation.update_item(
+                "my-item", work_tracker_mutation.ItemUpdateRequest(summary="new")
             )
 
         bump_mock.assert_called_once()
         save_mock.assert_called_once()
 
     # ── 14e: the set of commands that bump-and-save manually (outside
-    # dev_status_mutation) is exactly the known ones -- a future site
+    # work_tracker_mutation) is exactly the known ones -- a future site
     # must be added here or this fails by name ──────────────────────────────
 
     def test_14e_manual_mutation_site_list_is_exhaustive(self):
-        candidates = list(dev_status.dispatch.values()) + [
-            dev_status.cmd_pending_add,
-            dev_status.cmd_pending_update,
-            dev_status.cmd_pending_list,
+        candidates = list(work_tracker.dispatch.values()) + [
+            work_tracker.cmd_pending_add,
+            work_tracker.cmd_pending_update,
+            work_tracker.cmd_pending_list,
         ]
         manual_sites = {
             fn.__name__
@@ -847,25 +847,25 @@ class BacklogTestCase(BacklogFixture):
         cases = [
             (
                 "cmd_add",
-                dev_status.cmd_add,
+                work_tracker.cmd_add,
                 lambda: _args(json='{"id": "new-item", "summary": "Test"}'),
                 lambda: None,
             ),
             (
                 "cmd_backfill_gate",
-                dev_status.cmd_backfill_gate,
+                work_tracker.cmd_backfill_gate,
                 lambda: _args(apply=True),
                 lambda: self.write_items([make_item("gate-item")]),
             ),
             (
                 "cmd_rename",
-                dev_status.cmd_rename,
+                work_tracker.cmd_rename,
                 lambda: _args(old_slug="old-name", new_slug="new-name"),
                 lambda: self.write_items([make_item("old-name")]),
             ),
             (
                 "cmd_pending_add",
-                dev_status.cmd_pending_add,
+                work_tracker.cmd_pending_add,
                 lambda: _args(
                     json='{"id": "pend-item", "description": "waiting", "kind": "email"}'
                 ),
@@ -873,7 +873,7 @@ class BacklogTestCase(BacklogFixture):
             ),
             (
                 "cmd_pending_update",
-                dev_status.cmd_pending_update,
+                work_tracker.cmd_pending_update,
                 lambda: _args(id="pend-item", patch='{"status": "reply_received"}'),
                 lambda: self.write_pending(
                     [
@@ -890,7 +890,7 @@ class BacklogTestCase(BacklogFixture):
             ),
             (
                 "cmd_prune",
-                dev_status.cmd_prune,
+                work_tracker.cmd_prune,
                 lambda: _args(force=True),
                 lambda: self.write_items(
                     [
@@ -912,13 +912,13 @@ class BacklogTestCase(BacklogFixture):
                 manager = unittest.mock.Mock()
                 with (
                     patch.object(
-                        dev_status, "bump_rev", wraps=dev_status.bump_rev
+                        work_tracker, "bump_rev", wraps=work_tracker.bump_rev
                     ) as bump_mock,
                     patch.object(
-                        dev_status, "save_items", wraps=dev_status.save_items
+                        work_tracker, "save_items", wraps=work_tracker.save_items
                     ) as save_items_mock,
                     patch.object(
-                        dev_status, "save_pending", wraps=dev_status.save_pending
+                        work_tracker, "save_pending", wraps=work_tracker.save_pending
                     ) as save_pending_mock,
                 ):
                     manager.attach_mock(bump_mock, "bump_rev")
@@ -956,7 +956,7 @@ class BacklogTestCase(BacklogFixture):
         self.items_file.write_text("{not valid json")
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.load_items()
+            work_tracker.load_items()
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("corrupted", err.getvalue())
 
@@ -968,14 +968,14 @@ class BacklogTestCase(BacklogFixture):
         ]
         items[0]["category"] = "bug"
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         self.assertIn("[bug] Fix widget", out.getvalue())
 
     def test_16b_unknown_category_truncated_to_five_chars(self):
         items = [make_item("odd-item", status="open")]
         items[0]["category"] = "documentation"
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         self.assertIn("[docum]", out.getvalue())
 
     # ── 17: age suffix on IN PROGRESS/BLOCKED, warning past threshold ────────
@@ -987,7 +987,7 @@ class BacklogTestCase(BacklogFixture):
             make_item("ready-item", status="open", updated=old),
         ]
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         text = out.getvalue()
         self.assertIn("· 3d", text)
         # only one "· Nd" occurrence — READY must not get an age suffix
@@ -1003,7 +1003,7 @@ class BacklogTestCase(BacklogFixture):
             ),
         ]
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         lines = out.getvalue().splitlines()
         fresh_line = next(
             ln for ln in lines if "fresh-item" in ln or "Summary of fresh-item" in ln
@@ -1026,7 +1026,7 @@ class BacklogTestCase(BacklogFixture):
         for item in items:
             item["completed_at"] = item["updated"]
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         text = out.getvalue()
         self.assertIn("DONE", text)
         for year in range(2021, 2026):
@@ -1038,7 +1038,7 @@ class BacklogTestCase(BacklogFixture):
         stale = (date.today() - timedelta(days=10)).isoformat()
         items = [make_item("stale", status="done", updated=stale)]
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         self.assertIn("DONE", out.getvalue())
         self.assertIn("stale", out.getvalue())
 
@@ -1055,14 +1055,14 @@ class BacklogTestCase(BacklogFixture):
             ),
         ]
         items[0]["completed_at"] = old_completion
-        _, _, _, _, done = dev_status._render_order(items)
+        _, _, _, _, done = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in done], ["edited-old"])
 
     def test_18d_done_selection_falls_back_to_updated_without_completed_at(self):
         # Legacy done items without `completed_at` fall back to `updated`.
         recent = (date.today() - timedelta(days=1)).isoformat()
         items = [make_item("legacy", status="done", updated=recent)]
-        _, _, _, _, done = dev_status._render_order(items)
+        _, _, _, _, done = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in done], ["legacy"])
 
     def test_18e_done_section_orders_by_completed_at_not_updated(self):
@@ -1083,7 +1083,7 @@ class BacklogTestCase(BacklogFixture):
         ]
         items[0]["completed_at"] = (date.today() - timedelta(days=1)).isoformat()
         items[1]["completed_at"] = date.today().isoformat()
-        _, _, _, _, done = dev_status._render_order(items)
+        _, _, _, _, done = work_tracker._render_order(items)
         self.assertEqual(
             [i["id"] for i in done],
             ["finished-later-not-edited", "finished-earlier-edited-later"],
@@ -1095,7 +1095,7 @@ class BacklogTestCase(BacklogFixture):
             item = make_item(slug, status="done", updated="2026-01-01")
             item["completed_at"] = "2026-01-01T12:00:00+00:00"
             items.append(item)
-        _, _, _, _, done = dev_status._render_order(items)
+        _, _, _, _, done = work_tracker._render_order(items)
         self.assertEqual([item["id"] for item in done], ["a-item", "m-item", "z-item"])
 
     def test_18g_invalid_completed_at_does_not_fall_back(self):
@@ -1103,7 +1103,7 @@ class BacklogTestCase(BacklogFixture):
         invalid["completed_at"] = "not-a-date"
         empty = make_item("empty", status="done", updated="2026-01-03")
         empty["completed_at"] = ""
-        _, _, _, _, done = dev_status._render_order([invalid, empty])
+        _, _, _, _, done = work_tracker._render_order([invalid, empty])
         self.assertEqual([item["id"] for item in done], ["empty"])
 
     def test_18h_done_selection_normalizes_naive_and_aware_timestamps(self):
@@ -1111,7 +1111,7 @@ class BacklogTestCase(BacklogFixture):
         aware["completed_at"] = "2026-01-01T12:00:00+02:00"
         naive = make_item("naive", status="done", updated="2026-01-01")
         naive["completed_at"] = "2026-01-01T09:00:00"
-        _, _, _, _, done = dev_status._render_order([naive, aware])
+        _, _, _, _, done = work_tracker._render_order([naive, aware])
         self.assertEqual([item["id"] for item in done], ["aware", "naive"])
 
     # ── 19: color gated on isatty ─────────────────────────────────────────────
@@ -1119,13 +1119,13 @@ class BacklogTestCase(BacklogFixture):
     def test_19_no_color_codes_when_not_a_tty(self):
         items = [make_item("plain-item", status="open")]
         out = io.StringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         self.assertNotIn("\x1b[", out.getvalue())
 
     def test_19b_color_codes_present_when_tty(self):
         items = [make_item("colored-item", status="open")]
         out = _TtyStringIO()
-        dev_status.render(items, out=out, err=io.StringIO())
+        work_tracker.render(items, out=out, err=io.StringIO())
         self.assertIn("\x1b[", out.getvalue())
 
     # ── 20: rev increments on each mutating op, not on reads ───────────────
@@ -1133,58 +1133,58 @@ class BacklogTestCase(BacklogFixture):
     def test_20a_rev_increments_on_add(self):
         self.assertEqual(self.read_rev(), 0)
         args = _args(json='{"id": "my-item", "summary": "x"}')
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         self.assertEqual(self.read_rev(), 1)
 
     def test_20b_rev_increments_on_start(self):
         self.write_items([make_item("my-item")])
-        dev_status.cmd_start(_args(id="my-item"))
+        work_tracker.cmd_start(_args(id="my-item"))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20c_rev_increments_on_done(self):
         self.write_items([make_item("my-item", status="in-progress")])
-        dev_status.cmd_done(_args(id="my-item"))
+        work_tracker.cmd_done(_args(id="my-item"))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20d_rev_increments_on_update(self):
         self.write_items([make_item("my-item")])
         args = _args(id="my-item", patch='{"context": "ctx"}')
-        dev_status.cmd_update(args)
+        work_tracker.cmd_update(args)
         self.assertEqual(self.read_rev(), 1)
 
     def test_20e_rev_increments_on_block(self):
         self.write_items([make_item("item-a"), make_item("item-b")])
-        dev_status.cmd_block(_args(id="item-b", blocker="item-a"))
+        work_tracker.cmd_block(_args(id="item-b", blocker="item-a"))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20f_rev_increments_on_unblock(self):
         self.write_items(
             [make_item("item-a"), make_item("item-b", blocked_by=["item-a"])]
         )
-        dev_status.cmd_unblock(_args(id="item-b", blocker="item-a"))
+        work_tracker.cmd_unblock(_args(id="item-b", blocker="item-a"))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20g_rev_increments_on_rename(self):
         self.write_items([make_item("old-name")])
-        dev_status.cmd_rename(_args(old_slug="old-name", new_slug="new-name"))
+        work_tracker.cmd_rename(_args(old_slug="old-name", new_slug="new-name"))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20h_rev_increments_on_prune_only_when_removed(self):
         old = (date.today() - timedelta(days=20)).isoformat()
         self.write_items([make_item("done-old", status="done", updated=old)])
-        dev_status.cmd_prune(_args(force=True))
+        work_tracker.cmd_prune(_args(force=True))
         self.assertEqual(self.read_rev(), 1)
 
     def test_20i_rev_unchanged_on_prune_nothing(self):
         self.write_items([make_item("my-item")])
-        dev_status.cmd_prune(_args(force=True))
+        work_tracker.cmd_prune(_args(force=True))
         self.assertEqual(self.read_rev(), 0)
 
     def test_20j_rev_increments_on_pending_add(self):
         args = _args(
             json='{"id": "pend-item", "description": "waiting", "kind": "email"}'
         )
-        dev_status.cmd_pending_add(args)
+        work_tracker.cmd_pending_add(args)
         self.assertEqual(self.read_rev(), 1)
 
     def test_20k_rev_increments_on_pending_update(self):
@@ -1200,7 +1200,7 @@ class BacklogTestCase(BacklogFixture):
                 }
             ]
         )
-        dev_status.cmd_pending_update(
+        work_tracker.cmd_pending_update(
             _args(id="pend-item", patch='{"status": "reply_received"}')
         )
         self.assertEqual(self.read_rev(), 1)
@@ -1209,9 +1209,9 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_render(_args())
-            dev_status.cmd_list(_args())
-        dev_status.cmd_show(_args(id="my-item"))
+            work_tracker.cmd_render(_args())
+            work_tracker.cmd_list(_args())
+        work_tracker.cmd_show(_args(id="my-item"))
         self.assertEqual(self.read_rev(), 0)
 
     def test_20m_list_status_filter(self):
@@ -1228,10 +1228,10 @@ class BacklogTestCase(BacklogFixture):
                 },
             ]
         )
-        for value in sorted(dev_status.VALID_STATUSES):
+        for value in sorted(work_tracker.VALID_STATUSES):
             out, err = io.StringIO(), io.StringIO()
             with patch("sys.stdout", out), patch("sys.stderr", err):
-                dev_status.cmd_list(_args(status=value, raw=True))
+                work_tracker.cmd_list(_args(status=value, raw=True))
             lines = [
                 ln
                 for ln in out.getvalue().splitlines()
@@ -1257,9 +1257,9 @@ class BacklogTestCase(BacklogFixture):
         with (
             patch("sys.stderr", err),
             self.assertRaises(SystemExit) as cm,
-            patch("sys.argv", ["dev_status", "list", "--status", "bogus"]),
+            patch("sys.argv", ["work_tracker", "list", "--status", "bogus"]),
         ):
-            dev_status.main()
+            work_tracker.main()
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("bogus", err.getvalue())
 
@@ -1269,7 +1269,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_list(_args())
+            work_tracker.cmd_list(_args())
         self.assertNotIn("rev=", out.getvalue())
         self.assertIn("rev=0", err.getvalue())
 
@@ -1287,7 +1287,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_list(_args())
+            work_tracker.cmd_list(_args())
         text = out.getvalue()
         positions = [
             text.index(s)
@@ -1316,11 +1316,11 @@ class BacklogTestCase(BacklogFixture):
             make_item("b-open", status="open"),
         ]
         self.write_items(items)
-        pending = dev_status.load_pending()
-        ordered = dev_status._unified_order(items, pending)
+        pending = work_tracker.load_pending()
+        ordered = work_tracker._unified_order(items, pending)
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_list(_args())
+            work_tracker.cmd_list(_args())
         printed = out.getvalue()
         for n, item in enumerate(ordered, start=1):
             if item["id"] == "pend-item":
@@ -1339,24 +1339,24 @@ class BacklogTestCase(BacklogFixture):
         expected = "\n".join(f"{i['id']}\t{i['status']}\t{i['summary']}" for i in items)
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_list(_args(raw=True))
+            work_tracker.cmd_list(_args(raw=True))
         self.assertEqual(out.getvalue(), expected + "\n")
         # --status composes with --raw exactly as the pre-table TSV did.
         out2, err2 = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out2), patch("sys.stderr", err2):
-            dev_status.cmd_list(_args(status="done", raw=True))
+            work_tracker.cmd_list(_args(status="done", raw=True))
         self.assertEqual(out2.getvalue(), "b-done\tdone\tSummary of b-done\n")
 
     def test_20s_list_default_empty_and_no_match_messages(self):
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_list(_args())
+            work_tracker.cmd_list(_args())
         self.assertIn("(backlog is empty)", out.getvalue())
 
         self.write_items([make_item("only-done", status="done")])
         out2, err2 = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out2), patch("sys.stderr", err2):
-            dev_status.cmd_list(_args(status="open"))
+            work_tracker.cmd_list(_args(status="open"))
         self.assertIn("(no matching items)", out2.getvalue())
 
     # ── 21: numeric id without --if-rev refused, no write ─────────────────
@@ -1365,7 +1365,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="in-progress")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="1", if_rev=None))
+            work_tracker.cmd_start(_args(id="1", if_rev=None))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("requires --if-rev", err.getvalue())
         # no write, no rev bump
@@ -1380,7 +1380,7 @@ class BacklogTestCase(BacklogFixture):
     def test_22_numeric_id_stale_if_rev_refused(self):
         self.write_items([make_item("item-a", status="in-progress")])
         # slug mutation bumps rev to 1
-        dev_status.cmd_done(_args(id="item-a"))
+        work_tracker.cmd_done(_args(id="item-a"))
         self.assertEqual(self.read_rev(), 1)
         # reset item to in-progress on disk WITHOUT bumping rev (disk rev stays 1)
         items = self.read_items()
@@ -1389,7 +1389,7 @@ class BacklogTestCase(BacklogFixture):
         # caller still holds stale rev 0 and uses a numeric id — must refuse
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="1", if_rev=0))
+            work_tracker.cmd_start(_args(id="1", if_rev=0))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("stale rev", err.getvalue())
         # no write, rev unchanged
@@ -1403,13 +1403,13 @@ class BacklogTestCase(BacklogFixture):
 
     def test_23_numeric_id_matching_if_rev_succeeds(self):
         self.write_items([make_item("item-a", status="in-progress")])
-        dev_status.cmd_done(_args(id="item-a"))  # rev -> 1, item now done
+        work_tracker.cmd_done(_args(id="item-a"))  # rev -> 1, item now done
         # reset item to in-progress on disk without bumping rev, so numeric call is meaningful
         items = self.read_items()
         items[0]["status"] = "in-progress"
         self.write_items(items)
         cur_rev = self.read_rev()
-        dev_status.cmd_start(_args(id="1", if_rev=cur_rev))
+        work_tracker.cmd_start(_args(id="1", if_rev=cur_rev))
         self.assertEqual(
             {i["id"]: i["status"] for i in self.read_items()}["item-a"],
             "in-progress",
@@ -1420,7 +1420,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_24_slug_id_never_requires_if_rev(self):
         self.write_items([make_item("my-task", status="in-progress")])
-        dev_status.cmd_done(_args(id="my-task"))
+        work_tracker.cmd_done(_args(id="my-task"))
         self.assertEqual(
             {i["id"]: i["status"] for i in self.read_items()}["my-task"], "done"
         )
@@ -1429,7 +1429,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_25_meta_file_lazy_created(self):
         self.assertFalse(self.meta_file.exists())
-        dev_status.cmd_add(_args(json='{"id": "my-item", "summary": "x"}'))
+        work_tracker.cmd_add(_args(json='{"id": "my-item", "summary": "x"}'))
         self.assertTrue(self.meta_file.exists())
         self.assertEqual(json.loads(self.meta_file.read_text()), {"rev": 1})
 
@@ -1443,11 +1443,11 @@ class BacklogTestCase(BacklogFixture):
         def writer(name, ready):
             # each thread opens its own fd on LOCK_FILE (per open-file-description flock)
             ready.set()
-            dev_status.cmd_add(_args(json=f'{{"id": "child-{name}", "summary": "x"}}'))
+            work_tracker.cmd_add(_args(json=f'{{"id": "child-{name}", "summary": "x"}}'))
             results[name] = self.read_rev()
 
         # hold the lock in the main thread so the spawned writers block
-        with dev_status.backlog_lock():
+        with work_tracker.backlog_lock():
             one_ready = threading.Event()
             two_ready = threading.Event()
             t1 = threading.Thread(target=writer, args=("one", one_ready))
@@ -1472,21 +1472,21 @@ class BacklogTestCase(BacklogFixture):
     # ── 27-36: priority field (high/normal/low, absence == normal) ───────────
 
     def test_27_add_priority_high_present_in_show(self):
-        dev_status.cmd_add(
+        work_tracker.cmd_add(
             _args(json='{"id": "p-high", "summary": "x", "priority": "high"}')
         )
         items = self.read_items()
         self.assertEqual(items[0].get("priority"), "high")
 
     def test_28_add_priority_absent_omits_key(self):
-        dev_status.cmd_add(_args(json='{"id": "p-none", "summary": "x"}'))
+        work_tracker.cmd_add(_args(json='{"id": "p-none", "summary": "x"}'))
         items = self.read_items()
         self.assertNotIn("priority", items[0])
 
     def test_29_add_invalid_priority_refused(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(
+            work_tracker.cmd_add(
                 _args(json='{"id": "p-bad", "summary": "x", "priority": "urgent"}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -1504,8 +1504,8 @@ class BacklogTestCase(BacklogFixture):
                 make_item("c", created="2026-01-03"),
             ]
         )
-        dev_status.cmd_update(_args(id="b", patch='{"priority": "high"}'))
-        _, ready, _, _, _ = dev_status._render_order(self.read_items())
+        work_tracker.cmd_update(_args(id="b", patch='{"priority": "high"}'))
+        _, ready, _, _, _ = work_tracker._render_order(self.read_items())
         self.assertEqual([i["id"] for i in ready], ["b", "a", "c"])
 
     def test_30b_update_integration_branch_set_and_null_clears(self):
@@ -1513,17 +1513,17 @@ class BacklogTestCase(BacklogFixture):
         with patch.object(
             worktree_provenance, "branch_name_problem", return_value=None
         ):
-            dev_status.cmd_update(
+            work_tracker.cmd_update(
                 _args(id="a", patch='{"integration_branch": "release-1"}')
             )
         self.assertEqual(self.read_items()[0]["integration_branch"], "release-1")
-        dev_status.cmd_update(_args(id="a", patch='{"integration_branch": null}'))
+        work_tracker.cmd_update(_args(id="a", patch='{"integration_branch": null}'))
         self.assertNotIn("integration_branch", self.read_items()[0])
 
     def test_30c_update_non_string_integration_branch_refused(self):
         self.write_items([make_item("a")])
         with self.assertRaises(SystemExit):
-            dev_status.cmd_update(_args(id="a", patch='{"integration_branch": 5}'))
+            work_tracker.cmd_update(_args(id="a", patch='{"integration_branch": 5}'))
         self.assertNotIn("integration_branch", self.read_items()[0])
 
     def test_31_update_priority_low_sinks_to_bottom_of_ready(self):
@@ -1534,8 +1534,8 @@ class BacklogTestCase(BacklogFixture):
                 make_item("c", created="2026-01-03"),
             ]
         )
-        dev_status.cmd_update(_args(id="a", patch='{"priority": "low"}'))
-        _, ready, _, _, _ = dev_status._render_order(self.read_items())
+        work_tracker.cmd_update(_args(id="a", patch='{"priority": "low"}'))
+        _, ready, _, _, _ = work_tracker._render_order(self.read_items())
         self.assertEqual([i["id"] for i in ready], ["b", "c", "a"])
 
     def test_32_priority_does_not_move_item_after_update_other_field(self):
@@ -1547,11 +1547,11 @@ class BacklogTestCase(BacklogFixture):
             ]
         )
         # B starts at top due to high priority.
-        _, ready_before, _, _, _ = dev_status._render_order(self.read_items())
+        _, ready_before, _, _, _ = work_tracker._render_order(self.read_items())
         self.assertEqual([i["id"] for i in ready_before], ["b", "a", "c"])
         # Updating B's context bumps `updated` but must not change READY order.
-        dev_status.cmd_update(_args(id="b", patch='{"context": "x"}'))
-        _, ready_after, _, _, _ = dev_status._render_order(self.read_items())
+        work_tracker.cmd_update(_args(id="b", patch='{"context": "x"}'))
+        _, ready_after, _, _, _ = work_tracker._render_order(self.read_items())
         self.assertEqual([i["id"] for i in ready_after], ["b", "a", "c"])
 
     def test_33_blocked_priority_secondary_within_blocker_count(self):
@@ -1584,7 +1584,7 @@ class BacklogTestCase(BacklogFixture):
                 ),
             ]
         )
-        _, _, blocked, _, _ = dev_status._render_order(self.read_items())
+        _, _, blocked, _, _ = work_tracker._render_order(self.read_items())
         self.assertEqual([i["id"] for i in blocked], ["b", "a", "c"])
 
     def test_34_done_ignores_priority(self):
@@ -1598,7 +1598,7 @@ class BacklogTestCase(BacklogFixture):
                 make_item("newest", status="done", updated=newest),
             ]
         )
-        _, _, _, _, done = dev_status._render_order(self.read_items())
+        _, _, _, _, done = work_tracker._render_order(self.read_items())
         # All eligible items appear in completion order; priority does not
         # reorder DONE.
         self.assertEqual([i["id"] for i in done], ["newest", "newer", "old"])
@@ -1612,7 +1612,7 @@ class BacklogTestCase(BacklogFixture):
             ]
         )
         out = _TtyStringIO()
-        dev_status.render(self.read_items(), out=out, err=io.StringIO())
+        work_tracker.render(self.read_items(), out=out, err=io.StringIO())
         rendered = out.getvalue()
         # _priority_glyph renders ▲ for high, ▽ for low, and ·
         # for absent/normal on every row (no blank gutter) -- this test
@@ -1637,11 +1637,11 @@ class BacklogTestCase(BacklogFixture):
             make_item("ok"),
         ]
         # _render_order must not raise; unknown collapses to normal's rank.
-        _, ready, _, _, _ = dev_status._render_order(items)
+        _, ready, _, _, _ = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in ready], ["weird", "ok"])
         # _priority_rank treats both as rank 1 (normal).
         self.assertEqual(
-            dev_status._priority_rank(items[0]), dev_status._priority_rank(items[1])
+            work_tracker._priority_rank(items[0]), work_tracker._priority_rank(items[1])
         )
 
     # ── 37: remove by slug deletes one item ─────────────────────────────────
@@ -1650,7 +1650,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="item-a"))
+            work_tracker.cmd_remove(_args(id="item-a"))
         self.assertEqual(len(self.read_items()), 1)
         self.assertEqual(self.read_items()[0]["id"], "item-b")
         self.assertIn("[remove] item-a: Summary of item-a", err.getvalue())
@@ -1662,7 +1662,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="2", if_rev=0))
+            work_tracker.cmd_remove(_args(id="2", if_rev=0))
         remaining = [i["id"] for i in self.read_items()]
         self.assertEqual(remaining, ["item-a"])
         self.assertIn("[remove] 2 → item-b: Summary of item-b", err.getvalue())
@@ -1673,7 +1673,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="1"))
+            work_tracker.cmd_remove(_args(id="1"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("requires --if-rev", err.getvalue())
         # no write, no rev bump
@@ -1686,7 +1686,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="1", if_rev=99))
+            work_tracker.cmd_remove(_args(id="1", if_rev=99))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("stale rev", err.getvalue())
         self.assertEqual(self.read_rev(), 0)
@@ -1700,7 +1700,7 @@ class BacklogTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.meta_file.write_text(json.dumps({"rev": 7}))
         # slug call succeeds without --if-rev regardless of rev state
-        dev_status.cmd_remove(_args(id="item-a"))
+        work_tracker.cmd_remove(_args(id="item-a"))
         self.assertEqual(self.read_items(), [])
 
     # ── 42: pending item refused by require_kind ────────────────────────────
@@ -1722,12 +1722,12 @@ class BacklogTestCase(BacklogFixture):
         # pass --if-rev to get past the rev-guard and reach require_kind.
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="1", if_rev=0))
+            work_tracker.cmd_remove(_args(id="1", if_rev=0))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("is a pending item", err.getvalue())
         # pending item survives intact
-        self.assertEqual(len(dev_status.load_pending()), 1)
-        self.assertEqual(dev_status.load_pending()[0]["id"], "pend-item")
+        self.assertEqual(len(work_tracker.load_pending()), 1)
+        self.assertEqual(work_tracker.load_pending()[0]["id"], "pend-item")
 
     # ── 43: unknown slug exits cleanly, no write ────────────────────────────
 
@@ -1735,7 +1735,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="nope-item"))
+            work_tracker.cmd_remove(_args(id="nope-item"))
         self.assertEqual(cm.exception.code, 1)
         # resolve_id surfaces not-found before _backlog_mutation's per-cmd
         # check would (so an unknown slug doesn't get mis-resolved as
@@ -1750,7 +1750,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="9", if_rev=0))
+            work_tracker.cmd_remove(_args(id="9", if_rev=0))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("no item at position 9", err.getvalue())
         self.assertEqual(len(self.read_items()), 1)
@@ -1768,15 +1768,15 @@ class BacklogTestCase(BacklogFixture):
                 make_item("dep", blocked_by=["blocker"]),
             ]
         )
-        dev_status.cmd_remove(_args(id="blocker"))
+        work_tracker.cmd_remove(_args(id="blocker"))
         remaining = self.read_items()
         self.assertEqual([i["id"] for i in remaining], ["dep"])
         # blocked_by has been purged — no dangling reference to the
         # removed slug, so effective_blockers is empty (dep moves back to
         # READY) instead of treating the missing slug as unresolved.
         self.assertEqual(remaining[0]["blocked_by"], [])
-        index = dev_status.build_index(remaining)
-        self.assertEqual(dev_status.effective_blockers(remaining[0], index), [])
+        index = work_tracker.build_index(remaining)
+        self.assertEqual(work_tracker.effective_blockers(remaining[0], index), [])
 
     # ── 46: remove bumps rev exactly once ──────────────────────────────────
 
@@ -1784,7 +1784,7 @@ class BacklogTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.meta_file.write_text(json.dumps({"rev": 5}))
         self.write_items([make_item("item-a"), make_item("item-b")])
-        dev_status.cmd_remove(_args(id="item-a"))
+        work_tracker.cmd_remove(_args(id="item-a"))
         self.assertEqual(self.read_rev(), 6)
 
     # ── 47: remove subparser has no --force flag ────────────────────────────
@@ -1797,12 +1797,12 @@ class BacklogTestCase(BacklogFixture):
         out = io.StringIO()
         err = io.StringIO()
         with (
-            patch("sys.argv", ["dev_status", "remove", "item-a"]),
+            patch("sys.argv", ["work_tracker", "remove", "item-a"]),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
             try:
-                dev_status.main()
+                work_tracker.main()
             except SystemExit as e:
                 self.fail(
                     f"argparse rejected a --force-free remove call: {e.code} / "
@@ -1811,11 +1811,11 @@ class BacklogTestCase(BacklogFixture):
         # --force is not a registered argument of the remove subparser.
         with (
             self.assertRaises(SystemExit),
-            patch("sys.argv", ["dev_status", "remove", "item-a", "--force"]),
+            patch("sys.argv", ["work_tracker", "remove", "item-a", "--force"]),
             patch("sys.stderr", io.StringIO()),
             patch("sys.stdout", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
 
     # ── 48: metavar string lists remove between rename and block ───────────
 
@@ -1825,10 +1825,10 @@ class BacklogTestCase(BacklogFixture):
         out = io.StringIO()
         with (
             self.assertRaises(SystemExit),
-            patch("sys.argv", ["dev_status", "-h"]),
+            patch("sys.argv", ["work_tracker", "-h"]),
             patch("sys.stdout", out),
         ):
-            dev_status.main()
+            work_tracker.main()
         usage = out.getvalue()
         # rename appears before remove, remove before block in the metavar.
         self.assertLess(usage.index("rename"), usage.index("remove"))
@@ -1841,7 +1841,7 @@ class BacklogTestCase(BacklogFixture):
         rev_before = self.read_rev()
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="a", patch='{"typo_sumamry": "oops"}'))
+            work_tracker.cmd_update(_args(id="a", patch='{"typo_sumamry": "oops"}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("unrecognized field(s): typo_sumamry", err.getvalue())
         self.assertNotIn("typo_sumamry", self.read_items()[0])
@@ -1865,8 +1865,8 @@ class BacklogTestCase(BacklogFixture):
                 "priority": "high",
             }
         )
-        dev_status.cmd_update(_args(id="a", patch=patch_json))
-        item = dev_status.build_index(self.read_items())["a"]
+        work_tracker.cmd_update(_args(id="a", patch=patch_json))
+        item = work_tracker.build_index(self.read_items())["a"]
         self.assertEqual(item["summary"], "new summary")
         self.assertEqual(item["category"], "bug")
         self.assertEqual(item["related_files"], [{"path": "/x", "note": "y"}])
@@ -1877,24 +1877,24 @@ class BacklogTestCase(BacklogFixture):
 
     def test_51_update_priority_null_unsets_key(self):
         self.write_items([make_item("a", priority="high")])
-        dev_status.cmd_update(_args(id="a", patch='{"priority": null}'))
-        item = dev_status.build_index(self.read_items())["a"]
+        work_tracker.cmd_update(_args(id="a", patch='{"priority": null}'))
+        item = work_tracker.build_index(self.read_items())["a"]
         self.assertNotIn("priority", item)
 
     def test_52_update_invalid_priority_rejected(self):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="a", patch='{"priority": "urgent"}'))
+            work_tracker.cmd_update(_args(id="a", patch='{"priority": "urgent"}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("invalid priority 'urgent'", err.getvalue())
-        self.assertNotIn("priority", dev_status.build_index(self.read_items())["a"])
+        self.assertNotIn("priority", work_tracker.build_index(self.read_items())["a"])
 
     def test_53_pending_add_blocking_unknown_slug_rejected(self):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-x", "description": "waiting", '
                     '"kind": "email", "blocking": ["ghost-slug"]}'
@@ -1903,24 +1903,24 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("blocking", err.getvalue())
         self.assertIn("ghost-slug", err.getvalue())
-        self.assertEqual(dev_status.load_pending(), [])
+        self.assertEqual(work_tracker.load_pending(), [])
 
     def test_54_pending_add_blocking_known_slug_accepted(self):
         self.write_items([make_item("a")])
-        dev_status.cmd_pending_add(
+        work_tracker.cmd_pending_add(
             _args(
                 json='{"id": "wait-x", "description": "waiting", '
                 '"kind": "email", "blocking": ["a"]}'
             )
         )
-        pending = dev_status.load_pending()
+        pending = work_tracker.load_pending()
         self.assertEqual(pending[0]["blocking"], ["a"])
 
     def test_55_add_blocker_reminder_shown_with_ready_item(self):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
+            work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
         # Deliberate wording test: asserts this exact reminder message.
         self.assertIn(
             "check the READY/IN PROGRESS items above for blocker relationships",
@@ -1931,7 +1931,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a", status="in-progress")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
+            work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
         # Deliberate wording test: asserts this exact reminder message.
         self.assertIn(
             "check the READY/IN PROGRESS items above for blocker relationships",
@@ -1941,7 +1941,7 @@ class BacklogTestCase(BacklogFixture):
     def test_57_add_blocker_reminder_silent_when_only_new_item(self):
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
+            work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
         self.assertNotIn("check the READY/IN PROGRESS items", err.getvalue())
 
     def test_58_add_blocker_reminder_silent_when_none_ready_or_in_progress(self):
@@ -1956,7 +1956,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(
+            work_tracker.cmd_add(
                 _args(json='{"id": "third-item", "summary": "New item"}')
             )
         self.assertNotIn("check the READY/IN PROGRESS items", err.getvalue())
@@ -1965,7 +1965,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-y", "description": "waiting", "kind": "email"}'
                 )
@@ -1979,7 +1979,7 @@ class BacklogTestCase(BacklogFixture):
     def test_60_pending_add_blocker_reminder_silent_when_backlog_empty(self):
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-z", "description": "waiting", "kind": "email"}'
                 )
@@ -1997,7 +1997,7 @@ class BacklogTestCase(BacklogFixture):
     def test_61_add_explicit_null_summary_rejected_not_crash(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "my-item", "summary": null}'))
+            work_tracker.cmd_add(_args(json='{"id": "my-item", "summary": null}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("'summary' is required", err.getvalue())
         self.assertEqual(self.read_items(), [])
@@ -2005,19 +2005,19 @@ class BacklogTestCase(BacklogFixture):
     def test_61b_add_explicit_null_id_rejected_not_crash(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": null, "summary": "x"}'))
+            work_tracker.cmd_add(_args(json='{"id": null, "summary": "x"}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("'id' is required", err.getvalue())
 
     def test_62_add_explicit_null_blocked_by_treated_as_empty(self):
-        dev_status.cmd_add(
+        work_tracker.cmd_add(
             _args(json='{"id": "my-item", "summary": "x", "blocked_by": null}')
         )
         items = self.read_items()
         self.assertEqual(items[0]["blocked_by"], [])
 
     def test_63_add_explicit_null_category_falls_back_to_default(self):
-        dev_status.cmd_add(
+        work_tracker.cmd_add(
             _args(json='{"id": "my-item", "summary": "x", "category": null}')
         )
         items = self.read_items()
@@ -2027,11 +2027,11 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="a", patch='{"summary": null}'))
+            work_tracker.cmd_update(_args(id="a", patch='{"summary": null}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("cannot be null: summary", err.getvalue())
         self.assertEqual(
-            dev_status.build_index(self.read_items())["a"]["summary"], "Summary of a"
+            work_tracker.build_index(self.read_items())["a"]["summary"], "Summary of a"
         )
 
     def test_64b_update_explicit_null_blocked_by_rejected_not_crash(self):
@@ -2043,7 +2043,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="a", patch='{"blocked_by": null}'))
+            work_tracker.cmd_update(_args(id="a", patch='{"blocked_by": null}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("cannot modify 'blocked_by'", err.getvalue())
 
@@ -2051,7 +2051,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_update(
+            work_tracker.cmd_update(
                 _args(id="a", patch='{"summary": null, "context": null}')
             )
         self.assertIn("context", err.getvalue())
@@ -2061,26 +2061,26 @@ class BacklogTestCase(BacklogFixture):
         # priority keeps its own "null means unset" contract (test_51);
         # the new null-rejection guard must not regress that.
         self.write_items([make_item("a", priority="high")])
-        dev_status.cmd_update(_args(id="a", patch='{"priority": null}'))
-        self.assertNotIn("priority", dev_status.build_index(self.read_items())["a"])
+        work_tracker.cmd_update(_args(id="a", patch='{"priority": null}'))
+        self.assertNotIn("priority", work_tracker.build_index(self.read_items())["a"])
 
     def test_65_pending_add_explicit_null_description_rejected_not_crash(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(json='{"id": "wait-x", "description": null, "kind": "email"}')
             )
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("'description' is required", err.getvalue())
 
     def test_65b_pending_add_explicit_null_source_ref_treated_as_empty(self):
-        dev_status.cmd_pending_add(
+        work_tracker.cmd_pending_add(
             _args(
                 json='{"id": "wait-x", "description": "waiting", "kind": "email", '
                 '"source_ref": null}'
             )
         )
-        pending = dev_status.load_pending()
+        pending = work_tracker.load_pending()
         self.assertEqual(pending[0]["source_ref"], {})
 
     def test_66_pending_update_explicit_null_description_rejected(self):
@@ -2098,7 +2098,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_update(
+            work_tracker.cmd_pending_update(
                 _args(id="pend-item", patch='{"description": null}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -2120,12 +2120,12 @@ class BacklogTestCase(BacklogFixture):
                 }
             ]
         )
-        dev_status.cmd_pending_update(_args(id="pend-item", patch='{"outcome": null}'))
-        pending = {p["id"]: p for p in dev_status.load_pending()}
+        work_tracker.cmd_pending_update(_args(id="pend-item", patch='{"outcome": null}'))
+        pending = {p["id"]: p for p in work_tracker.load_pending()}
         self.assertIsNone(pending["pend-item"]["outcome"])
 
     # ───────────────────────────────────────────────────────────────────────
-    # Bug-analysis regression tests (meta-devstatus-bug-analysis-2607)
+    # Bug-analysis regression tests from the bug report's fix list
     # Mirrors the 14 fixes chosen in the grilled plan; numbering matches the
     # bug-report findings 1-13,15,16 (we accepted #9 as a documented
     # limitation and split #14/#17 into separate backlog items).
@@ -2143,7 +2143,7 @@ class BacklogTestCase(BacklogFixture):
         # _MutationResult exposure in #15's test.
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_render(_args())
+            work_tracker.cmd_render(_args())
         self.assertIn("alph-item", out.getvalue())
 
     # ── #2: cross-pool id collision
@@ -2164,7 +2164,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "shared-slug", "summary": "x"}'))
+            work_tracker.cmd_add(_args(json='{"id": "shared-slug", "summary": "x"}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("already exists as a pending item", err.getvalue())
 
@@ -2172,7 +2172,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("shared-slug")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(json='{"id": "shared-slug", "description": "x", "kind": "email"}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -2184,7 +2184,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("aaa-item"), make_item("bbb-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(
+            work_tracker.cmd_update(
                 _args(id="aaa-item", patch='{"blocked_by": ["bbb-item"]}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -2222,8 +2222,8 @@ class BacklogTestCase(BacklogFixture):
         )
         # Patch _backup_before_bulk_delete to a no-op so we don't write
         # stray backup files in the test tmpdir.
-        with patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None):
-            dev_status.cmd_prune(_args(force=True))
+        with patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None):
+            work_tracker.cmd_prune(_args(force=True))
         remaining = self.read_items()
         self.assertEqual([i["id"] for i in remaining], ["dep"])
         self.assertEqual(remaining[0]["blocked_by"], [])
@@ -2233,8 +2233,8 @@ class BacklogTestCase(BacklogFixture):
         # collide on filename — second-resolution stamps overwrite the
         # first backup silently when a prune runs twice quickly.
         self.write_items([make_item("a")])
-        dev_status._backup_before_bulk_delete(self.items_file)
-        dev_status._backup_before_bulk_delete(self.items_file)
+        work_tracker._backup_before_bulk_delete(self.items_file)
+        work_tracker._backup_before_bulk_delete(self.items_file)
         backups = list(self.data_dir.glob("items.bak-*.json"))
         self.assertEqual(len(backups), 2)
 
@@ -2260,8 +2260,8 @@ class BacklogTestCase(BacklogFixture):
                 }
             ]
         )
-        dev_status.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
-        pend = dev_status.load_pending()[0]
+        work_tracker.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
+        pend = work_tracker.load_pending()[0]
         self.assertEqual(pend["blocking"], ["new-slug"])
         self.assertEqual(pend["related_files"][0]["note"], "see new-slug for context")
         self.assertEqual(pend["next_steps"][0], "ping new-slug owner")
@@ -2281,7 +2281,7 @@ class BacklogTestCase(BacklogFixture):
                 make_item("foo-bar-baz"),
             ]
         )
-        dev_status.cmd_rename(_args(old_slug="foo-bar", new_slug="renamed-slug"))
+        work_tracker.cmd_rename(_args(old_slug="foo-bar", new_slug="renamed-slug"))
         items = {i["id"]: i for i in self.read_items()}
         # foo-bar-baz slug itself is unchanged
         self.assertIn("foo-bar-baz", items)
@@ -2298,7 +2298,7 @@ class BacklogTestCase(BacklogFixture):
     def test_bug08_list_field_rejects_string(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status._list_field({"blocked_by": "not-a-list"}, "blocked_by")
+            work_tracker._list_field({"blocked_by": "not-a-list"}, "blocked_by")
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("must be a list", err.getvalue())
 
@@ -2309,7 +2309,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("corrupt-item", blocked_by="blocker-slug")  # type: ignore[arg-type]
         err = io.StringIO()
         with patch("sys.stderr", err):
-            result = dev_status.effective_blockers(item, {})
+            result = work_tracker.effective_blockers(item, {})
         self.assertEqual(result, [])
         self.assertIn("not list", err.getvalue())
 
@@ -2334,7 +2334,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_update(
+            work_tracker.cmd_pending_update(
                 _args(id="pend-x", patch='{"blocking": ["typo-slug"]}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -2346,7 +2346,7 @@ class BacklogTestCase(BacklogFixture):
     def test_bug11_update_unknown_slug_emits_not_found(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="typo-slug", patch='{"summary": "x"}'))
+            work_tracker.cmd_update(_args(id="typo-slug", patch='{"summary": "x"}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("[resolve] not found: typo-slug", err.getvalue())
         self.assertNotIn("is a", err.getvalue())
@@ -2354,7 +2354,7 @@ class BacklogTestCase(BacklogFixture):
     def test_bug11_pending_update_unknown_slug_emits_not_found(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_pending_update(
+            work_tracker.cmd_pending_update(
                 _args(id="typo-slug", patch='{"description": "x"}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -2367,13 +2367,13 @@ class BacklogTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         # A structurally valid JSON list, not a dict — previously AttributeError
         self.meta_file.write_text("[]")
-        self.assertEqual(dev_status.load_rev(), 0)
+        self.assertEqual(work_tracker.load_rev(), 0)
 
     def test_bug12_load_rev_non_int_rev_falls_back_to_zero(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         # rev present but a string — would brick every numeric --if-rev call
         self.meta_file.write_text(json.dumps({"rev": "five"}))
-        self.assertEqual(dev_status.load_rev(), 0)
+        self.assertEqual(work_tracker.load_rev(), 0)
 
     # ── #13: falsy-zero DONE window bug (age 0.0 excluded before)
 
@@ -2397,7 +2397,7 @@ class BacklogTestCase(BacklogFixture):
             }
         ]
         self.write_items(items)
-        _, _, _, _, done = dev_status._render_order(items)
+        _, _, _, _, done = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in done], ["fresh-done"])
 
     # ── #15: mutators render inside the lock using in-memory pending_items
@@ -2421,7 +2421,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_done(_args(id="alph-item"))
+            work_tracker.cmd_done(_args(id="alph-item"))
         # stdout renders the dashboard with the pending item's description; stderr
         # gets the item-map line naming pend-x. Both prove the in-memory
         # pending_items from the locked mutation was used (no unlocked re-read).
@@ -2455,9 +2455,9 @@ class BacklogTestCase(BacklogFixture):
         with (
             patch("sys.stdout", out),
             patch("sys.stderr", err),
-            patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None),
+            patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
         ):
-            dev_status.cmd_prune(_args(force=True))
+            work_tracker.cmd_prune(_args(force=True))
         # Render prints the dashboard to stdout and the item-map line to stderr
         self.assertIn("backlog is empty", out.getvalue())
         self.assertIn("item-map:", err.getvalue())
@@ -2473,7 +2473,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="open")])
         err = io.StringIO()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="item-a", if_rev=0))
+            work_tracker.cmd_start(_args(id="item-a", if_rev=0))
         printed_rev = int(err.getvalue().split("rev=")[1].split(" ")[0])
         self.assertEqual(printed_rev, self.read_rev())
 
@@ -2481,7 +2481,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="open")])
         err = io.StringIO()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-            dev_status.cmd_remove(_args(id="item-a", if_rev=0))
+            work_tracker.cmd_remove(_args(id="item-a", if_rev=0))
         printed_rev = int(err.getvalue().split("rev=")[1].split(" ")[0])
         self.assertEqual(printed_rev, self.read_rev())
 
@@ -2510,10 +2510,10 @@ class BacklogTestCase(BacklogFixture):
             ]
         )
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
-            dev_status.cmd_remove(_args(id="blocker-item", if_rev=0))
+            work_tracker.cmd_remove(_args(id="blocker-item", if_rev=0))
         # Reload from disk (not the in-memory object render used) to prove
         # the purge was actually persisted.
-        pending_on_disk = dev_status.load_pending()
+        pending_on_disk = work_tracker.load_pending()
         self.assertEqual(pending_on_disk[0]["blocking"], [])
 
     def test_review_prune_persists_pending_blocking_purge_backlog_only(self):
@@ -2557,10 +2557,10 @@ class BacklogTestCase(BacklogFixture):
         with (
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
-            patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None),
+            patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
         ):
-            dev_status.cmd_prune(_args(force=True))
-        pending_on_disk = dev_status.load_pending()
+            work_tracker.cmd_prune(_args(force=True))
+        pending_on_disk = work_tracker.load_pending()
         self.assertEqual(pending_on_disk[0]["blocking"], [])
 
     def test_prune_persists_backlog_blocked_by_purge_pending_only(self):
@@ -2591,9 +2591,9 @@ class BacklogTestCase(BacklogFixture):
         with (
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
-            patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None),
+            patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
         ):
-            dev_status.cmd_prune(_args(force=True))
+            work_tracker.cmd_prune(_args(force=True))
         items_on_disk = self.read_items()
         self.assertEqual(items_on_disk[0]["blocked_by"], [])
 
@@ -2612,12 +2612,12 @@ class BacklogTestCase(BacklogFixture):
         items[0]["completed_at"] = old
         self.write_items(items)
         # Start should clear completed_at and set status
-        dev_status.cmd_start(_args(id="reopen-me"))
+        work_tracker.cmd_start(_args(id="reopen-me"))
         stored = self.read_items()[0]
         self.assertEqual(stored["status"], "in-progress")
         self.assertNotIn("completed_at", stored)
 
-    # ── meta-devstatus-atomicity-fsync: rev bumped before data writes ──────
+    # ── Rev bumped before every data write (crash atomicity) ──────────────
     # A crash between a data write and the rev bump left changed data under
     # a stale rev, silently letting a genuinely-stale numeric --if-rev call
     # pass the guard. Fix: bump the rev first everywhere, so a crash mid-way
@@ -2629,20 +2629,20 @@ class BacklogTestCase(BacklogFixture):
     def _assert_bump_before(self, write_fn_names, run):
         """Assert bump_rev() is called before every named save_* function.
 
-        Patches dev_status.bump_rev and each dev_status.<name> in
+        Patches work_tracker.bump_rev and each work_tracker.<name> in
         write_fn_names to append to a shared call-order list, then asserts
         "bump_rev" precedes every write in that list.
         """
         order = []
-        real_bump_rev = dev_status.bump_rev
+        real_bump_rev = work_tracker.bump_rev
 
         def fake_bump_rev():
             order.append("bump_rev")
             return real_bump_rev()
 
-        patches = [patch.object(dev_status, "bump_rev", fake_bump_rev)]
+        patches = [patch.object(work_tracker, "bump_rev", fake_bump_rev)]
         for name in write_fn_names:
-            real_fn = getattr(dev_status, name)
+            real_fn = getattr(work_tracker, name)
 
             def make_fake(real_fn=real_fn, name=name):
                 def fake(*args, **kwargs):
@@ -2651,7 +2651,7 @@ class BacklogTestCase(BacklogFixture):
 
                 return fake
 
-            patches.append(patch.object(dev_status, name, make_fake()))
+            patches.append(patch.object(work_tracker, name, make_fake()))
 
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", io.StringIO()):
             for p in patches:
@@ -2677,7 +2677,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="open")])
         self._assert_bump_before(
             ["save_items"],
-            lambda: dev_status.cmd_start(_args(id="item-a")),
+            lambda: work_tracker.cmd_start(_args(id="item-a")),
         )
 
     def test_review_remove_bumps_rev_before_its_writes(self):
@@ -2703,13 +2703,13 @@ class BacklogTestCase(BacklogFixture):
         )
         self._assert_bump_before(
             ["save_items", "save_pending"],
-            lambda: dev_status.cmd_remove(_args(id="item-a")),
+            lambda: work_tracker.cmd_remove(_args(id="item-a")),
         )
 
     def test_review_add_bumps_rev_before_save_items(self):
         self._assert_bump_before(
             ["save_items"],
-            lambda: dev_status.cmd_add(
+            lambda: work_tracker.cmd_add(
                 _args(json='{"id": "new-item", "summary": "x"}')
             ),
         )
@@ -2718,7 +2718,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("old-name")])
         self._assert_bump_before(
             ["save_items", "save_pending"],
-            lambda: dev_status.cmd_rename(
+            lambda: work_tracker.cmd_rename(
                 _args(old_slug="old-name", new_slug="new-name")
             ),
         )
@@ -2726,7 +2726,7 @@ class BacklogTestCase(BacklogFixture):
     def test_review_pending_add_bumps_rev_before_save_pending(self):
         self._assert_bump_before(
             ["save_pending"],
-            lambda: dev_status.cmd_pending_add(
+            lambda: work_tracker.cmd_pending_add(
                 _args(json='{"id": "pend-new", "description": "d", "kind": "email"}')
             ),
         )
@@ -2750,7 +2750,7 @@ class BacklogTestCase(BacklogFixture):
         )
         self._assert_bump_before(
             ["save_pending"],
-            lambda: dev_status.cmd_pending_update(
+            lambda: work_tracker.cmd_pending_update(
                 _args(id="pend-x", patch='{"context": "updated"}')
             ),
         )
@@ -2760,10 +2760,10 @@ class BacklogTestCase(BacklogFixture):
         self.write_items(
             [make_item("old-done", status="done", updated=old, created=old)]
         )
-        with patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None):
+        with patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None):
             self._assert_bump_before(
                 ["save_items"],
-                lambda: dev_status.cmd_prune(_args(force=True)),
+                lambda: work_tracker.cmd_prune(_args(force=True)),
             )
 
     def test_review_prune_writes_each_file_at_most_once(self):
@@ -2794,17 +2794,17 @@ class BacklogTestCase(BacklogFixture):
             ]
         )
         with (
-            patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None),
+            patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
             patch(
-                "dev_status.save_items", wraps=dev_status.save_items
+                "work_tracker.save_items", wraps=work_tracker.save_items
             ) as save_items_mock,
             patch(
-                "dev_status.save_pending", wraps=dev_status.save_pending
+                "work_tracker.save_pending", wraps=work_tracker.save_pending
             ) as save_pending_mock,
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
         ):
-            dev_status.cmd_prune(_args(force=True))
+            work_tracker.cmd_prune(_args(force=True))
         self.assertEqual(save_items_mock.call_count, 1)
         self.assertEqual(save_pending_mock.call_count, 1)
         # And the ref-purge is still correctly persisted, not just fewer
@@ -2812,7 +2812,7 @@ class BacklogTestCase(BacklogFixture):
         remaining = self.read_items()
         self.assertEqual([i["id"] for i in remaining], ["dep"])
         self.assertEqual(remaining[0]["blocked_by"], [])
-        pending_on_disk = dev_status.load_pending()
+        pending_on_disk = work_tracker.load_pending()
         self.assertEqual(pending_on_disk[0]["blocking"], [])
 
     # ── in-review state: review / approve / reject ────────────────────────────
@@ -2821,7 +2821,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("rv-item", status="in-progress")])
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_review(_args(id="rv-item"))
+            work_tracker.cmd_review(_args(id="rv-item"))
         item = self._item_by_id("rv-item")
         self.assertEqual(item["status"], "in-review")
         self.assertIn("review_content_hash", item)
@@ -2829,8 +2829,8 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40b_approve_happy_path(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
-        dev_status.cmd_approve(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_approve(_args(id="rv-item"))
         item = self._item_by_id("rv-item")
         self.assertEqual(item["status"], "done")
         self.assertIn("completed_at", item)
@@ -2842,11 +2842,11 @@ class BacklogTestCase(BacklogFixture):
             [make_item("rv-item", status="in-progress", review_content_hash="x")]
         )
         # convert to in-review with a real hash via review
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         for bad in ("", "   "):
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_reject(_args(id="rv-item", feedback=bad))
+                work_tracker.cmd_reject(_args(id="rv-item", feedback=bad))
             self.assertEqual(cm.exception.code, 1)
             self.assertIn("feedback is required", err.getvalue())
             item = self._item_by_id("rv-item")
@@ -2854,8 +2854,8 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40d_reject_happy_path(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
-        dev_status.cmd_reject(_args(id="rv-item", feedback="needs rework"))
+        work_tracker.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_reject(_args(id="rv-item", feedback="needs rework"))
         item = self._item_by_id("rv-item")
         self.assertEqual(item["status"], "in-progress")
         self.assertEqual(item["review_feedback"], "needs rework")
@@ -2863,9 +2863,9 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40e_reject_then_resubmit_clears_feedback(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
-        dev_status.cmd_reject(_args(id="rv-item", feedback="redo"))
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_reject(_args(id="rv-item", feedback="redo"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         item = self._item_by_id("rv-item")
         self.assertEqual(item["status"], "in-review")
         self.assertNotIn("review_feedback", item)
@@ -2876,7 +2876,7 @@ class BacklogTestCase(BacklogFixture):
         for field in ("review_feedback", "review_content_hash"):
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_update(_args(id="rv-item", patch=f'{{"{field}": "x"}}'))
+                work_tracker.cmd_update(_args(id="rv-item", patch=f'{{"{field}": "x"}}'))
             self.assertEqual(cm.exception.code, 1)
             msg = err.getvalue()
             self.assertIn("cannot modify", msg)
@@ -2887,10 +2887,10 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40g_done_refuses_on_in_review(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_done(_args(id="rv-item"))
+            work_tracker.cmd_done(_args(id="rv-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("in-review", err.getvalue())
         self.assertIn("approve", err.getvalue())
@@ -2898,10 +2898,10 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40h_start_refuses_on_in_review(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="rv-item"))
+            work_tracker.cmd_start(_args(id="rv-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("in-review", err.getvalue())
         self.assertIn("approve", err.getvalue())
@@ -2911,7 +2911,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("rv-open", status="open")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_approve(_args(id="rv-open"))
+            work_tracker.cmd_approve(_args(id="rv-open"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("approve", err.getvalue())
         self.assertEqual(self._item_by_id("rv-open")["status"], "open")
@@ -2920,21 +2920,21 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("rv-open", status="open")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_reject(_args(id="rv-open", feedback="x"))
+            work_tracker.cmd_reject(_args(id="rv-open", feedback="x"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("reject", err.getvalue())
         self.assertEqual(self._item_by_id("rv-open")["status"], "open")
 
     def test_40k_approve_refuses_on_drift(self):
         self.write_items([make_item("rv-item", status="in-progress", summary="A")])
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         # mutate summary directly on disk (simulates content change)
         items = self.read_items()
         items[0]["summary"] = "B"
         self.write_items(items)
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_approve(_args(id="rv-item"))
+            work_tracker.cmd_approve(_args(id="rv-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("content changed", err.getvalue())
         self.assertIn("review <id>", err.getvalue())
@@ -2942,13 +2942,13 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40l_reject_refuses_on_drift(self):
         self.write_items([make_item("rv-item", status="in-progress", summary="A")])
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         items = self.read_items()
         items[0]["summary"] = "B"
         self.write_items(items)
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_reject(_args(id="rv-item", feedback="x"))
+            work_tracker.cmd_reject(_args(id="rv-item", feedback="x"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("content changed", err.getvalue())
         self.assertEqual(self._item_by_id("rv-item")["status"], "in-review")
@@ -2958,19 +2958,19 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("rv-item", status="in-review")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_approve(_args(id="rv-item"))
+            work_tracker.cmd_approve(_args(id="rv-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("content changed", err.getvalue())
         self.assertEqual(self._item_by_id("rv-item")["status"], "in-review")
 
     def test_40n_review_reinvoke_from_in_review(self):
         self.write_items([make_item("rv-item", status="in-progress")])
-        dev_status.cmd_review(_args(id="rv-item"))
-        dev_status.cmd_reject(_args(id="rv-item", feedback="redo"))
+        work_tracker.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_reject(_args(id="rv-item", feedback="redo"))
         # re-submit from in-progress
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         # now status is in-review; re-pinning from in-review also works
-        dev_status.cmd_review(_args(id="rv-item"))
+        work_tracker.cmd_review(_args(id="rv-item"))
         item = self._item_by_id("rv-item")
         self.assertEqual(item["status"], "in-review")
         self.assertNotIn("review_feedback", item)
@@ -2983,7 +2983,7 @@ class BacklogTestCase(BacklogFixture):
             )
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_review(_args(id="rv-item"))
+                work_tracker.cmd_review(_args(id="rv-item"))
             self.assertEqual(cm.exception.code, 1)
             self.assertIn("only an in-progress", err.getvalue())
 
@@ -2994,7 +2994,7 @@ class BacklogTestCase(BacklogFixture):
             make_item("c-rev", status="in-review"),
             make_item("d-done", status="done", updated="2026-01-01"),
         ]
-        ip, ready, blocked, in_review, done = dev_status._render_order(items)
+        ip, ready, blocked, in_review, done = work_tracker._render_order(items)
         self.assertEqual([i["id"] for i in in_review], ["c-rev"])
         self.assertEqual([i["id"] for i in ip], ["a-ip"])
         for bucket in (ip, ready, blocked, done):
@@ -3013,7 +3013,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         err = io.StringIO()
-        dev_status.render(self.read_items(), [], out=out, err=err)
+        work_tracker.render(self.read_items(), [], out=out, err=err)
         text = out.getvalue()
         self.assertIn("IN REVIEW", text)
         self.assertLess(text.index("IN REVIEW"), text.index("DONE"))
@@ -3022,13 +3022,13 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a-open")])
         out = io.StringIO()
         err = io.StringIO()
-        dev_status.render(self.read_items(), [], out=out, err=err)
+        work_tracker.render(self.read_items(), [], out=out, err=err)
         self.assertNotIn("IN REVIEW", out.getvalue())
 
     def test_40s_numeric_id_in_review_in_item_map(self):
         self.write_items([make_item("c-rev", status="in-review")])
         err = io.StringIO()
-        dev_status.render(self.read_items(), [], out=io.StringIO(), err=err)
+        work_tracker.render(self.read_items(), [], out=io.StringIO(), err=err)
         self.assertIn("backlog:c-rev", err.getvalue())
 
     def test_40t_blocker_check_reminder_excludes_in_review(self):
@@ -3043,7 +3043,7 @@ class BacklogTestCase(BacklogFixture):
         # doesn't crash and the in-review slug isn't double-counted by
         # checking the helper returns for exclude == the just-added slug.
         err = io.StringIO()
-        dev_status._blocker_check_reminder(
+        work_tracker._blocker_check_reminder(
             self.read_items(), "rv-item", cmd="add", err=err
         )
         # one candidate (other-item), should print the reminder
@@ -3051,21 +3051,21 @@ class BacklogTestCase(BacklogFixture):
 
     def test_40u_main_dispatch_smoke(self):
         for argv, seed_status, expected in (
-            (["dev_status", "review", "rv-item"], "in-progress", "in-review"),
-            (["dev_status", "approve", "rv-item"], "in-review", "done"),
-            (["dev_status", "reject", "rv-item", "nope"], "in-review", "in-progress"),
+            (["work_tracker", "review", "rv-item"], "in-progress", "in-review"),
+            (["work_tracker", "approve", "rv-item"], "in-review", "done"),
+            (["work_tracker", "reject", "rv-item", "nope"], "in-review", "in-progress"),
         ):
             # Seed in-progress, then promote to a valid in-review state via
             # cmd_review when the command under test needs a hash-pinned item.
             self.write_items([make_item("rv-item", status="in-progress")])
             if seed_status == "in-review":
-                dev_status.cmd_review(_args(id="rv-item"))
+                work_tracker.cmd_review(_args(id="rv-item"))
             with (
                 patch("sys.argv", argv),
                 patch("sys.stdout", io.StringIO()),
                 patch("sys.stderr", io.StringIO()),
             ):
-                dev_status.main()
+                work_tracker.main()
             self.assertEqual(self._item_by_id("rv-item")["status"], expected)
 
     def test_40v_numeric_if_rev_guard_on_new_commands(self):
@@ -3073,7 +3073,7 @@ class BacklogTestCase(BacklogFixture):
         # missing --if-rev
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_review(_args(id="1", if_rev=None))
+            work_tracker.cmd_review(_args(id="1", if_rev=None))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("requires --if-rev", err.getvalue())
         self.assertEqual(self._item_by_id("rv-item")["status"], "in-progress")
@@ -3081,7 +3081,7 @@ class BacklogTestCase(BacklogFixture):
         rev = self.read_rev()
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_review(_args(id="1", if_rev=rev + 99))
+            work_tracker.cmd_review(_args(id="1", if_rev=rev + 99))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("stale rev", err.getvalue())
 
@@ -3089,7 +3089,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_41a_gate_set_happy_path(self):
         self.write_items([make_item("gt-item")])
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": true, "criteria": ["check X"]}')
         )
         item = self._item_by_id("gt-item")
@@ -3110,7 +3110,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_gate_set(
+            work_tracker.cmd_gate_set(
                 _args(id="gt-item", json='{"required": true, "criteria": []}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -3121,7 +3121,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_gate_set(_args(id="gt-item", json='{"criteria": []}'))
+            work_tracker.cmd_gate_set(_args(id="gt-item", json='{"criteria": []}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("'required' (bool) is required", err.getvalue())
 
@@ -3129,7 +3129,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_gate_set(
+            work_tracker.cmd_gate_set(
                 _args(id="gt-item", json='{"required": false, "criteria": [1]}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -3137,7 +3137,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_41e_gate_set_required_false_ok(self):
         self.write_items([make_item("gt-item")])
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": false, "criteria": []}')
         )
         item = self._item_by_id("gt-item")
@@ -3156,7 +3156,7 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": true, "criteria": ["new"]}')
         )
         item = self._item_by_id("gt-item")
@@ -3176,7 +3176,7 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"1": "manual: verified by eye"}}')
         )
         item = self._item_by_id("gt-item")
@@ -3191,7 +3191,7 @@ class BacklogTestCase(BacklogFixture):
             self.write_items([make_item("gt-item", gate=gate)])
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_gate_pass(_args(id="gt-item"))
+                work_tracker.cmd_gate_pass(_args(id="gt-item"))
             self.assertEqual(cm.exception.code, 1)
             self.assertIn("nothing to pass", err.getvalue())
 
@@ -3199,7 +3199,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(
+            work_tracker.cmd_update(
                 _args(id="gt-item", patch='{"gate": {"required": true}}')
             )
         self.assertEqual(cm.exception.code, 1)
@@ -3222,7 +3222,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_done(_args(id="gt-item"))
+            work_tracker.cmd_done(_args(id="gt-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("unmet gate", err.getvalue())
         self.assertIn("gate-pass", err.getvalue())
@@ -3242,10 +3242,10 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"1": "manual: verified by eye"}}')
         )
-        dev_status.cmd_done(_args(id="gt-item"))
+        work_tracker.cmd_done(_args(id="gt-item"))
         self.assertEqual(self._item_by_id("gt-item")["status"], "done")
 
     def test_41l_done_unaffected_by_absent_or_inert_gate(self):
@@ -3254,7 +3254,7 @@ class BacklogTestCase(BacklogFixture):
             {"required": False, "criteria": [], "passed_at": None},
         ):
             self.write_items([make_item("gt-item", status="in-progress", gate=gate)])
-            dev_status.cmd_done(_args(id="gt-item"))
+            work_tracker.cmd_done(_args(id="gt-item"))
             self.assertEqual(self._item_by_id("gt-item")["status"], "done")
 
     def test_41m_approve_refuses_on_unmet_gate(self):
@@ -3271,10 +3271,10 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_review(_args(id="gt-item"))
+        work_tracker.cmd_review(_args(id="gt-item"))
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_approve(_args(id="gt-item"))
+            work_tracker.cmd_approve(_args(id="gt-item"))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("unmet gate", err.getvalue())
         self.assertEqual(self._item_by_id("gt-item")["status"], "in-review")
@@ -3293,11 +3293,11 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_review(_args(id="gt-item"))
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_review(_args(id="gt-item"))
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"1": "manual: verified by eye"}}')
         )
-        dev_status.cmd_approve(_args(id="gt-item"))
+        work_tracker.cmd_approve(_args(id="gt-item"))
         self.assertEqual(self._item_by_id("gt-item")["status"], "done")
 
     def test_41o_dashboard_shows_gate_marker_when_unmet(self):
@@ -3315,7 +3315,7 @@ class BacklogTestCase(BacklogFixture):
             ]
         )
         out = io.StringIO()
-        dev_status.render(self.read_items(), [], out=out, err=io.StringIO())
+        work_tracker.render(self.read_items(), [], out=out, err=io.StringIO())
         self.assertIn("gate", out.getvalue())
 
     def test_41p_dashboard_no_gate_marker_when_passed_or_absent(self):
@@ -3330,14 +3330,14 @@ class BacklogTestCase(BacklogFixture):
         ):
             self.write_items([make_item("gt-item", status="in-progress", gate=gate)])
             out = io.StringIO()
-            dev_status.render(self.read_items(), [], out=out, err=io.StringIO())
+            work_tracker.render(self.read_items(), [], out=out, err=io.StringIO())
             self.assertNotIn("gate", out.getvalue())
 
     def test_41q_backfill_gate_dry_run_makes_no_changes(self):
         self.write_items([make_item("bf-item")])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_backfill_gate(_args())
+            work_tracker.cmd_backfill_gate(_args())
         self.assertNotIn("gate", self._item_by_id("bf-item"))
         self.assertIn("dry run", out.getvalue())
 
@@ -3345,7 +3345,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("bf-item"), make_item("bf-item2")])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_backfill_gate(_args(apply=True))
+            work_tracker.cmd_backfill_gate(_args(apply=True))
         for slug in ("bf-item", "bf-item2"):
             item = self._item_by_id(slug)
             self.assertEqual(
@@ -3372,7 +3372,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_backfill_gate(_args(apply=True))
+            work_tracker.cmd_backfill_gate(_args(apply=True))
         item = self._item_by_id("bf-item")
         self.assertTrue(item["gate"]["required"])
         self.assertEqual(item["gate"]["passed_at"], "2026-01-01")
@@ -3393,17 +3393,17 @@ class BacklogTestCase(BacklogFixture):
                 )
             ]
         )
-        dev_status.cmd_done(_args(id="gt-item"))
+        work_tracker.cmd_done(_args(id="gt-item"))
         self.assertEqual(self._item_by_id("gt-item")["status"], "done")
 
     def test_41u_dispatch_matches_subcommands(self):
-        self.assertEqual(set(dev_status.dispatch), set(dev_status.SUBCOMMANDS))
+        self.assertEqual(set(work_tracker.dispatch), set(work_tracker.SUBCOMMANDS))
 
     def test_41v_add_gate_set_slug_rejected(self):
         args = _args(json='{"id": "gate-set", "summary": "x"}')
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertIn("reserved", err.getvalue())
 
     @pytest.mark.regression(
@@ -3411,17 +3411,17 @@ class BacklogTestCase(BacklogFixture):
     )
     def test_41w_every_subcommand_name_is_reserved_slug(self):
         # Every runtime subcommand name must be a reserved item slug. The
-        # reserved list used to be hand-maintained in dev_status_mutation.py
+        # reserved list used to be hand-maintained in work_tracker_mutation.py
         # next to the canonical SUBCOMMANDS and drifted, so `slug-check` and
         # `integration-merge` were accepted as item ids. Iterating the runtime
         # `dispatch` keys (not a hardcoded list) means a subcommand added later
         # is covered without editing this test.
-        for name in sorted(dev_status.dispatch):
+        for name in sorted(work_tracker.dispatch):
             with self.subTest(name=name):
                 args = _args(json=json.dumps({"id": name, "summary": "x"}))
                 err = io.StringIO()
                 with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                    dev_status.cmd_add(args)
+                    work_tracker.cmd_add(args)
                 self.assertEqual(cm.exception.code, 1)
                 self.assertIn("reserved", err.getvalue())
 
@@ -3459,7 +3459,7 @@ class BacklogTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         ts = (datetime.now(UTC) - timedelta(hours=age_hours)).isoformat()
         if board_fingerprint is None:
-            board_fingerprint = dev_status._current_board_fingerprint()
+            board_fingerprint = work_tracker._current_board_fingerprint()
         self.recap_cache_file.write_text(
             json.dumps(
                 {
@@ -3476,13 +3476,13 @@ class BacklogTestCase(BacklogFixture):
     @pytest.mark.regression("recap-timeout-default-120", "120.0 != 60.0")
     def test_recap_timeout_default_is_120(self):
         # RECAP_TIMEOUT_SECONDS is read once at import time, so pin the DEFAULT
-        # by loading dev_status_impl fresh with the override env var unset.
+        # by loading work_tracker_impl fresh with the override env var unset.
         # exec_module is in-process (conftest blocks real subprocess.Popen).
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_RECAP_TIMEOUT_SECONDS", None)
             spec = importlib.util.spec_from_file_location(
                 "dev_status_impl_recap_timeout_default",
-                Path(dev_status.__file__).resolve(),
+                Path(work_tracker.__file__).resolve(),
             )
             fresh = importlib.util.module_from_spec(spec)
             assert spec.loader is not None
@@ -3494,7 +3494,7 @@ class BacklogTestCase(BacklogFixture):
         with patch.dict(os.environ, {"WORK_TRACKER_RECAP_TIMEOUT_SECONDS": "90"}):
             spec = importlib.util.spec_from_file_location(
                 "dev_status_impl_recap_timeout_override",
-                Path(dev_status.__file__).resolve(),
+                Path(work_tracker.__file__).resolve(),
             )
             fresh = importlib.util.module_from_spec(spec)
             assert spec.loader is not None
@@ -3511,7 +3511,7 @@ class BacklogTestCase(BacklogFixture):
             patch.object(llm_backends, "available_backends", return_value=["agy"]),
             patch.object(llm_backends, "run_agy", mock),
         ):
-            dev_status._run_recap_regen()
+            work_tracker._run_recap_regen()
         self.assertEqual(mock.call_args.kwargs["timeout"], 180.0)
 
     def test_recap_rows_name_the_dev_status_subcommand(self):
@@ -3528,15 +3528,15 @@ class BacklogTestCase(BacklogFixture):
             ),
             patch.object(llm_backends, "containment_available", lambda: True),
             patch.object(llm_backends, "daemon_listening", lambda _backend: False),
-            patch.object(sys, "argv", ["dev_status.py", "recap", "--refresh"]),
+            patch.object(sys, "argv", ["work_tracker.py", "recap", "--refresh"]),
             patch("sys.stdout", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
         row = json.loads(log.read_text().splitlines()[0])
-        self.assertEqual(row["caller"], "dev_status:recap")
+        self.assertEqual(row["caller"], "work_tracker:recap")
         self.assertIsNone(row["run_id"])
         self.assertEqual(row["mode"], "text-only")
-        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_TIMEOUT_SECONDS)
+        self.assertEqual(row["timeout_seconds"], work_tracker.RECAP_TIMEOUT_SECONDS)
 
     def test_internal_regen_rows_name_the_detached_child(self):
         # The detached child is the actual caller when a render triggers a
@@ -3553,15 +3553,15 @@ class BacklogTestCase(BacklogFixture):
             ),
             patch.object(llm_backends, "containment_available", lambda: True),
             patch.object(llm_backends, "daemon_listening", lambda _backend: False),
-            patch.object(dev_status, "_sleep", lambda _seconds: None),
-            patch.object(sys, "argv", ["dev_status.py", "_internal-regen"]),
+            patch.object(work_tracker, "_sleep", lambda _seconds: None),
+            patch.object(sys, "argv", ["work_tracker.py", "_internal-regen"]),
             patch("sys.stdout", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
         row = json.loads(log.read_text().splitlines()[0])
-        self.assertEqual(row["caller"], "dev_status:_internal-regen")
+        self.assertEqual(row["caller"], "work_tracker:_internal-regen")
         self.assertEqual(row["mode"], "text-only")
-        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_TIMEOUT_SECONDS)
+        self.assertEqual(row["timeout_seconds"], work_tracker.RECAP_TIMEOUT_SECONDS)
 
     def test_recap_agy_row_names_the_agy_floor_budget(self):
         # The agy candidate runs on RECAP_AGY_TIMEOUT_SECONDS (180), not the
@@ -3577,14 +3577,14 @@ class BacklogTestCase(BacklogFixture):
             ),
             patch.object(llm_backends, "containment_available", lambda: True),
             patch.object(llm_backends, "daemon_listening", lambda _backend: False),
-            patch.object(sys, "argv", ["dev_status.py", "recap", "--refresh"]),
+            patch.object(sys, "argv", ["work_tracker.py", "recap", "--refresh"]),
             patch("sys.stdout", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
         row = json.loads(log.read_text().splitlines()[0])
         self.assertEqual(row["backend"], "agy")
-        self.assertEqual(row["caller"], "dev_status:recap")
-        self.assertEqual(row["timeout_seconds"], dev_status.RECAP_AGY_TIMEOUT_SECONDS)
+        self.assertEqual(row["caller"], "work_tracker:recap")
+        self.assertEqual(row["timeout_seconds"], work_tracker.RECAP_AGY_TIMEOUT_SECONDS)
 
     def test_recap_other_backends_keep_shared_timeout(self):
         # opencode/pi/copilot branches are unchanged: they still pass the
@@ -3599,14 +3599,14 @@ class BacklogTestCase(BacklogFixture):
                     ),
                     patch.object(llm_backends, f"run_{backend}", mock),
                 ):
-                    dev_status._run_recap_regen()
+                    work_tracker._run_recap_regen()
                 self.assertEqual(mock.call_args.kwargs["timeout"], 120.0)
 
     # ── journal appends per mutation path ──────────────────────────────────
 
     def test_r01_done_journals_status_transition(self):
         self.write_items([make_item("j-done", status="in-progress")])
-        dev_status.cmd_done(_args(id="j-done"))
+        work_tracker.cmd_done(_args(id="j-done"))
         entries = self._journal_lines()
         self.assertEqual(len(entries), 1)
         e = entries[0]
@@ -3620,7 +3620,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_r02_update_journals_patched_field_names(self):
         self.write_items([make_item("j-upd")])
-        dev_status.cmd_update(
+        work_tracker.cmd_update(
             _args(id="j-upd", patch='{"context": "new", "priority": "high"}')
         )
         entries = self._journal_lines()
@@ -3630,8 +3630,8 @@ class BacklogTestCase(BacklogFixture):
 
     def test_r03_reject_journals_feedback(self):
         self.write_items([make_item("j-rej", status="in-progress")])
-        dev_status.cmd_review(_args(id="j-rej"))
-        dev_status.cmd_reject(_args(id="j-rej", feedback="needs work"))
+        work_tracker.cmd_review(_args(id="j-rej"))
+        work_tracker.cmd_reject(_args(id="j-rej", feedback="needs work"))
         entries = self._journal_lines()
         self.assertEqual(entries[-1]["cmd"], "reject")
         self.assertEqual(entries[-1]["feedback"], "needs work")
@@ -3640,7 +3640,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_r04_rename_journals_item_summary_not_raw_slugs(self):
         self.write_items([make_item("old-slug", summary="Widen the dashboard box")])
-        dev_status.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
+        work_tracker.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
         entries = self._journal_lines()
         self.assertEqual(entries[-1]["cmd"], "rename")
         self.assertEqual(entries[-1]["slug"], "new-slug")
@@ -3656,15 +3656,15 @@ class BacklogTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         items = self.read_items()
         items[0]["completed_at"] = old
-        dev_status.save_items(items)
-        with patch.object(dev_status, "_backup_before_bulk_delete", lambda _p: None):
-            dev_status.cmd_prune(_args(force=True))
+        work_tracker.save_items(items)
+        with patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None):
+            work_tracker.cmd_prune(_args(force=True))
         entries = self._journal_lines()
         self.assertEqual(entries[-1]["cmd"], "prune")
         self.assertEqual(entries[-1]["count"], 1)
 
     def test_r06_add_journals_summary(self):
-        dev_status.cmd_add(_args(json='{"id": "j-add", "summary": "New thing"}'))
+        work_tracker.cmd_add(_args(json='{"id": "j-add", "summary": "New thing"}'))
         entries = self._journal_lines()
         self.assertEqual(entries[-1]["cmd"], "add")
         self.assertEqual(entries[-1]["kind"], "backlog")
@@ -3672,7 +3672,7 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual(entries[-1]["summary"], "New thing")
 
     def test_r07_pending_add_journals_as_pending_kind(self):
-        dev_status.cmd_pending_add(
+        work_tracker.cmd_pending_add(
             _args(
                 json='{"id": "j-pend", "description": "waiting on reply", "kind": "email"}'
             )
@@ -3700,7 +3700,7 @@ class BacklogTestCase(BacklogFixture):
                 }
             ]
         )
-        dev_status.cmd_pending_update(
+        work_tracker.cmd_pending_update(
             _args(id="j-pend", patch='{"status": "reply_received"}')
         )
         entries = self._journal_lines()
@@ -3717,7 +3717,7 @@ class BacklogTestCase(BacklogFixture):
         self.journal_file.mkdir(parents=True)
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_done(_args(id="jf-item", verbose=True))
+            work_tracker.cmd_done(_args(id="jf-item", verbose=True))
         self.assertIn("append failed", err.getvalue())
         self.assertEqual(self._item_by_id("jf-item")["status"], "done")
 
@@ -3726,7 +3726,7 @@ class BacklogTestCase(BacklogFixture):
         self.journal_file.mkdir(parents=True)
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_done(_args(id="jf-item2"))
+            work_tracker.cmd_done(_args(id="jf-item2"))
         self.assertNotIn("append failed", err.getvalue())
         self.assertEqual(self._item_by_id("jf-item2")["status"], "done")
 
@@ -3746,7 +3746,7 @@ class BacklogTestCase(BacklogFixture):
         self.journal_file.write_text(good + "\n" + '{"cmd": "add", "kind": "back')
         err = io.StringIO()
         with patch("sys.stderr", err):
-            entries = dev_status.read_journal_entries()
+            entries = work_tracker.read_journal_entries()
         self.assertEqual(len(entries), 1)
         self.assertEqual(err.getvalue(), "")
 
@@ -3764,7 +3764,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            entries = dev_status.read_journal_entries(verbose=True)
+            entries = work_tracker.read_journal_entries(verbose=True)
         self.assertEqual(len(entries), 2)
         self.assertIn("corrupt", err.getvalue())
 
@@ -3782,7 +3782,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            entries = dev_status.read_journal_entries()
+            entries = work_tracker.read_journal_entries()
         self.assertEqual(len(entries), 2)
         self.assertNotIn("corrupt", err.getvalue())
 
@@ -3791,21 +3791,21 @@ class BacklogTestCase(BacklogFixture):
     @_recap_dispatch_enabled
     def test_r12_trigger_passes_spawns_detached_internal_regen(self):
         self._seed_recent_journal()
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_called_once()
         argv, kwargs = self.mock_popen.call_args
         self.assertIn("_internal-regen", argv[0])
         self.assertTrue(kwargs["start_new_session"])
         self.assertTrue(kwargs["close_fds"])
-        self.assertEqual(kwargs["stdin"], dev_status.subprocess.DEVNULL)
-        self.assertEqual(kwargs["stdout"], dev_status.subprocess.DEVNULL)
-        self.assertEqual(kwargs["stderr"], dev_status.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stdin"], work_tracker.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stdout"], work_tracker.subprocess.DEVNULL)
+        self.assertEqual(kwargs["stderr"], work_tracker.subprocess.DEVNULL)
 
     @_recap_dispatch_enabled
     def test_r13_fresh_cache_spawns_nothing(self):
         self._seed_recent_journal()
         self._write_cache("Fresh.", age_hours=0)
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_not_called()
 
     @_recap_dispatch_enabled
@@ -3817,7 +3817,7 @@ class BacklogTestCase(BacklogFixture):
             board_fingerprint="deadbeefdeadbeef",
         )
         self._seed_recent_journal()
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_called_once()
 
     @_recap_dispatch_enabled
@@ -3831,7 +3831,7 @@ class BacklogTestCase(BacklogFixture):
             )
         )
         self._seed_recent_journal()
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_called_once()
 
     @_recap_dispatch_enabled
@@ -3843,28 +3843,28 @@ class BacklogTestCase(BacklogFixture):
         # (render's own load) -- pre-fix it was called twice.
         self.write_items([make_item("x")])
         self._seed_recent_journal()
-        current_fp = dev_status._current_board_fingerprint()
+        current_fp = work_tracker._current_board_fingerprint()
         self._write_cache("Cached.", age_hours=0, board_fingerprint=current_fp)
         load_calls = {"n": 0}
-        real_load_items = dev_status.load_items
+        real_load_items = work_tracker.load_items
 
         def counting_load_items(*args, **kwargs):
             load_calls["n"] += 1
             return real_load_items(*args, **kwargs)
 
         with (
-            patch.object(dev_status, "load_items", side_effect=counting_load_items),
+            patch.object(work_tracker, "load_items", side_effect=counting_load_items),
             patch.object(
-                dev_status, "_journal_last_entry_within", return_value=True
+                work_tracker, "_journal_last_entry_within", return_value=True
             ),
         ):
-            dev_status.render(dispatch=True)
+            work_tracker.render(dispatch=True)
         self.assertEqual(load_calls["n"], 1)
 
     @_recap_dispatch_enabled
     def test_r14_journal_last_line_older_than_48h_spawns_nothing(self):
         self._seed_recent_journal(hours_ago=50)
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_not_called()
 
     def test_r15_kill_switch_spawns_nothing_and_displays_nothing(self):
@@ -3875,16 +3875,16 @@ class BacklogTestCase(BacklogFixture):
         with patch.dict("os.environ", {"WORK_TRACKER_RECAP_DISABLE": ""}):
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.render()
+                work_tracker.render()
             self.assertIn("RECAP", out.getvalue())
             self.assertIn("Should be hidden", out.getvalue())
         # With the kill-switch on, nothing spawns and nothing displays.
         with patch.dict("os.environ", {"WORK_TRACKER_RECAP_DISABLE": "1"}):
-            dev_status._maybe_dispatch_recap_regen()
+            work_tracker._maybe_dispatch_recap_regen()
             self.mock_popen.assert_not_called()
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.render()
+                work_tracker.render()
             self.assertNotIn("RECAP", out.getvalue())
             self.assertNotIn("Should be hidden", out.getvalue())
 
@@ -3906,7 +3906,7 @@ class BacklogTestCase(BacklogFixture):
             return MagicMock()
 
         self.mock_popen.side_effect = _side_effect
-        dev_status.cmd_done(_args(id="lk-item"))
+        work_tracker.cmd_done(_args(id="lk-item"))
         self.assertTrue(acquired["ok"])
 
     # ── regen lock ──────────────────────────────────────────────────────────
@@ -3917,10 +3917,10 @@ class BacklogTestCase(BacklogFixture):
             fcntl.flock(held, fcntl.LOCK_EX)
             try:
                 with (
-                    patch.object(dev_status, "_sleep"),
-                    patch.object(dev_status, "_run_recap_regen") as mock_regen,
+                    patch.object(work_tracker, "_sleep"),
+                    patch.object(work_tracker, "_run_recap_regen") as mock_regen,
                 ):
-                    dev_status.cmd_internal_regen()
+                    work_tracker.cmd_internal_regen()
                 mock_regen.assert_not_called()
             finally:
                 fcntl.flock(held, fcntl.LOCK_UN)
@@ -3957,12 +3957,12 @@ class BacklogTestCase(BacklogFixture):
             with (
                 patch.object(fcntl, "flock", _flock_fails_for_the_regen_lock(error)),
                 patch.object(
-                    dev_status, "_run_recap_regen", return_value=("agy", "text")
+                    work_tracker, "_run_recap_regen", return_value=("agy", "text")
                 ) as mock_regen,
                 patch("sys.stdout", io.StringIO()),
             ):
                 with self.assertRaises(type(error)):
-                    dev_status.cmd_recap(_args())
+                    work_tracker.cmd_recap(_args())
             mock_regen.assert_not_called()
 
         # The non-blocking caller (the detached child, and the mutation paths
@@ -3978,11 +3978,11 @@ class BacklogTestCase(BacklogFixture):
                 ),
             ),
             patch.object(
-                dev_status, "_run_recap_regen", return_value=("agy", "text")
+                work_tracker, "_run_recap_regen", return_value=("agy", "text")
             ) as mock_regen,
-            patch.object(dev_status, "_sleep"),
+            patch.object(work_tracker, "_sleep"),
         ):
-            dev_status.cmd_internal_regen()
+            work_tracker.cmd_internal_regen()
         mock_regen.assert_not_called()
 
     # ── regen debounce (E-01) ────────────────────────────────────────────────
@@ -4003,13 +4003,13 @@ class BacklogTestCase(BacklogFixture):
 
     def _run_regen_child(self, run_agy):
         with (
-            patch.object(dev_status, "_sleep"),
-            patch.object(dev_status_storage, "datetime", _FakeDatetime),
-            patch.object(dev_status, "RECAP_DEBOUNCE_SECONDS", 300),
+            patch.object(work_tracker, "_sleep"),
+            patch.object(work_tracker_storage, "datetime", _FakeDatetime),
+            patch.object(work_tracker, "RECAP_DEBOUNCE_SECONDS", 300),
             patch.object(llm_backends, "available_backends", return_value=["agy"]),
             patch.object(llm_backends, "run_agy", run_agy),
         ):
-            dev_status.cmd_internal_regen()
+            work_tracker.cmd_internal_regen()
 
     def test_r17b_recent_journal_makes_child_skip_backend(self):
         # Last journal entry 10s old (well inside the 300s debounce window):
@@ -4042,17 +4042,17 @@ class BacklogTestCase(BacklogFixture):
         self._write_journal_entry_age(0, slug="deb-b")
         run_agy = MagicMock(return_value="Great work.")
         with (
-            patch.object(dev_status, "_sleep"),
-            patch.object(dev_status_storage, "datetime", _FakeDatetime),
-            patch.object(dev_status, "RECAP_DEBOUNCE_SECONDS", 300),
+            patch.object(work_tracker, "_sleep"),
+            patch.object(work_tracker_storage, "datetime", _FakeDatetime),
+            patch.object(work_tracker, "RECAP_DEBOUNCE_SECONDS", 300),
             patch.object(llm_backends, "available_backends", return_value=["agy"]),
             patch.object(llm_backends, "run_agy", run_agy),
         ):
             _FakeDatetime._fixed_now = base + timedelta(seconds=300)
-            dev_status.cmd_internal_regen()
+            work_tracker.cmd_internal_regen()
             self.assertEqual(run_agy.call_count, 0)
             _FakeDatetime._fixed_now = base + timedelta(seconds=301)
-            dev_status.cmd_internal_regen()
+            work_tracker.cmd_internal_regen()
             self.assertEqual(run_agy.call_count, 1)
 
     # ── render display rules ────────────────────────────────────────────────
@@ -4067,7 +4067,7 @@ class BacklogTestCase(BacklogFixture):
         _FakeDatetime._fixed_now = datetime.now(UTC)
         self._write_journal_entry_age(400)  # quiet journal, older than window
         self.write_items([make_item("x")])
-        current_fp = dev_status._current_board_fingerprint()
+        current_fp = work_tracker._current_board_fingerprint()
         self._write_cache(
             "Already fresh.", age_hours=0, board_fingerprint=current_fp
         )
@@ -4080,7 +4080,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("x")])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4089,7 +4089,7 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache("Great progress today.", age_hours=0)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertIn("RECAP", out.getvalue())
         self.assertIn("Great progress today.", out.getvalue())
         self.assertNotIn("ago)", out.getvalue())
@@ -4104,7 +4104,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4127,10 +4127,10 @@ class BacklogTestCase(BacklogFixture):
                 it["blocked_by"] = ["b"]
             elif it["id"] == "b":
                 it["blocked_by"] = []
-        dev_status.save_items(items)
+        work_tracker.save_items(items)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4145,10 +4145,10 @@ class BacklogTestCase(BacklogFixture):
         for it in items:
             if it["id"] == "x":
                 it["summary"] = "Fix the dashboard"
-        dev_status.save_items(items)
+        work_tracker.save_items(items)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4163,7 +4163,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4172,7 +4172,7 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache("Yesterday's news.", age_hours=3)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertIn("RECAP", out.getvalue())
         self.assertIn("ago)", out.getvalue())
 
@@ -4182,7 +4182,7 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache("Old news.", age_hours=25)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
 
     @_recap_dispatch_enabled
@@ -4191,10 +4191,10 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache("", age_hours=0)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertNotIn("RECAP", out.getvalue())
         self._seed_recent_journal()
-        dev_status._maybe_dispatch_recap_regen()
+        work_tracker._maybe_dispatch_recap_regen()
         self.mock_popen.assert_not_called()
 
     @_recap_dispatch_enabled
@@ -4203,14 +4203,14 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache(("word " * 40).strip(), age_hours=0)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.render()
+            work_tracker.render()
         self.assertIn("RECAP", out.getvalue())
         recap_lines = [
             line for line in out.getvalue().splitlines() if line.startswith("│")
         ]
         self.assertTrue(recap_lines)
         for line in recap_lines:
-            self.assertLess(len(line), dev_status.SECTION_WIDTH + 10)
+            self.assertLess(len(line), work_tracker.SECTION_WIDTH + 10)
 
     # ── backend failure ─────────────────────────────────────────────────────
 
@@ -4223,7 +4223,7 @@ class BacklogTestCase(BacklogFixture):
                 llm_backends, "run_agy", side_effect=llm_backends.BackendError("boom")
             ),
         ):
-            backend, text = dev_status._run_recap_regen()
+            backend, text = work_tracker._run_recap_regen()
         self.assertEqual((backend, text), ("", ""))
         cache = json.loads(self.recap_cache_file.read_text())
         self.assertEqual(cache["text"], "Old cached text.")
@@ -4239,7 +4239,7 @@ class BacklogTestCase(BacklogFixture):
                 side_effect=llm_backends.BackendError("timed out after 60s — killed"),
             ),
         ):
-            backend, text = dev_status._run_recap_regen()
+            backend, text = work_tracker._run_recap_regen()
         self.assertEqual((backend, text), ("", ""))
         cache = json.loads(self.recap_cache_file.read_text())
         self.assertEqual(cache["text"], "Old cached text.")
@@ -4251,10 +4251,10 @@ class BacklogTestCase(BacklogFixture):
             patch.object(llm_backends, "available_backends", return_value=["agy"]),
             patch.object(llm_backends, "run_agy", return_value="Great work."),
         ):
-            dev_status._run_recap_regen()
+            work_tracker._run_recap_regen()
         cache = json.loads(self.recap_cache_file.read_text())
         self.assertEqual(
-            cache["board_fingerprint"], dev_status._current_board_fingerprint()
+            cache["board_fingerprint"], work_tracker._current_board_fingerprint()
         )
 
     def test_r23d_recap_prompt_uses_selected_done_items_and_other_activity(self):
@@ -4308,7 +4308,7 @@ class BacklogTestCase(BacklogFixture):
                 side_effect=lambda prompt, **_: prompts.append(prompt) or "text",
             ),
         ):
-            dev_status._run_recap_regen()
+            work_tracker._run_recap_regen()
         self.assertEqual(len(prompts), 1)
         prompt = prompts[0]
         self.assertIn("Summary of done-2025", prompt)
@@ -4342,7 +4342,7 @@ class BacklogTestCase(BacklogFixture):
                 side_effect=lambda prompt, **_: prompts.append(prompt) or "text",
             ),
         ):
-            dev_status._run_recap_regen()
+            work_tracker._run_recap_regen()
         self.assertEqual(len(prompts), 1)
         self.assertIn("(none)", prompts[0])
         self.assertIn("Summary of done-item", prompts[0])
@@ -4350,9 +4350,9 @@ class BacklogTestCase(BacklogFixture):
     def test_r23f_done_stamp_changes_invalidate_recap_fingerprint(self):
         item = make_item("done-item", status="done", updated="2026-01-01")
         item["completed_at"] = "2026-01-01"
-        first = dev_status._board_fingerprint([item], [])
+        first = work_tracker._board_fingerprint([item], [])
         item["completed_at"] = "2026-01-02"
-        second = dev_status._board_fingerprint([item], [])
+        second = work_tracker._board_fingerprint([item], [])
         self.assertNotEqual(first, second)
 
     # ── synchronous `recap` subcommand ──────────────────────────────────────
@@ -4361,10 +4361,10 @@ class BacklogTestCase(BacklogFixture):
         self._write_cache("Fresh recap.", age_hours=0)
         out = io.StringIO()
         with (
-            patch.object(dev_status, "_run_recap_regen") as mock_regen,
+            patch.object(work_tracker, "_run_recap_regen") as mock_regen,
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_recap(_args())
+            work_tracker.cmd_recap(_args())
         mock_regen.assert_not_called()
         self.assertIn("Fresh recap.", out.getvalue())
 
@@ -4377,11 +4377,11 @@ class BacklogTestCase(BacklogFixture):
         )
         self._seed_recent_journal()
         with patch.object(
-            dev_status, "_run_recap_regen", return_value=("agy", "New text")
+            work_tracker, "_run_recap_regen", return_value=("agy", "New text")
         ) as mock_regen:
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.cmd_recap(_args())
+                work_tracker.cmd_recap(_args())
         mock_regen.assert_called_once()
         self.assertIn("New text", out.getvalue())
 
@@ -4396,23 +4396,23 @@ class BacklogTestCase(BacklogFixture):
             yield True
 
         with (
-            patch.object(dev_status, "_regen_lock", _fake_lock),
-            patch.object(dev_status, "_run_recap_regen") as mock_regen,
+            patch.object(work_tracker, "_regen_lock", _fake_lock),
+            patch.object(work_tracker, "_run_recap_regen") as mock_regen,
         ):
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.cmd_recap(_args())
+                work_tracker.cmd_recap(_args())
         mock_regen.assert_not_called()
         self.assertIn("Written while we waited.", out.getvalue())
 
     def test_r27_recap_refresh_always_regenerates(self):
         self._write_cache("Fresh recap.", age_hours=0)
         with patch.object(
-            dev_status, "_run_recap_regen", return_value=("agy", "New text")
+            work_tracker, "_run_recap_regen", return_value=("agy", "New text")
         ) as mock_regen:
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.cmd_recap(_args(refresh=True))
+                work_tracker.cmd_recap(_args(refresh=True))
         mock_regen.assert_called_once()
         self.assertIn("New text", out.getvalue())
 
@@ -4421,12 +4421,12 @@ class BacklogTestCase(BacklogFixture):
         # destructive-confirmation gates (`prune`), so recap must reject it.
         seen = []
         with (
-            patch.dict(dev_status.dispatch, {"recap": seen.append}),
-            patch("sys.argv", ["dev_status", "recap", "--refresh"]),
+            patch.dict(work_tracker.dispatch, {"recap": seen.append}),
+            patch("sys.argv", ["work_tracker", "recap", "--refresh"]),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
         self.assertEqual(len(seen), 1)
         self.assertTrue(seen[0].refresh)
         self.assertFalse(hasattr(seen[0], "force"))
@@ -4434,39 +4434,39 @@ class BacklogTestCase(BacklogFixture):
         # --force is not a registered argument of the recap subparser.
         with (
             self.assertRaises(SystemExit),
-            patch.dict(dev_status.dispatch, {"recap": seen.append}),
-            patch("sys.argv", ["dev_status", "recap", "--force"]),
+            patch.dict(work_tracker.dispatch, {"recap": seen.append}),
+            patch("sys.argv", ["work_tracker", "recap", "--force"]),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", io.StringIO()),
         ):
-            dev_status.main()
+            work_tracker.main()
         self.assertEqual(len(seen), 1)
 
     def test_r28_recap_backend_override_passed_through(self):
         self._seed_recent_journal()
         with patch.object(
-            dev_status, "_run_recap_regen", return_value=("copilot", "text")
+            work_tracker, "_run_recap_regen", return_value=("copilot", "text")
         ) as mock_regen:
-            dev_status.cmd_recap(_args(backend="copilot"))
+            work_tracker.cmd_recap(_args(backend="copilot"))
         mock_regen.assert_called_once_with(backend_override="copilot", verbose=False)
 
     # ── normalization ────────────────────────────────────────────────────────
 
     def test_r29_normalize_strips_markdown_markers(self):
         self.assertEqual(
-            dev_status._normalize_recap_text("**Great** work `today`!"),
+            work_tracker._normalize_recap_text("**Great** work `today`!"),
             "Great work today!",
         )
 
     def test_r30_normalize_strips_emoji(self):
         self.assertEqual(
-            dev_status._normalize_recap_text("Nice job \U0001f389 today"),
+            work_tracker._normalize_recap_text("Nice job \U0001f389 today"),
             "Nice job today",
         )
 
     def test_r31_normalize_truncates_long_text(self):
-        result = dev_status._normalize_recap_text("x" * 500)
-        self.assertLessEqual(len(result), dev_status.RECAP_MAX_CHARS + 1)
+        result = work_tracker._normalize_recap_text("x" * 500)
+        self.assertLessEqual(len(result), work_tracker.RECAP_MAX_CHARS + 1)
         self.assertTrue(result.endswith("…"))
 
     def test_r31b_normalize_truncates_at_last_sentence_boundary(self):
@@ -4474,48 +4474,48 @@ class BacklogTestCase(BacklogFixture):
         second = "B" * 100 + ". "
         third = "C" * 250 + "."
         text = first + second + third
-        self.assertGreater(len(text), dev_status.RECAP_MAX_CHARS)
-        result = dev_status._normalize_recap_text(text)
+        self.assertGreater(len(text), work_tracker.RECAP_MAX_CHARS)
+        result = work_tracker._normalize_recap_text(text)
         self.assertEqual(result, (first + second).rstrip())
-        self.assertLessEqual(len(result), dev_status.RECAP_MAX_CHARS)
+        self.assertLessEqual(len(result), work_tracker.RECAP_MAX_CHARS)
         self.assertFalse(result.endswith("…"))
 
     def test_r31c_normalize_no_boundary_falls_back_to_ellipsis(self):
         text = "動" * 500
-        result = dev_status._normalize_recap_text(text)
-        self.assertEqual(result, text[: dev_status.RECAP_MAX_CHARS] + "…")
+        result = work_tracker._normalize_recap_text(text)
+        self.assertEqual(result, text[: work_tracker.RECAP_MAX_CHARS] + "…")
 
     def test_r31d_normalize_abbreviation_not_a_boundary(self):
         # "e.g." lands after RECAP_MIN_KEEP but must not be cut; the earlier
         # real sentence boundary is under RECAP_MIN_KEEP, so the result is
         # the hard cut + ellipsis fallback.
         text = "First sentence. " + "M" * 180 + " e.g. " + "z" * 300
-        result = dev_status._normalize_recap_text(text)
-        self.assertEqual(result, text[: dev_status.RECAP_MAX_CHARS].rstrip() + "…")
+        result = work_tracker._normalize_recap_text(text)
+        self.assertEqual(result, text[: work_tracker.RECAP_MAX_CHARS].rstrip() + "…")
 
     def test_r31e_normalize_initials_not_a_boundary(self):
         text = "First sentence. " + "N" * 180 + " by J. K. " + "z" * 300
-        result = dev_status._normalize_recap_text(text)
-        self.assertEqual(result, text[: dev_status.RECAP_MAX_CHARS].rstrip() + "…")
+        result = work_tracker._normalize_recap_text(text)
+        self.assertEqual(result, text[: work_tracker.RECAP_MAX_CHARS].rstrip() + "…")
 
     def test_r31f_normalize_decimal_and_version_not_a_boundary(self):
         text = "First sentence. " + "P" * 180 + " fixed 3.14 in v1.2.3 " + "z" * 300
-        result = dev_status._normalize_recap_text(text)
-        self.assertEqual(result, text[: dev_status.RECAP_MAX_CHARS].rstrip() + "…")
+        result = work_tracker._normalize_recap_text(text)
+        self.assertEqual(result, text[: work_tracker.RECAP_MAX_CHARS].rstrip() + "…")
 
     def test_r31g_normalize_boundary_exactly_at_budget_edge(self):
         # Punctuation at the final in-budget character: the whole first
         # "sentence" fits exactly, so it is kept without an ellipsis.
         text = "a" * 399 + ". " + "b" * 50
-        result = dev_status._normalize_recap_text(text)
+        result = work_tracker._normalize_recap_text(text)
         self.assertEqual(result, "a" * 399 + ".")
 
     def test_r31h_normalize_degenerate_boundary_falls_back_to_ellipsis(self):
         # The only boundary keeps 3 chars (< RECAP_MIN_KEEP) -- a tiny recap
         # is a worse failure than a mid-sentence cut, so fall back.
         text = "Hi. " + "r" * 500
-        result = dev_status._normalize_recap_text(text)
-        self.assertEqual(result, text[: dev_status.RECAP_MAX_CHARS].rstrip() + "…")
+        result = work_tracker._normalize_recap_text(text)
+        self.assertEqual(result, text[: work_tracker.RECAP_MAX_CHARS].rstrip() + "…")
 
     def test_r31i_normalize_invariants_sweep(self):
         inputs = [
@@ -4535,15 +4535,15 @@ class BacklogTestCase(BacklogFixture):
         ]
         for text in inputs:
             with self.subTest(text=text[:40]):
-                result = dev_status._normalize_recap_text(text)
+                result = work_tracker._normalize_recap_text(text)
                 self.assertLessEqual(
-                    len(result), dev_status.RECAP_MAX_CHARS + 1
+                    len(result), work_tracker.RECAP_MAX_CHARS + 1
                 )  # ellipsis may add one char
                 if result.endswith("…"):
                     # hard cut keeps at most the budget
-                    self.assertLessEqual(len(result), dev_status.RECAP_MAX_CHARS + 1)
+                    self.assertLessEqual(len(result), work_tracker.RECAP_MAX_CHARS + 1)
                 else:
-                    self.assertLessEqual(len(result), dev_status.RECAP_MAX_CHARS)
+                    self.assertLessEqual(len(result), work_tracker.RECAP_MAX_CHARS)
                     self.assertTrue(result.endswith((".", "!", "?")))
 
     def test_r32_run_recap_regen_caches_empty_normalized_result(self):
@@ -4552,7 +4552,7 @@ class BacklogTestCase(BacklogFixture):
             patch.object(llm_backends, "available_backends", return_value=["agy"]),
             patch.object(llm_backends, "run_agy", return_value="*** \U0001f389 ***"),
         ):
-            backend, text = dev_status._run_recap_regen()
+            backend, text = work_tracker._run_recap_regen()
         self.assertEqual(backend, "agy")
         self.assertEqual(text, "")
         cache = json.loads(self.recap_cache_file.read_text())
@@ -4561,7 +4561,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_r33_run_recap_regen_no_journal_entries_short_circuits(self):
         with patch.object(llm_backends, "available_backends") as mock_avail:
-            backend, text = dev_status._run_recap_regen()
+            backend, text = work_tracker._run_recap_regen()
         self.assertEqual((backend, text), ("", ""))
         mock_avail.assert_not_called()
         self.assertFalse(self.recap_cache_file.exists())
@@ -4577,7 +4577,7 @@ class BacklogTestCase(BacklogFixture):
                 "summary": "Ship the widget",
             }
         ]
-        line = dev_status._render_changelog(entries)
+        line = work_tracker._render_changelog(entries)
         self.assertNotIn("meta-example-slug", line)
         self.assertIn("Ship the widget", line)
 
@@ -4592,7 +4592,7 @@ class BacklogTestCase(BacklogFixture):
                 "slug": "meta-example-slug",
             }
         ]
-        line = dev_status._render_changelog(entries)
+        line = work_tracker._render_changelog(entries)
         self.assertIn("meta-example-slug", line)
 
     def test_r36_changelog_rename_entry_has_no_slug_substrings(self):
@@ -4604,7 +4604,7 @@ class BacklogTestCase(BacklogFixture):
                 "summary": "renamed an item (Widen the dashboard box)",
             }
         ]
-        line = dev_status._render_changelog(entries)
+        line = work_tracker._render_changelog(entries)
         self.assertNotIn("new-slug-name", line)
         self.assertIn("Widen the dashboard box", line)
 
@@ -4616,7 +4616,7 @@ class BacklogTestCase(BacklogFixture):
     def test_lock_wait_journals_past_threshold(self):
         # A real flock against the fixture's tmpdir LOCK_FILE, artificially
         # slowed past the 0.5s journal threshold. Deterministic: the patched
-        # flock advances a fake clock (installed as dev_status_storage.time)
+        # flock advances a fake clock (installed as work_tracker_storage.time)
         # instead of really sleeping, so the recorded wait always exceeds
         # the threshold.
         clock = _FakeClock()
@@ -4627,9 +4627,9 @@ class BacklogTestCase(BacklogFixture):
             return real_flock(fd, op)
 
         with patch("fcntl.flock", side_effect=slow_flock), patch(
-            "dev_status_storage.time", clock
+            "work_tracker_storage.time", clock
         ):
-            with dev_status.backlog_lock():
+            with work_tracker.backlog_lock():
                 pass
         entries = self._lock_wait_entries()
         self.assertEqual(len(entries), 1)
@@ -4642,7 +4642,7 @@ class BacklogTestCase(BacklogFixture):
     def test_lock_wait_not_journaled_below_threshold(self):
         # A plain uncontended acquisition (no artificial slowdown) must not
         # leave a lock-wait entry behind.
-        with dev_status.backlog_lock():
+        with work_tracker.backlog_lock():
             pass
         self.assertEqual(self._lock_wait_entries(), [])
 
@@ -4659,9 +4659,9 @@ class BacklogTestCase(BacklogFixture):
             return real_flock(fd, op)
 
         with patch("fcntl.flock", side_effect=slow_flock), patch(
-            "dev_status_storage.time", clock
+            "work_tracker_storage.time", clock
         ):
-            with dev_status.out_of_scope_lock():
+            with work_tracker.out_of_scope_lock():
                 pass
         self.assertEqual(self._lock_wait_entries(), [])
 
@@ -4701,7 +4701,7 @@ class BacklogTestCase(BacklogFixture):
                 "summary": "Pick up the thread",
             },
         ]
-        text = dev_status._render_changelog(entries)
+        text = work_tracker._render_changelog(entries)
         self.assertIn("Ship the widget", text)
         self.assertIn("Pick up the thread", text)
         self.assertNotIn("lock-wait", text)
@@ -4716,7 +4716,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
@@ -4724,11 +4724,11 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([item])
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("dev_status._is_pid_alive", return_value=False),
+            patch("work_tracker._is_pid_alive", return_value=False),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_render(_args())
+            work_tracker.cmd_render(_args())
         # The claim was reverted and a diagnostic event journaled.
         self.assertEqual(self.read_items()[0]["status"], "open")
         sweeps = [e for e in self._journal_lines() if e.get("cmd") == "stale-pid-sweep"]
@@ -4744,7 +4744,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
@@ -4752,11 +4752,11 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([item])
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch("dev_status._is_pid_alive", return_value=True),
+            patch("work_tracker._is_pid_alive", return_value=True),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_render(_args())
+            work_tracker.cmd_render(_args())
         self.assertEqual(self.read_items()[0]["status"], "in-progress")
         self.assertEqual(
             [e for e in self._journal_lines() if e.get("cmd") == "stale-pid-sweep"], []
@@ -4767,7 +4767,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "codex",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "owner_pid": 999999,
             "claimed_at": now_iso,
@@ -4775,8 +4775,8 @@ class BacklogTestCase(BacklogFixture):
         }
         self.write_items([item])
 
-        with patch("dev_status._is_pid_alive", return_value=False):
-            dev_status.cmd_render(_args())
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            work_tracker.cmd_render(_args())
 
         self.assertEqual(self.read_items()[0]["status"], "in-progress")
 
@@ -4787,7 +4787,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "codex",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "owner_pid": 999999,
             "claimed_at": old_iso,
@@ -4795,8 +4795,8 @@ class BacklogTestCase(BacklogFixture):
         }
         self.write_items([item])
 
-        with patch("dev_status._is_pid_alive", return_value=True):
-            dev_status.cmd_render(_args())
+        with patch("work_tracker._is_pid_alive", return_value=True):
+            work_tracker.cmd_render(_args())
 
         self.assertEqual(self.read_items()[0]["status"], "open")
 
@@ -4805,7 +4805,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "codex",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 3,
             "owner_pid": 2,
             "pid_namespace": "pid:[other]",
@@ -4815,28 +4815,28 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([item])
 
         with (
-            patch("dev_status._pid_namespace_identity", return_value="pid:[current]"),
-            patch("dev_status._is_pid_alive", return_value=False) as mock_alive,
+            patch("work_tracker._pid_namespace_identity", return_value="pid:[current]"),
+            patch("work_tracker._is_pid_alive", return_value=False) as mock_alive,
         ):
-            dev_status.cmd_render(_args())
+            work_tracker.cmd_render(_args())
 
         self.assertEqual(self.read_items()[0]["status"], "in-progress")
         mock_alive.assert_not_called()
 
-    @patch("dev_status._check_worktree_guard")
-    @patch("dev_status._is_pid_alive", return_value=True)
+    @patch("work_tracker._check_worktree_guard")
+    @patch("work_tracker._is_pid_alive", return_value=True)
     def test_claim_theft_journaled_on_force_over_live_claim(self, mock_pid, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
         thefts = [e for e in self._journal_lines() if e.get("cmd") == "claim-theft"]
         self.assertEqual(len(thefts), 1)
         e = thefts[0]
@@ -4845,36 +4845,36 @@ class BacklogTestCase(BacklogFixture):
         self.assertTrue(e["diagnostic"])
         self.assertIn("999999", e["detail"])
 
-    @patch("dev_status._check_worktree_guard")
-    @patch("dev_status._is_pid_alive", return_value=False)
+    @patch("work_tracker._check_worktree_guard")
+    @patch("work_tracker._is_pid_alive", return_value=False)
     def test_claim_theft_not_journaled_for_dead_claim_takeover(self, mock_pid, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
         self.assertEqual(
             [e for e in self._journal_lines() if e.get("cmd") == "claim-theft"], []
         )
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_theft_not_journaled_for_own_claim_reentry(self, mock_wt):
         # Same session re-entering its own claim (even with --force) is not
         # a takeover: no claim-theft event.
         self.write_items([make_item("task-a")])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
         self.assertEqual(
             [e for e in self._journal_lines() if e.get("cmd") == "claim-theft"], []
         )
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_theft_journaled_for_cross_machine_ttl_claim(self, mock_wt):
         # A cross-machine claim inside the TTL cannot be PID-checked; --force
         # over it is theft of an assumed-live claim.
@@ -4888,7 +4888,7 @@ class BacklogTestCase(BacklogFixture):
             "last_active": now_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="pi", force=True))
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="pi", force=True))
         thefts = [e for e in self._journal_lines() if e.get("cmd") == "claim-theft"]
         self.assertEqual(len(thefts), 1)
         self.assertEqual(thefts[0]["slug"], "task-a")
@@ -4906,7 +4906,7 @@ class BacklogTestCase(BacklogFixture):
         out = io.StringIO()
         err = io.StringIO()
         with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}):
-            dev_status.render(out=out, err=err)
+            work_tracker.render(out=out, err=err)
         self.assertNotIn("item-map:", err.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard body intact
 
@@ -4916,7 +4916,7 @@ class BacklogTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
-            dev_status.confirm_resolution("start", "1", make_item("my-item"))
+            work_tracker.confirm_resolution("start", "1", make_item("my-item"))
         self.assertEqual(err.getvalue(), "")
 
     def test_r39_start_resolution_echo_suppressed_when_dev_status_agent_set(self):
@@ -4926,7 +4926,7 @@ class BacklogTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_start(_args(id="my-item"))
+            work_tracker.cmd_start(_args(id="my-item"))
         self.assertNotIn("[start]", err.getvalue())
         self.assertNotIn("item-map:", err.getvalue())
 
@@ -4937,7 +4937,7 @@ class BacklogTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_rename(_args(old_slug="old-name", new_slug="new-name"))
+            work_tracker.cmd_rename(_args(old_slug="old-name", new_slug="new-name"))
         self.assertNotIn("[rename]", err.getvalue())
 
     def test_r41_pending_add_echo_and_blocker_reminder_suppressed(self):
@@ -4947,7 +4947,7 @@ class BacklogTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-y", "description": "waiting", "kind": "email"}'
                 )
@@ -4963,7 +4963,7 @@ class BacklogTestCase(BacklogFixture):
         err = io.StringIO()
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
-            dev_status.render(out=out, err=err)
+            work_tracker.render(out=out, err=err)
         self.assertIn("item-map:", err.getvalue())
 
     # ── --quiet/--verbose: gate bucket-4 confirmations / bucket-5 diagnostics
@@ -4972,7 +4972,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="my-item", quiet=True))
+            work_tracker.cmd_start(_args(id="my-item", quiet=True))
         self.assertNotIn("[start]", err.getvalue())
 
     def test_r44_default_shows_confirm_resolution_echo(self):
@@ -4980,14 +4980,14 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item2")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_start(_args(id="my-item2"))
+            work_tracker.cmd_start(_args(id="my-item2"))
         self.assertIn("[start]", err.getvalue())
 
     def test_r45_quiet_suppresses_blocker_check_reminder(self):
         self.write_items([make_item("existing-ready")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(
+            work_tracker.cmd_add(
                 _args(
                     json='{"id": "new-item", "summary": "x"}',
                     quiet=True,
@@ -4999,7 +4999,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("no-gate-item", gate=None)])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_backfill_gate(_args(apply=True, quiet=True))
+            work_tracker.cmd_backfill_gate(_args(apply=True, quiet=True))
         self.assertNotIn("missing 'gate'", out.getvalue())
         self.assertNotIn("stamped", out.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard still renders
@@ -5008,7 +5008,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("no-gate-item2", gate=None)])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_backfill_gate(_args(apply=False, quiet=True))
+            work_tracker.cmd_backfill_gate(_args(apply=False, quiet=True))
         self.assertIn("missing 'gate'", out.getvalue())
         self.assertIn("dry run", out.getvalue())
 
@@ -5016,7 +5016,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("old-slug-q")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_rename(
+            work_tracker.cmd_rename(
                 _args(old_slug="old-slug-q", new_slug="new-slug-q", quiet=True)
             )
         self.assertNotIn("[rename]", err.getvalue())
@@ -5024,7 +5024,7 @@ class BacklogTestCase(BacklogFixture):
     def test_r49_pending_add_quiet_suppresses_echo(self):
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-q", "description": "waiting", "kind": "email"}',
                     quiet=True,
@@ -5045,28 +5045,28 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_prune(_args(force=True, quiet=True))
+            work_tracker.cmd_prune(_args(force=True, quiet=True))
         self.assertNotIn("removed", out.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard still renders
 
         out2 = io.StringIO()
         with patch("sys.stdout", out2):
-            dev_status.cmd_prune(_args(force=True, quiet=True))
+            work_tracker.cmd_prune(_args(force=True, quiet=True))
         self.assertIn("nothing to prune", out2.getvalue())
 
     def test_r51_parser_flags_parse_after_leaf_subcommand(self):
-        args = dev_status.build_parser().parse_args(["render", "-q"])
+        args = work_tracker.build_parser().parse_args(["render", "-q"])
         self.assertTrue(args.quiet)
         self.assertFalse(args.verbose)
 
     def test_r52_parser_flags_parse_after_nested_pending_subcommand(self):
-        args = dev_status.build_parser().parse_args(["pending", "list", "-v"])
+        args = work_tracker.build_parser().parse_args(["pending", "list", "-v"])
         self.assertTrue(args.verbose)
         self.assertFalse(args.quiet)
 
     def test_r53_parser_rejects_quiet_and_verbose_together(self):
         with self.assertRaises(SystemExit):
-            dev_status.build_parser().parse_args(["render", "-q", "-v"])
+            work_tracker.build_parser().parse_args(["render", "-q", "-v"])
 
     # ── out-of-scope knowledge base ──────────────────────────────────────────
 
@@ -5077,7 +5077,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_oos_01_add_creates_md_and_index_entry(self):
         reason_path = self.write_reason_file("Because X, per decision doc Y.")
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(concept_slug="skip-thing", reason_file=reason_path, related_item=None)
         )
         md_text = (self.out_of_scope_dir / "skip-thing.md").read_text()
@@ -5092,7 +5092,7 @@ class BacklogTestCase(BacklogFixture):
         reason_path = self.write_reason_file()
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=reason_path,
@@ -5102,7 +5102,7 @@ class BacklogTestCase(BacklogFixture):
         self.assertIn("ghost-item", err.getvalue())
         self.assertFalse(self.out_of_scope_index_file.exists())
 
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=reason_path,
@@ -5114,12 +5114,12 @@ class BacklogTestCase(BacklogFixture):
 
     def test_oos_03_add_duplicate_slug_rejected_without_clobbering(self):
         reason_path = self.write_reason_file("original reason")
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(concept_slug="skip-thing", reason_file=reason_path, related_item=None)
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=self.write_reason_file("clobbering reason"),
@@ -5138,7 +5138,7 @@ class BacklogTestCase(BacklogFixture):
         (self.out_of_scope_dir / "skip-thing.md").write_text("orphaned")
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=self.write_reason_file(),
@@ -5150,7 +5150,7 @@ class BacklogTestCase(BacklogFixture):
     def test_oos_05_reason_file_missing_rejected(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=str(Path(self.tmpdir) / "nope.txt"),
@@ -5162,7 +5162,7 @@ class BacklogTestCase(BacklogFixture):
     def test_oos_06_reason_file_is_directory_rejected(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=self.tmpdir,
@@ -5174,7 +5174,7 @@ class BacklogTestCase(BacklogFixture):
     def test_oos_07_reason_file_empty_rejected(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_add(
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="skip-thing",
                     reason_file=self.write_reason_file("   \n  "),
@@ -5185,24 +5185,24 @@ class BacklogTestCase(BacklogFixture):
 
     def test_oos_08_link_appends_and_is_idempotent(self):
         self.write_items([make_item("real-item")])
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
                 related_item=None,
             )
         )
-        dev_status.cmd_out_of_scope_link(
+        work_tracker.cmd_out_of_scope_link(
             _args(concept_slug="skip-thing", backlog_slug="real-item")
         )
-        dev_status.cmd_out_of_scope_link(
+        work_tracker.cmd_out_of_scope_link(
             _args(concept_slug="skip-thing", backlog_slug="real-item")
         )
         index = json.loads(self.out_of_scope_index_file.read_text())
         self.assertEqual(index["skip-thing"]["related_items"], ["real-item"])
 
     def test_oos_09_link_rejects_unknown_backlog_slug(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5211,7 +5211,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_link(
+            work_tracker.cmd_out_of_scope_link(
                 _args(concept_slug="skip-thing", backlog_slug="3")
             )
         self.assertIn("not a current backlog slug", err.getvalue())
@@ -5220,7 +5220,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("real-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_link(
+            work_tracker.cmd_out_of_scope_link(
                 _args(concept_slug="ghost-concept", backlog_slug="real-item")
             )
         self.assertIn("not found", err.getvalue())
@@ -5233,39 +5233,39 @@ class BacklogTestCase(BacklogFixture):
         (self.out_of_scope_dir / "skip-thing.md").write_text("orphaned")
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_link(
+            work_tracker.cmd_out_of_scope_link(
                 _args(concept_slug="skip-thing", backlog_slug="real-item")
             )
         self.assertIn("not found", err.getvalue())
 
     def test_oos_12_unlink_removes_and_is_noop_when_absent(self):
         self.write_items([make_item("real-item")])
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
                 related_item=["real-item"],
             )
         )
-        dev_status.cmd_out_of_scope_unlink(
+        work_tracker.cmd_out_of_scope_unlink(
             _args(concept_slug="skip-thing", backlog_slug="real-item")
         )
         index = json.loads(self.out_of_scope_index_file.read_text())
         self.assertEqual(index["skip-thing"]["related_items"], [])
         # Second unlink of the same, now-absent slug is a no-op, not an error.
-        dev_status.cmd_out_of_scope_unlink(
+        work_tracker.cmd_out_of_scope_unlink(
             _args(concept_slug="skip-thing", backlog_slug="real-item")
         )
 
     def test_oos_13_remove_deletes_both_halves(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
                 related_item=None,
             )
         )
-        dev_status.cmd_out_of_scope_remove(_args(concept_slug="skip-thing"))
+        work_tracker.cmd_out_of_scope_remove(_args(concept_slug="skip-thing"))
         self.assertFalse((self.out_of_scope_dir / "skip-thing.md").exists())
         index = json.loads(self.out_of_scope_index_file.read_text())
         self.assertNotIn("skip-thing", index)
@@ -5273,32 +5273,32 @@ class BacklogTestCase(BacklogFixture):
     def test_oos_14_remove_tolerates_half_existing_state(self):
         self.out_of_scope_dir.mkdir(parents=True)
         (self.out_of_scope_dir / "skip-thing.md").write_text("orphaned")
-        dev_status.cmd_out_of_scope_remove(_args(concept_slug="skip-thing"))
+        work_tracker.cmd_out_of_scope_remove(_args(concept_slug="skip-thing"))
         self.assertFalse((self.out_of_scope_dir / "skip-thing.md").exists())
 
     def test_oos_15_remove_rejects_when_neither_half_exists(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_remove(_args(concept_slug="ghost-concept"))
+            work_tracker.cmd_out_of_scope_remove(_args(concept_slug="ghost-concept"))
         self.assertIn("not found", err.getvalue())
 
     def test_oos_16_list_empty_prints_informational_message(self):
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_list(_args())
+            work_tracker.cmd_out_of_scope_list(_args())
         self.assertIn("no rejected concepts", err.getvalue())
 
     def test_oos_17_list_shows_entries_newest_first(self):
-        with patch.object(dev_status, "today", return_value="2026-01-01"):
-            dev_status.cmd_out_of_scope_add(
+        with patch.object(work_tracker, "today", return_value="2026-01-01"):
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="old-one",
                     reason_file=self.write_reason_file(),
                     related_item=None,
                 )
             )
-        with patch.object(dev_status, "today", return_value="2026-06-01"):
-            dev_status.cmd_out_of_scope_add(
+        with patch.object(work_tracker, "today", return_value="2026-06-01"):
+            work_tracker.cmd_out_of_scope_add(
                 _args(
                     concept_slug="new-one",
                     reason_file=self.write_reason_file(),
@@ -5307,13 +5307,13 @@ class BacklogTestCase(BacklogFixture):
             )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_out_of_scope_list(_args())
+            work_tracker.cmd_out_of_scope_list(_args())
         lines = out.getvalue().splitlines()
         self.assertTrue(lines[0].startswith("new-one"))
         self.assertTrue(lines[1].startswith("old-one"))
 
     def test_oos_18_show_reports_missing_md_mismatch(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5323,17 +5323,17 @@ class BacklogTestCase(BacklogFixture):
         (self.out_of_scope_dir / "skip-thing.md").unlink()
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_show(_args(concept_slug="skip-thing"))
+            work_tracker.cmd_out_of_scope_show(_args(concept_slug="skip-thing"))
         self.assertIn("missing", err.getvalue())
 
     def test_oos_19_show_rejects_when_neither_half_exists(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_out_of_scope_show(_args(concept_slug="ghost-concept"))
+            work_tracker.cmd_out_of_scope_show(_args(concept_slug="ghost-concept"))
         self.assertIn("not found", err.getvalue())
 
     def test_oos_20_reminder_fires_from_add_when_concept_exists(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5342,17 +5342,17 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "my-feature", "summary": "x"}'))
+            work_tracker.cmd_add(_args(json='{"id": "my-feature", "summary": "x"}'))
         self.assertIn("rejected concept(s) on file", err.getvalue())
 
     def test_oos_21_reminder_silent_when_no_concepts_exist(self):
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json='{"id": "my-feature", "summary": "x"}'))
+            work_tracker.cmd_add(_args(json='{"id": "my-feature", "summary": "x"}'))
         self.assertNotIn("rejected concept", err.getvalue())
 
     def test_oos_22_reminder_fires_from_pending_add_when_concept_exists(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5361,7 +5361,7 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(
                     json='{"id": "wait-thing", "description": "waiting", "kind": "email"}'
                 )
@@ -5369,7 +5369,7 @@ class BacklogTestCase(BacklogFixture):
         self.assertIn("rejected concept(s) on file", err.getvalue())
 
     def test_oos_23_reminder_quiet_suppresses(self):
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5378,14 +5378,14 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(
+            work_tracker.cmd_add(
                 _args(json='{"id": "my-feature", "summary": "x"}', quiet=True)
             )
         self.assertNotIn("rejected concept", err.getvalue())
 
     def test_oos_24_lock_serializes_concurrent_link_calls(self):
         self.write_items([make_item("item-a"), make_item("item-b")])
-        dev_status.cmd_out_of_scope_add(
+        work_tracker.cmd_out_of_scope_add(
             _args(
                 concept_slug="skip-thing",
                 reason_file=self.write_reason_file(),
@@ -5396,7 +5396,7 @@ class BacklogTestCase(BacklogFixture):
 
         def link(slug):
             try:
-                dev_status.cmd_out_of_scope_link(
+                work_tracker.cmd_out_of_scope_link(
                     _args(concept_slug="skip-thing", backlog_slug=slug)
                 )
             except Exception as e:  # pragma: no cover - defensive
@@ -5418,7 +5418,7 @@ class BacklogTestCase(BacklogFixture):
         )
 
     def test_oos_25_parser_out_of_scope_add_parses(self):
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["out-of-scope", "add", "skip-thing", "--reason-file", "/tmp/r.txt"]
         )
         self.assertEqual(args.oos_cmd, "add")
@@ -5433,12 +5433,12 @@ class BacklogTestCase(BacklogFixture):
         }
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_add(_args(json=json.dumps(payload), quiet=quiet))
+            work_tracker.cmd_add(_args(json=json.dumps(payload), quiet=quiet))
         return err.getvalue()
 
     def test_p1_reminder_fires_on_mismatched_prefix(self):
         with patch.object(
-            dev_status, "_repo_name_for_path", return_value="agent-toolkit"
+            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
         ):
             err = self._add("meta-some-toolkit-thing", ["/w/agent-toolkit/README.md"])
         self.assertIn("meta-some-toolkit-thing", err)
@@ -5447,7 +5447,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_p2_silent_when_prefix_matches(self):
         with patch.object(
-            dev_status, "_repo_name_for_path", return_value="agent-toolkit"
+            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
         ):
             err = self._add("atk-some-toolkit-thing", ["/w/agent-toolkit/README.md"])
         self.assertNotIn(_PREFIX_MARKER, err)
@@ -5456,7 +5456,7 @@ class BacklogTestCase(BacklogFixture):
         # `iron-lb-` must not be read as the prefix `iron-`; a naive
         # split("-")[0] would report a false mismatch on every iron-lb item.
         with patch.object(
-            dev_status, "_repo_name_for_path", return_value="iron-logbook"
+            work_tracker, "_repo_name_for_path", return_value="iron-logbook"
         ):
             err = self._add("iron-lb-wearable-card", ["/w/iron-logbook/app/page.tsx"])
         self.assertNotIn(_PREFIX_MARKER, err)
@@ -5468,7 +5468,7 @@ class BacklogTestCase(BacklogFixture):
     def test_p5_silent_when_paths_span_two_repos(self):
         names = iter(["agent-toolkit", "dotfiles"])
         with patch.object(
-            dev_status, "_repo_name_for_path", side_effect=lambda _p: next(names)
+            work_tracker, "_repo_name_for_path", side_effect=lambda _p: next(names)
         ):
             err = self._add(
                 "meta-cross-repo", ["/w/agent-toolkit/x", "/home/u/dotfiles/y"]
@@ -5477,7 +5477,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_p6_silent_when_repo_is_unmapped(self):
         with patch.object(
-            dev_status, "_repo_name_for_path", return_value="some-other-repo"
+            work_tracker, "_repo_name_for_path", return_value="some-other-repo"
         ):
             err = self._add("meta-unmapped", ["/w/some-other-repo/x"])
         self.assertNotIn(_PREFIX_MARKER, err)
@@ -5490,7 +5490,7 @@ class BacklogTestCase(BacklogFixture):
         with (
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch.object(
-                dev_status, "_repo_name_for_path", return_value="agent-toolkit"
+                work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
             ),
         ):
             err = self._add(
@@ -5500,7 +5500,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_p8_reminder_does_not_block_the_add(self):
         with patch.object(
-            dev_status, "_repo_name_for_path", return_value="agent-toolkit"
+            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
         ):
             self._add("meta-still-added", ["/w/agent-toolkit/README.md"])
         slugs = [i["id"] for i in self.read_items()]
@@ -5512,7 +5512,7 @@ class BacklogTestCase(BacklogFixture):
         # real repo. Verified live 2026-09-03 from inside a worktree.
         fake = MagicMock(returncode=0, stdout="/home/u/dotfiles/.git\n")
         with patch.object(cli_common, "run_git", return_value=fake) as run:
-            name = dev_status._repo_name_for_path(
+            name = work_tracker._repo_name_for_path(
                 "/home/u/dotfiles-some-slug/claude/x.py"
             )
         self.assertEqual("dotfiles", name)
@@ -5531,25 +5531,25 @@ class BacklogTestCase(BacklogFixture):
     def test_p10_repo_name_is_none_when_git_fails(self):
         fake = MagicMock(returncode=128, stdout="")
         with patch.object(cli_common, "run_git", return_value=fake) as run:
-            self.assertIsNone(dev_status._repo_name_for_path("/not/a/repo/x.py"))
+            self.assertIsNone(work_tracker._repo_name_for_path("/not/a/repo/x.py"))
         run.assert_called_once()
 
     def test_ws1_prefix_of_prefers_the_longest_known_prefix(self):
-        self.assertEqual(dev_status.prefix_of("iron-lb-wearable-card"), "iron-lb")
-        self.assertEqual(dev_status.prefix_of("atk-publish-remote"), "atk")
+        self.assertEqual(work_tracker.prefix_of("iron-lb-wearable-card"), "iron-lb")
+        self.assertEqual(work_tracker.prefix_of("atk-sample-prefix"), "atk")
 
     def test_ws2_project_prefixes_are_worker_safe(self):
-        self.assertTrue(dev_status.is_worker_safe("atk"))
-        self.assertTrue(dev_status.is_worker_safe("iron-lb"))
+        self.assertTrue(work_tracker.is_worker_safe("atk"))
+        self.assertTrue(work_tracker.is_worker_safe("iron-lb"))
 
     def test_ws2_mvc2_prefix_maps_to_its_repo_and_is_worker_safe(self):
-        self.assertEqual(dev_status.REPO_PREFIXES["mvc2-cloud"], "mvc2")
-        self.assertEqual(dev_status.prefix_of("mvc2-m1-image-inventory"), "mvc2")
-        self.assertTrue(dev_status.is_worker_safe("mvc2"))
+        self.assertEqual(work_tracker.REPO_PREFIXES["mvc2-cloud"], "mvc2")
+        self.assertEqual(work_tracker.prefix_of("mvc2-m1-image-inventory"), "mvc2")
+        self.assertTrue(work_tracker.is_worker_safe("mvc2"))
 
     def test_ws3_the_harness_prefix_is_not_worker_safe(self):
-        harness = dev_status.REPO_PREFIXES[dev_status.HARNESS_REPO]
-        self.assertFalse(dev_status.is_worker_safe(harness))
+        harness = work_tracker.REPO_PREFIXES[work_tracker.HARNESS_REPO]
+        self.assertFalse(work_tracker.is_worker_safe(harness))
 
     def test_ws4_unknown_prefixes_are_unsafe_not_safe(self):
         # A whitelist, deliberately. `pi-` and `dotfiles-` are real prefixes in
@@ -5557,7 +5557,7 @@ class BacklogTestCase(BacklogFixture):
         # them as swarmable. `work-` has its own policy and must never swarm.
         for prefix in ("pi", "dotfiles", "work", "brand-new-project"):
             self.assertFalse(
-                dev_status.is_worker_safe(prefix), f"{prefix}- should not be swarmable"
+                work_tracker.is_worker_safe(prefix), f"{prefix}- should not be swarmable"
             )
 
     def test_ws5_ready_reports_worker_safe_per_item(self):
@@ -5570,7 +5570,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_ready(_args(prefix=None))
+            work_tracker.cmd_ready(_args(prefix=None))
         by_id = {i["id"]: i for i in json.loads(out.getvalue())}
         self.assertIs(by_id["atk-a"]["worker_safe"], True)
         self.assertIs(by_id["meta-b"]["worker_safe"], False)
@@ -5582,7 +5582,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("atk-a"), make_item("meta-b")])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_ready(_args(prefix=None))
+            work_tracker.cmd_ready(_args(prefix=None))
         for item in json.loads(out.getvalue()):
             self.assertIn("worker_safe", item, item["id"])
 
@@ -5609,13 +5609,13 @@ class BacklogTestCase(BacklogFixture):
             "/repos/work/x.py": "work",
         }
         with patch.object(
-            dev_status,
+            work_tracker,
             "_serial_repo_name_for_path",
             side_effect=lambda path: repo_by_path.get(path),
         ):
             out = io.StringIO()
             with patch("sys.stdout", out):
-                dev_status.cmd_ready(_args(prefix=None))
+                work_tracker.cmd_ready(_args(prefix=None))
         by_id = {item["id"]: item for item in json.loads(out.getvalue())}
 
         self.assertIs(by_id["atk-a"]["worker_safe"], True)
@@ -5647,7 +5647,7 @@ class BacklogTestCase(BacklogFixture):
                 cli_common, "run_git", return_value=run
             ) as run_mock:
                 self.assertEqual(
-                    dev_status._serial_repo_name_for_path(str(target)),
+                    work_tracker._serial_repo_name_for_path(str(target)),
                     "repo",
                 )
             argv = run_mock.call_args.args[0]
@@ -5666,13 +5666,13 @@ class BacklogTestCase(BacklogFixture):
             },
         ]
         with patch.object(
-            dev_status,
+            work_tracker,
             "_serial_repo_name_for_path",
             side_effect=lambda path: (
                 "agent-toolkit" if path == "/repos/agent-toolkit/a.py" else None
             ),
         ):
-            self.assertEqual(dev_status.serial_safety(item), (True, None))
+            self.assertEqual(work_tracker.serial_safety(item), (True, None))
 
         artifacts_only = make_item("atk-artifacts-only")
         artifacts_only["related_files"] = [
@@ -5681,7 +5681,7 @@ class BacklogTestCase(BacklogFixture):
                 "note": "durable plan",
             }
         ]
-        safe, reason = dev_status.serial_safety(artifacts_only)
+        safe, reason = work_tracker.serial_safety(artifacts_only)
         self.assertIs(safe, False)
         self.assertIn("target repository", reason or "")
 
@@ -5696,10 +5696,10 @@ class BacklogTestCase(BacklogFixture):
                 }
             )
         )
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_ready(_args(prefix=None))
+            work_tracker.cmd_ready(_args(prefix=None))
         by_id = {i["id"]: i for i in json.loads(out.getvalue())}
         self.assertEqual(by_id["atk-gpu"]["resource_tags"], ["gpu", "cpu"])
 
@@ -5715,7 +5715,7 @@ class BacklogTestCase(BacklogFixture):
             )
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_add(args)
+                work_tracker.cmd_add(args)
             self.assertEqual(cm.exception.code, 1, f"tag {bad!r} should be refused")
             self.assertIn("resource tag", err.getvalue())
 
@@ -5727,20 +5727,20 @@ class BacklogTestCase(BacklogFixture):
         )
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_add(args)
+            work_tracker.cmd_add(args)
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("resource tag", err.getvalue())
 
     def test_resource_tags_update_set_and_clear(self):
-        dev_status.cmd_add(
+        work_tracker.cmd_add(
             _args(json='{"id": "atk-tag", "summary": "tag item"}')
         )
-        dev_status.cmd_update(
+        work_tracker.cmd_update(
             _args(id="atk-tag", patch='{"resource_tags": ["gpu"]}')
         )
         self.assertEqual(self._item_by_id("atk-tag")["resource_tags"], ["gpu"])
         # An empty list clears the field rather than persisting `[]`.
-        dev_status.cmd_update(
+        work_tracker.cmd_update(
             _args(id="atk-tag", patch='{"resource_tags": []}')
         )
         self.assertNotIn("resource_tags", self._item_by_id("atk-tag"))
@@ -5772,7 +5772,7 @@ class BacklogTestCase(BacklogFixture):
         ):
             err = io.StringIO()
             with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-                dev_status.cmd_update(_args(id="atk-tag", patch=tag_patch))
+                work_tracker.cmd_update(_args(id="atk-tag", patch=tag_patch))
             self.assertEqual(cm.exception.code, 1, tag_patch)
             msg = err.getvalue()
             self.assertIn("resource_tags", msg)
@@ -5784,7 +5784,7 @@ class BacklogTestCase(BacklogFixture):
         # A mixed patch is rejected whole -- the editable field stays put too.
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(
+            work_tracker.cmd_update(
                 _args(
                     id="atk-tag",
                     patch='{"summary": "changed", "resource_tags": ["cpu"]}',
@@ -5794,7 +5794,7 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual(self._item_by_id("atk-tag")["summary"], "Summary of atk-tag")
 
         # related_files stays editable on an in-progress item.
-        dev_status.cmd_update(
+        work_tracker.cmd_update(
             _args(id="atk-tag", patch='{"related_files": [{"path": "/x", "note": "n"}]}')
         )
         self.assertEqual(
@@ -5805,12 +5805,12 @@ class BacklogTestCase(BacklogFixture):
         # in-review is also claimed: the review->update->reject bypass is closed.
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_update(_args(id="atk-rev", patch='{"resource_tags": ["gpu"]}'))
+            work_tracker.cmd_update(_args(id="atk-rev", patch='{"resource_tags": ["gpu"]}'))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("resource_tags", err.getvalue())
 
         # An open item's tags stay editable.
-        dev_status.cmd_update(_args(id="atk-open", patch='{"resource_tags": ["gpu"]}'))
+        work_tracker.cmd_update(_args(id="atk-open", patch='{"resource_tags": ["gpu"]}'))
         self.assertEqual(self._item_by_id("atk-open")["resource_tags"], ["gpu"])
 
     def test_ws10_serial_path_resolution_handles_future_leaves_and_symlink_escape(
@@ -5830,13 +5830,13 @@ class BacklogTestCase(BacklogFixture):
 
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
-                    dev_status._serial_repo_name_for_path(
+                    work_tracker._serial_repo_name_for_path(
                         str(worktree / "future" / "new.py")
                     ),
                     "repo",
                 )
                 self.assertIsNone(
-                    dev_status._serial_repo_name_for_path(str(escaped / "new.py"))
+                    work_tracker._serial_repo_name_for_path(str(escaped / "new.py"))
                 )
 
     def test_ws11_ready_reports_no_worker_opt_out_fail_closed(self):
@@ -5847,7 +5847,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([opted, normal])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_ready(_args(prefix=None))
+            work_tracker.cmd_ready(_args(prefix=None))
         by_id = {i["id"]: i for i in json.loads(out.getvalue())}
         self.assertIs(by_id["atk-opted"]["worker_safe"], False)
         self.assertIs(by_id["atk-opted"]["serial_safe"], False)
@@ -5861,7 +5861,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([item])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_ready(_args(prefix=None))
+            work_tracker.cmd_ready(_args(prefix=None))
         record = json.loads(out.getvalue())[0]
         self.assertIs(record["worker_safe"], False)
         self.assertIn(
@@ -5872,7 +5872,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("atk-opted")
         item["no_worker"] = True
         item["no_worker_reason"] = "cross-repo"
-        safe, reason = dev_status.serial_safety(item)
+        safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("cross-repo", reason or "")
 
@@ -5881,7 +5881,7 @@ class BacklogTestCase(BacklogFixture):
             json='{"id": "atk-opted", "summary": "x", '
             '"no_worker": true, "no_worker_reason": "r"}'
         )
-        dev_status.cmd_add(args)
+        work_tracker.cmd_add(args)
         item = self._item_by_id("atk-opted")
         self.assertIs(item["no_worker"], True)
         self.assertEqual(item["no_worker_reason"], "r")
@@ -5891,7 +5891,7 @@ class BacklogTestCase(BacklogFixture):
         item["no_worker"] = True
         item["no_worker_reason"] = "r"
         self.write_items([item])
-        dev_status.cmd_update(_args(id="atk-opted", patch='{"no_worker": null}'))
+        work_tracker.cmd_update(_args(id="atk-opted", patch='{"no_worker": null}'))
         self.assertNotIn("no_worker", self._item_by_id("atk-opted"))
         self.assertNotIn("no_worker_reason", self._item_by_id("atk-opted"))
 
@@ -5901,7 +5901,7 @@ class BacklogTestCase(BacklogFixture):
         # the "target repository path" branch instead.
         item = make_item("atk-empty")
         item["related_files"] = []
-        safe, reason = dev_status.serial_safety(item)
+        safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("at least one repository path", reason or "")
 
@@ -5911,7 +5911,7 @@ class BacklogTestCase(BacklogFixture):
         # boolconst False->True mutant flips `safe`).
         item = make_item("atk-malformed")
         item["related_files"] = ["not-a-dict"]
-        safe, reason = dev_status.serial_safety(item)
+        safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("malformed entry", reason or "")
 
@@ -5920,7 +5920,7 @@ class BacklogTestCase(BacklogFixture):
         # through to the "cannot resolve" branch instead.
         item = make_item("atk-rel")
         item["related_files"] = [{"path": "relative/path.py", "note": "n"}]
-        safe, reason = dev_status.serial_safety(item)
+        safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("non-empty absolute", reason or "")
 
@@ -5929,9 +5929,9 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("atk-unresolved")
         item["related_files"] = [{"path": "/unresolved/abs/path.py", "note": "n"}]
         with patch.object(
-            dev_status, "_serial_repo_name_for_path", return_value=None
+            work_tracker, "_serial_repo_name_for_path", return_value=None
         ):
-            safe, reason = dev_status.serial_safety(item)
+            safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("cannot resolve", reason or "")
 
@@ -5941,9 +5941,9 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("atk-mismatch")
         item["related_files"] = [{"path": "/repos/dotfiles/x.py", "note": "n"}]
         with patch.object(
-            dev_status, "_serial_repo_name_for_path", return_value="dotfiles"
+            work_tracker, "_serial_repo_name_for_path", return_value="dotfiles"
         ):
-            safe, reason = dev_status.serial_safety(item)
+            safe, reason = work_tracker.serial_safety(item)
         self.assertIs(safe, False)
         self.assertIn("maps to", reason or "")
 
@@ -5964,7 +5964,7 @@ class BacklogTestCase(BacklogFixture):
             )
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertIsNone(
-                    dev_status._serial_repo_name_for_path(str(target))
+                    work_tracker._serial_repo_name_for_path(str(target))
                 )
 
     def test_ws22_serial_repo_name_tolerates_missing_common_dir(self):
@@ -5984,7 +5984,7 @@ class BacklogTestCase(BacklogFixture):
             )
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
-                    dev_status._serial_repo_name_for_path(str(target)),
+                    work_tracker._serial_repo_name_for_path(str(target)),
                     "repo",
                 )
 
@@ -5997,8 +5997,8 @@ class BacklogTestCase(BacklogFixture):
             target = root / "a.py"
             target.write_text("x")
             with patch.object(cli_common, "run_git", return_value=None) as run:
-                self.assertIsNone(dev_status._serial_repo_name_for_path(str(target)))
-                self.assertIsNone(dev_status._repo_name_for_path(str(target)))
+                self.assertIsNone(work_tracker._serial_repo_name_for_path(str(target)))
+                self.assertIsNone(work_tracker._repo_name_for_path(str(target)))
             self.assertEqual(run.call_count, 2)
 
 
@@ -6025,7 +6025,7 @@ class SerialRepoNameRealGitTests(unittest.TestCase):
             target = repo / "a.py"
             target.write_text("x")
             self.assertEqual(
-                dev_status._serial_repo_name_for_path(str(target)),
+                work_tracker._serial_repo_name_for_path(str(target)),
                 "repo",
             )
 
@@ -6069,41 +6069,41 @@ def _only_harness_env(**active: str) -> dict[str, str]:
 
 class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
     def test_detect_harness(self):
-        self.assertEqual(dev_status._detect_harness("custom"), "custom")
+        self.assertEqual(work_tracker._detect_harness("custom"), "custom")
         with patch.dict(os.environ, _only_harness_env(WORK_TRACKER_HARNESS="my-env")):
-            self.assertEqual(dev_status._detect_harness(), "my-env")
+            self.assertEqual(work_tracker._detect_harness(), "my-env")
         with patch.dict(os.environ, _only_harness_env(PI_SESSION="1")):
-            self.assertEqual(dev_status._detect_harness(), "pi")
+            self.assertEqual(work_tracker._detect_harness(), "pi")
         with patch.dict(os.environ, _only_harness_env(PI_CODING_AGENT="1")):
-            self.assertEqual(dev_status._detect_harness(), "pi")
+            self.assertEqual(work_tracker._detect_harness(), "pi")
         with patch.dict(os.environ, _only_harness_env(CLAUDE_CODE="1")):
-            self.assertEqual(dev_status._detect_harness(), "claude")
+            self.assertEqual(work_tracker._detect_harness(), "claude")
         with patch.dict(os.environ, _only_harness_env(ANTHROPIC_CLI="1")):
-            self.assertEqual(dev_status._detect_harness(), "claude")
+            self.assertEqual(work_tracker._detect_harness(), "claude")
         with patch.dict(os.environ, _only_harness_env(ANTIGRAVITY="1")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(AGY_SESSION="1")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(ANTIGRAVITY_AGENT="1")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(ANTIGRAVITY_CONVERSATION_ID="123")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(AI_AGENT="antigravity")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(OPENCODE_GATEWAY="1")):
-            self.assertEqual(dev_status._detect_harness(), "opencode")
+            self.assertEqual(work_tracker._detect_harness(), "opencode")
         with patch.dict(os.environ, _only_harness_env(OPENCODE="1")):
-            self.assertEqual(dev_status._detect_harness(), "opencode")
+            self.assertEqual(work_tracker._detect_harness(), "opencode")
         with patch.dict(os.environ, _only_harness_env(GITHUB_COPILOT="1")):
-            self.assertEqual(dev_status._detect_harness(), "copilot")
+            self.assertEqual(work_tracker._detect_harness(), "copilot")
         with patch.dict(os.environ, _only_harness_env(COPILOT="1")):
-            self.assertEqual(dev_status._detect_harness(), "copilot")
+            self.assertEqual(work_tracker._detect_harness(), "copilot")
         with patch.dict(os.environ, _only_harness_env(COPILOT_CLI="1")):
-            self.assertEqual(dev_status._detect_harness(), "copilot")
+            self.assertEqual(work_tracker._detect_harness(), "copilot")
         # Keep the sandbox HOME: a cleared env would resolve data paths
         # under the real home instead.
         with patch.dict(os.environ, {"HOME": os.environ["HOME"]}, clear=True):
-            self.assertEqual(dev_status._detect_harness(), "cli")
+            self.assertEqual(work_tracker._detect_harness(), "cli")
 
     def test_detect_harness_priority_order(self):
         """Higher-priority vars win when several are set at once.
@@ -6116,26 +6116,26 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             os.environ,
             _only_harness_env(WORK_TRACKER_HARNESS="my-env", PI_SESSION="1"),
         ):
-            self.assertEqual(dev_status._detect_harness(), "my-env")
+            self.assertEqual(work_tracker._detect_harness(), "my-env")
         with patch.dict(os.environ, _only_harness_env(PI_SESSION="1", CLAUDE_CODE="1")):
-            self.assertEqual(dev_status._detect_harness(), "pi")
+            self.assertEqual(work_tracker._detect_harness(), "pi")
         with patch.dict(
             os.environ, _only_harness_env(CLAUDE_CODE="1", ANTIGRAVITY="1")
         ):
-            self.assertEqual(dev_status._detect_harness(), "claude")
+            self.assertEqual(work_tracker._detect_harness(), "claude")
         with patch.dict(os.environ, _only_harness_env(ANTIGRAVITY="1", OPENCODE="1")):
-            self.assertEqual(dev_status._detect_harness(), "agy")
+            self.assertEqual(work_tracker._detect_harness(), "agy")
         with patch.dict(os.environ, _only_harness_env(OPENCODE="1", COPILOT="1")):
-            self.assertEqual(dev_status._detect_harness(), "opencode")
+            self.assertEqual(work_tracker._detect_harness(), "opencode")
         with patch.dict(
             os.environ, _only_harness_env(OPENCODE="1", COPILOT_CLI="1")
         ):
-            self.assertEqual(dev_status._detect_harness(), "opencode")
+            self.assertEqual(work_tracker._detect_harness(), "opencode")
 
     @pytest.mark.regression(
         "copilot-cli-claim-harness-detected", "AssertionError: 'cli' != 'copilot'"
     )
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_copilot_cli_claim_harness(self, mock_wt):
         # A Copilot CLI shell exports COPILOT_CLI=1 but neither GITHUB_COPILOT
         # nor COPILOT, so detection used to fall through to the cli default.
@@ -6152,130 +6152,130 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             },
             clear=True,
         ):
-            dev_status.cmd_start(_args(id="task-a", claimed_by=None, force=False))
-        claim = dev_status.load_items()[0]["claimed_by"]
+            work_tracker.cmd_start(_args(id="task-a", claimed_by=None, force=False))
+        claim = work_tracker.load_items()[0]["claimed_by"]
         self.assertEqual(claim["harness"], "copilot")
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claimed_by_overrides_copilot_cli(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
         with patch.dict(os.environ, _only_harness_env(COPILOT_CLI="1")):
-            dev_status.cmd_start(
+            work_tracker.cmd_start(
                 _args(id="task-a", claimed_by="my-env", force=False)
             )
-        claim = dev_status.load_items()[0]["claimed_by"]
+        claim = work_tracker.load_items()[0]["claimed_by"]
         self.assertEqual(claim["harness"], "my-env")
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_creation_on_start(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
         with patch.dict(os.environ, {"WORK_TRACKER_HARNESS": "pi"}):
-            dev_status.cmd_start(_args(id="task-a", claimed_by=None, force=False))
-        items = dev_status.load_items()
+            work_tracker.cmd_start(_args(id="task-a", claimed_by=None, force=False))
+        items = work_tracker.load_items()
         claim = items[0].get("claimed_by")
         self.assertIsNotNone(claim)
         self.assertEqual(claim["harness"], "pi")
-        self.assertEqual(claim["machine_id"], dev_status.machine_id())
+        self.assertEqual(claim["machine_id"], work_tracker.machine_id())
         self.assertEqual(claim["pid"], os.getpid())
         self.assertIn("claimed_at", claim)
         self.assertIn("last_active", claim)
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_cleared_on_done(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        dev_status.cmd_done(_args(id="task-a"))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        work_tracker.cmd_done(_args(id="task-a"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["status"], "done")
         self.assertNotIn("claimed_by", items[0])
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_cleared_on_review(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        dev_status.cmd_review(_args(id="task-a"))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        work_tracker.cmd_review(_args(id="task-a"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["status"], "in-review")
         self.assertNotIn("claimed_by", items[0])
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_cleared_on_block(self, mock_wt):
         item_a = make_item("task-a", status="open")
         item_b = make_item("task-b", status="open")
         self.write_items([item_a, item_b])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        dev_status.cmd_reopen(_args(id="task-a"))
-        dev_status.cmd_block(_args(id="task-a", blocker="task-b"))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        work_tracker.cmd_reopen(_args(id="task-a"))
+        work_tracker.cmd_block(_args(id="task-a", blocker="task-b"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_cleared_on_reopen(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        dev_status.cmd_reopen(_args(id="task-a"))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        work_tracker.cmd_reopen(_args(id="task-a"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
 
-    @patch("dev_status._is_pid_alive", return_value=True)
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._is_pid_alive", return_value=True)
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_collision_active_pid_refuses(self, mock_wt, mock_pid):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
         }
         self.write_items([item])
         with self.assertRaises(SystemExit) as ctx:
-            dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+            work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
         self.assertEqual(ctx.exception.code, 1)
 
-    @patch("dev_status._is_pid_alive", return_value=True)
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._is_pid_alive", return_value=True)
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_collision_active_pid_force_succeeds(self, mock_wt, mock_pid):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=True))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
-    @patch("dev_status._is_pid_alive", return_value=False)
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._is_pid_alive", return_value=False)
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_collision_dead_pid_takeover(self, mock_wt, mock_pid):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
         item["claimed_by"] = {
             "harness": "pi",
-            "machine_id": dev_status.machine_id(),
+            "machine_id": work_tracker.machine_id(),
             "pid": 999999,
             "claimed_at": now_iso,
             "last_active": now_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_collision_ttl_active_refuses(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         item = make_item("task-a", status="in-progress")
@@ -6288,10 +6288,10 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         }
         self.write_items([item])
         with self.assertRaises(SystemExit) as ctx:
-            dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+            work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
         self.assertEqual(ctx.exception.code, 1)
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_claim_collision_ttl_expired_takeover(self, mock_wt):
         old_iso = (datetime.now(UTC) - timedelta(hours=3)).strftime(
             "%Y-%m-%dT%H:%M:%SZ"
@@ -6305,8 +6305,8 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             "last_active": old_iso,
         }
         self.write_items([item])
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude", force=False))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
     @patch("cli_common.run_git")
@@ -6316,7 +6316,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             stdout="/repo/.git\n/repo/.git\nmain\n",
         )
         with self.assertRaises(SystemExit) as ctx:
-            dev_status._check_worktree_guard(allow_main=False)
+            work_tracker._check_worktree_guard(allow_main=False)
         self.assertEqual(ctx.exception.code, 1)
         # The guard inspects the caller's own checkout: no -C, i.e. no cwd.
         self.assertNotIn("cwd", mock_run.call_args.kwargs)
@@ -6328,7 +6328,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             stdout="/repo/.git\n/repo/.git\nmain\n",
         )
         # Should not raise
-        dev_status._check_worktree_guard(allow_main=True)
+        work_tracker._check_worktree_guard(allow_main=True)
         mock_run.assert_not_called()
 
     @patch("cli_common.run_git")
@@ -6338,7 +6338,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             stdout="/repo/.git\n/repo/.git/worktrees/wt1\nmain\n",
         )
         # Different git-dir means secondary worktree
-        dev_status._check_worktree_guard(allow_main=False)
+        work_tracker._check_worktree_guard(allow_main=False)
 
     @patch("cli_common.run_git")
     def test_worktree_guard_allows_in_feature_branch(self, mock_run):
@@ -6346,7 +6346,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             returncode=0,
             stdout="/repo/.git\n/repo/.git\nfeat-new-thing\n",
         )
-        dev_status._check_worktree_guard(allow_main=False)
+        work_tracker._check_worktree_guard(allow_main=False)
 
     @patch("cli_common.run_git")
     def test_worktree_guard_graceful_non_git(self, mock_run):
@@ -6354,7 +6354,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             returncode=128,
             stdout="",
         )
-        dev_status._check_worktree_guard(allow_main=False)
+        work_tracker._check_worktree_guard(allow_main=False)
 
     @patch("cli_common.run_git")
     def test_worktree_guard_graceful_when_git_cannot_be_run(self, mock_run):
@@ -6362,7 +6362,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         # guard must read that as "not provably a main checkout" and let the
         # caller proceed, exactly like a non-zero exit.
         mock_run.return_value = None
-        dev_status._check_worktree_guard(allow_main=False)
+        work_tracker._check_worktree_guard(allow_main=False)
         # The guard actually consulted the runner -- a direct spawn failing
         # the same way would pass the assertion above without this.
         mock_run.assert_called_once()
@@ -6373,24 +6373,24 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         self.write_items([item])
         out = io.StringIO()
         err = io.StringIO()
-        dev_status.render([item], [], out=out, err=err, rev=1)
+        work_tracker.render([item], [], out=out, err=err, rev=1)
         rendered = out.getvalue()
         self.assertIn("[pi]", rendered)
 
     def test_project_prefix_extraction(self) -> None:
-        self.assertEqual(dev_status._project_prefix("iron-lb-wearable-ui"), "iron-lb")
-        self.assertEqual(dev_status._project_prefix("ajhp-search-jobs"), "ajhp")
-        self.assertEqual(dev_status._project_prefix("meta-standup-sync"), "meta")
-        self.assertEqual(dev_status._project_prefix("work-report"), "work")
-        self.assertEqual(dev_status._project_prefix("custom-project-slug"), "custom")
-        self.assertEqual(dev_status._project_prefix("unprefixed"), "")
+        self.assertEqual(work_tracker._project_prefix("iron-lb-wearable-ui"), "iron-lb")
+        self.assertEqual(work_tracker._project_prefix("ajhp-search-jobs"), "ajhp")
+        self.assertEqual(work_tracker._project_prefix("meta-standup-sync"), "meta")
+        self.assertEqual(work_tracker._project_prefix("work-report"), "work")
+        self.assertEqual(work_tracker._project_prefix("custom-project-slug"), "custom")
+        self.assertEqual(work_tracker._project_prefix("unprefixed"), "")
 
     def test_project_divider_format(self) -> None:
-        div_single = dev_status._project_divider("iron-lb", 1, width=76, color=False)
+        div_single = work_tracker._project_divider("iron-lb", 1, width=76, color=False)
         self.assertTrue(div_single.startswith("│  ─── iron-lb (1 item) ───"))
         self.assertEqual(len(div_single), 76)
 
-        div_plural = dev_status._project_divider("meta", 5, width=76, color=False)
+        div_plural = work_tracker._project_divider("meta", 5, width=76, color=False)
         self.assertTrue(div_plural.startswith("│  ─── meta (5 items) ───"))
         self.assertEqual(len(div_plural), 76)
 
@@ -6399,8 +6399,8 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         # `color=False`: any caller omitting the argument (the documented
         # default) gets the uncolored divider, so the two must be
         # byte-identical.
-        default = dev_status._project_divider("iron-lb", 1, width=76)
-        explicit = dev_status._project_divider("iron-lb", 1, width=76, color=False)
+        default = work_tracker._project_divider("iron-lb", 1, width=76)
+        explicit = work_tracker._project_divider("iron-lb", 1, width=76, color=False)
         self.assertEqual(default, explicit)
         self.assertNotIn("\x1b[", default)
         self.assertIn("iron-lb", default)
@@ -6417,7 +6417,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
             make_item("meta-b", created="2026-01-03", priority="high"),
             make_item("iron-lb-b", created="2026-01-04", priority="high"),
         ]
-        _, ready, _, _, _ = dev_status._render_order(items)
+        _, ready, _, _, _ = work_tracker._render_order(items)
         # Expected:
         # iron-lb cluster first (iron-lb-b [high] -> iron-lb-a [normal])
         # meta cluster second (meta-b [high] -> meta-a [normal])
@@ -6442,7 +6442,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
                 "iron-lb-blocked-single", blocked_by=["iron-lb-b1"], status="open"
             ),
         ]
-        _, ready, blocked, _, _ = dev_status._render_order(items)
+        _, ready, blocked, _, _ = work_tracker._render_order(items)
         # iron-lb blocked first (1 blocker), meta blocked second (single before multi)
         self.assertEqual(
             [i["id"] for i in blocked],
@@ -6463,7 +6463,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         self.write_items([ready_meta, blocker, blocked_iron])
         out = io.StringIO()
         err = io.StringIO()
-        dev_status.render(out=out, err=err, rev=1)
+        work_tracker.render(out=out, err=err, rev=1)
         rendered = out.getvalue()
 
         # In READY: iron-lb-blocker (#1) -> meta-tooling (#2)
@@ -6473,9 +6473,9 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         self.assertIn("blocked by: #1 iron-lb-blocker (Core schema)", rendered)
 
         # resolve_id check:
-        kind, slug1 = dev_status.resolve_id("1", self.read_items(), [])
-        kind, slug2 = dev_status.resolve_id("2", self.read_items(), [])
-        kind, slug3 = dev_status.resolve_id("3", self.read_items(), [])
+        kind, slug1 = work_tracker.resolve_id("1", self.read_items(), [])
+        kind, slug2 = work_tracker.resolve_id("2", self.read_items(), [])
+        kind, slug3 = work_tracker.resolve_id("3", self.read_items(), [])
         self.assertEqual(slug1, "iron-lb-blocker")
         self.assertEqual(slug2, "meta-tooling")
         self.assertEqual(slug3, "iron-lb-ui")
@@ -6502,7 +6502,7 @@ class RunEvidenceTestCase(BacklogFixture):
         super().setUp()
         # These tests mock subprocess.run wholesale to observe the command;
         # checkout resolution and the HEAD probe are git calls of their own,
-        # covered against real repositories in test_dev_status_run_cwd.py.
+        # covered against real repositories in test_work_tracker_run_cwd.py.
         for name, value in (
             ("resolve_run_checkout", worktree_provenance.RunCheckout()),
             ("read_head", (self.HEAD_SHA, None)),
@@ -6565,7 +6565,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def _gate_pass_refused(self, json_arg=None):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_gate_pass(_args(id="gt-item", json=json_arg))
+            work_tracker.cmd_gate_pass(_args(id="gt-item", json=json_arg))
         self.assertEqual(cm.exception.code, 1)
         return err.getvalue()
 
@@ -6574,8 +6574,8 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_gate_set_stamps_set_at(self):
         self.write_items([make_item("gt-item")])
         _FakeDatetime._fixed_now = datetime.now(UTC)
-        with patch.object(dev_status_mutation, "datetime", _FakeDatetime):
-            dev_status.cmd_gate_set(
+        with patch.object(work_tracker_mutation, "datetime", _FakeDatetime):
+            work_tracker.cmd_gate_set(
                 _args(id="gt-item", json='{"required": true, "criteria": ["c"]}')
             )
         gate = self._item_by_id("gt-item")["gate"]
@@ -6632,7 +6632,7 @@ class RunEvidenceTestCase(BacklogFixture):
 
     def test_gate_pass_stale_run_refuses(self):
         self.write_items([make_item("gt-item")])
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": true, "criteria": ["c"]}')
         )
         stale = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
@@ -6670,7 +6670,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_gate_pass_run_evidence_happy_path(self):
         self._gate_item()
         self._seed_run(run_id=self.RUN_ID_A)
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(
                 id="gt-item",
                 json='{"coverage": {"1": "run:%s", "2": "run:%s"}}'
@@ -6691,7 +6691,7 @@ class RunEvidenceTestCase(BacklogFixture):
         with "criterion 1: not covered" despite the cited run being valid."""
         self._gate_item(criteria=("only criterion",))
         self._seed_run(run_id=self.RUN_ID_A)
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"01": "run:%s"}}' % self.RUN_ID_A)
         )
         gate = self._item_by_id("gt-item")["gate"]
@@ -6700,7 +6700,7 @@ class RunEvidenceTestCase(BacklogFixture):
 
     def test_gate_pass_manual_only_records_manual(self):
         self._gate_item()
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(
                 id="gt-item",
                 json='{"coverage": {"1": "manual: saw it", "2": "manual: saw it too"}}',
@@ -6713,7 +6713,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_gate_pass_mixed_records_mixed(self):
         self._gate_item()
         self._seed_run(run_id=self.RUN_ID_A)
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(
                 id="gt-item",
                 json='{"coverage": {"1": "run:%s", "2": "manual: eyeballed"}}'
@@ -6735,17 +6735,17 @@ class RunEvidenceTestCase(BacklogFixture):
 
     def test_re_gate_set_orphans_older_run_evidence(self):
         self.write_items([make_item("gt-item")])
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": true, "criteria": ["c"]}')
         )
         self._seed_run(run_id=self.RUN_ID_A)
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"1": "run:%s"}}' % self.RUN_ID_A)
         )
         self.assertIsNotNone(self._item_by_id("gt-item")["gate"]["passed_at"])
 
         # Re-classify: the audit trail stays, but the prior run no longer counts.
-        dev_status.cmd_gate_set(
+        work_tracker.cmd_gate_set(
             _args(id="gt-item", json='{"required": true, "criteria": ["c2"]}')
         )
         self.assertIsNone(self._item_by_id("gt-item")["gate"]["passed_at"])
@@ -6760,7 +6760,7 @@ class RunEvidenceTestCase(BacklogFixture):
         # fresh run still counts rather than demanding a gate-set re-run.
         self._gate_item(("criterion one",))
         self._seed_run(run_id=self.RUN_ID_A)
-        dev_status.cmd_gate_pass(
+        work_tracker.cmd_gate_pass(
             _args(id="gt-item", json='{"coverage": {"1": "run:%s"}}' % self.RUN_ID_A)
         )
         self.assertIsNotNone(self._item_by_id("gt-item")["gate"]["passed_at"])
@@ -6771,7 +6771,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         fake = MagicMock(return_value=MagicMock(returncode=0))
         with patch("subprocess.run", fake) as m:
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(id="gt-item", command=["pytest", "-q"], timeout=60)
             )
         m.assert_called_once()
@@ -6796,7 +6796,7 @@ class RunEvidenceTestCase(BacklogFixture):
         target_dir.mkdir()
         fake = MagicMock(return_value=MagicMock(returncode=0))
         with patch("subprocess.run", fake) as m:
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(
                     id="gt-item",
                     command=["pytest", "-q"],
@@ -6813,7 +6813,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(
                     id="gt-item",
                     command=["pytest", "-q"],
@@ -6842,7 +6842,7 @@ class RunEvidenceTestCase(BacklogFixture):
             ) as resolver,
             patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=0))),
         ):
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(id="gt-item", command=["pytest", "-q"], timeout=60)
             )
         kwargs = resolver.call_args.kwargs
@@ -6853,7 +6853,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.assertEqual(row["cwd"], str(repo_root.resolve()))
 
     def test_run_parser_accepts_cwd_flag(self):
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["run", "gt-item", "--cwd", "/tmp", "--", "pytest", "-q"]
         )
         self.assertEqual(args.cwd, "/tmp")
@@ -6861,8 +6861,8 @@ class RunEvidenceTestCase(BacklogFixture):
 
     def test_run_scrubs_devstatus_agent_from_the_child_environment(self):
         """Found via live dogfooding, not a code-review guess: `DEVSTATUS_AGENT=1
-        dev_status.py run <item> -- uv run pytest -q` (a natural thing to type,
-        since CLAUDE.md has agents prefix DEVSTATUS_AGENT=1 on dev_status.py
+        work_tracker.py run <item> -- uv run pytest -q` (a natural thing to type,
+        since CLAUDE.md has agents prefix DEVSTATUS_AGENT=1 on work_tracker.py
         mutating calls, and `run` needs --if-rev like every other one) leaked
         the env var (now under either its old or new name) into the pytest
         subprocess and spuriously failed every test asserting on the stderr
@@ -6877,7 +6877,7 @@ class RunEvidenceTestCase(BacklogFixture):
                 {"DEVSTATUS_AGENT": "1", "WORK_TRACKER_AGENT": "1"},
             ),
         ):
-            dev_status.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
+            work_tracker.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
         child_env = fake.call_args.kwargs["env"]
         self.assertNotIn("DEVSTATUS_AGENT", child_env)
         self.assertNotIn("WORK_TRACKER_AGENT", child_env)
@@ -6885,7 +6885,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_run_records_failing_command(self):
         self.write_items([make_item("gt-item")])
         with patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=3))):
-            dev_status.cmd_run(_args(id="gt-item", command=["false"], timeout=60))
+            work_tracker.cmd_run(_args(id="gt-item", command=["false"], timeout=60))
         self.assertEqual(self._read_runs()[0]["exit_code"], 3)
 
     def test_run_records_timeout_as_timed_out_evidence(self):
@@ -6900,7 +6900,7 @@ class RunEvidenceTestCase(BacklogFixture):
             ),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_run(_args(id="gt-item", command=["hang"], timeout=0.1))
+            work_tracker.cmd_run(_args(id="gt-item", command=["hang"], timeout=0.1))
         self.assertIn("timed out", err.getvalue())
         row = self._read_runs()[0]
         self.assertIs(row["timed_out"], True)
@@ -6909,7 +6909,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_run_refuses_unknown_item(self):
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_run(_args(id="no-such-item", command=["true"], timeout=60))
+            work_tracker.cmd_run(_args(id="no-such-item", command=["true"], timeout=60))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("not found", err.getvalue())
 
@@ -6917,7 +6917,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
-            dev_status.cmd_run(_args(id="gt-item", command=[], timeout=60))
+            work_tracker.cmd_run(_args(id="gt-item", command=[], timeout=60))
         self.assertEqual(cm.exception.code, 1)
         self.assertIn("no command", err.getvalue())
 
@@ -6930,11 +6930,11 @@ class RunEvidenceTestCase(BacklogFixture):
             patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=0))),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
+            work_tracker.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
         self.assertIn("append failed", err.getvalue())
 
     def test_run_parser_remainder_keeps_embedded_flags(self):
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["run", "--timeout", "5", "gt-item", "--", "pytest", "--weird-flag"]
         )
         self.assertEqual(args.id, "gt-item")
@@ -6951,7 +6951,7 @@ class RunEvidenceTestCase(BacklogFixture):
         REMAINDER quirk), silently leaving args.timeout at the 1800s
         default and turning the executed argv into
         ["--timeout","N","--",...] instead of the intended command."""
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["run", "gt-item", "--timeout", "60", "--", "pytest", "-q"]
         )
         self.assertEqual(args.timeout, 60)
@@ -6960,7 +6960,7 @@ class RunEvidenceTestCase(BacklogFixture):
     def test_run_parser_accepts_quiet_flag_after_id(self):
         """Same REMAINDER-ordering bug also swallowed -q/--quiet whenever
         it followed the id positional."""
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["run", "gt-item", "-q", "--", "pytest", "-q"]
         )
         self.assertTrue(args.quiet)
@@ -6971,7 +6971,7 @@ class RunEvidenceTestCase(BacklogFixture):
         first pre-fix -- argparse's native "--" handling already consumes
         exactly one separator, so a manual re-strip would eat a command
         that legitimately starts with its own literal "--"."""
-        args = dev_status.build_parser().parse_args(
+        args = work_tracker.build_parser().parse_args(
             ["run", "gt-item", "--", "--", "foo"]
         )
         self.assertEqual(args.command, ["--", "foo"])
@@ -7002,9 +7002,9 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         # Dashboard order: 1=pend-wait, 2=item-a, 3=item-b.
         with patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=0))):
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(
-                    id="2", command=["true"], timeout=60, if_rev=dev_status.load_rev()
+                    id="2", command=["true"], timeout=60, if_rev=work_tracker.load_rev()
                 )
             )
         self.assertEqual(self._read_runs()[0]["item"], "item-a")
@@ -7028,9 +7028,9 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("item-a")])
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_run(
+            work_tracker.cmd_run(
                 _args(
-                    id="1", command=["true"], timeout=60, if_rev=dev_status.load_rev()
+                    id="1", command=["true"], timeout=60, if_rev=work_tracker.load_rev()
                 )
             )
         self.assertIn("pending", err.getvalue())
@@ -7043,7 +7043,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with self.assertRaises(SystemExit), patch("sys.stderr", err):
-            dev_status.cmd_run(_args(id="2", command=["true"], timeout=60, if_rev=None))
+            work_tracker.cmd_run(_args(id="2", command=["true"], timeout=60, if_rev=None))
         self.assertIn("if-rev", err.getvalue())
 
     def test_run_append_failure_reports_not_recorded_not_success(self):
@@ -7059,7 +7059,7 @@ class RunEvidenceTestCase(BacklogFixture):
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
+            work_tracker.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
         self.assertNotIn("recorded", out.getvalue())
         self.assertIn("NOT recorded", err.getvalue())
 
@@ -7071,7 +7071,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self._seed_run(run_id=self.RUN_ID_B, exit_code=2)
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_runs(_args(id="gt-item"))
+            work_tracker.cmd_runs(_args(id="gt-item"))
         text = out.getvalue()
         self.assertIn("2 recorded run(s)", text)
         self.assertIn(self.RUN_ID_A, text)
@@ -7082,7 +7082,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            dev_status.cmd_runs(_args(id="gt-item"))
+            work_tracker.cmd_runs(_args(id="gt-item"))
         self.assertIn("no runs recorded", out.getvalue())
 
     # ── rename rewrites run rows ────────────────────────────────────────
@@ -7091,7 +7091,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         self._seed_run(run_id=self.RUN_ID_A)
         self._seed_run(run_id=self.RUN_ID_B, item="untouched-item")
-        dev_status.cmd_rename(_args(old_slug="gt-item", new_slug="gt-item-2"))
+        work_tracker.cmd_rename(_args(old_slug="gt-item", new_slug="gt-item-2"))
         runs = {r["run_id"]: r for r in self._read_runs()}
         self.assertEqual(runs[self.RUN_ID_A]["item"], "gt-item-2")
         self.assertEqual(runs[self.RUN_ID_B]["item"], "untouched-item")
@@ -7103,7 +7103,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self._seed_run(run_id=self.RUN_ID_A)
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_show(_args(id="gt-item"))
+            work_tracker.cmd_show(_args(id="gt-item"))
         self.assertIn("# runs:", err.getvalue())
         self.assertIn(self.RUN_ID_A, err.getvalue())
 
@@ -7111,7 +7111,7 @@ class RunEvidenceTestCase(BacklogFixture):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            dev_status.cmd_show(_args(id="gt-item"))
+            work_tracker.cmd_show(_args(id="gt-item"))
         self.assertNotIn("# runs:", err.getvalue())
 
 
@@ -7127,7 +7127,7 @@ class ReadyCommandTests(BacklogFixture):
     def _ready(self, **kwargs):
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            dev_status.cmd_ready(_args(**kwargs))
+            work_tracker.cmd_ready(_args(**kwargs))
         return json.loads(out.getvalue())
 
     def test_ready_excludes_blocked_and_non_open_items(self):
@@ -7243,63 +7243,63 @@ class _args:
 
 
 class ThinLauncherTests(unittest.TestCase):
-    """The properties the dev_status.py launcher↔impl split leans on.
+    """The properties the work_tracker.py launcher↔impl split leans on.
 
-    dev_status.py is a thin launcher over dev_status_impl.py: run as a
-    script it calls dev_status_impl.main(); imported as a module it rebinds
-    ``sys.modules["dev_status"]`` to the impl module object. The binding is
-    load-bearing for every consumer that does ``import dev_status`` and then
+    work_tracker.py is a thin launcher over work_tracker_impl.py: run as a
+    script it calls work_tracker_impl.main(); imported as a module it rebinds
+    ``sys.modules["work_tracker"]`` to the impl module object. The binding is
+    load-bearing for every consumer that does ``import work_tracker`` and then
     patches module globals (RECAP_TTL_SECONDS & friends) — the patch must reach the
     exact module whose ``__dict__`` the implementation reads as its globals.
     """
 
     def test_import_binds_the_impl_module(self):
 
-        self.assertIs(sys.modules["dev_status"], sys.modules["dev_status_impl"])
-        self.assertEqual(dev_status.__name__, "dev_status_impl")
+        self.assertIs(sys.modules["work_tracker"], sys.modules["work_tracker_impl"])
+        self.assertEqual(work_tracker.__name__, "work_tracker_impl")
         self.assertTrue(
-            Path(dev_status.__file__).name == "dev_status_impl.py",
-            f"import dev_status resolved to {dev_status.__file__}, not the impl module",
+            Path(work_tracker.__file__).name == "work_tracker_impl.py",
+            f"import work_tracker resolved to {work_tracker.__file__}, not the impl module",
         )
 
     def test_patched_module_global_reaches_impl_functions(self):
-        # Constraint-1 proof: patch.object(dev_status, NAME, x) must land in
+        # Constraint-1 proof: patch.object(work_tracker, NAME, x) must land in
         # the module whose globals the implementation's functions read, not
         # in a dead launcher module object.
-        import dev_status_impl
+        import work_tracker_impl
 
-        self.assertIs(dev_status, dev_status_impl)
-        with patch.object(dev_status, "RECAP_TTL_SECONDS", 7):
-            self.assertEqual(dev_status_impl.RECAP_TTL_SECONDS, 7)
+        self.assertIs(work_tracker, work_tracker_impl)
+        with patch.object(work_tracker, "RECAP_TTL_SECONDS", 7):
+            self.assertEqual(work_tracker_impl.RECAP_TTL_SECONDS, 7)
 
     def test_recap_agy_model_default(self):
-        import dev_status_impl
+        import work_tracker_impl
 
         expected = os.environ.get("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
-        self.assertEqual(dev_status_impl.RECAP_AGY_MODEL, expected)
+        self.assertEqual(work_tracker_impl.RECAP_AGY_MODEL, expected)
 
     def test_old_store_path_names_resolve_per_read(self):
-        # Scripts outside this repo read dev_status.DATA_DIR and friends.
+        # Scripts outside this repo read work_tracker.DATA_DIR and friends.
         # They stay readable, and each read reflects the current HOME.
         with tempfile.TemporaryDirectory() as tmp:
             with test_layouts.SandboxHome(Path(tmp)).activated():
                 # A fresh home (no pointer, no legacy data) is toolkit-home.
                 self.assertEqual(
-                    dev_status.ITEMS_FILE,
+                    work_tracker.ITEMS_FILE,
                     Path(tmp) / ".agent-toolkit" / "data" / "backlog" / "items.json",
                 )
         with self.assertRaises(AttributeError):
-            dev_status.NOT_A_STORE_PATH  # noqa: B018
+            work_tracker.NOT_A_STORE_PATH  # noqa: B018
 
     @pytest.mark.allow_real_subprocess
     def test_launcher_cli_matches_impl_cli(self):
-        # Runs this repo's own dev_status.py / dev_status_impl.py with --help
+        # Runs this repo's own work_tracker.py / work_tracker_impl.py with --help
         # and a bogus subcommand under the sandboxed HOME — both only parse
         # argv, neither touches the store. --help output must match modulo the
         # prog basename, and exit codes must be identical.
         scripts = Path(__file__).resolve().parent.parent / "agent-scripts"
-        launcher = scripts / "dev_status.py"
-        impl = scripts / "dev_status_impl.py"
+        launcher = scripts / "work_tracker.py"
+        impl = scripts / "work_tracker_impl.py"
 
         def run(script, *argv):
             return subprocess.run(
@@ -7318,7 +7318,7 @@ class ThinLauncherTests(unittest.TestCase):
         # of layout drift from the differing prog basenames.
         normalize = lambda text: re.sub(r"\s+", " ", text).strip()  # noqa: E731
         self.assertEqual(
-            normalize(impl_help.stdout.replace("dev_status_impl", "dev_status")),
+            normalize(impl_help.stdout.replace("work_tracker_impl", "work_tracker")),
             normalize(launcher_help.stdout),
         )
 
@@ -7327,7 +7327,7 @@ class ThinLauncherTests(unittest.TestCase):
         self.assertEqual(launcher_bogus.returncode, 2)
         self.assertEqual(launcher_bogus.returncode, impl_bogus.returncode)
         self.assertEqual(
-            normalize(impl_bogus.stderr.replace("dev_status_impl", "dev_status")),
+            normalize(impl_bogus.stderr.replace("work_tracker_impl", "work_tracker")),
             normalize(launcher_bogus.stderr),
         )
 
@@ -7336,7 +7336,7 @@ class ThinLauncherTests(unittest.TestCase):
 
 
 def _chain_patch(chain: dict[int, tuple[int, str]]):
-    """Patch dev_status._proc_info with a fake process table.
+    """Patch work_tracker._proc_info with a fake process table.
 
     chain maps pid -> (ppid, cmdline). Pids absent from the map are unreadable
     (None), same as a dead or deleted process.
@@ -7345,7 +7345,7 @@ def _chain_patch(chain: dict[int, tuple[int, str]]):
     def fake(pid: int) -> tuple[int, str] | None:
         return chain.get(pid)
 
-    return patch.object(dev_status, "_proc_info", side_effect=fake)
+    return patch.object(work_tracker, "_proc_info", side_effect=fake)
 
 
 class OwnerPidClaimTestCase(BacklogFixture):
@@ -7362,13 +7362,13 @@ class OwnerPidClaimTestCase(BacklogFixture):
         # The walk must stop at the interactive shell and pick pi (the
         # nearest non-shell below it) -- never the child, never the daemon.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
+            5000: (4900, "python3 work_tracker.py start"),
             4900: (4800, "pi"),
             4800: (100, "zsh"),
             100: (1, "herdr server"),
         }
         with _chain_patch(chain):
-            owner, ancestors = dev_status._find_owner_pid(5000)
+            owner, ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 4900)
         self.assertIn(owner, [a["pid"] for a in ancestors])
         self.assertNotIn(100, [a["pid"] for a in ancestors])
@@ -7376,13 +7376,13 @@ class OwnerPidClaimTestCase(BacklogFixture):
     def test_ephemeral_subshell_skipped(self):
         # python child -> bash -c (ephemeral tool-runner) -> claude -> zsh.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
-            4900: (4800, "bash -c 'python3 dev_status.py start'"),
+            5000: (4900, "python3 work_tracker.py start"),
+            4900: (4800, "bash -c 'python3 work_tracker.py start'"),
             4800: (4700, "claude"),
             4700: (1, "zsh"),
         }
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 4800)
 
     def test_ephemeral_subshell_compound_flags_skipped(self):
@@ -7390,20 +7390,20 @@ class OwnerPidClaimTestCase(BacklogFixture):
         # or /usr/bin/zsh -lc. These ephemeral wrappers must be skipped
         # so the durable harness process (or interactive shell) is chosen.
         for shell_cmd in (
-            "/usr/bin/zsh -lc 'python3 dev_status.py start'",
-            "bash -lc 'python3 dev_status.py start'",
-            "bash -ec 'python3 dev_status.py start'",
-            "sh -c 'python3 dev_status.py start'",
+            "/usr/bin/zsh -lc 'python3 work_tracker.py start'",
+            "bash -lc 'python3 work_tracker.py start'",
+            "bash -ec 'python3 work_tracker.py start'",
+            "sh -c 'python3 work_tracker.py start'",
             "bash myscript.sh",
         ):
             chain = {
-                5000: (4900, "python3 dev_status.py start"),
+                5000: (4900, "python3 work_tracker.py start"),
                 4900: (4800, shell_cmd),
                 4800: (4700, "agy"),
                 4700: (1, "zsh"),
             }
             with _chain_patch(chain):
-                owner, _ancestors = dev_status._find_owner_pid(5000)
+                owner, _ancestors = work_tracker._find_owner_pid(5000)
             self.assertEqual(
                 owner, 4800, f"failed to skip ephemeral subshell: {shell_cmd!r}"
             )
@@ -7412,53 +7412,53 @@ class OwnerPidClaimTestCase(BacklogFixture):
         # When invoked via an ephemeral subshell with no harness above it,
         # the claim must anchor to the interactive pane shell, not the subshell.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
-            4900: (4800, "zsh -lc 'python3 dev_status.py start'"),
+            5000: (4900, "python3 work_tracker.py start"),
+            4900: (4800, "zsh -lc 'python3 work_tracker.py start'"),
             4800: (1, "zsh"),
         }
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 4800)
 
     def test_bare_cli_owner_is_interactive_shell(self):
         # python child -> zsh (interactive login shell). No harness sits
         # between, so the pane/login shell itself is the owner.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
+            5000: (4900, "python3 work_tracker.py start"),
             4900: (1, "zsh"),
         }
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 4900)
 
     def test_walk_never_anchors_to_daemon(self):
         # python child -> tmux directly (no interactive shell below it). A
         # daemon spans panes, so the walk must end there and fall back.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
+            5000: (4900, "python3 work_tracker.py start"),
             4900: (4800, "tmux new -s sess"),
             4800: (1, "init"),
         }
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 5000)
 
     def test_orphan_chain_falls_back_to_own_pid(self):
         with _chain_patch({}):  # nothing readable
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 5000)
 
     def test_zombie_midchain_skipped_walk_continues(self):
         # An ancestor with an empty cmdline (zombie) is never owner-eligible
         # but must not end the walk: pi above it is still chosen.
         chain = {
-            5000: (4900, "python3 dev_status.py start"),
+            5000: (4900, "python3 work_tracker.py start"),
             4900: (4800, ""),
             4800: (100, "pi"),
             100: (1, "zsh"),
         }
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         self.assertEqual(owner, 4800)
 
     def test_hop_cap_ends_walk(self):
@@ -7467,13 +7467,13 @@ class OwnerPidClaimTestCase(BacklogFixture):
             chain[5000 + i] = (5001 + i, "python3 wrapper")
         chain[5012] = (1, "init")
         with _chain_patch(chain):
-            owner, _ancestors = dev_status._find_owner_pid(5000)
+            owner, _ancestors = work_tracker._find_owner_pid(5000)
         # Cap hit mid-chain: usable candidates found before it still win
         # (nearest first); only a cap hit with no candidates falls back.
         self.assertEqual(owner, 5001)
 
     def test_make_claim_shape_invariants(self):
-        claim = dev_status._make_claim()
+        claim = work_tracker._make_claim()
         self.assertEqual(claim["pid"], os.getpid())
         owner_pid = claim["owner_pid"]
         self.assertIsInstance(owner_pid, int)
@@ -7491,75 +7491,75 @@ class OwnerPidClaimTestCase(BacklogFixture):
         claim.setdefault("claimed_at", now_iso)
         claim.setdefault("last_active", now_iso)
         self.write_items([make_item("task-a", status="in-progress")])
-        items = dev_status.load_items()
+        items = work_tracker.load_items()
         items[0]["claimed_by"] = claim
         self.write_items(items)
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_alive_owner_refuses(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._write_claimed_item(
             {
                 "harness": "pi",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 888888,
                 "owner_pid": 999999,
                 "claimed_at": now_iso,
                 "last_active": now_iso,
             }
         )
-        with patch("dev_status._is_pid_alive", return_value=True):
+        with patch("work_tracker._is_pid_alive", return_value=True):
             with self.assertRaises(SystemExit) as ctx:
-                dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
+                work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
         self.assertEqual(ctx.exception.code, 1)
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_dead_owner_takeover(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._write_claimed_item(
             {
                 "harness": "pi",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 888888,
                 "owner_pid": 999999,
                 "claimed_at": now_iso,
                 "last_active": now_iso,
             }
         )
-        with patch("dev_status._is_pid_alive", return_value=False):
-            dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
-        items = dev_status.load_items()
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_legacy_claim_uses_pid(self, mock_wt):
         # A pre-existing claim without owner_pid must keep the old behavior.
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._write_claimed_item(
             {
                 "harness": "pi",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 999999,
                 "claimed_at": now_iso,
                 "last_active": now_iso,
             }
         )
-        with patch("dev_status._is_pid_alive", return_value=True):
+        with patch("work_tracker._is_pid_alive", return_value=True):
             with self.assertRaises(SystemExit) as ctx:
-                dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
+                work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
         self.assertEqual(ctx.exception.code, 1)
-        with patch("dev_status._is_pid_alive", return_value=False):
-            dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
-        items = dev_status.load_items()
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_fresh_unanchored_claim_uses_ttl(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._write_claimed_item(
             {
                 "harness": "codex",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 999999,
                 "owner_pid": 999999,
                 "claimed_at": now_iso,
@@ -7567,19 +7567,19 @@ class OwnerPidClaimTestCase(BacklogFixture):
             }
         )
 
-        with patch("dev_status._is_pid_alive", return_value=False):
+        with patch("work_tracker._is_pid_alive", return_value=False):
             with self.assertRaises(SystemExit) as ctx:
-                dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
+                work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
 
         self.assertEqual(ctx.exception.code, 1)
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_fresh_other_namespace_claim_uses_ttl(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         self._write_claimed_item(
             {
                 "harness": "codex",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 3,
                 "owner_pid": 2,
                 "pid_namespace": "pid:[other]",
@@ -7589,11 +7589,11 @@ class OwnerPidClaimTestCase(BacklogFixture):
         )
 
         with (
-            patch("dev_status._pid_namespace_identity", return_value="pid:[current]"),
-            patch("dev_status._is_pid_alive", return_value=False) as mock_alive,
+            patch("work_tracker._pid_namespace_identity", return_value="pid:[current]"),
+            patch("work_tracker._is_pid_alive", return_value=False) as mock_alive,
             self.assertRaises(SystemExit) as ctx,
         ):
-            dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
+            work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
 
         self.assertEqual(ctx.exception.code, 1)
         mock_alive.assert_not_called()
@@ -7604,20 +7604,20 @@ class OwnerPidClaimTestCase(BacklogFixture):
             "owner_pid": 2,
             "pid_namespace": None,
         }
-        self.assertTrue(dev_status._claim_uses_ttl(claim))
+        self.assertTrue(work_tracker._claim_uses_ttl(claim))
 
     def test_legacy_claim_without_namespace_keeps_pid_behavior(self):
         claim = {"pid": 3, "owner_pid": 2}
-        self.assertFalse(dev_status._claim_uses_ttl(claim))
+        self.assertFalse(work_tracker._claim_uses_ttl(claim))
 
-    @patch("dev_status._check_worktree_guard")
+    @patch("work_tracker._check_worktree_guard")
     def test_collision_same_owner_allows_same_session(self, mock_wt):
         now_iso = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        current_owner = dev_status._find_owner_pid()[0]
+        current_owner = work_tracker._find_owner_pid()[0]
         self._write_claimed_item(
             {
                 "harness": "pi",
-                "machine_id": dev_status.machine_id(),
+                "machine_id": work_tracker.machine_id(),
                 "pid": 888888,
                 "owner_pid": current_owner,
                 "claimed_at": now_iso,
@@ -7626,8 +7626,8 @@ class OwnerPidClaimTestCase(BacklogFixture):
         )
         # Same owner -> same session: allowed without even consulting
         # liveness (not patched here on purpose).
-        dev_status.cmd_start(_args(id="task-a", claimed_by="claude"))
-        items = dev_status.load_items()
+        work_tracker.cmd_start(_args(id="task-a", claimed_by="claude"))
+        items = work_tracker.load_items()
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
 
@@ -7670,7 +7670,7 @@ class EnvFallbackSubprocessTestCase(unittest.TestCase):
             return subprocess.run(
                 [
                     sys.executable,
-                    str(scripts / "dev_status.py"),
+                    str(scripts / "work_tracker.py"),
                     "start",
                     "--allow-main",
                     "task-env",
@@ -7718,8 +7718,8 @@ def _owner_subprocess_code(scripts: Path) -> str:
     return (
         "import json,sys;"
         f"sys.path.insert(0, {str(scripts)!r});"
-        "import dev_status;"
-        "print(json.dumps(dev_status._find_owner_pid()))"
+        "import work_tracker;"
+        "print(json.dumps(work_tracker._find_owner_pid()))"
     )
 
 
@@ -7742,7 +7742,7 @@ class OwnerPidSubprocessTestCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err)
         owner, ancestors = json.loads(out)
         self.assertNotEqual(owner, proc.pid)
-        self.assertTrue(dev_status._is_pid_alive(owner))
+        self.assertTrue(work_tracker._is_pid_alive(owner))
         self.assertIn(owner, [a["pid"] for a in ancestors])
 
     @pytest.mark.allow_real_subprocess
@@ -7780,7 +7780,7 @@ class OwnerPidSubprocessTestCase(unittest.TestCase):
 
             # Invoke start from an ephemeral bash -lc subshell
             start_cmd = (
-                f"{sys.executable} {scripts}/dev_status.py start --allow-main task-lifecycle"
+                f"{sys.executable} {scripts}/work_tracker.py start --allow-main task-lifecycle"
             )
             shell_bin = shutil.which("zsh") or "bash"
             proc = subprocess.Popen(
@@ -7798,7 +7798,7 @@ class OwnerPidSubprocessTestCase(unittest.TestCase):
             # With the fix, the claim is anchored to the live test process
             # rather than the exited subshell, so it must not be swept.
             show_proc = subprocess.Popen(
-                [sys.executable, str(scripts / "dev_status.py"), "show", "task-lifecycle"],
+                [sys.executable, str(scripts / "work_tracker.py"), "show", "task-lifecycle"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -7810,7 +7810,7 @@ class OwnerPidSubprocessTestCase(unittest.TestCase):
 
             # Next, running review must find the item still in-progress.
             rev_proc = subprocess.Popen(
-                [sys.executable, str(scripts / "dev_status.py"), "review", "task-lifecycle"],
+                [sys.executable, str(scripts / "work_tracker.py"), "review", "task-lifecycle"],
                 env=env,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -7863,7 +7863,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         # format_compact_confirmation, whose output is parsed by tooling — the
         # full literal is the subject, not incidental prose (test/AGENTS.md
         # wording-test exception).
-        line = dev_status.format_compact_confirmation(
+        line = work_tracker.format_compact_confirmation(
             "start", "my-slug", "in-progress", 42, ref=None, detail="Standard summary"
         )
         self.assertEqual(
@@ -7872,7 +7872,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         )
 
         # With numeric ref
-        line_ref = dev_status.format_compact_confirmation(
+        line_ref = work_tracker.format_compact_confirmation(
             "start", "my-slug", "in-progress", 42, ref="3", detail="Standard summary"
         )
         self.assertEqual(
@@ -7881,7 +7881,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         )
 
         # Ref identical to slug should be omitted
-        line_same = dev_status.format_compact_confirmation(
+        line_same = work_tracker.format_compact_confirmation(
             "start", "my-slug", "in-progress", 42, ref="my-slug", detail="Standard summary"
         )
         self.assertEqual(
@@ -7891,7 +7891,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
 
         # Whitespace collapsing, multiline newline removal, quote escaping, and 200 char truncation
         long_text = "Word " * 50  # 250 chars
-        line_long = dev_status.format_compact_confirmation(
+        line_long = work_tracker.format_compact_confirmation(
             "update", "my-slug", "open", 43, detail=f'Hello\n\tworld "quotes"   extra   {long_text}'
         )
         self.assertNotIn("\n", line_long)
@@ -7903,15 +7903,15 @@ class CompactMutationOutputTestCase(BacklogFixture):
         # Default with no env var
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
-            self.assertFalse(dev_status._is_compact(_args()))
-            self.assertTrue(dev_status._is_compact(_args(compact=True)))
-            self.assertFalse(dev_status._is_compact(_args(full=True)))
+            self.assertFalse(work_tracker._is_compact(_args()))
+            self.assertTrue(work_tracker._is_compact(_args(compact=True)))
+            self.assertFalse(work_tracker._is_compact(_args(full=True)))
 
         # With WORK_TRACKER_AGENT=1
         with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}):
-            self.assertTrue(dev_status._is_compact(_args()))
-            self.assertFalse(dev_status._is_compact(_args(full=True)))
-            self.assertTrue(dev_status._is_compact(_args(compact=True)))
+            self.assertTrue(work_tracker._is_compact(_args()))
+            self.assertFalse(work_tracker._is_compact(_args(full=True)))
+            self.assertTrue(work_tracker._is_compact(_args(compact=True)))
 
     def test_start_compact_output_slug_and_numeric(self):
         self.write_items([make_item("item-one"), make_item("item-two")])
@@ -7920,7 +7920,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_start(_args(id="item-one"))
+            work_tracker.cmd_start(_args(id="item-one"))
         val = out.getvalue().strip()
         self._assert_compact(val, "start", "item-one", "in-progress")
         self.assertNotIn("┌─", val)
@@ -7932,7 +7932,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out2),
         ):
-            dev_status.cmd_start(_args(id="2", if_rev=cur_rev))
+            work_tracker.cmd_start(_args(id="2", if_rev=cur_rev))
         val2 = out2.getvalue().strip()
         self._assert_compact(val2, "start", "item-two", "in-progress", ref="2")
         self.assertNotIn("┌─", val2)
@@ -7944,7 +7944,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_done(_args(id="item-one"))
+            work_tracker.cmd_done(_args(id="item-one"))
         val = out.getvalue().strip()
         self._assert_compact(val, "done", "item-one", "done")
         self.assertNotIn("┌─", val)
@@ -7956,7 +7956,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_rev),
         ):
-            dev_status.cmd_review(_args(id="item-one"))
+            work_tracker.cmd_review(_args(id="item-one"))
         self._assert_compact(out_rev.getvalue().strip(), "review", "item-one", "in-review")
         self.assertNotIn("┌─", out_rev.getvalue())
 
@@ -7966,18 +7966,18 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_rej),
         ):
-            dev_status.cmd_reject(_args(id="item-one", feedback="needs work"))
+            work_tracker.cmd_reject(_args(id="item-one", feedback="needs work"))
         self._assert_compact(out_rej.getvalue().strip(), "reject", "item-one", "in-progress")
         self.assertNotIn("┌─", out_rej.getvalue())
 
         # review again, then approve
-        dev_status.cmd_review(_args(id="item-one"))
+        work_tracker.cmd_review(_args(id="item-one"))
         out_app = io.StringIO()
         with (
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_app),
         ):
-            dev_status.cmd_approve(_args(id="item-one"))
+            work_tracker.cmd_approve(_args(id="item-one"))
         self._assert_compact(out_app.getvalue().strip(), "approve", "item-one", "done")
         self.assertNotIn("┌─", out_app.getvalue())
 
@@ -8012,7 +8012,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
-            dev_status.cmd_review(_args(id="item-one"))
+            work_tracker.cmd_review(_args(id="item-one"))
         self._assert_compact(
             out.getvalue().strip(), "review", "item-one", "in-review"
         )
@@ -8025,7 +8025,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_add(_args(json='{"id": "new-item", "summary": "Fresh summary"}'))
+            work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "Fresh summary"}'))
         val = out.getvalue().strip()
         self._assert_compact(val, "add", "new-item", "open", detail="Fresh summary")
         self.assertNotIn("┌─", val)
@@ -8036,7 +8036,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_add),
         ):
-            dev_status.cmd_pending_add(
+            work_tracker.cmd_pending_add(
                 _args(json='{"id": "wait-item", "description": "Waiting on reply", "kind": "email"}')
             )
         val_add = out_add.getvalue().strip()
@@ -8050,7 +8050,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_up),
         ):
-            dev_status.cmd_pending_update(
+            work_tracker.cmd_pending_update(
                 _args(id="wait-item", patch='{"status": "reply_received"}')
             )
         val_up = out_up.getvalue().strip()
@@ -8066,7 +8066,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_update(_args(id="item-one", patch='{"summary": "New summary"}'))
+            work_tracker.cmd_update(_args(id="item-one", patch='{"summary": "New summary"}'))
         val = out.getvalue().strip()
         self._assert_compact(
             val, "update", "item-one", "open", detail="updated summary: New summary"
@@ -8080,7 +8080,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_blk),
         ):
-            dev_status.cmd_block(_args(id="blocked-item", blocker="blocker-item"))
+            work_tracker.cmd_block(_args(id="blocked-item", blocker="blocker-item"))
         val_blk = out_blk.getvalue().strip()
         self._assert_compact(
             val_blk, "block", "blocked-item", "open", detail="blocked by blocker-item"
@@ -8092,7 +8092,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_unblk),
         ):
-            dev_status.cmd_unblock(_args(id="blocked-item", blocker="blocker-item"))
+            work_tracker.cmd_unblock(_args(id="blocked-item", blocker="blocker-item"))
         val_unblk = out_unblk.getvalue().strip()
         self._assert_compact(
             val_unblk, "unblock", "blocked-item", "open", detail="unblocked from blocker-item"
@@ -8106,7 +8106,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_set),
         ):
-            dev_status.cmd_gate_set(_args(id="gated-item", json='{"required": true, "criteria": ["Crit 1", "Crit 2"]}'))
+            work_tracker.cmd_gate_set(_args(id="gated-item", json='{"required": true, "criteria": ["Crit 1", "Crit 2"]}'))
         val_set = out_set.getvalue().strip()
         self._assert_compact(
             val_set,
@@ -8122,7 +8122,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_pass),
         ):
-            dev_status.cmd_gate_pass(_args(id="gated-item", json='{"coverage": {"1": "manual:ok", "2": "manual:ok"}}'))
+            work_tracker.cmd_gate_pass(_args(id="gated-item", json='{"coverage": {"1": "manual:ok", "2": "manual:ok"}}'))
         val_pass = out_pass.getvalue().strip()
         self._assert_compact(
             val_pass, "gate-pass", "gated-item", "open", detail="gate passed via manual"
@@ -8136,7 +8136,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
+            work_tracker.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
         val = out.getvalue().strip()
         self._assert_compact(
             val, "rename", "new-slug", "open", ref="old-slug", detail="renamed from old-slug"
@@ -8150,7 +8150,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_remove(_args(id="doomed-slug"))
+            work_tracker.cmd_remove(_args(id="doomed-slug"))
         val = out.getvalue().strip()
         self._assert_compact(val, "remove", "doomed-slug", "removed", detail="Going away")
         self.assertNotIn("┌─", val)
@@ -8162,7 +8162,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
-            dev_status.cmd_start(_args(id="item-one", full=True))
+            work_tracker.cmd_start(_args(id="item-one", full=True))
         val = out.getvalue()
         self.assertIn("┌─", val)
 
@@ -8172,7 +8172,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
             with patch("sys.stdout", out):
-                dev_status.cmd_start(_args(id="item-one", compact=True))
+                work_tracker.cmd_start(_args(id="item-one", compact=True))
         val = out.getvalue().strip()
         self._assert_compact(val, "start", "item-one", "in-progress")
         self.assertNotIn("┌─", val)
@@ -8183,7 +8183,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
             with patch("sys.stdout", out):
-                dev_status.cmd_start(_args(id="item-one"))
+                work_tracker.cmd_start(_args(id="item-one"))
         val = out.getvalue()
         self.assertIn("┌─", val)
 
@@ -8196,7 +8196,7 @@ class CitedByTestCase(BacklogFixture):
         code = 0  # normal return == exit 0
         with patch("sys.stdout", out), patch("sys.stderr", err):
             try:
-                dev_status.cmd_cited_by(_args(paths=list(paths)))
+                work_tracker.cmd_cited_by(_args(paths=list(paths)))
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else 1
         return out.getvalue(), err.getvalue(), code
@@ -8262,7 +8262,7 @@ class SendbackTestCase(BacklogFixture):
         code = 0
         with patch("sys.stdout", out), patch("sys.stderr", err):
             try:
-                dev_status.cmd_sendback(_args(**kwargs))
+                work_tracker.cmd_sendback(_args(**kwargs))
             except SystemExit as exc:
                 code = exc.code if isinstance(exc.code, int) else 1
         return out.getvalue(), err.getvalue(), code
@@ -8382,7 +8382,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
             fh.write(json.dumps(record) + "\n")
 
     def _warnings(self) -> list[str]:
-        return dev_status._backend_health_warnings(False)
+        return work_tracker._backend_health_warnings(False)
 
     # -- timing.jsonl fixtures -------------------------------------------------
     #
@@ -8497,7 +8497,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
 
         def read_at(moment: datetime) -> list[str]:
             with patch.object(
-                dev_status, "_health_now", create=True, return_value=moment
+                work_tracker, "_health_now", create=True, return_value=moment
             ):
                 return self._warnings()
 
@@ -8570,7 +8570,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
 
         def read_at(moment: datetime) -> list[str]:
             with patch.object(
-                dev_status, "_health_now", create=True, return_value=moment
+                work_tracker, "_health_now", create=True, return_value=moment
             ):
                 return self._warnings()
 
@@ -8616,7 +8616,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
             self._review(
                 [("pi", 120.0, False)],
                 started=now - timedelta(minutes=10 - index),
-                label=("dev_status", "_internal-regen"),
+                label=("work_tracker", "_internal-regen"),
             )
         self.assertEqual(self._warnings(), [])
 
@@ -8628,7 +8628,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
             )
         warnings = self._warnings()
         self.assertTrue(any("adversarial-review: pi " in w for w in warnings))
-        self.assertFalse(any("dev_status" in w for w in warnings))
+        self.assertFalse(any("work_tracker" in w for w in warnings))
 
     def test_pre_rename_review_spans_ignored(self):
         # Release-8 renamed the script; its spans before the rename carry
@@ -8798,7 +8798,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
         for _ in range(20):
             self._append("pi", "error", "boom")
         out, err = io.StringIO(), io.StringIO()
-        dev_status.render([], [], out=out, err=err)
+        work_tracker.render([], [], out=out, err=err)
         self.assertIn("adversarial-review", out.getvalue())
         self.assertNotIn("adversarial-review", err.getvalue())
 
@@ -8838,8 +8838,8 @@ class PendingSuffixTestCase(BacklogFixture):
 
     def _line(self, **extra):
         out = io.StringIO()
-        with patch.object(dev_status, "date", _FixedDate):
-            dev_status.render(
+        with patch.object(work_tracker, "date", _FixedDate):
+            work_tracker.render(
                 [], [self._pending(**extra)], out=out, err=io.StringIO(), rev=1
             )
         return next(ln for ln in out.getvalue().splitlines() if "ask" in ln)
@@ -8895,7 +8895,7 @@ class PendingDateFieldsCliTestCase(BacklogFixture):
     """``pending add``/``pending update`` admit ``sent_at``/``due`` raw."""
 
     def _add(self, payload):
-        dev_status.cmd_pending_add(_args(json=json.dumps(payload)))
+        work_tracker.cmd_pending_add(_args(json=json.dumps(payload)))
 
     def _base(self, **extra):
         payload = {"id": "pend-x", "description": "ask", "kind": "email"}
@@ -8911,13 +8911,13 @@ class PendingDateFieldsCliTestCase(BacklogFixture):
 
     def test_add_stores_both_fields(self):
         self._add(self._base(sent_at="2026-11-17", due="2026-12-04"))
-        item = dev_status.load_pending()[0]
+        item = work_tracker.load_pending()[0]
         self.assertEqual(item["sent_at"], "2026-11-17")
         self.assertEqual(item["due"], "2026-12-04")
 
     def test_add_without_fields_stores_neither_key(self):
         self._add(self._base(sent_at=None))
-        item = dev_status.load_pending()[0]
+        item = work_tracker.load_pending()[0]
         self.assertNotIn("sent_at", item)
         self.assertNotIn("due", item)
 
@@ -8926,21 +8926,21 @@ class PendingDateFieldsCliTestCase(BacklogFixture):
             with self.subTest(bad=bad):
                 msg = self._refused(lambda: self._add(self._base(sent_at=bad)))
                 self.assertIn("sent_at", msg)
-                self.assertEqual(dev_status.load_pending(), [])
+                self.assertEqual(work_tracker.load_pending(), [])
 
     def test_update_sets_and_null_clears(self):
         self._add(self._base())
-        dev_status.cmd_pending_update(
+        work_tracker.cmd_pending_update(
             _args(id="pend-x", patch='{"sent_at": "2026-11-17", "due": "2026-12-04"}')
         )
-        item = dev_status.load_pending()[0]
+        item = work_tracker.load_pending()[0]
         self.assertEqual((item["sent_at"], item["due"]), ("2026-11-17", "2026-12-04"))
-        dev_status.cmd_pending_update(_args(id="pend-x", patch='{"due": null}'))
-        item = dev_status.load_pending()[0]
+        work_tracker.cmd_pending_update(_args(id="pend-x", patch='{"due": null}'))
+        item = work_tracker.load_pending()[0]
         self.assertNotIn("due", item)
         self.assertEqual(item["sent_at"], "2026-11-17")
-        dev_status.cmd_pending_update(_args(id="pend-x", patch='{"sent_at": null}'))
-        self.assertNotIn("sent_at", dev_status.load_pending()[0])
+        work_tracker.cmd_pending_update(_args(id="pend-x", patch='{"sent_at": null}'))
+        self.assertNotIn("sent_at", work_tracker.load_pending()[0])
 
     def test_update_refuses_malformed_and_non_string_dates(self):
         self._add(self._base())
@@ -8949,12 +8949,12 @@ class PendingDateFieldsCliTestCase(BacklogFixture):
                 with self.subTest(field=field, bad=bad):
                     patch_json = '{"' + field + '": ' + bad + "}"
                     msg = self._refused(
-                        lambda: dev_status.cmd_pending_update(
+                        lambda: work_tracker.cmd_pending_update(
                             _args(id="pend-x", patch=patch_json)
                         )
                     )
                     self.assertIn(field, msg)
-                    self.assertNotIn(field, dev_status.load_pending()[0])
+                    self.assertNotIn(field, work_tracker.load_pending()[0])
 
 
 if __name__ == "__main__":

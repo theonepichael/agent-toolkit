@@ -26,7 +26,7 @@ import harness_spec
 import link_inspect
 import gen_interfaces
 import install
-import dev_status_mutation
+import work_tracker_mutation
 import gen_skills
 import harness_discovery_check
 import gen_shell_completion
@@ -141,10 +141,10 @@ class TestHarnessSpecRegistry(unittest.TestCase):
         self.assertEqual(tuple(install.HARNESS_BINARIES.keys()), harness_spec.ALL_NAMES)
         self.assertEqual(tuple(install.HARNESS_INSTALL_HINTS.keys()), harness_spec.ALL_NAMES)
 
-        # 4. dev_status_mutation._HARNESS_BASENAMES includes codex
-        self.assertIn("codex", dev_status_mutation._HARNESS_BASENAMES)
+        # 4. work_tracker_mutation._HARNESS_BASENAMES includes codex
+        self.assertIn("codex", work_tracker_mutation._HARNESS_BASENAMES)
         self.assertEqual(
-            set(dev_status_mutation._HARNESS_BASENAMES),
+            set(work_tracker_mutation._HARNESS_BASENAMES),
             set(harness_spec.HARNESS_BASENAMES),
         )
 

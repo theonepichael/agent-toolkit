@@ -535,9 +535,9 @@ class TestWorktree:
         assert res.returncode == 0, res.stderr
         assert res.stderr.strip() == ""
 
-    def test_dev_status_worktree_cli(self, tmp_path: Path) -> None:
+    def test_work_tracker_worktree_cli(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path / "repo-devstatus-wt")
-        script_path = REPO_ROOT / "agent-scripts" / "dev_status.py"
+        script_path = REPO_ROOT / "agent-scripts" / "work_tracker.py"
 
         res = subprocess.run(
             [
@@ -562,8 +562,8 @@ class TestWorktree:
         assert not data["reused"]
         assert not data["bootstrap_executed"]
 
-    def test_dev_status_worktree_missing_args(self) -> None:
-        script_path = REPO_ROOT / "agent-scripts" / "dev_status.py"
+    def test_work_tracker_worktree_missing_args(self) -> None:
+        script_path = REPO_ROOT / "agent-scripts" / "work_tracker.py"
         res = subprocess.run(
             [sys.executable, str(script_path), "worktree"],
             capture_output=True,
@@ -856,11 +856,11 @@ class TestWorktreeBase:
         )
         assert res.returncode != 0
 
-    @pytest.mark.parametrize("entry", ["worktree.py", "dev_status.py"])
+    @pytest.mark.parametrize("entry", ["worktree.py", "work_tracker.py"])
     def test_cli_base_flag_and_json_keys(self, tmp_path: Path, entry: str) -> None:
         repo, _main_sha, rel_sha = _repo_with_release_branch(tmp_path / "cli")
         cmd = [sys.executable, str(REPO_ROOT / "agent-scripts" / entry)]
-        if entry == "dev_status.py":
+        if entry == "work_tracker.py":
             cmd.append("worktree")
         cmd += ["--repo", str(repo), "--branch", "cli-b", "--base", "release-1",
                 "--skip-bootstrap", "--json"]

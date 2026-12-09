@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""to_tickets_runner.py — create a linked batch of dev_status.py backlog
+"""to_tickets_runner.py — create a linked batch of work_tracker.py backlog
 items from a confirmed vertical-slice/tracer-bullet ticket breakdown.
 
 Driven by the ``to-tickets`` skill (one instance per harness), which drafts
@@ -8,7 +8,7 @@ script. This script owns only the mechanical part: computing a safe
 execution order from each ticket's ``blocked_by`` edges, creating the
 backlog items in that order, and making a partial run safely resumable.
 
-Imports ``dev_status`` directly rather than shelling out to its CLI — no subprocess, no shell
+Imports ``work_tracker`` directly rather than shelling out to its CLI — no subprocess, no shell
 string, no CLI output to parse.
 
 Usage
@@ -17,7 +17,7 @@ Usage
 Batch file schema
   A JSON array of ticket objects: ``{"id", "summary", "category",
   "context", "next_steps", "related_files", "blocked_by"}``. ``id`` and
-  ``summary`` are required; the rest default to ``dev_status.py add``'s own
+  ``summary`` are required; the rest default to ``work_tracker.py add``'s own
   defaults. ``blocked_by`` may name any slug — another ticket in this same
   batch, or an already-existing backlog item — regardless of where in the
   array it's drafted; this script computes its own execution order from the
@@ -35,9 +35,9 @@ State file
 
 Files read/written
   Reads the batch file and its state file. Writes/reads the same
-  ``dev_status.py`` backlog store (``~/.agent-toolkit/data/backlog/``) that
-  ``dev_status.py`` itself uses, via
-  ``dev_status``'s own primitives (``backlog_lock``, ``load_items``,
+  ``work_tracker.py`` backlog store (``~/.agent-toolkit/data/backlog/``) that
+  ``work_tracker.py`` itself uses, via
+  ``work_tracker``'s own primitives (``backlog_lock``, ``load_items``,
   ``save_items``, ``append_journal_event``). Also creates
   ``~/.agent-toolkit/data/to-tickets/`` on every invocation (see
   ``ensure_data_dir``) — the directory the skill has agents write their batch
@@ -64,10 +64,10 @@ from typing import NotRequired, TypedDict, cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_toolkit_paths  # noqa: E402 — must follow the sys.path.insert above
 import cli_common  # noqa: E402
-import dev_status  # noqa: E402
-import dev_status_mutation  # noqa: E402
-import dev_status_storage  # noqa: E402
 import migration_lock  # noqa: E402
+import work_tracker  # noqa: E402
+import work_tracker_mutation  # noqa: E402
+import work_tracker_storage  # noqa: E402
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -131,7 +131,7 @@ def _validate_batch_schema(data: object) -> list[Ticket]:
         raw_id = entry.get("id")
         if not isinstance(raw_id, str) or not raw_id:
             raise BatchError(f"batch entry {i} missing required string field 'id'")
-        slug_err = dev_status.validate_slug(raw_id, "to-tickets")
+        slug_err = work_tracker.validate_slug(raw_id, "to-tickets")
         if slug_err:
             raise BatchError(slug_err)
         if raw_id in seen:
@@ -160,7 +160,7 @@ def _validate_batch_schema(data: object) -> list[Ticket]:
                 raise BatchError(
                     f"ticket '{raw_id}' field 'acceptance' must be an object"
                 )
-            problems = dev_status_mutation._validate_acceptance_shape(
+            problems = work_tracker_mutation._validate_acceptance_shape(
                 cast(dict[str, object], acceptance)
             )
             if problems:
@@ -208,7 +208,7 @@ def validate_batch(path: Path) -> list[Ticket]:
     return load_batch(path)
 
 
-def compute_order(tickets: list[Ticket], index: dev_status.BacklogIndex) -> list[str]:
+def compute_order(tickets: list[Ticket], index: work_tracker.BacklogIndex) -> list[str]:
     """Compute a safe creation order for ``tickets`` from their ``blocked_by`` edges.
 
     A dependency naming an existing (non-batch) slug is checked against
@@ -257,7 +257,7 @@ def compute_order(tickets: list[Ticket], index: dev_status.BacklogIndex) -> list
 
 
 def plan_order(
-    tickets: list[Ticket], index: dev_status_storage.BacklogIndex
+    tickets: list[Ticket], index: work_tracker_storage.BacklogIndex
 ) -> list[str]:
     """Compute a safe creation order for ``tickets`` given existing ``index``.
 
@@ -300,8 +300,8 @@ def delete_state(batch_path: Path) -> None:
 def run_batch(
     batch_path: Path,
     open_transaction: Callable[
-        [], AbstractContextManager[dev_status_mutation.BacklogTransaction]
-    ] = dev_status_mutation.mutation_transaction,
+        [], AbstractContextManager[work_tracker_mutation.BacklogTransaction]
+    ] = work_tracker_mutation.mutation_transaction,
 ) -> list[str]:
     """Run :func:`_run_batch_unlocked` inside ONE migration scope.
 
@@ -316,8 +316,8 @@ def run_batch(
 def _run_batch_unlocked(
     batch_path: Path,
     open_transaction: Callable[
-        [], AbstractContextManager[dev_status_mutation.BacklogTransaction]
-    ] = dev_status_mutation.mutation_transaction,
+        [], AbstractContextManager[work_tracker_mutation.BacklogTransaction]
+    ] = work_tracker_mutation.mutation_transaction,
 ) -> list[str]:
     """Create every ticket in ``batch_path``'s batch, resuming if interrupted before.
 
@@ -370,7 +370,7 @@ def _run_batch_unlocked(
                 )
 
             ticket = by_id[slug]
-            req = dev_status_mutation.NewItemRequest(
+            req = work_tracker_mutation.NewItemRequest(
                 id=slug,
                 summary=ticket["summary"],
                 category=ticket["category"],
@@ -405,7 +405,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     except (BatchError, SlugCollisionError) as e:
         print(f"[to-tickets] {e}", file=sys.stderr)
         sys.exit(1)
-    except dev_status_storage.MachineIdError as e:
+    except work_tracker_storage.MachineIdError as e:
         # Raised by the backlog lock before any ticket is created.
         print(f"[to-tickets] {e}", file=sys.stderr)
         sys.exit(3)
@@ -418,7 +418,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="to_tickets_runner.py",
-        description="Create a linked batch of dev_status.py backlog items "
+        description="Create a linked batch of work_tracker.py backlog items "
         "from a confirmed ticket breakdown.",
     )
     sub = parser.add_subparsers(dest="command", required=True)

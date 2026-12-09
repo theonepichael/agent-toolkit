@@ -17,8 +17,8 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 
-import dev_status  # noqa: E402
-from test_dev_status import BacklogFixture, _args, make_item  # noqa: E402
+import work_tracker  # noqa: E402
+from test_work_tracker import BacklogFixture, _args, make_item  # noqa: E402
 
 
 def _claim(machine_id, owner_pid=999999, pid=888888, harness="pi"):
@@ -42,7 +42,7 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         self.write_items(
             [make_item(slug, status="in-progress", summary=f"Summary of {slug}")]
         )
-        items = dev_status.load_items()
+        items = work_tracker.load_items()
         items[0]["claimed_by"] = claim
         self.write_items(items)
 
@@ -53,9 +53,9 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         return out.getvalue(), err.getvalue()
 
     def test_render_reverts_dead_owner_claim(self):
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
-        with patch("dev_status._is_pid_alive", return_value=False):
-            out, err = self._run(dev_status.cmd_render)
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            out, err = self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
@@ -66,9 +66,9 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         self.assertIn("task-a", out)
 
     def test_render_live_claim_untouched(self):
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
-        with patch("dev_status._is_pid_alive", return_value=True):
-            self._run(dev_status.cmd_render)
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
+        with patch("work_tracker._is_pid_alive", return_value=True):
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "in-progress")
         self.assertIn("claimed_by", items[0])
@@ -77,8 +77,8 @@ class SweepDeadClaimsTestCase(BacklogFixture):
     def test_render_cross_machine_claim_untouched(self):
         self._write_claimed("task-a", _claim("some-other-machine"))
         alive_probe = Mock(return_value=False)
-        with patch("dev_status._is_pid_alive", alive_probe):
-            self._run(dev_status.cmd_render)
+        with patch("work_tracker._is_pid_alive", alive_probe):
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "in-progress")
         self.assertIn("claimed_by", items[0])
@@ -87,9 +87,9 @@ class SweepDeadClaimsTestCase(BacklogFixture):
 
     def test_render_no_usable_pid_untouched(self):
         self._write_claimed(
-            "task-a", _claim(dev_status.machine_id(), owner_pid=None, pid=None)
+            "task-a", _claim(work_tracker.machine_id(), owner_pid=None, pid=None)
         )
-        self._run(dev_status.cmd_render)
+        self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "in-progress")
         self.assertIn("claimed_by", items[0])
@@ -99,12 +99,12 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         # The owner anchor is authoritative (matching _check_claim_collision's
         # ordering): a live owner keeps the claim even if the ephemeral child
         # pid is dead.
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
         with patch(
-            "dev_status._is_pid_alive",
+            "work_tracker._is_pid_alive",
             side_effect=lambda pid: pid == 999999,
         ):
-            self._run(dev_status.cmd_render)
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "in-progress")
         self.assertIn("claimed_by", items[0])
@@ -113,18 +113,18 @@ class SweepDeadClaimsTestCase(BacklogFixture):
     def test_render_legacy_claim_pid_fallback(self):
         # A claim without owner_pid falls back to the ephemeral pid, keeping
         # parity with _check_claim_collision's legacy branch.
-        self._write_claimed("task-a", _claim(dev_status.machine_id(), owner_pid=None))
-        with patch("dev_status._is_pid_alive", return_value=False):
-            self._run(dev_status.cmd_render)
+        self._write_claimed("task-a", _claim(work_tracker.machine_id(), owner_pid=None))
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
         self.assertEqual(self.read_rev(), 1)
 
     def test_show_reverts_dead_owner_claim(self):
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
-        with patch("dev_status._is_pid_alive", return_value=False):
-            out, err = self._run(dev_status.cmd_show, id="task-a")
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            out, err = self._run(work_tracker.cmd_show, id="task-a")
         items = self.read_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
@@ -134,9 +134,9 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         self.assertEqual(record["status"], "open")
 
     def test_list_reverts_dead_owner_claim(self):
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
-        with patch("dev_status._is_pid_alive", return_value=False):
-            self._run(dev_status.cmd_list)
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            self._run(work_tracker.cmd_list)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "open")
         self.assertNotIn("claimed_by", items[0])
@@ -150,13 +150,13 @@ class SweepDeadClaimsTestCase(BacklogFixture):
                 make_item("task-c", status="open"),
             ]
         )
-        items = dev_status.load_items()
-        mid = dev_status.machine_id()
+        items = work_tracker.load_items()
+        mid = work_tracker.machine_id()
         items[0]["claimed_by"] = _claim(mid, owner_pid=999999)
         items[1]["claimed_by"] = _claim(mid, owner_pid=999998, harness="claude")
         self.write_items(items)
-        with patch("dev_status._is_pid_alive", return_value=False):
-            self._run(dev_status.cmd_render)
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         statuses = {i["id"]: i["status"] for i in items}
         self.assertEqual(
@@ -169,10 +169,10 @@ class SweepDeadClaimsTestCase(BacklogFixture):
 
     def test_notice_carries_forensics(self):
         self._write_claimed(
-            "task-a", _claim(dev_status.machine_id(), harness="herdr-pi")
+            "task-a", _claim(work_tracker.machine_id(), harness="herdr-pi")
         )
-        with patch("dev_status._is_pid_alive", return_value=False):
-            _out, err = self._run(dev_status.cmd_show, id="task-a")
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            _out, err = self._run(work_tracker.cmd_show, id="task-a")
         self.assertIn("task-a", err)
         self.assertIn("herdr-pi", err)
         self.assertIn("999999", err)
@@ -185,11 +185,11 @@ class SweepDeadClaimsTestCase(BacklogFixture):
                 make_item("task-b", status="open"),
             ]
         )
-        items = dev_status.load_items()
-        items[0]["claimed_by"] = _claim(dev_status.machine_id())
+        items = work_tracker.load_items()
+        items[0]["claimed_by"] = _claim(work_tracker.machine_id())
         self.write_items(items)
-        with patch("dev_status._is_pid_alive", return_value=False):
-            self._run(dev_status.cmd_show, id="task-b")
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            self._run(work_tracker.cmd_show, id="task-b")
         items = self.read_items()
         self.assertEqual(items[0]["status"], "open")
 
@@ -197,38 +197,38 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         # The dashboard shows the claim tag only on in-progress items; the
         # sweep matches that scope.
         self.write_items([make_item("task-a", status="in-review")])
-        items = dev_status.load_items()
-        items[0]["claimed_by"] = _claim(dev_status.machine_id())
+        items = work_tracker.load_items()
+        items[0]["claimed_by"] = _claim(work_tracker.machine_id())
         self.write_items(items)
-        with patch("dev_status._is_pid_alive", return_value=False):
-            self._run(dev_status.cmd_render)
+        with patch("work_tracker._is_pid_alive", return_value=False):
+            self._run(work_tracker.cmd_render)
         items = self.read_items()
         self.assertEqual(items[0]["status"], "in-review")
         self.assertIn("claimed_by", items[0])
         self.assertEqual(self.read_rev(), 0)
 
     def test_bump_happens_before_save_when_sweep_reverts(self):
-        # House invariant (test_dev_status.py's 14f guard): the rev is bumped
+        # House invariant (test_work_tracker.py's 14f guard): the rev is bumped
         # ahead of every write, so a crash mid-write never leaves changed
         # data sitting under a stale rev.
         self.write_items([make_item("task-a", status="in-progress")])
-        items = dev_status.load_items()
-        items[0]["claimed_by"] = _claim(dev_status.machine_id())
+        items = work_tracker.load_items()
+        items[0]["claimed_by"] = _claim(work_tracker.machine_id())
         self.write_items(items)
 
         manager = unittest.mock.Mock()
         with (
             patch.object(
-                dev_status, "bump_rev", wraps=dev_status.bump_rev
+                work_tracker, "bump_rev", wraps=work_tracker.bump_rev
             ) as bump_mock,
             patch.object(
-                dev_status, "save_items", wraps=dev_status.save_items
+                work_tracker, "save_items", wraps=work_tracker.save_items
             ) as save_mock,
-            patch("dev_status._is_pid_alive", return_value=False),
+            patch("work_tracker._is_pid_alive", return_value=False),
         ):
             manager.attach_mock(bump_mock, "bump_rev")
             manager.attach_mock(save_mock, "save_items")
-            self._run(dev_status.cmd_render)
+            self._run(work_tracker.cmd_render)
 
         self.assertEqual(bump_mock.call_count, 1)
         self.assertEqual(save_mock.call_count, 1)
@@ -242,17 +242,17 @@ class SweepDeadClaimsTestCase(BacklogFixture):
         self.assertLess(bump_pos, save_pos)
 
     def test_no_write_when_all_claims_alive(self):
-        self._write_claimed("task-a", _claim(dev_status.machine_id()))
+        self._write_claimed("task-a", _claim(work_tracker.machine_id()))
         with (
-            patch("dev_status._is_pid_alive", return_value=True),
+            patch("work_tracker._is_pid_alive", return_value=True),
             patch.object(
-                dev_status, "save_items", wraps=dev_status.save_items
+                work_tracker, "save_items", wraps=work_tracker.save_items
             ) as save_mock,
             patch.object(
-                dev_status, "bump_rev", wraps=dev_status.bump_rev
+                work_tracker, "bump_rev", wraps=work_tracker.bump_rev
             ) as bump_mock,
         ):
-            self._run(dev_status.cmd_render)
+            self._run(work_tracker.cmd_render)
         bump_mock.assert_not_called()
         save_mock.assert_not_called()
 

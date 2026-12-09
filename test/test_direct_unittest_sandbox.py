@@ -82,10 +82,10 @@ def test_direct_run_sample_entrypoints():
     )
     assert result1.returncode == 0, f"target1 failed: {result1.stderr}"
 
-    # 2. Heavy real entrypoint: test_dev_status.py, one store-touching
+    # 2. Heavy real entrypoint: test_work_tracker.py, one store-touching
     #    test selected through unittest's argv passthrough -- proves the same
     #    bootstrap/sandbox path without re-running the whole file serially.
-    target2 = REPO_ROOT / "test" / "test_dev_status.py"
+    target2 = REPO_ROOT / "test" / "test_work_tracker.py"
     result2 = subprocess.run(
         [
             sys.executable,
@@ -886,7 +886,7 @@ def test_planted_direct_run_files_are_probed_for_pytest(
 @pytest.mark.regression(
     "unittest-direct-entrypoint-sandboxed",
     "test_adversarial_review_panel.py:1760 ('unsandboxed-entrypoint',)\n"
-    "test_dev_status_validate.py:120 ('unsandboxed-entrypoint',)\n"
+    "test_work_tracker_validate.py:120 ('unsandboxed-entrypoint',)\n"
     "test_herdr_watch_answer.py:2795 ('unsandboxed-entrypoint',)\n"
     "test_llm_backends.py:3423 ('unsandboxed-entrypoint',)",
 )
@@ -897,7 +897,7 @@ def test_every_direct_main_block_routes_through_the_bootstrap() -> None:
     names = {path.name for path, _ in entrypoints}
     assert {
         "test_adversarial_review.py",
-        "test_dev_status.py",
+        "test_work_tracker.py",
         "test_slug_check_hook.py",
     } <= names
     offenders = []
@@ -1034,7 +1034,7 @@ def test_direct_run_scrubs_git_config_env(tmp_path):
 )
 def test_direct_run_sets_recap_disable_by_default(tmp_path):
     # The recap kill-switch must be set process-wide by test_bootstrap's
-    # bootstrap() so a test that spawns the real dev_status CLI without using
+    # bootstrap() so a test that spawns the real work_tracker CLI without using
     # cli_env() still inherits it. The existing /proc regression test goes
     # through cli_env(), which sets the switch itself, so it cannot catch a
     # removal of the bootstrap() default -- this test can.

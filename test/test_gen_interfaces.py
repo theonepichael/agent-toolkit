@@ -4,7 +4,7 @@
 Exercises the extraction layer against small synthetic modules parsed with
 `ast`, rather than asserting on INTERFACES.md's byte output — the document's
 wording changes far more often than the facts pulled out of the source. Two
-end-to-end tests are the exception: one parses the repo's real dev_status.py
+end-to-end tests are the exception: one parses the repo's real work_tracker.py
 (the module whose interface the hand-written INTERFACES.md got wrong), and one
 asserts the committed INTERFACES.md is what the generator currently produces,
 so a forgotten regeneration fails the suite instead of drifting quietly.
@@ -455,7 +455,7 @@ class HandlerMatchingTests(unittest.TestCase):
     def test_real_repo_scripts_have_zero_unmatched_leaf_handlers(self) -> None:
         """Empirical check behind the spec's design: every leaf subcommand
         across the 4 in-scope scripts resolves to a real cmd_<path> handler."""
-        for name in ("dev_status.py", "grill.py", "adversarial_review.py", "standup.py"):
+        for name in ("work_tracker.py", "grill.py", "adversarial_review.py", "standup.py"):
             _, source = gi.resolve_script_source(REPO_ROOT / gi.SCRIPTS_DIR / name)
             tree = ast.parse(source)
             cli = gi.extract_cli(tree, gi.first_paragraph(ast.get_docstring(tree)))
@@ -1025,8 +1025,8 @@ class RealSourceTests(unittest.TestCase):
         assert spec is not None
         return spec
 
-    def test_dev_status_subcommands_are_enumerated(self) -> None:
-        names = {s.name for s in self.spec_for("dev_status.py").subcommands}
+    def test_work_tracker_subcommands_are_enumerated(self) -> None:
+        names = {s.name for s in self.spec_for("work_tracker.py").subcommands}
         self.assertGreaterEqual(len(names), 20)
         self.assertLessEqual(
             {
@@ -1050,8 +1050,8 @@ class RealSourceTests(unittest.TestCase):
             names,
         )
 
-    def test_dev_status_helper_arguments_are_resolved(self) -> None:
-        spec = self.spec_for("dev_status.py")
+    def test_work_tracker_helper_arguments_are_resolved(self) -> None:
+        spec = self.spec_for("work_tracker.py")
         approve = subcommand(spec, "approve")
         self.assertEqual(
             [a.usage for a in approve.arguments], ["<slug|N>", "[--if-rev <N>]"]
@@ -1083,7 +1083,7 @@ DEV_STATUS_START_FIXTURE = """
     import argparse
 
     def main() -> None:
-        parser = argparse.ArgumentParser(prog="dev_status")
+        parser = argparse.ArgumentParser(prog="work_tracker")
         sub = parser.add_subparsers(dest="command")
         start = sub.add_parser("start")
         start.add_argument("id", metavar="<slug|N>")
@@ -1106,13 +1106,13 @@ class DocDriftTests(unittest.TestCase):
 
     def test_matching_invocation_has_no_problems(self) -> None:
         cli = self.start_cli()
-        tokens = ["dev_status.py", "start", "5", "--if-rev", "3"]
+        tokens = ["work_tracker.py", "start", "5", "--if-rev", "3"]
         self.assertEqual(gi.validate_invocation(cli, tokens), [])
 
     def test_removed_subcommand_is_flagged(self) -> None:
         cli = self.start_cli()
         cli.subcommands = [sc for sc in cli.subcommands if sc.path != ("start",)]
-        problems = gi.validate_invocation(cli, ["dev_status.py", "start", "5"])
+        problems = gi.validate_invocation(cli, ["work_tracker.py", "start", "5"])
         self.assertEqual(len(problems), 1)
         self.assertIn("start", problems[0])
 
@@ -1121,24 +1121,24 @@ class DocDriftTests(unittest.TestCase):
         for sc in cli.subcommands:
             sc.arguments = [a for a in sc.arguments if "--if-rev" not in a.label]
         problems = gi.validate_invocation(
-            cli, ["dev_status.py", "start", "5", "--if-rev", "3"]
+            cli, ["work_tracker.py", "start", "5", "--if-rev", "3"]
         )
         self.assertEqual(len(problems), 1)
         self.assertIn("--if-rev", problems[0])
 
     def test_double_dash_delimiter_stops_flag_scanning(self) -> None:
         cli = self.start_cli()
-        tokens = ["dev_status.py", "start", "5", "--", "--not-a-real-flag"]
+        tokens = ["work_tracker.py", "start", "5", "--", "--not-a-real-flag"]
         self.assertEqual(gi.validate_invocation(cli, tokens), [])
 
     def test_negative_number_flag_value_is_not_misread_as_a_flag(self) -> None:
         cli = self.start_cli()
-        tokens = ["dev_status.py", "start", "5", "--if-rev", "-3"]
+        tokens = ["work_tracker.py", "start", "5", "--if-rev", "-3"]
         self.assertEqual(gi.validate_invocation(cli, tokens), [])
 
     def test_inline_equals_flag_value_is_recognised(self) -> None:
         cli = self.start_cli()
-        tokens = ["dev_status.py", "start", "5", "--if-rev=3"]
+        tokens = ["work_tracker.py", "start", "5", "--if-rev=3"]
         self.assertEqual(gi.validate_invocation(cli, tokens), [])
 
     def test_flag_takes_value_distinguishes_boolean_from_valued_flags(self) -> None:
@@ -1150,26 +1150,26 @@ class DocDriftTests(unittest.TestCase):
 
     def test_interpreter_and_path_qualified_invocations_are_matched(self) -> None:
         self.assertIsNotNone(
-            gi.invocation_tokens(["python3", "dev_status.py", "show"], "dev_status.py")
+            gi.invocation_tokens(["python3", "work_tracker.py", "show"], "work_tracker.py")
         )
         self.assertIsNotNone(
             gi.invocation_tokens(
-                ["python3", "~/.claude/scripts/dev_status.py", "show"], "dev_status.py"
+                ["python3", "~/.claude/scripts/work_tracker.py", "show"], "work_tracker.py"
             )
         )
         self.assertIsNotNone(
             gi.invocation_tokens(
-                ["DEVSTATUS_AGENT=1", "python3", "dev_status.py", "show"],
-                "dev_status.py",
+                ["DEVSTATUS_AGENT=1", "python3", "work_tracker.py", "show"],
+                "work_tracker.py",
             )
         )
 
     def test_non_invocation_shell_command_is_not_matched(self) -> None:
         self.assertIsNone(
-            gi.invocation_tokens(["cp", "dev_status.py", "backup_dir"], "dev_status.py")
+            gi.invocation_tokens(["cp", "work_tracker.py", "backup_dir"], "work_tracker.py")
         )
         self.assertIsNone(
-            gi.invocation_tokens(["nano", "dev_status.py"], "dev_status.py")
+            gi.invocation_tokens(["nano", "work_tracker.py"], "work_tracker.py")
         )
 
     def test_bracket_wrapped_flag_is_tokenized_as_a_real_flag(self) -> None:
@@ -1177,16 +1177,20 @@ class DocDriftTests(unittest.TestCase):
         self.assertEqual(tokens, ["standup.py", "fetch", "--date", "YYYY-MM-DD"])
 
     def test_coverage_section_is_sorted_regardless_of_input_order(self) -> None:
+        # Insertion order is deliberately the reverse of sorted order, both at
+        # the script level and inside a script, so a renderer that stopped
+        # sorting would fail here rather than happening to match.
         coverage = {
+            "work_tracker.py": {"m-doc.md": True},
             "standup.py": {"z-doc.md": True, "a-doc.md": False},
-            "dev_status.py": {"m-doc.md": True},
         }
         lines = gi.render_doc_drift_section(coverage)
         script_headings = [line for line in lines if line.startswith("### ")]
-        self.assertEqual(script_headings, ["### `dev_status.py`", "### `standup.py`"])
+        self.assertEqual(script_headings, ["### `standup.py`", "### `work_tracker.py`"])
         doc_rows = [line for line in lines if line.startswith("| `")]
-        self.assertEqual(doc_rows[1], "| `a-doc.md` | MISSING |")
-        self.assertEqual(doc_rows[2], "| `z-doc.md` | OK |")
+        self.assertEqual(doc_rows[0], "| `a-doc.md` | MISSING |")
+        self.assertEqual(doc_rows[1], "| `z-doc.md` | OK |")
+        self.assertEqual(doc_rows[2], "| `m-doc.md` | OK |")
 
     def test_repo_current_docs_have_zero_drift(self) -> None:
         links = gi.load_link_table(REPO_ROOT)
@@ -1194,7 +1198,7 @@ class DocDriftTests(unittest.TestCase):
             gi.analyze_module(
                 REPO_ROOT / gi.SCRIPTS_DIR / name, REPO_ROOT, set(), links
             )
-            for name in ("dev_status.py", "grill.py", "standup.py")
+            for name in ("work_tracker.py", "grill.py", "standup.py")
         ]
         problems, coverage = gi.check_doc_drift(REPO_ROOT, modules)
         self.assertEqual(problems, [])

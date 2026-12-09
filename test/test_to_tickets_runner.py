@@ -14,7 +14,7 @@ import test_bootstrap  # noqa: E402
 import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
 import cli_common  # noqa: E402
-import dev_status
+import work_tracker
 import to_tickets_runner as runner
 
 
@@ -69,10 +69,10 @@ class RunnerTestCase(unittest.TestCase):
         self.batch_path.write_text(json.dumps(tickets))
 
     def seed_items(self, items):
-        dev_status.save_items(items)
+        work_tracker.save_items(items)
 
     def load_items(self):
-        return dev_status.load_items()
+        return work_tracker.load_items()
 
 
 # ── schema validation ──────────────────────────────────────────────────────
@@ -360,7 +360,7 @@ class RunTests(RunnerTestCase):
             runner.run(self.batch_path)
 
     def test_pending_slug_collision_aborts(self):
-        dev_status.save_pending(
+        work_tracker.save_pending(
             [
                 {
                     "id": "solo-ticket",

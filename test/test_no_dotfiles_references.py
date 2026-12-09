@@ -14,7 +14,7 @@ Allowlist design: every entry is a *narrow* functional substring, not bare
 "dotfiles" — a hit only passes if the line carries one of that file's
 allowed substrings, each of which names a load-bearing detection of the
 real two-repo personal-machine convention (compose-guard checkout
-detection, dev_status repo-name mapping, notify's Windows cache dir,
+detection, work_tracker repo-name mapping, notify's Windows cache dir,
 opencode permission rules, the container suite steering clear of the
 compose-guard). Files with
 no entry must be zero-hit. Known limitation, deliberate: a *new* hit that
@@ -61,8 +61,8 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         'home / "dotfiles" / "claude"',  # the composed-target literal itself
         "dotfiles/scripts/install-with-agent-",  # recompose-exemption comment
     ),
-    # ── dev_status repo-name mapping (prefix map pins "dotfiles": "meta") ──
-    "agent-scripts/dev_status_mutation.py": (
+    # ── work_tracker repo-name mapping (prefix map pins "dotfiles": "meta") ──
+    "agent-scripts/work_tracker_mutation.py": (
         'HARNESS_REPO = "dotfiles"',  # the mapping constant itself
         '"dotfiles": "meta"',  # the prefix-map row
         "name dotfiles goes by",  # docstring explaining the meta- prefix
@@ -103,7 +103,7 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         "without_dotfiles",  # compose-guard test name
         "No ~/dotfiles checkout",  # compose-guard docstring
     ),
-    "test/test_dev_status.py": (
+    "test/test_work_tracker.py": (
         '"dotfiles"',  # pins the prefix-map row values
         "/dotfiles",  # fixture repo paths the prefix map resolves
         "`dotfiles-`",  # pins the real prefix list

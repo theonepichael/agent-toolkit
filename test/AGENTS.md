@@ -102,7 +102,7 @@ consolidating the location, not the style below).
 
 - **Most of `test/`** — pytest. Covers the top-level tooling: the
   installer, uninstall mode, lint gates, and the cross-harness guards.
-- **The former `agent-scripts/test_*.py` files** (`test_dev_status.py`,
+- **The former `agent-scripts/test_*.py` files** (`test_work_tracker.py`,
   `test_grill.py`, `test_adversarial_review.py`, and the rest covering
   `agent-scripts/` modules) — standard library `unittest`, still
   deliberately dependency-free so those tools stay verifiable on a machine

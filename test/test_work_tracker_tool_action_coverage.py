@@ -1,11 +1,11 @@
-"""Coverage guard: pi's dev-status-tool ACTIONS vs dev_status.py's real CLI.
+"""Coverage guard: pi's dev-status-tool ACTIONS vs work_tracker.py's real CLI.
 
-Adding the ``ready`` subcommand to ``agent-scripts/dev_status.py`` left
+Adding the ``ready`` subcommand to ``agent-scripts/work_tracker.py`` left
 ``pi/extensions/dev-status-tool.ts`` without it and nothing failed — the TS
 suite stayed green with an action no pi session could reach, while the
 contract-fingerprint check pointed at 21 skill docs, none of which
 enumerates subcommands. This module closes that gap: ACTIONS must cover
-every leaf subcommand dev_status.py actually defines, and stale entries
+every leaf subcommand work_tracker.py actually defines, and stale entries
 (in ACTIONS but no longer a CLI leaf) fail too.
 
 The CLI surface comes from gen_interfaces.py's existing AST parser
@@ -41,7 +41,7 @@ sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import gen_interfaces as gi  # noqa: E402  (needs the sys.path insert above)
 
-DEV_STATUS_PATH = REPO_ROOT / "agent-scripts" / "dev_status.py"
+DEV_STATUS_PATH = REPO_ROOT / "agent-scripts" / "work_tracker.py"
 TOOL_PATH = REPO_ROOT / "pi" / "extensions" / "dev-status-tool.ts"
 
 #: Leaf subcommands intentionally not exposed as tool actions, keyed by
@@ -200,12 +200,12 @@ def describe_problems(diff: CoverageDiff) -> list[str]:
     problems: list[str] = []
     for path, name in diff.missing:
         problems.append(
-            f"missing action {name!r} — dev_status.py's leaf subcommand "
+            f"missing action {name!r} — work_tracker.py's leaf subcommand "
             f"`{' '.join(path)}` is unreachable from pi's dev-status-tool"
         )
     for action in diff.stale:
         problems.append(
-            f"stale action {action!r} — no dev_status.py leaf subcommand maps "
+            f"stale action {action!r} — no work_tracker.py leaf subcommand maps "
             "to it; remove it from ACTIONS"
         )
     for name, paths in diff.collisions.items():
@@ -241,7 +241,7 @@ def allowlist_problems(
     for name, reason in sorted(allowed.items()):
         if name not in mapped:
             problems.append(
-                f"ALLOWED_UNEXPOSED entry {name!r} is not a real dev_status.py "
+                f"ALLOWED_UNEXPOSED entry {name!r} is not a real work_tracker.py "
                 "leaf subcommand under the mapping rule — the subcommand was "
                 "removed or renamed; delete the entry"
             )
@@ -258,17 +258,17 @@ def allowlist_problems(
 
 
 def real_cli_leaves() -> set[tuple[str, ...]]:
-    """Leaf subcommand paths of dev_status.py, via gen_interfaces' parser."""
+    """Leaf subcommand paths of work_tracker.py, via gen_interfaces' parser."""
     _, source = gi.resolve_script_source(DEV_STATUS_PATH)
     tree = ast.parse(source)
     spec = gi.extract_cli(tree, ast.get_docstring(tree) or "")
     assert spec is not None, (
-        "extract_cli found no CLI in agent-scripts/dev_status.py — the parser "
+        "extract_cli found no CLI in agent-scripts/work_tracker.py — the parser "
         "builder pattern changed and gen_interfaces' extractor no longer "
         "recognizes it; fix the extractor, never a second parser here"
     )
     assert spec.subcommands, (
-        "extract_cli found zero subcommands in agent-scripts/dev_status.py — "
+        "extract_cli found zero subcommands in agent-scripts/work_tracker.py — "
         "an empty coverage check would pass anything"
     )
     return gi.leaf_subcommand_paths(spec.subcommands)
@@ -328,7 +328,7 @@ def test_exposed_allowlisted_key_is_reported() -> None:
 def test_allowlist_key_for_nonexistent_leaf_is_flagged() -> None:
     problems = allowlist_problems({"ghost_action": "why"}, {("render",)})
     assert len(problems) == 1
-    assert "not a real dev_status.py leaf" in problems[0]
+    assert "not a real work_tracker.py leaf" in problems[0]
 
 
 def test_allowlist_empty_reason_is_flagged() -> None:
@@ -407,7 +407,7 @@ def test_mutation_removing_an_actions_entry_is_caught() -> None:
 
 
 def test_mutation_fake_subcommand_is_caught() -> None:
-    """A new dev_status.py leaf the tool never learned about fails, named."""
+    """A new work_tracker.py leaf the tool never learned about fails, named."""
     synthetic = (
         "import argparse\n"
         "\n"

@@ -1318,7 +1318,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
 def cmd_mark_pending_execution(args: argparse.Namespace) -> None:
     """Handle ``mark-pending-execution``: flag a session's plan as clear-and-go ready.
 
-    ``--backlog-slug`` records which ``dev_status.py`` item this plan belongs
+    ``--backlog-slug`` records which ``work_tracker.py`` item this plan belongs
     to, when known — e.g. `/backlog-item`'s handoff step, which already has
     the item's slug in scope. `pending-plan` uses it to point the resumed
     session at `/backlog-item <slug>` instead of the plan file directly, so
@@ -1487,7 +1487,7 @@ def _main() -> None:
     )
     # --quiet/-v are defined once, on every leaf subcommand parser only
     # (via this shared `parents=` parser) -- never on `parser` itself. See
-    # dev_status.py's build_parser() for the full rationale.
+    # work_tracker_impl.py's build_parser() for the full rationale.
     verbosity_parent = argparse.ArgumentParser(add_help=False)
     cli_common.add_verbosity_args(verbosity_parent)
     sub = parser.add_subparsers(
@@ -1579,7 +1579,7 @@ def _main() -> None:
     p.add_argument(
         "--backlog-slug",
         default=None,
-        help="dev_status.py item this plan belongs to, if any",
+        help="work_tracker.py item this plan belongs to, if any",
     )
     add_session_flag(p)
 

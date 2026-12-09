@@ -1116,7 +1116,7 @@ def test_planted_atomic_write_outside_the_writer_is_reported(
     'test/test_adversarial_review.py: 1x "home-overridable: '
     "patch.dict(os.environ, {'HOME': os.environ['HOME'], **argv_env}, "
     'clear=True)" not in the allowlist\n'
-    "test/test_dev_status.py: 1x 'home-missing: "
+    "test/test_work_tracker.py: 1x 'home-missing: "
     "patch.dict(os.environ, {}, clear=True)' not in the allowlist\n"
     "test/test_herdr_queue_runner.py: 1x 'home-missing: "
     "mock.patch.dict(os.environ, {}, clear=True)' not in the allowlist",

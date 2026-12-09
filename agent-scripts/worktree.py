@@ -47,7 +47,7 @@ import worktree_provenance
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "reader"
-TOOLKIT_DATA_VIA = ("dev_status_storage",)
+TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 
 class WorktreeError(Exception):
@@ -152,11 +152,11 @@ def find_repo_for_path(path: Path) -> Path | None:
 def resolve_backlog_item(
     slug_or_id: str, items_path: Path | None = None
 ) -> dict[str, object] | None:
-    """Look up a backlog item by slug or numeric position using dev_status_storage."""
+    """Look up a backlog item by slug or numeric position using work_tracker_storage."""
     try:
-        import dev_status_storage
+        import work_tracker_storage
 
-        items = dev_status_storage.load_items(items_path)
+        items = work_tracker_storage.load_items(items_path)
     except Exception:
         return None
 
@@ -166,10 +166,12 @@ def resolve_backlog_item(
 
     if slug_or_id.isdigit():
         try:
-            import dev_status_impl
+            import work_tracker_impl
 
-            pending = dev_status_storage.load_pending()
-            kind, resolved_slug = dev_status_impl.resolve_id(slug_or_id, items, pending)
+            pending = work_tracker_storage.load_pending()
+            kind, resolved_slug = work_tracker_impl.resolve_id(
+                slug_or_id, items, pending
+            )
             if kind == "backlog":
                 for item in items:
                     if item.get("id") == resolved_slug:
@@ -189,7 +191,7 @@ def resolve_item_repos(item: Mapping[str, object]) -> set[Path]:
     can apply this resolution with a stricter policy -- refuse on a non-single
     result -- instead of inheriting ``resolve_worktree_config``'s zero-repo
     fallback to ``Path.cwd()``, which is correct for interactive
-    ``dev_status worktree`` but wrong for a launch.
+    ``work_tracker worktree`` but wrong for a launch.
     """
     repos: set[Path] = set()
     for rf in item.get("related_files", []):

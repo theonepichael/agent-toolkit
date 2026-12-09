@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""dev_status run: the default cwd is the item's own tree, or the run refuses.
+"""work_tracker run: the default cwd is the item's own tree, or the run refuses.
 
 A run with no ``--cwd`` used to execute in the related repository's main
 checkout, so a gate could pass on evidence from a tree that never held the
@@ -20,7 +20,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import pytest  # noqa: E402
-import dev_status_mutation as dsm  # noqa: E402
+import work_tracker_mutation as dsm  # noqa: E402
 import worktree_provenance as wp  # noqa: E402
 
 pytestmark = pytest.mark.allow_real_subprocess  # git and a probe in tmp_path only
@@ -305,7 +305,7 @@ def test_unreadable_head_refuses_even_with_explicit_cwd(store, tmp_path):
 
 
 def test_runs_listing_shows_head_and_cwd(store, tmp_path, capsys):
-    import dev_status_impl
+    import work_tracker_impl
 
     repo = _init_repo(tmp_path / "proj")
     wt = tmp_path / "proj-wt"
@@ -315,6 +315,6 @@ def test_runs_listing_shows_head_and_cwd(store, tmp_path, capsys):
     old = {k: v for k, v in row.items() if k != "head"}
     with store.runs.open("a") as fh:
         fh.write(json.dumps({**old, "run_id": "0" * 32}) + "\n")
-    lines = dev_status_impl.format_run_rows(store.rows())
+    lines = work_tracker_impl.format_run_rows(store.rows())
     assert row["head"][:12] in lines[0] and str(wt.resolve()) in lines[0]
     assert " - " in lines[1]

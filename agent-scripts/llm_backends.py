@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """llm_backends.py — shared subprocess plumbing for CLI-agent backends
 (agy, opencode, pi, copilot). Extracted from adversarial_review.py so
-dev_status.py's recap generation can reuse the same process-lifecycle
+work_tracker.py's recap generation can reuse the same process-lifecycle
 handling (timeouts, process-group kills, opencode JSON-event parsing) with
 its own timeout and model choices, without duplicating it.
 
@@ -40,7 +40,7 @@ BACKEND_PRIORITY = ["codex", "agy", "pi", "opencode", "copilot"]
 # weaker tier becomes the working default once its warning is normalised.
 #
 # Why this exists: measured 2026-08-31, a critique call could write files and,
-# through pi's dev_status tool, mutate the real backlog store, while every
+# through pi's work_tracker tool, mutate the real backlog store, while every
 # backend was handed the user's own instruction files — so the "outside"
 # reviewer held the user's rulebook. _raise_on_emitted_tool_call below is not
 # a guard against that: it catches tool-call markup leaking through as *text*
@@ -2558,7 +2558,7 @@ def run_pi(
     """Run Pi's headless mode and return its text output.
 
     Generic invocation for callers that just want a plain completion (e.g.
-    dev_status.py's recap prose). A truthy ``model`` is passed as
+    work_tracker.py's recap prose). A truthy ``model`` is passed as
     ``--provider opencode-go --model <model>`` — ``opencode-go`` being the
     provider confirmed authenticated on this machine
     (``pi auth check --provider opencode-go --json`` -> ``ready``) and the
@@ -2779,7 +2779,7 @@ def run_opencode(
     """Run opencode's default agent (no ``--agent`` override) and return its text output.
 
     Generic invocation for callers that just want a plain completion (e.g.
-    dev_status.py's recap prose). adversarial_review.py's adversarial critique
+    work_tracker.py's recap prose). adversarial_review.py's adversarial critique
     uses its own ``run_opencode`` with ``--agent adversary``, built on the
     same ``_run_command``/event-parsing helpers this module exports.
 

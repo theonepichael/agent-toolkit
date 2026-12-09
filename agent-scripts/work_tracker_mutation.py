@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Typed mutation service and transaction manager for dev_status (Candidate 12).
+"""Typed mutation service and transaction manager for work_tracker (Candidate 12).
 
 This module extracts the business logic of all sixteen per-item mutating
-operations from ``dev_status_impl.py`` into a typed service interface.
+operations from ``work_tracker_impl.py`` into a typed service interface.
 Service functions accept typed request dataclasses, enforce invariants,
-perform synchronized mutations via ``dev_status_storage`` primitives, and
+perform synchronized mutations via ``work_tracker_storage`` primitives, and
 return structured ``MutationResult`` or ``RunResult`` snapshots.
 
 Errors are communicated exclusively via typed subclasses of
@@ -47,17 +47,17 @@ from pathlib import Path
 from typing import Final, Protocol, cast
 
 import cli_common
-import dev_status_commands
-import dev_status_formatting
-import dev_status_storage
-import dev_status_types
 import harness_spec
 import rename_transition  # rename-transition: remove after the clean-break renames
+import work_tracker_commands
+import work_tracker_formatting
+import work_tracker_storage
+import work_tracker_types
 import worktree_provenance
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
-TOOLKIT_DATA_VIA = ("dev_status_storage",)
+TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 
 # rename-transition: remove after the clean-break renames
@@ -67,14 +67,14 @@ def _env(var: str, default: str | None = None) -> str | None:
 
 
 # Re-exported storage types
-BacklogItem = dev_status_storage.BacklogItem
-PendingItem = dev_status_storage.PendingItem
-Gate = dev_status_storage.Gate
-RunRecord = dev_status_storage.RunRecord
-BacklogIndex = dev_status_storage.BacklogIndex
-Acceptance = dev_status_storage.Acceptance
-AcceptanceCriterion = dev_status_storage.AcceptanceCriterion
-ContractRef = dev_status_storage.ContractRef
+BacklogItem = work_tracker_storage.BacklogItem
+PendingItem = work_tracker_storage.PendingItem
+Gate = work_tracker_storage.Gate
+RunRecord = work_tracker_storage.RunRecord
+BacklogIndex = work_tracker_storage.BacklogIndex
+Acceptance = work_tracker_storage.Acceptance
+AcceptanceCriterion = work_tracker_storage.AcceptanceCriterion
+ContractRef = work_tracker_storage.ContractRef
 
 RenderOrder = tuple[
     list[BacklogItem],
@@ -86,7 +86,7 @@ RenderOrder = tuple[
 
 # ── Constants ─────────────────────────────────────────────────────────────────
 
-VALID_STATUSES: frozenset[str] = dev_status_types.STATUSES
+VALID_STATUSES: frozenset[str] = work_tracker_types.STATUSES
 VALID_PRIORITIES: frozenset[str] = frozenset({"high", "normal", "low"})
 VALID_PENDING_STATUSES: frozenset[str] = frozenset(
     {"waiting_for_reply", "reply_received", "resolved"}
@@ -135,9 +135,9 @@ PENDING_MUTABLE_FIELDS: frozenset[str] = frozenset(
 _ISO_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
 # Reserved item slugs are the canonical subcommand surface plus a few
-# dashboard/future-use names; the single source lives in dev_status_commands
+# dashboard/future-use names; the single source lives in work_tracker_commands
 # so this list cannot drift from the CLI's SUBCOMMANDS (2026-11-06).
-RESERVED_SLUGS = dev_status_commands.RESERVED_SLUGS
+RESERVED_SLUGS = work_tracker_commands.RESERVED_SLUGS
 SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)+$")
 SLUG_MIN = 3
 SLUG_MAX = 40
@@ -415,11 +415,11 @@ class CycleError(ValidationError):
 
 
 def _resolve_impl_hook(name: str) -> object:
-    impl = sys.modules.get("dev_status_impl") or sys.modules.get("dev_status")
+    impl = sys.modules.get("work_tracker_impl") or sys.modules.get("work_tracker")
     if impl is not None and hasattr(impl, name):
         target = getattr(impl, name)
         if target is not globals().get(name) and target is not getattr(
-            dev_status_storage, name, None
+            work_tracker_storage, name, None
         ):
             return target
     return None
@@ -430,7 +430,7 @@ def _bump_rev(meta_path: Path | None = None) -> int:
         hook = _resolve_impl_hook("bump_rev")
         if hook is not None:
             return hook()
-    return dev_status_storage.bump_rev(meta_path)
+    return work_tracker_storage.bump_rev(meta_path)
 
 
 def _save_items(items: list[BacklogItem], items_path: Path | None = None) -> None:
@@ -438,7 +438,7 @@ def _save_items(items: list[BacklogItem], items_path: Path | None = None) -> Non
         hook = _resolve_impl_hook("save_items")
         if hook is not None:
             return hook(items)
-    return dev_status_storage.save_items(items, items_path)
+    return work_tracker_storage.save_items(items, items_path)
 
 
 def _save_pending(pending: list[PendingItem], pending_path: Path | None = None) -> None:
@@ -446,7 +446,7 @@ def _save_pending(pending: list[PendingItem], pending_path: Path | None = None) 
         hook = _resolve_impl_hook("save_pending")
         if hook is not None:
             return hook(pending)
-    return dev_status_storage.save_pending(pending, pending_path)
+    return work_tracker_storage.save_pending(pending, pending_path)
 
 
 def _append_journal_event(
@@ -457,7 +457,7 @@ def _append_journal_event(
     verbose: bool = False,
 ) -> None:
     with contextlib.suppress(OSError):
-        dev_status_storage.append_journal_event(
+        work_tracker_storage.append_journal_event(
             entry,
             journal_file=journal_file,
             data_dir=data_dir,
@@ -529,7 +529,7 @@ def effective_blockers(item: BacklogItem, index: BacklogIndex) -> list[str]:
         return []
     result: list[str] = []
     for s in bb:
-        if not dev_status_types.blocker_resolved(index.get(s)):
+        if not work_tracker_types.blocker_resolved(index.get(s)):
             result.append(s)
     return result
 
@@ -583,7 +583,7 @@ def is_worker_safe(prefix: str) -> bool:
 
 def _project_prefix(slug: str) -> str:
     """Extract canonical project prefix from a backlog item slug."""
-    return dev_status_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
+    return work_tracker_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
 
 
 def _normalize_done_stamp(raw: object) -> datetime | None:
@@ -784,7 +784,7 @@ def _gate_pass_refusal(slug: str, problems: list[str], runs: list[RunRecord]) ->
     else:
         lines.append(
             f"no runs recorded for {slug} -- record one with: "
-            "dev_status run <id> -- <command...>"
+            "work_tracker run <id> -- <command...>"
         )
     return "\n".join(lines)
 
@@ -814,8 +814,8 @@ def _validate_run_citation(
             ),
             None,
         )
-    started_at = dev_status_storage.parse_journal_ts(run.get("started_at"))
-    set_at = dev_status_storage.parse_journal_ts(gate.get("set_at"))
+    started_at = work_tracker_storage.parse_journal_ts(run.get("started_at"))
+    set_at = work_tracker_storage.parse_journal_ts(gate.get("set_at"))
     if started_at is None:
         return (
             f"criterion {criterion}: cited run {run_id} has no parseable started_at",
@@ -1089,7 +1089,7 @@ def _make_claim(
     owner_pid, ancestors = _find_owner_pid()
     return {
         "harness": h,
-        "machine_id": dev_status_storage.machine_id(machine_id_file, data_dir),
+        "machine_id": work_tracker_storage.machine_id(machine_id_file, data_dir),
         "pid": os.getpid(),
         "owner_pid": owner_pid,
         "pid_namespace": _pid_namespace_identity(),
@@ -1170,7 +1170,7 @@ def _check_claim_collision(
             stolen_live = _claim_within_ttl(claim_last_active)
         if stolen_live:
             _append_journal_event(
-                dev_status_storage.journal_entry(
+                work_tracker_storage.journal_entry(
                     "claim-theft",
                     "backlog",
                     current_rev,
@@ -1338,8 +1338,8 @@ def _prepass_committed_work(
     failures arrive as ``problem`` entries (deny), and a genuine bug
     propagates loudly rather than collapsing into an allow."""
     try:
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
     except Exception:
         return _PrepassReadFailure()
     try:
@@ -1423,7 +1423,7 @@ def _derive_run_cwd(
     *,
     in_progress_ids: set[str],
 ) -> Path:
-    """Determine the working directory for ``dev_status run``.
+    """Determine the working directory for ``work_tracker run``.
 
     An explicit ``--cwd`` is used as given. Otherwise the run goes to the
     checkout :func:`worktree_provenance.resolve_run_checkout` attributes to
@@ -1529,7 +1529,7 @@ def _storage_bundle(items_path: Path | None) -> dict[str, Path | None]:
 
 
 def _resolve_data_dir(data_dir: Path | None) -> Path:
-    return dev_status_storage.data_dir() if data_dir is None else data_dir
+    return work_tracker_storage.data_dir() if data_dir is None else data_dir
 
 
 def _verifier_token_path_for(data_dir: Path | None, slug: str) -> Path:
@@ -2122,14 +2122,14 @@ def add_item(
         raise ValidationError("[add] 'no_worker_reason' must be a string")
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         index = build_index(items)
 
         if slug in index:
             raise DuplicateSlugError(f"[add] duplicate slug: {slug}")
-        if slug in dev_status_storage.archived_ids(paths.get("archive_path")):
+        if slug in work_tracker_storage.archived_ids(paths.get("archive_path")):
             raise DuplicateSlugError(
                 f"[add] duplicate slug: {slug} (exists in archive)"
             )
@@ -2193,7 +2193,7 @@ def add_item(
         if token_to_publish is not None:
             _publish_verifier_token(paths["data_dir"], slug)
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "add", "backlog", new_rev, slug=slug, summary=item["summary"]
             ),
             journal_file=paths["journal_path"],
@@ -2284,10 +2284,10 @@ def update_item(
         )
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "update", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -2372,7 +2372,7 @@ def update_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "update",
                 "backlog",
                 new_rev,
@@ -2409,10 +2409,10 @@ def start_item(
 ) -> MutationResult:
     """Mark a backlog item in-progress."""
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "start", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -2437,7 +2437,9 @@ def start_item(
                 "if that call was wrong."
             )
 
-        mid = dev_status_storage.machine_id(paths["machine_id_file"], paths["data_dir"])
+        mid = work_tracker_storage.machine_id(
+            paths["machine_id_file"], paths["data_dir"]
+        )
         notice = _check_claim_collision(
             item,
             current_harness=_detect_harness(claimed_by),
@@ -2482,7 +2484,7 @@ def start_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "start",
                 "backlog",
                 new_rev,
@@ -2520,10 +2522,10 @@ def done_item(
     """Mark a backlog item done."""
     paths = _storage_bundle(items_path)
     pre_verdict = _prepass_committed_work("done", slug_or_id, paths)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard("done", slug_or_id, if_rev, current_rev, items, pending_items)
 
         kind, slug = resolve_id(slug_or_id, items, pending_items)
@@ -2568,7 +2570,7 @@ def done_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "done",
                 "backlog",
                 new_rev,
@@ -2643,10 +2645,10 @@ def obe_item(
 
     paths = _storage_bundle(items_path)
     pre_verdict = _prepass_committed_work("obe", slug_or_id, paths)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard("obe", slug_or_id, if_rev, current_rev, items, pending_items)
 
         kind, slug = resolve_id(slug_or_id, items, pending_items)
@@ -2666,7 +2668,7 @@ def obe_item(
             other["id"]
             for other in items
             if slug in other.get("blocked_by", [])
-            and other["status"] not in dev_status_types.TERMINAL_STATUSES
+            and other["status"] not in work_tracker_types.TERMINAL_STATUSES
         )
         if dependents:
             raise InvalidItemStateError(
@@ -2674,7 +2676,9 @@ def obe_item(
                 "first, or 'unblock' them if they stand on their own."
             )
 
-        mid = dev_status_storage.machine_id(paths["machine_id_file"], paths["data_dir"])
+        mid = work_tracker_storage.machine_id(
+            paths["machine_id_file"], paths["data_dir"]
+        )
         notice = _check_claim_collision(
             item,
             current_harness=_detect_harness(None),
@@ -2698,7 +2702,7 @@ def obe_item(
             )
         _raise_on_prepass("obe", slug, item, pre_verdict)
 
-        record: dev_status_types.ObeRecord = {
+        record: work_tracker_types.ObeRecord = {
             "reason": reason,
             "at": today(),
             "by": _detect_harness(None),
@@ -2717,7 +2721,7 @@ def obe_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "obe",
                 "backlog",
                 new_rev,
@@ -2756,10 +2760,10 @@ def review_item(
     """Submit (or re-submit) an item for review."""
     paths = _storage_bundle(items_path)
     pre_verdict = _prepass_committed_work("review", slug_or_id, paths)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "review", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -2792,7 +2796,7 @@ def review_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "review",
                 "backlog",
                 new_rev,
@@ -2829,10 +2833,10 @@ def approve_item(
     """Accept an in-review item, marking it done."""
     paths = _storage_bundle(items_path)
     pre_verdict = _prepass_committed_work("approve", slug_or_id, paths)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "approve", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -2880,7 +2884,7 @@ def approve_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "approve",
                 "backlog",
                 new_rev,
@@ -2921,10 +2925,10 @@ def reject_item(
         raise ValidationError("[reject] feedback is required and cannot be empty")
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "reject", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -2967,7 +2971,7 @@ def reject_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "reject",
                 "backlog",
                 new_rev,
@@ -3018,10 +3022,10 @@ def sendback_item(
         raise ValidationError("[sendback] --round must be an integer >= 1")
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "sendback", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3040,7 +3044,7 @@ def sendback_item(
                 "in-review -- nothing to send back."
             )
 
-        entry = dev_status_storage.journal_entry(
+        entry = work_tracker_storage.journal_entry(
             "sendback",
             "backlog",
             current_rev,
@@ -3049,7 +3053,7 @@ def sendback_item(
             feedback=clean_path,
             round=round_num,
         )
-        appended = dev_status_storage.append_journal_event(
+        appended = work_tracker_storage.append_journal_event(
             entry, journal_file=paths["journal_path"], verbose=verbose
         )
         if not appended:
@@ -3099,10 +3103,10 @@ def reopen_item(
     while the item is OBE.
     """
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "reopen", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3115,7 +3119,7 @@ def reopen_item(
             item = index.get(slug)
         except NotFoundError:
             archive_path = paths.get("archive_path")
-            archive_items = dev_status_storage.load_archive(archive_path)
+            archive_items = work_tracker_storage.load_archive(archive_path)
             archive_index = {a["id"]: a for a in archive_items}
             if slug_or_id in archive_index:
                 kind = "backlog"
@@ -3144,7 +3148,9 @@ def reopen_item(
         # The release guard keys on claim presence, not status: a malformed
         # done item still carrying a live foreign claim must hit the same
         # refusal/--force audit path rather than silently discard it.
-        mid = dev_status_storage.machine_id(paths["machine_id_file"], paths["data_dir"])
+        mid = work_tracker_storage.machine_id(
+            paths["machine_id_file"], paths["data_dir"]
+        )
         notice = _check_claim_collision(
             item,
             current_harness=_detect_harness(None),
@@ -3180,12 +3186,12 @@ def reopen_item(
         new_rev = _bump_rev(paths["meta_path"])
         _save_items(items, paths["items_path"])
         if remaining_archive is not None:
-            dev_status_storage.save_archive(
+            work_tracker_storage.save_archive(
                 remaining_archive, paths.get("archive_path")
             )
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "reopen",
                 "backlog",
                 new_rev,
@@ -3224,10 +3230,10 @@ def block_item(
     """Add a blocker to a backlog item."""
     blocker = blocker_slug_or_id
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "block", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3260,7 +3266,7 @@ def block_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "block",
                 "backlog",
                 new_rev,
@@ -3295,10 +3301,10 @@ def unblock_item(
     """Remove a blocker from a backlog item."""
     blocker = blocker_slug_or_id
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "unblock", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3321,7 +3327,7 @@ def unblock_item(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "unblock",
                 "backlog",
                 new_rev,
@@ -3366,10 +3372,10 @@ def set_gate(
         )
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "gate-set", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3407,7 +3413,7 @@ def set_gate(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "gate-set",
                 "backlog",
                 new_rev,
@@ -3453,10 +3459,10 @@ def set_acceptance(
         raise ValidationError("[acceptance-set] " + "; ".join(problems))
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
 
         # acceptance-set requires --if-rev even for slug ids: the rev check,
         # freeze check, equality, token generation, history append and gate
@@ -3533,7 +3539,7 @@ def set_acceptance(
             _save_items(items, paths["items_path"])
             _publish_verifier_token(paths["data_dir"], slug)
             _append_journal_event(
-                dev_status_storage.journal_entry(
+                work_tracker_storage.journal_entry(
                     "acceptance-set",
                     "backlog",
                     new_rev,
@@ -3619,7 +3625,7 @@ def set_acceptance(
             with contextlib.suppress(OSError):
                 _verifier_token_new_path_for(paths["data_dir"], slug).unlink()
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "acceptance-set",
                 "backlog",
                 new_rev,
@@ -3654,10 +3660,10 @@ def pass_gate(
 ) -> MutationResult:
     """Record that an item's gate criteria are satisfied."""
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "gate-pass", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -3680,12 +3686,12 @@ def pass_gate(
             raise ValidationError(
                 "[gate-pass] a coverage payload is required: "
                 '{"coverage": {"<criterion#>": "run:<run_id>" or "manual:<note>"}} — '
-                "every criterion needs recorded run evidence ('dev_status run <id> -- <command...>') or a manual note"
+                "every criterion needs recorded run evidence ('work_tracker run <id> -- <command...>') or a manual note"
             )
 
         criteria = cast(list[str], gate.get("criteria", []))
         n = len(criteria)
-        runs = dev_status_storage.load_runs(slug, runs_file=paths["runs_path"])
+        runs = work_tracker_storage.load_runs(slug, runs_file=paths["runs_path"])
         problems: list[str] = []
         covered: dict[str, dict[str, str]] = {}
 
@@ -3778,7 +3784,7 @@ def pass_gate(
         _save_items(items, paths["items_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "gate-pass",
                 "backlog",
                 new_rev,
@@ -3814,11 +3820,11 @@ def verifier_check(
     idempotent ``.token.new`` recovery, which never invents a token).
     """
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(
+    with work_tracker_storage.backlog_lock(
         paths["data_dir"], paths["lock_file"], require_identity=False
     ):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         kind, slug = resolve_id(slug_or_id, items, pending_items)
         require_kind("verifier-check", slug_or_id, kind, "backlog")
         item = build_index(items).get(slug)
@@ -3849,11 +3855,11 @@ def contract_touch(
     subdirectory input all resolve to the same canonical repo.
     """
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(
+    with work_tracker_storage.backlog_lock(
         paths["data_dir"], paths["lock_file"], require_identity=False
     ):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         kind, slug = resolve_id(slug_or_id, items, pending_items)
         require_kind("contract-touch", slug_or_id, kind, "backlog")
         item = build_index(items).get(slug)
@@ -3958,14 +3964,14 @@ class SlugCheckResult:
 def _load_universe(items_path: Path | None) -> list[dict[str, object]]:
     """Backlog items validated strictly — the fail-closed universe loader.
 
-    ``dev_status_storage.load_items`` answers ``[]`` for a missing file and
+    ``work_tracker_storage.load_items`` answers ``[]`` for a missing file and
     ``sys.exit(1)`` on decode errors; either would let ``slug-check`` pass
     clean over a broken store, so this boundary validates the parsed
     structure itself: schema_version 2, an ``items`` list, and a string
     ``id`` on every entry. A well-formed empty store is legitimately clean;
     anything else is an error, never an empty universe.
     """
-    target = items_path or dev_status_storage.items_file()
+    target = items_path or work_tracker_storage.items_file()
     if not target.exists():
         raise ValidationError(f"[slug-check] backlog store not found: {target}")
     try:
@@ -3995,7 +4001,7 @@ def _load_universe(items_path: Path | None) -> list[dict[str, object]]:
 def _load_pending_safe(pending_path: Path | None) -> list[dict[str, object]]:
     """Pending items for id resolution; decode failures become typed errors."""
     try:
-        return list(dev_status_storage.load_pending(pending_path))
+        return list(work_tracker_storage.load_pending(pending_path))
     except SystemExit as exc:
         raise ValidationError("[slug-check] pending-items store unreadable") from exc
 
@@ -4285,7 +4291,7 @@ def slug_check(
     paths = _storage_bundle(items_path)
     items = _load_universe(paths["items_path"])
     pending_items = _load_pending_safe(paths["pending_path"])
-    archived = dev_status_storage.archived_ids(paths.get("archive_path"))
+    archived = work_tracker_storage.archived_ids(paths.get("archive_path"))
     universe: set[str] = {str(i["id"]) for i in items} | archived
     resolved: str | None = None
     if slug_or_id in archived:
@@ -4418,7 +4424,7 @@ def slug_check(
         overrides_path = (
             paths["data_dir"] / "slug_overrides.jsonl"
             if paths["data_dir"] is not None
-            else dev_status_storage.slug_overrides_file()
+            else work_tracker_storage.slug_overrides_file()
         )
         _append_override_rows(record_rows, overrides_path)
 
@@ -4444,10 +4450,10 @@ def rename_item(
         raise ValidationError(err)
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "rename", old_slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -4460,7 +4466,7 @@ def rename_item(
 
         if new_slug in index:
             raise DuplicateSlugError(f"[rename] collision: '{new_slug}' already exists")
-        archive_items = dev_status_storage.load_archive(paths.get("archive_path"))
+        archive_items = work_tracker_storage.load_archive(paths.get("archive_path"))
         if new_slug in {a["id"] for a in archive_items}:
             raise DuplicateSlugError(
                 f"[rename] collision: '{new_slug}' already exists in archive"
@@ -4560,7 +4566,7 @@ def rename_item(
         _save_items(items, paths["items_path"])
         _save_pending(pending_items, paths["pending_path"])
         if archive_modified:
-            dev_status_storage.save_archive(archive_items, paths.get("archive_path"))
+            work_tracker_storage.save_archive(archive_items, paths.get("archive_path"))
 
         old_token = _verifier_token_path_for(paths["data_dir"], old_slug)
         if old_token.exists():
@@ -4576,18 +4582,18 @@ def rename_item(
                     _verifier_token_new_path_for(paths["data_dir"], new_slug),
                 )
 
-        runs = dev_status_storage.load_runs(runs_file=paths["runs_path"])
+        runs = work_tracker_storage.load_runs(runs_file=paths["runs_path"])
         renamed_runs = 0
         for run in runs:
             if run.get("item") == old_slug:
                 run["item"] = new_slug
                 renamed_runs += 1
         if renamed_runs:
-            dev_status_storage.write_runs_file(runs, runs_file=paths["runs_path"])
+            work_tracker_storage.write_runs_file(runs, runs_file=paths["runs_path"])
 
         renamed_summary = cast(BacklogItem, renamed_item)["summary"]
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "rename",
                 "backlog",
                 new_rev,
@@ -4620,10 +4626,10 @@ def remove_item(
 ) -> MutationResult:
     """Permanently delete one backlog item."""
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "remove", slug_or_id, if_rev, current_rev, items, pending_items
         )
@@ -4647,7 +4653,7 @@ def remove_item(
             _verifier_token_new_path_for(paths["data_dir"], slug).unlink()
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "remove",
                 "backlog",
                 new_rev,
@@ -4684,15 +4690,15 @@ def run_item(
     cmd_list = list(command)
     if not cmd_list:
         raise ValidationError(
-            "[run] no command given -- usage: dev_status run <id> -- <command...>"
+            "[run] no command given -- usage: work_tracker run <id> -- <command...>"
         )
 
     paths = _storage_bundle(items_path)
     # Brief lock 1: resolve + rev guard + item lookup
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard("run", slug_or_id, if_rev, current_rev, items, pending_items)
 
         kind, slug = resolve_id(slug_or_id, items, pending_items)
@@ -4748,8 +4754,8 @@ def run_item(
     }
 
     # Brief lock 2: append evidence row
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        appended = dev_status_storage.append_run_record(
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        appended = work_tracker_storage.append_run_record(
             record, runs_file=paths["runs_path"]
         )
 
@@ -4794,12 +4800,12 @@ def add_pending_item(
     _validate_pending_dates("pending add", dates, allow_unset=False)
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         if any(p["id"] == slug for p in pending_items):
             raise DuplicateSlugError(f"[pending add] duplicate id: {slug}")
 
-        backlog_items = dev_status_storage.load_items(paths["items_path"])
+        backlog_items = work_tracker_storage.load_items(paths["items_path"])
         index = build_index(backlog_items)
         if slug in index:
             raise DuplicateSlugError(
@@ -4807,7 +4813,7 @@ def add_pending_item(
                 "remove or rename the backlog item first"
             )
 
-        if slug in dev_status_storage.archived_ids(paths.get("archive_path")):
+        if slug in work_tracker_storage.archived_ids(paths.get("archive_path")):
             raise DuplicateSlugError(
                 f"[pending add] slug '{slug}' already exists in archive — "
                 "reopen it instead of adding a new item"
@@ -4841,7 +4847,7 @@ def add_pending_item(
         _save_pending(pending_items, paths["pending_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "add", "pending", new_rev, slug=slug, summary=desc
             ),
             journal_file=paths["journal_path"],
@@ -4900,10 +4906,10 @@ def update_pending_item(
     _validate_pending_dates("pending update", dates, allow_unset=True)
 
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
-        current_rev = dev_status_storage.load_rev(paths["meta_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
+        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
         enforce_rev_guard(
             "pending update",
             slug_or_id,
@@ -4974,7 +4980,7 @@ def update_pending_item(
         _save_pending(pending_items, paths["pending_path"])
 
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "update",
                 "pending",
                 new_rev,
@@ -5028,7 +5034,9 @@ class _BacklogTransactionImpl:
         self._index = index
         self._paths = paths
         self._verbose = verbose
-        self._archived_ids = dev_status_storage.archived_ids(paths.get("archive_path"))
+        self._archived_ids = work_tracker_storage.archived_ids(
+            paths.get("archive_path")
+        )
 
     def index(self) -> BacklogIndex:
         return self._index
@@ -5119,7 +5127,7 @@ class _BacklogTransactionImpl:
         if token_to_publish is not None:
             _publish_verifier_token(self._paths["data_dir"], slug)
         _append_journal_event(
-            dev_status_storage.journal_entry(
+            work_tracker_storage.journal_entry(
                 "add", "backlog", new_rev, slug=slug, summary=item["summary"]
             ),
             journal_file=self._paths["journal_path"],
@@ -5145,9 +5153,9 @@ def mutation_transaction(
 ) -> Iterator[BacklogTransaction]:
     """Hold backlog_lock once for batch operations; yields BacklogTransaction."""
     paths = _storage_bundle(items_path)
-    with dev_status_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = dev_status_storage.load_items(paths["items_path"])
-        pending_items = dev_status_storage.load_pending(paths["pending_path"])
+    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+        items = work_tracker_storage.load_items(paths["items_path"])
+        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         index = build_index(items)
         tx = _BacklogTransactionImpl(
             items, pending_items, index, paths, verbose=verbose

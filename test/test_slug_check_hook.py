@@ -3,7 +3,7 @@
 
 Real git runs only via subprocess against throwaway fixture repos under a
 per-test sandboxed HOME (marked ``allow_real_subprocess`` per test/AGENTS.md);
-the hook shells out to the repo's own ``dev_status.py slug-check``, which
+the hook shells out to the repo's own ``work_tracker.py slug-check``, which
 reads the sandboxed store. Nothing touches real user state.
 """
 
@@ -215,8 +215,8 @@ def test_local_hook_also_refuses_slug_leak(
     seed = _git(path, "commit", "-q", "-m", "seed")
     assert seed.returncode == 0, seed.stderr
     # The local hook resolves agent-scripts/ and githooks-global/ relative to
-    # the committing repo; symlink both so dev_status.py and the shared libs
-    # resolve to the real checkout (dev_status.py's sibling imports follow the
+    # the committing repo; symlink both so work_tracker.py and the shared libs
+    # resolve to the real checkout (work_tracker.py's sibling imports follow the
     # symlink's realpath).
     (path / "agent-scripts").symlink_to(
         REPO_ROOT / "agent-scripts", target_is_directory=True

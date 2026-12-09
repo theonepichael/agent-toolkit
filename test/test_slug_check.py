@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for dev_status's ``slug-check`` — the commit-gate slug-leak scan.
+"""Tests for work_tracker's ``slug-check`` — the commit-gate slug-leak scan.
 
 Every case runs against a sandboxed HOME with a throwaway backlog store and
 a throwaway git repository under the test's own tmpdir. Real git runs only
@@ -27,8 +27,8 @@ import test_bootstrap  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
-import dev_status  # noqa: E402  (path insert above)
-import dev_status_mutation  # noqa: E402  (path insert above)
+import work_tracker  # noqa: E402  (path insert above)
+import work_tracker_mutation  # noqa: E402  (path insert above)
 
 
 class SlugCheckFixture(unittest.TestCase):
@@ -120,12 +120,12 @@ class SlugCheckFixture(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         code = 0
         with (
-            patch("sys.argv", ["dev_status", *argv]),
+            patch("sys.argv", ["work_tracker", *argv]),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
             try:
-                dev_status.main()
+                work_tracker.main()
             except SystemExit as exc:
                 code = 0 if exc.code is None else exc.code
         return code, out.getvalue(), err.getvalue()
@@ -534,7 +534,7 @@ class SnapshotParserUnitTestCase(unittest.TestCase):
             b":100644 100644 " + self._ZERO + b" " + self._HEX + b" A\0f.txt\0"
             b"1\t0\tf.txt\0"
         )
-        entries, binary = dev_status_mutation._parse_slug_check_snapshot(output)
+        entries, binary = work_tracker_mutation._parse_slug_check_snapshot(output)
         self.assertEqual(
             entries,
             [("100644", "100644", self._ZERO.decode(), self._HEX.decode(), "A", "f.txt")],
@@ -542,48 +542,48 @@ class SnapshotParserUnitTestCase(unittest.TestCase):
         self.assertEqual(binary, {"f.txt": False})
 
     def test_snapshot_truncated_raw_raises(self):
-        with self.assertRaises(dev_status_mutation.ValidationError):
-            dev_status_mutation._parse_slug_check_snapshot(b":100644 100644 00000000")
+        with self.assertRaises(work_tracker_mutation.ValidationError):
+            work_tracker_mutation._parse_slug_check_snapshot(b":100644 100644 00000000")
 
     def test_snapshot_missing_path_raises(self):
         raw = b":100644 100644 " + self._ZERO + b" " + self._HEX + b" A\0"
-        with self.assertRaises(dev_status_mutation.ValidationError):
-            dev_status_mutation._parse_slug_check_snapshot(raw)
+        with self.assertRaises(work_tracker_mutation.ValidationError):
+            work_tracker_mutation._parse_slug_check_snapshot(raw)
 
     def test_snapshot_numstat_binary(self):
         output = (
             b":000000 100644 " + self._ZERO + b" " + self._HEX + b" A\0f.bin\0"
             b"-\t-\tf.bin\0"
         )
-        _, binary = dev_status_mutation._parse_slug_check_snapshot(output)
+        _, binary = work_tracker_mutation._parse_slug_check_snapshot(output)
         self.assertEqual(binary, {"f.bin": True})
 
     def test_snapshot_numstat_malformed_raises(self):
-        with self.assertRaises(dev_status_mutation.ValidationError):
-            dev_status_mutation._parse_slug_check_snapshot(b"1\tf.txt\0")
+        with self.assertRaises(work_tracker_mutation.ValidationError):
+            work_tracker_mutation._parse_slug_check_snapshot(b"1\tf.txt\0")
 
     def test_snapshot_numstat_duplicate_path_raises(self):
-        with self.assertRaises(dev_status_mutation.ValidationError):
-            dev_status_mutation._parse_slug_check_snapshot(b"1\t0\tf.txt\0" * 2)
+        with self.assertRaises(work_tracker_mutation.ValidationError):
+            work_tracker_mutation._parse_slug_check_snapshot(b"1\t0\tf.txt\0" * 2)
 
     def test_blob_text_diff_added_lines(self):
         diff = (
             b"diff --git a/x b/x\nindex 0..1 100644\n--- a/x\n+++ b/x\n"
             b"@@ -1 +1,2 @@\n a\n+b\n"
         )
-        self.assertEqual(dev_status_mutation._parse_blob_text_diff(diff), [(2, "b")])
+        self.assertEqual(work_tracker_mutation._parse_blob_text_diff(diff), [(2, "b")])
 
     def test_blob_text_diff_binary_marker_returns_none(self):
         diff = (
             b"diff --git a/x b/x\nindex 0..1 100644\n"
             b"Binary files a/x and b/x differ\n"
         )
-        self.assertIsNone(dev_status_mutation._parse_blob_text_diff(diff))
+        self.assertIsNone(work_tracker_mutation._parse_blob_text_diff(diff))
 
     def test_blob_text_diff_incomplete_hunk_raises(self):
         diff = b"diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,3 +1,3 @@\n a\n"
-        with self.assertRaises(dev_status_mutation.ValidationError):
-            dev_status_mutation._parse_blob_text_diff(diff)
+        with self.assertRaises(work_tracker_mutation.ValidationError):
+            work_tracker_mutation._parse_blob_text_diff(diff)
 
 
 if __name__ == "__main__":

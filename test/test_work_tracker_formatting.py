@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Tests for dev_status_formatting.py. Run with: python3 test_dev_status_formatting.py
+"""Tests for work_tracker_formatting.py. Run with: python3 test_work_tracker_formatting.py
 
 Direct unit coverage for a pure module that previously had none of its own
 -- every function here was only exercised indirectly through
-test_dev_status.py's CLI-output assertions. Added 2026-09-18 alongside
-test_dev_status_storage.py's split, closing the gap flagged when that
+test_work_tracker.py's CLI-output assertions. Added 2026-09-18 alongside
+test_work_tracker_storage.py's split, closing the gap flagged when that
 split landed.
 """
 
@@ -16,7 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 
-import dev_status_formatting as fmt  # noqa: E402
+import work_tracker_formatting as fmt  # noqa: E402
 
 
 class SectionRenderingTestCase(unittest.TestCase):

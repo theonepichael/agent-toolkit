@@ -19,7 +19,7 @@ doing this by hand:
 That last one is a prefix lookup rather than a per-item classifier: a
 backlog prefix names the repo an item targets, so the safety fact travels in
 the slug. The worker-safe check (``is_worker_safe``) derives from
-``dev_status`` rather than repeating it, so the two cannot drift.
+``work_tracker`` rather than repeating it, so the two cannot drift.
 
 Known limitation this script cannot detect or route around: when the
 calling session is a Claude Code session running in Auto Mode, every
@@ -134,9 +134,9 @@ from datetime import time as dt_time
 from pathlib import Path
 from typing import NoReturn
 
-# Deliberately NOT .resolve()'d: dev_status.py and this script may live in
+# Deliberately NOT .resolve()'d: work_tracker.py and this script may live in
 # different repos' checkouts, so resolving the symlink back to its own
-# (dev_status.py-less) agent-scripts/ would break the import. Path(__file__).parent stays
+# (work_tracker.py-less) agent-scripts/ would break the import. Path(__file__).parent stays
 # at the LIVE installed directory (~/.agent-toolkit/scripts/) instead, where both
 # files are siblings regardless of which repo's checkout each one symlinks
 # back to -- Python's import machinery follows a module's symlink itself,
@@ -151,14 +151,14 @@ import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
-from dev_status import (  # noqa: E402
+from work_tracker import (  # noqa: E402
     HARNESS_REPO,
     REPO_PREFIXES,
     is_worker_safe,
     prefix_of,
 )
-from dev_status_impl import serial_safety  # noqa: E402
-from dev_status_types import TERMINAL_STATUSES  # noqa: E402
+from work_tracker_impl import serial_safety  # noqa: E402
+from work_tracker_types import TERMINAL_STATUSES  # noqa: E402
 from worktree import (  # noqa: E402
     WorktreeError,
     resolve_backlog_item,
@@ -167,10 +167,10 @@ from worktree import (  # noqa: E402
 )
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
-# Reader for the backlog store (via dev_status_storage); writer of its own
+# Reader for the backlog store (via work_tracker_storage); writer of its own
 # launch ledger (see _append_launch_record, _record_worker_session).
 TOOLKIT_DATA = "writer"
-TOOLKIT_DATA_VIA = ("dev_status_storage",)
+TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 UNATTENDED_ENV = "PI_AGENT_UNATTENDED=1"
 """Set on the tab so it is in pi's environment before pi starts."""
@@ -417,7 +417,7 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
 # point of the prefix scheme is one source of truth for "may a worker take
 # this?"; a second copy here would be the drift this design exists to avoid.
 
-DEV_STATUS = Path(__file__).parent / "dev_status.py"
+DEV_STATUS = Path(__file__).parent / "work_tracker.py"
 PROMPT_RECEIPT_TIMEOUT_S = 8.0
 PROMPT_RECEIPT_POLL_INTERVAL_S = 0.25
 PROBE_PROMPT = "Reply with exactly READY. Do not run any command or edit any file."
@@ -3551,9 +3551,9 @@ def load_backlog_items() -> list[dict[str, object]]:
     The test seam for `close`: a worker's item may have been archived by the
     time its tab is closed, so live and archived items both count (live wins).
     """
-    import dev_status_storage
+    import work_tracker_storage
 
-    return [dict(item) for item in dev_status_storage.load_all_items()]
+    return [dict(item) for item in work_tracker_storage.load_all_items()]
 
 
 def _items_for_agent(agent: str) -> list[dict[str, object]]:

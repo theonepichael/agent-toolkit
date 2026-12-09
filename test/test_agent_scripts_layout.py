@@ -41,14 +41,15 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "cli_common.py",
         "fault_checkpoint.py",
         "migration_lock.py",
-        "dev_status.py",
-        "dev_status_commands.py",
-        "dev_status_formatting.py",
-        "dev_status_impl.py",
-        "dev_status_mutation.py",
-        "dev_status_read.py",
-        "dev_status_storage.py",
-        "dev_status_types.py",
+        "dev_status.py",  # rename-transition: remove after the clean-break renames
+        "work_tracker.py",
+        "work_tracker_commands.py",
+        "work_tracker_formatting.py",
+        "work_tracker_impl.py",
+        "work_tracker_mutation.py",
+        "work_tracker_read.py",
+        "work_tracker_storage.py",
+        "work_tracker_types.py",
         "bundle_drift_check.py",
         "gen_hooks.py",
         "gen_interfaces.py",
@@ -146,7 +147,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 58, f"expected 58 script links, got {len(script_links)}"
+    assert len(script_links) == 59, f"expected 59 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

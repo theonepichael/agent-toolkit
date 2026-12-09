@@ -607,7 +607,7 @@ def bootstrap() -> None:
     install_sandbox_home()
     install_patches()
     # Default the recap kill-switch ON for every test process so a
-    # test-spawned dev_status CLI mutation cannot leave a detached
+    # test-spawned work_tracker CLI mutation cannot leave a detached
     # ``_internal-regen`` child alive past the harness. ``setdefault`` (not an
     # assignment) preserves an explicit opt-out value (""/"0") a caller set
     # before import, so a test that genuinely needs live recap regen can still
@@ -645,7 +645,7 @@ def guards(**flags: bool) -> Iterator[None]:
 
 
 def cli_env(**overrides: str) -> dict[str, str]:
-    """Env for a subprocess running the real dev_status CLI under test.
+    """Env for a subprocess running the real work_tracker CLI under test.
 
     Sets ``WORK_TRACKER_RECAP_DISABLE=1`` (a default a caller may override) so a
     test-spawned CLI mutation cannot leave a detached ``_internal-regen`` child

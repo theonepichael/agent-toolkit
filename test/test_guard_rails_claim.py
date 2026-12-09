@@ -77,13 +77,13 @@ def _claim(
     minutes_ago: int = 0,
     harness: str = "pi",
 ) -> dict:
-    import dev_status_impl
+    import work_tracker_impl
 
     now = datetime.now(UTC) - timedelta(minutes=minutes_ago)
     stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "harness": harness,
-        "machine_id": machine if machine is not None else dev_status_impl.machine_id(),
+        "machine_id": machine if machine is not None else work_tracker_impl.machine_id(),
         "pid": owner_pid,  # realistic: the short-lived child is the same live process
         "owner_pid": owner_pid,
         "claimed_at": stamp,
@@ -130,12 +130,12 @@ def teardown_module(module) -> None:
 
 class TestClaimIsActive:
     def test_same_machine_live_owner_in_chain_is_active(self) -> None:
-        import dev_status_impl
+        import work_tracker_impl
 
         claim = _claim(owner_pid=os.getpid(), minutes_ago=600)
         assert guard_rails._claim_is_active(ClaimInfo.from_dict(
             claim),
-            current_machine=dev_status_impl.machine_id(),
+            current_machine=work_tracker_impl.machine_id(),
             owner_pid=os.getpid(),
             chain=[os.getpid()],
         )
@@ -143,25 +143,25 @@ class TestClaimIsActive:
     def test_same_machine_live_owner_despite_old_last_active(self) -> None:
         """Liveness, not TTL, governs same-machine claims: a session working
         longer than DEVSTATUS_CLAIM_TTL_SECONDS must not be locked out."""
-        import dev_status_impl
+        import work_tracker_impl
 
         claim = _claim(owner_pid=os.getpid(), minutes_ago=10_000)
         assert guard_rails._claim_is_active(ClaimInfo.from_dict(
             claim),
-            current_machine=dev_status_impl.machine_id(),
+            current_machine=work_tracker_impl.machine_id(),
             owner_pid=os.getpid(),
             chain=[os.getpid()],
         )
 
     def test_same_machine_dead_owner_is_not_active(self) -> None:
-        import dev_status_impl
+        import work_tracker_impl
 
         sleeper = _spawn_sleeper()
         _kill(sleeper)
         claim = _claim(owner_pid=sleeper, minutes_ago=0)
         assert not guard_rails._claim_is_active(ClaimInfo.from_dict(
             claim),
-            current_machine=dev_status_impl.machine_id(),
+            current_machine=work_tracker_impl.machine_id(),
             owner_pid=os.getpid(),
             chain=[os.getpid()],
         )
@@ -171,27 +171,27 @@ class TestClaimIsActive:
     ) -> None:
         """An owner PID recorded in the claim decides; no fallback to a
         possibly-reused child pid while an owner exists."""
-        import dev_status_impl
+        import work_tracker_impl
 
         sleeper = _spawn_sleeper()
         _kill(sleeper)
         claim = _claim(owner_pid=sleeper, minutes_ago=0)
         assert not guard_rails._claim_is_active(ClaimInfo.from_dict(
             claim),
-            current_machine=dev_status_impl.machine_id(),
+            current_machine=work_tracker_impl.machine_id(),
             owner_pid=os.getpid(),
             chain=[os.getpid()],
         )
 
     def test_same_machine_live_owner_not_in_chain_is_foreign(self) -> None:
-        import dev_status_impl
+        import work_tracker_impl
 
         foreign = _spawn_sleeper()
         try:
             claim = _claim(owner_pid=foreign, minutes_ago=0)
             assert not guard_rails._claim_is_active(ClaimInfo.from_dict(
                 claim),
-                current_machine=dev_status_impl.machine_id(),
+                current_machine=work_tracker_impl.machine_id(),
                 owner_pid=os.getpid(),
                 chain=[os.getpid()],
             )
@@ -200,22 +200,22 @@ class TestClaimIsActive:
 
     def test_foreign_machine_is_never_this_session(self) -> None:
         """A claim from another machine can never be this session's claim,
-        whatever its TTL says — the TTL only governs whether dev_status's
+        whatever its TTL says — the TTL only governs whether work_tracker's
         start may take it over, not whether the guard grants a write."""
-        import dev_status_impl
+        import work_tracker_impl
 
         within = _claim(owner_pid=os.getpid(), machine="ffffffff", minutes_ago=5)
         past = _claim(owner_pid=os.getpid(), machine="ffffffff", minutes_ago=600)
-        machine = dev_status_impl.machine_id()
+        machine = work_tracker_impl.machine_id()
         for claim in (within, past):
             assert not guard_rails._claim_is_active(ClaimInfo.from_dict(
                 claim), current_machine=machine, owner_pid=os.getpid(), chain=[]
             )
 
     def test_missing_or_malformed_claim_is_not_active(self) -> None:
-        import dev_status_impl
+        import work_tracker_impl
 
-        machine = dev_status_impl.machine_id()
+        machine = work_tracker_impl.machine_id()
         assert not guard_rails._claim_is_active(ClaimInfo.from_dict(
             None), current_machine=machine, owner_pid=os.getpid(), chain=[]
         )
@@ -255,9 +255,9 @@ _OWN_OWNER = -1
 @pytest.fixture(autouse=True)
 def _pin_identity_constants() -> None:
     global _MACHINE, _OWN_OWNER
-    import dev_status_impl
+    import work_tracker_impl
 
-    _MACHINE = dev_status_impl.machine_id()
+    _MACHINE = work_tracker_impl.machine_id()
     _OWN_OWNER = os.getpid()
 
 
@@ -302,7 +302,7 @@ class TestClaimEnforcementEndToEnd:
         verdict = _write(repo / "tracked.txt", store)
         assert verdict.decision == "deny"
         assert "demo-slug" in verdict.reason
-        assert "dev_status.py start" in verdict.reason
+        assert "work_tracker.py start" in verdict.reason
 
     def test_exact_related_path_dead_claim_denied(
         self, repo_pair, store, as_own_session
@@ -315,7 +315,7 @@ class TestClaimEnforcementEndToEnd:
         )
         verdict = _write(repo / "tracked.txt", store)
         assert verdict.decision == "deny"
-        assert "dev_status.py start" in verdict.reason
+        assert "work_tracker.py start" in verdict.reason
         assert "--force" not in verdict.reason
 
     def test_exact_related_path_foreign_live_claim_denied(
@@ -672,10 +672,10 @@ class TestBrokenMachineId:
     def test_broken_machine_id_denies_instead_of_crashing(
         self, repo_pair, store, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        import dev_status_storage
+        import work_tracker_storage
 
         def broken() -> tuple[str, int, list[int]]:
-            raise dev_status_storage.MachineIdError(
+            raise work_tracker_storage.MachineIdError(
                 "invalid machine id in /x/_machine_id", Path("/x/_machine_id")
             )
 

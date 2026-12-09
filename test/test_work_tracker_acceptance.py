@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests for contract-derived acceptance, verifier tokens, and contract-touch.
 
-Covers dev_status_mutation's acceptance service (set_acceptance, the
+Covers work_tracker_mutation's acceptance service (set_acceptance, the
 gate-set/completion enforcement, worked_by + lifecycle invalidation, the
 verifier-token file lifecycle, and contract_touch) plus the CLI layer's
 token-path printing and redaction guarantees.
@@ -31,9 +31,9 @@ import test_bootstrap  # noqa: E402
 from pytest_shim import pytest
 import test_layouts  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
-import dev_status  # noqa: E402  (path insert above)
-import dev_status_mutation as mut
-import dev_status_storage as storage
+import work_tracker  # noqa: E402  (path insert above)
+import work_tracker_mutation as mut
+import work_tracker_storage as storage
 
 
 def make_item(
@@ -109,7 +109,7 @@ class _Args:
 
 
 class AcceptanceFixture(unittest.TestCase):
-    """Temp store with dev_status path globals patched to a sandbox HOME."""
+    """Temp store with work_tracker path globals patched to a sandbox HOME."""
 
     def setUp(self):
         self.tmpdir = tempfile.mkdtemp()
@@ -416,7 +416,7 @@ class AcceptanceSetTestCase(AcceptanceFixture):
     def test_update_cannot_write_acceptance(self):
         self.write_items([make_item("atk-a")])
         err, code = self.run_cli_exits(
-            dev_status.cmd_update,
+            work_tracker.cmd_update,
             _Args(id="atk-a", patch='{"acceptance": {"criteria": []}}'),
         )
         self.assertEqual(code, 1)
@@ -902,7 +902,7 @@ class VerifierTokenTestCase(AcceptanceFixture):
         mut.start_item(slug, if_rev=rev, items_path=self.items_file)
         rev = self.read_rev()
         err_text, _code = self.run_cli_exits(
-            dev_status.cmd_gate_pass,
+            work_tracker.cmd_gate_pass,
             _Args(id=slug, json='{"coverage": {"1": "manual:a", "2": "manual:b"}}', if_rev=rev),
         )
         self.assertNotIn(token, err_text)
@@ -910,7 +910,7 @@ class VerifierTokenTestCase(AcceptanceFixture):
         self.write_items([make_item("atk-new")])
         rev = self.read_rev()
         out, err = self.run_cli(
-            dev_status.cmd_acceptance_set,
+            work_tracker.cmd_acceptance_set,
             _Args(id="atk-new",
                   json=json.dumps(acceptance_payload(independent_verifier=True)),
                   if_rev=rev),
@@ -919,7 +919,7 @@ class VerifierTokenTestCase(AcceptanceFixture):
         self.assertNotIn(new_token, out + err)
         # verifier-check prints only valid/invalid
         out, err = self.run_cli(
-            dev_status.cmd_verifier_check,
+            work_tracker.cmd_verifier_check,
             _Args(id="atk-new", verifier_token_file=str(self.token_path("atk-new"))),
         )
         self.assertEqual(out.strip(), "valid")
@@ -1192,9 +1192,9 @@ class AcceptanceSetIfRevHelpTest(unittest.TestCase):
     def _subparser_help(self, name: str) -> str:
         import argparse
 
-        import dev_status_impl
+        import work_tracker_impl
 
-        parser = dev_status_impl.build_parser()
+        parser = work_tracker_impl.build_parser()
         sub = next(
             a for a in parser._actions if isinstance(a, argparse._SubParsersAction)
         )

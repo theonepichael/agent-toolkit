@@ -133,7 +133,7 @@
     "exit codes: 1",
     "module docstring: decision_registry.py \u2014 promote settled grill decisions into the decision registry."
   ],
-  "dev_status.py": [
+  "work_tracker.py": [
     "arg (top-level) --compact: \u2014 single-line structured confirmation on stdout instead of full dashboard (default: False)",
     "arg (top-level) --full/--no-compact: \u2014 force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)",
     "arg (top-level) --quiet/-q: ",
@@ -373,7 +373,7 @@
     "arg decide --session/-s: \u2014 session slug or unique substring (default: most recent)",
     "arg decide json: ",
     "arg frontier --session/-s: \u2014 session slug or unique substring (default: most recent)",
-    "arg mark-pending-execution --backlog-slug: \u2014 dev_status.py item this plan belongs to, if any",
+    "arg mark-pending-execution --backlog-slug: \u2014 work_tracker.py item this plan belongs to, if any",
     "arg mark-pending-execution --session/-s: \u2014 session slug or unique substring (default: most recent)",
     "arg new json: ",
     "arg next --session/-s: \u2014 session slug or unique substring (default: most recent)",
@@ -397,7 +397,7 @@
     "handler decide: Handle ``decide``: resolve an open decision point, or add+decide in one shot (service adapter).",
     "handler frontier: Handle ``frontier``: print the batch of currently-askable open decisions. A decision is \"currently-askable\" once every id it names in ``depends_on`` is either decided or absent from the session (see :func:`frontier`) \u2014 this is what lets `grill-me`'s Q&A loop batch a deterministic, script-computed set of questions per round instead of trusting the model's own informal judgment of dependency order.",
     "handler list: Handle ``list``: print one summary line per session, tab-separated.",
-    "handler mark-pending-execution: Handle ``mark-pending-execution``: flag a session's plan as clear-and-go ready. ``--backlog-slug`` records which ``dev_status.py`` item this plan belongs to, when known \u2014 e.g. `/backlog-item`'s handoff step, which already has the item's slug in scope. `pending-plan` uses it to point the resumed session at `/backlog-item <slug>` instead of the plan file directly, so the item's own state/gates aren't bypassed.",
+    "handler mark-pending-execution: Handle ``mark-pending-execution``: flag a session's plan as clear-and-go ready. ``--backlog-slug`` records which ``work_tracker.py`` item this plan belongs to, when known \u2014 e.g. `/backlog-item`'s handoff step, which already has the item's slug in scope. `pending-plan` uses it to point the resumed session at `/backlog-item <slug>` instead of the plan file directly, so the item's own state/gates aren't bypassed.",
     "handler new: Handle ``new``: create a session and print its slug on stdout.",
     "handler next: Handle ``next``: print the first frontier-ready open decision, if any.",
     "handler pending-plan: Handle ``pending-plan``: print (and optionally consume) the most recent pending-execution plan. Called from the SessionStart hook with ``--consume`` so a plan flagged via ``mark-pending-execution`` in a prior conversation surfaces automatically at the next session's start. Silent (no output) when nothing is pending, which is the common case \u2014 this must stay side-effect-free noise on every other session start. A single unreadable or non-session file in the session store must not block the scan: ``load_session`` prints its own diagnostic and exits, so that's caught per-slug and skipped here rather than propagated.",

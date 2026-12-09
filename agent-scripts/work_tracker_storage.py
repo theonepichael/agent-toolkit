@@ -4,7 +4,7 @@ This module encapsulates atomic file writes, locking (flock + re-entrant
 thread lock), revision counter operations, run evidence records, and
 journal append/read primitives.  Functions accept explicit paths or fall
 back dynamically to module defaults, respecting call-time patches to
-dev_status / dev_status_impl globals for complete backwards compatibility.
+work_tracker / work_tracker_impl globals for complete backwards compatibility.
 """
 
 from __future__ import annotations
@@ -30,12 +30,12 @@ import agent_toolkit_paths
 import cli_common
 import fault_checkpoint
 import migration_lock
-from dev_status_types import Acceptance as Acceptance
-from dev_status_types import AcceptanceCriterion as AcceptanceCriterion
-from dev_status_types import BacklogIndex as BacklogIndex
-from dev_status_types import BacklogItem, PendingItem, RunRecord
-from dev_status_types import ContractRef as ContractRef
-from dev_status_types import Gate as Gate
+from work_tracker_types import Acceptance as Acceptance
+from work_tracker_types import AcceptanceCriterion as AcceptanceCriterion
+from work_tracker_types import BacklogIndex as BacklogIndex
+from work_tracker_types import BacklogItem, PendingItem, RunRecord
+from work_tracker_types import ContractRef as ContractRef
+from work_tracker_types import Gate as Gate
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -195,7 +195,7 @@ the point is a stable identity, not a particular format. Still refuses what
 is clearly broken (empty, binary, whitespace, several lines, path
 characters)."""
 MACHINE_ID_REPAIR_HINT = (
-    "python3 ~/.agent-toolkit/scripts/dev_status.py machine-id --repair"
+    "python3 ~/.agent-toolkit/scripts/work_tracker.py machine-id --repair"
 )
 
 
@@ -1003,7 +1003,7 @@ def journal_last_entry_age_seconds(*, journal_file: Path | None = None) -> float
 
     Used by the recap-regen debounce to decide whether a newer mutation has
     since spawned its own regen child (see ``cmd_internal_regen`` in
-    ``dev_status_impl``). Returns None when the journal is missing, unreadable,
+    ``work_tracker_impl``). Returns None when the journal is missing, unreadable,
     or its last line is not a parseable entry, so a caller can treat that as
     "generate" rather than "skip".
     """

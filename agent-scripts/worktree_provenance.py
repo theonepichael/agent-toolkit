@@ -18,7 +18,7 @@ item. Verified on git 2.43: the linked worktree sees its marker, the main
 checkout cannot. No ``extensions.worktreeConfig`` needed.
 
 Attribution rules, as one pure predicate both ``guard_rails.py`` and
-``dev_status_mutation.py`` call (duplicated detection is what drifted
+``work_tracker_mutation.py`` call (duplicated detection is what drifted
 before):
 
 - A **live** marker (its slug is in the in-progress set) decides the
@@ -235,7 +235,7 @@ def worktree_points_at_item(
     """Whether a write in this worktree points at backlog ``item_id``.
 
     Pure over primitives so every consumer (guard_rails from its RepoInfo,
-    dev_status from classify's WorktreeProvenance) shares one precedence:
+    work_tracker from classify's WorktreeProvenance) shares one precedence:
     a live marker decides the worktree alone; unmarked/stale falls back to
     branch==slug; main checkouts never attribute.
     """
@@ -921,7 +921,7 @@ def inspect_item_worktrees(
     return out
 
 
-# ── where `dev_status run` executes ──────────────────────────────────────
+# ── where `work_tracker run` executes ──────────────────────────────────────
 
 
 @dataclass(frozen=True)

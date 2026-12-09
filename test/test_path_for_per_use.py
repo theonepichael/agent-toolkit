@@ -14,8 +14,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 
-import dev_status  # noqa: E402
-import dev_status_storage  # noqa: E402
+import work_tracker  # noqa: E402
+import work_tracker_storage  # noqa: E402
 import migration_lock  # noqa: E402
 import test_layouts  # noqa: E402
 
@@ -25,9 +25,9 @@ def _item(slug: str) -> dict[str, object]:
 
 
 def _save_one_item(slug: str) -> None:
-    with dev_status.backlog_lock():
-        dev_status.save_items([_item(slug)])
-        dev_status.bump_rev()
+    with work_tracker.backlog_lock():
+        work_tracker.save_items([_item(slug)])
+        work_tracker.bump_rev()
 
 
 # ── store location ───────────────────────────────────────────────────────────
@@ -38,7 +38,7 @@ def test_e2_custom_dir_outside_the_store_is_still_created(tmp_path):
     home.home.mkdir()
     with home.activated():
         custom = tmp_path / "elsewhere" / "backlog"
-        created = dev_status_storage.machine_id(custom / "_machine_id", custom)
+        created = work_tracker_storage.machine_id(custom / "_machine_id", custom)
         assert (custom / "_machine_id").read_text().strip() == created
 
 
@@ -72,7 +72,7 @@ def test_e3_first_run_under_override_creates_toolkit_store(tmp_path, monkeypatch
 
 
 def test_i_machine_id_read_takes_no_scope(monkeypatch):
-    created = dev_status.machine_id()
+    created = work_tracker.machine_id()
     seen: list[str] = []
     real = migration_lock.shared
 
@@ -81,5 +81,5 @@ def test_i_machine_id_read_takes_no_scope(monkeypatch):
         return real(site, **kwargs)
 
     monkeypatch.setattr(migration_lock, "shared", spy)
-    assert dev_status.machine_id() == created
+    assert work_tracker.machine_id() == created
     assert seen == []

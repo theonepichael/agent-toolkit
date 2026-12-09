@@ -28,7 +28,7 @@ sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cli_common  # noqa: E402
-import dev_status_impl  # noqa: E402
+import work_tracker_impl  # noqa: E402
 import guard_rails  # noqa: E402
 import worktree_provenance  # noqa: E402
 from test_guard_rails_topology import _git, _init_repo  # noqa: E402
@@ -246,7 +246,7 @@ class TestSessionIdentity:
         machine, owner, chain = guard_rails._session_identity()
         # The guard has to agree with the backlog store on machine identity:
         # a divergent id makes every same-machine claim read as foreign.
-        assert machine == dev_status_impl.machine_id()
+        assert machine == work_tracker_impl.machine_id()
         assert isinstance(owner, int) and owner > 0
         assert isinstance(chain, list)
         assert all(isinstance(pid, int) and pid > 0 for pid in chain)

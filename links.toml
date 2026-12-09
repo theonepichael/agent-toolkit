@@ -160,40 +160,48 @@ src = "agent-scripts/copilot_author_model.py"
 dest = "~/.agent-toolkit/scripts/copilot_author_model.py"
 
 [[link]]
-src = "agent-scripts/dev_status.py"
-dest = "~/.agent-toolkit/scripts/dev_status.py"
+src = "agent-scripts/work_tracker.py"
+dest = "~/.agent-toolkit/scripts/work_tracker.py"
 
 [[link]]
-src = "agent-scripts/dev_status_impl.py"
-dest = "~/.agent-toolkit/scripts/dev_status_impl.py"
+src = "agent-scripts/work_tracker_impl.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_impl.py"
 
 [[link]]
-src = "agent-scripts/dev_status_commands.py"
-dest = "~/.agent-toolkit/scripts/dev_status_commands.py"
+src = "agent-scripts/work_tracker_commands.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_commands.py"
 
 [[link]]
-src = "agent-scripts/dev_status_formatting.py"
-dest = "~/.agent-toolkit/scripts/dev_status_formatting.py"
+src = "agent-scripts/work_tracker_formatting.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_formatting.py"
 
 [[link]]
-src = "agent-scripts/dev_status_storage.py"
-dest = "~/.agent-toolkit/scripts/dev_status_storage.py"
+src = "agent-scripts/work_tracker_storage.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_storage.py"
 
 [[link]]
 src = "agent-scripts/backlog_claim_lookup.py"
 dest = "~/.agent-toolkit/scripts/backlog_claim_lookup.py"
 
 [[link]]
-src = "agent-scripts/dev_status_read.py"
-dest = "~/.agent-toolkit/scripts/dev_status_read.py"
+src = "agent-scripts/work_tracker_read.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_read.py"
 
 [[link]]
-src = "agent-scripts/dev_status_mutation.py"
-dest = "~/.agent-toolkit/scripts/dev_status_mutation.py"
+src = "agent-scripts/work_tracker_mutation.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_mutation.py"
 
 [[link]]
-src = "agent-scripts/dev_status_types.py"
-dest = "~/.agent-toolkit/scripts/dev_status_types.py"
+src = "agent-scripts/work_tracker_types.py"
+dest = "~/.agent-toolkit/scripts/work_tracker_types.py"
+
+# The old CLI path stays installed for the switch-over window: a script-only
+# forwarder, never an importable module. Removed with the rest of the
+# transition machinery once every machine runs release-9.
+# rename-transition: remove after the clean-break renames
+[[link]]
+src = "agent-scripts/dev_status.py"
+dest = "~/.agent-toolkit/scripts/dev_status.py"
 
 
 [[link]]

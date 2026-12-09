@@ -16,7 +16,7 @@ AGENT_SCRIPTS = str(REPO / "agent-scripts")
 sys.path.insert(0, AGENT_SCRIPTS)
 
 import agent_toolkit_paths  # noqa: E402
-import dev_status_storage  # noqa: E402
+import work_tracker_storage  # noqa: E402
 import migration_lock  # noqa: E402
 
 
@@ -57,18 +57,18 @@ def test_backlog_lock_takes_the_migration_scope_first(tmp_path):
     d = tmp_path / "backlog"
     (d).mkdir()
     (d / "_machine_id").write_text("0ee2ec8d")
-    with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+    with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
         assert_migration_outermost_and_held()
         # a nested store lock and nested scope are legitimate
-        with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+        with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
             assert_migration_outermost_and_held()
     assert_all_released()
-    assert dev_status_storage._backlog_lock_count == 0
+    assert work_tracker_storage._backlog_lock_count == 0
 
 
 def test_out_of_scope_lock_takes_the_migration_scope_first(tmp_path):
     d = tmp_path / "oos"
-    with dev_status_storage.out_of_scope_lock(d, d / ".lock"):
+    with work_tracker_storage.out_of_scope_lock(d, d / ".lock"):
         assert_migration_outermost_and_held()
     assert_all_released()
 
@@ -77,8 +77,8 @@ def test_cross_store_nesting_is_not_an_ordering_error(tmp_path):
     d = tmp_path / "backlog"
     d.mkdir()
     (d / "_machine_id").write_text("0ee2ec8d")
-    with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
-        with dev_status_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
+    with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
+        with work_tracker_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
             assert migration_lock._store_locks() == 2
     assert_all_released()
 
@@ -92,9 +92,9 @@ def test_grill_session_locks_take_the_migration_scope_first(tmp_path):
 
 
 def test_recap_regen_lock_takes_the_migration_scope_first(home):
-    import dev_status_impl
+    import work_tracker_impl
 
-    with dev_status_impl._regen_lock(blocking=True) as acquired:
+    with work_tracker_impl._regen_lock(blocking=True) as acquired:
         assert acquired
         assert_migration_outermost_and_held()
     assert_all_released()
@@ -110,10 +110,10 @@ def test_machine_id_creation_takes_the_scope_but_a_read_does_not(tmp_path, monke
 
     monkeypatch.setattr(migration_lock, "shared", spy)
     d = tmp_path / "backlog"
-    created = dev_status_storage.machine_id(d / "_machine_id", d)
+    created = work_tracker_storage.machine_id(d / "_machine_id", d)
     assert seen == ["machine-id"]
     seen.clear()
-    assert dev_status_storage.machine_id(d / "_machine_id", d) == created
+    assert work_tracker_storage.machine_id(d / "_machine_id", d) == created
     assert seen == []
 
 
@@ -131,11 +131,11 @@ def test_backlog_lock_is_usable_after_the_migration_scope_is_refused(tmp_path, m
     with monkeypatch.context() as m:
         m.setattr(migration_lock, "shared", refuse)
         with pytest.raises(migration_lock.MigrationLockBusy):
-            with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+            with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
                 pytest.fail("must not run")
-    assert dev_status_storage._backlog_lock_count == 0
-    assert dev_status_storage._backlog_lock_fd == -1
-    with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+    assert work_tracker_storage._backlog_lock_count == 0
+    assert work_tracker_storage._backlog_lock_fd == -1
+    with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
         pass
     assert_all_released()
 
@@ -144,24 +144,24 @@ def test_backlog_lock_is_usable_after_the_store_flock_fails(tmp_path, monkeypatc
     d = tmp_path / "backlog"
     d.mkdir()
     (d / "_machine_id").write_text("0ee2ec8d")
-    real_flock = dev_status_storage.fcntl.flock
+    real_flock = work_tracker_storage.fcntl.flock
     calls = {"n": 0}
 
     def failing_flock(fd, op):
         # fail only the store's exclusive flock, not the migration lock's
-        if op == dev_status_storage.fcntl.LOCK_EX and calls["n"] == 0:
+        if op == work_tracker_storage.fcntl.LOCK_EX and calls["n"] == 0:
             calls["n"] += 1
             raise OSError("flock failed for test")
         return real_flock(fd, op)
 
     with monkeypatch.context() as m:
-        m.setattr(dev_status_storage.fcntl, "flock", failing_flock)
+        m.setattr(work_tracker_storage.fcntl, "flock", failing_flock)
         with pytest.raises(OSError):
-            with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+            with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
                 pytest.fail("must not run")
     assert_all_released()
-    assert dev_status_storage._backlog_lock_count == 0
-    with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+    assert work_tracker_storage._backlog_lock_count == 0
+    with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
         assert_migration_outermost_and_held()
 
 
@@ -172,10 +172,10 @@ def test_out_of_scope_lock_is_usable_after_the_migration_scope_is_refused(tmp_pa
     with monkeypatch.context() as m:
         m.setattr(migration_lock, "shared", refuse)
         with pytest.raises(migration_lock.MigrationLockBusy):
-            with dev_status_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
+            with work_tracker_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
                 pass
-    assert dev_status_storage._out_of_scope_lock_count == 0
-    with dev_status_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
+    assert work_tracker_storage._out_of_scope_lock_count == 0
+    with work_tracker_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
         assert_migration_outermost_and_held()
     assert_all_released()
 
@@ -210,7 +210,7 @@ def test_a_backlog_write_holds_the_shared_lock_against_an_exclusive_probe(tmp_pa
     d = tmp_path / "backlog"
     d.mkdir()
     (d / "_machine_id").write_text("0ee2ec8d")
-    with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
+    with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
         assert ask() == "busy"
     assert ask() == "free"
 
@@ -337,8 +337,8 @@ def test_nested_store_writes_under_a_would_block_scope_proceed(tmp_path, monkeyp
         d = tmp_path / "backlog"
         d.mkdir()
         (d / "_machine_id").write_text("0ee2ec8d")
-        with dev_status_storage.backlog_lock(d, d / ".backlog.lock"):
-            with dev_status_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
+        with work_tracker_storage.backlog_lock(d, d / ".backlog.lock"):
+            with work_tracker_storage.out_of_scope_lock(tmp_path / "oos", tmp_path / "oos.lock"):
                 assert migration_lock._state.mode == "shared-unlocked"
     finally:
         proc.kill()
@@ -382,15 +382,37 @@ def outcomes() -> list[tuple[str, str]]:
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
 def test_enforce_dev_status_mutation_exits_75(exclusive_holder, monkeypatch, capsys):
-    import dev_status_impl
+    import work_tracker_impl
 
-    monkeypatch.setattr(sys, "argv", ["dev_status.py", "add", '{"id": "blocked-item", "summary": "x"}'])
+    monkeypatch.setattr(sys, "argv", ["work_tracker.py", "add", '{"id": "blocked-item", "summary": "x"}'])
     with pytest.raises(SystemExit) as ctx:
-        dev_status_impl.main()
+        work_tracker_impl.main()
     assert ctx.value.code == 75
     err = capsys.readouterr().err
     assert str(migration_lock.lock_path()) in err
     assert "Traceback" not in err
+
+
+@pytest.mark.allow_real_subprocess  # runs the forwarder's real CLI process
+def test_enforce_forwarder_dev_status_exits_75(exclusive_holder):
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(Path(AGENT_SCRIPTS) / "dev_status.py"),
+            "add",
+            '{"id": "blocked-item", "summary": "x"}',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+    )
+    assert proc.returncode == 75
+    assert str(migration_lock.lock_path()) in proc.stderr
+    assert "Traceback" not in proc.stderr
+    # The forwarder's own line still comes first: this ran through the alias,
+    # not only through work_tracker.py.
+    assert "is now work_tracker.py" in proc.stderr
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
@@ -517,7 +539,7 @@ def test_observe_mode_machine_id_creation_under_a_migration_records_and_proceeds
 ):
     monkeypatch.setattr(migration_lock, "ENFORCE", False)
     d = tmp_path / "backlog"
-    created = dev_status_storage.machine_id(d / "_machine_id", d)
+    created = work_tracker_storage.machine_id(d / "_machine_id", d)
     assert (d / "_machine_id").read_text() == created
     assert ("machine-id", "would-block") in outcomes()
 
@@ -585,24 +607,24 @@ def test_grill_and_adversarial_review_directory_creation_take_a_scope(
     assert sites == ["grill", "decisions"]
 
 
-def test_dev_status_mutation_writes_inside_the_migration_scope(tmp_path, monkeypatch):
-    # dev_status_mutation writes through dev_status_storage (TOOLKIT_DATA_VIA);
+def test_work_tracker_mutation_writes_inside_the_migration_scope(tmp_path, monkeypatch):
+    # work_tracker_mutation writes through work_tracker_storage (TOOLKIT_DATA_VIA);
     # prove a real mutation's save happens inside the scope.
-    import dev_status_mutation
+    import work_tracker_mutation
 
     d = tmp_path / "backlog"
     d.mkdir()
     (d / "_machine_id").write_text("0ee2ec8d")
     depths: list[int] = []
-    real_save = dev_status_storage.save_items
+    real_save = work_tracker_storage.save_items
 
     def spy(*a, **k):
         depths.append(migration_lock._depth())
         return real_save(*a, **k)
 
-    monkeypatch.setattr(dev_status_storage, "save_items", spy)
-    dev_status_mutation.add_item(
-        dev_status_mutation.NewItemRequest(id="scoped-item", summary="s"),
+    monkeypatch.setattr(work_tracker_storage, "save_items", spy)
+    work_tracker_mutation.add_item(
+        work_tracker_mutation.NewItemRequest(id="scoped-item", summary="s"),
         items_path=d / "items.json",
     )
     assert depths and all(depth >= 1 for depth in depths)

@@ -7,7 +7,7 @@ resolution, and resolved per-item claims straight off the raw `claimed_by`
 dicts. This module is the one place that read lives now:
 
 - `ClaimInfo` — the claim fields the guard actually reads, mapped from
-  `dev_status_impl._make_claim()`'s claim dict (`harness`, `pid_namespace`,
+  `work_tracker_impl._make_claim()`'s claim dict (`harness`, `pid_namespace`,
   `ancestors` and friends stay in the store, out of the protocol).
 - `BacklogClaimLookup` — the read-only protocol `guard_rails.evaluate()`
   depends on. Candidate 10 (`herdr_queue_runner`'s queue facade) reuses this
@@ -28,8 +28,8 @@ Environment
                        launched in, like GUARD_RAILS_OFF.
 
 Nothing here mutates the store, and nothing here imports `guard_rails` or
-`dev_status_impl` — the dependency direction is strictly
-guard_rails → this module → (types only) dev_status_storage.
+`work_tracker_impl` — the dependency direction is strictly
+guard_rails → this module → (types only) work_tracker_storage.
 
 Usage:
     from backlog_claim_lookup import BacklogClaimLookup, LocalClaimLookup
@@ -50,7 +50,7 @@ from typing import TYPE_CHECKING, Protocol, runtime_checkable
 import agent_toolkit_paths
 
 if TYPE_CHECKING:
-    from dev_status_storage import BacklogItem
+    from work_tracker_storage import BacklogItem
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "reader"
@@ -85,7 +85,7 @@ def backlog_items_path() -> Path:
 class ClaimInfo:
     """The fields of a claim record the guard's verdict logic reads.
 
-    Mapped from ``dev_status_impl._make_claim()``'s claim dict -- which also
+    Mapped from ``work_tracker_impl._make_claim()``'s claim dict -- which also
     carries ``harness``, ``pid_namespace`` and ``ancestors``; those stay in
     the store, out of this protocol. ``owner_pid`` is the durable claim
     holder found by the ancestor walk; ``pid`` is the short-lived invoking
@@ -134,7 +134,7 @@ class BacklogClaimLookup(Protocol):
     ``in_progress_items`` and ``claim_info`` back ``guard_rails.evaluate()``;
     ``ready_items`` is candidate 10's surface (the herdr queue facade) and
     has no consumer yet. Lookup by ``claim_info`` is by slug only -- the
-    item's ``id`` field; numeric dashboard positions are a dev_status.py CLI
+    item's ``id`` field; numeric dashboard positions are a work_tracker.py CLI
     concern and are not resolvable here."""
 
     def in_progress_items(self) -> list[BacklogItem]: ...
@@ -160,10 +160,10 @@ class LocalClaimLookup:
     new instance.
 
     ``ready_items`` is deliberately NOT the transitive READY walk
-    (``dev_status_impl._render_order``): it returns open-status items only,
+    (``work_tracker_impl._render_order``): it returns open-status items only,
     blocker-blind. No current consumer calls it; the blocker-graph
     semantics arrive with the queue-facade candidate, and the walk lives in
-    dev_status.py -- do not build readiness decisions on this method.
+    work_tracker.py -- do not build readiness decisions on this method.
     """
 
     def __init__(self, store_path: Path | None = None) -> None:

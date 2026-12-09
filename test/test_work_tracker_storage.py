@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Tests for dev_status_storage.py. Run with: python3 test_dev_status_storage.py
+"""Tests for work_tracker_storage.py. Run with: python3 test_work_tracker_storage.py
 
-Split out of test_dev_status.py (2026-09-18): dev_status_storage.py was
-extracted from dev_status_impl.py as a standalone pure-persistence module
+Split out of test_work_tracker.py (2026-09-18): work_tracker_storage.py was
+extracted from work_tracker_impl.py as a standalone pure-persistence module
 well before this file existed, but its direct unit tests stayed behind in
-the mega test file. Everything else in test_dev_status.py exercises
-dev_status_impl.py's CLI surface end-to-end (a characterization tier, not
+the mega test file. Everything else in test_work_tracker.py exercises
+work_tracker_impl.py's CLI surface end-to-end (a characterization tier, not
 unit tests of an extracted module), which is why it isn't also split by
-this same rule -- see agent-scripts/AGENTS.md's "dev_status stack: module
+this same rule -- see agent-scripts/AGENTS.md's "work_tracker stack: module
 map" for the pure-logic-vs-orchestration boundary that decides this.
 """
 
@@ -22,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 from pytest_shim import pytest
 
-import dev_status  # noqa: E402
-import dev_status_storage  # noqa: E402
+import work_tracker  # noqa: E402
+import work_tracker_storage  # noqa: E402
 import test_layouts  # noqa: E402
 
 
@@ -43,7 +43,7 @@ def make_item(slug, summary=None):
 
 
 class BacklogStorageExtractionTestCase(unittest.TestCase):
-    """Tests for the extracted dev_status_storage module and storage boundary."""
+    """Tests for the extracted work_tracker_storage module and storage boundary."""
 
     def test_storage_module_import_and_exports(self):
         expected_exports = [
@@ -73,11 +73,11 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
         ]
         for name in expected_exports:
             self.assertTrue(
-                hasattr(dev_status_storage, name),
-                f"dev_status_storage is missing expected export: {name}",
+                hasattr(work_tracker_storage, name),
+                f"work_tracker_storage is missing expected export: {name}",
             )
 
-    def test_storage_reexports_in_dev_status_impl(self):
+    def test_storage_reexports_in_work_tracker_impl(self):
         for name in (
             "load_items",
             "save_items",
@@ -92,8 +92,8 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
             "machine_id",
         ):
             self.assertTrue(
-                hasattr(dev_status, name),
-                f"dev_status (impl) missing backward-compatible export: {name}",
+                hasattr(work_tracker, name),
+                f"work_tracker (impl) missing backward-compatible export: {name}",
             )
 
     def test_both_modules_resolve_the_same_store_per_call(self):
@@ -112,17 +112,17 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
                         }
                     )
                 )
-                # Via dev_status
-                items1 = dev_status.load_items()
+                # Via work_tracker
+                items1 = work_tracker.load_items()
                 self.assertEqual([i["id"] for i in items1], ["storage-item-1"])
-                # Via dev_status_storage default resolution
-                items2 = dev_status_storage.load_items()
+                # Via work_tracker_storage default resolution
+                items2 = work_tracker_storage.load_items()
                 self.assertEqual([i["id"] for i in items2], ["storage-item-1"])
 
                 # Saving via storage updates the same file
                 items2.append(make_item("storage-item-2", summary="added"))
-                dev_status_storage.save_items(items2)
-                reloaded = dev_status.load_items()
+                work_tracker_storage.save_items(items2)
+                reloaded = work_tracker.load_items()
                 self.assertEqual(
                     [i["id"] for i in reloaded], ["storage-item-1", "storage-item-2"]
                 )
@@ -132,9 +132,9 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
             tmp_path = Path(tmp)
             lock_file = tmp_path / ".test.lock"
             # Same-thread nested acquisition should not block
-            with dev_status_storage.backlog_lock(
+            with work_tracker_storage.backlog_lock(
                 data_dir=tmp_path, lock_file=lock_file
-            ), dev_status_storage.backlog_lock(
+            ), work_tracker_storage.backlog_lock(
                 data_dir=tmp_path, lock_file=lock_file
             ):
                 pass
@@ -143,14 +143,14 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             archive_path = Path(tmp) / "items-archive.json"
             # Missing archive returns empty list
-            self.assertEqual(dev_status_storage.load_archive(archive_path), [])
+            self.assertEqual(work_tracker_storage.load_archive(archive_path), [])
 
             items = [
                 make_item("archived-1", summary="old done item 1"),
                 make_item("archived-2", summary="old done item 2"),
             ]
-            dev_status_storage.save_archive(items, archive_path)
-            loaded = dev_status_storage.load_archive(archive_path)
+            work_tracker_storage.save_archive(items, archive_path)
+            loaded = work_tracker_storage.load_archive(archive_path)
             self.assertEqual([i["id"] for i in loaded], ["archived-1", "archived-2"])
 
             # Verify schema format and indent
@@ -174,10 +174,10 @@ class BacklogStorageExtractionTestCase(unittest.TestCase):
                 make_item("item-archive-only", summary="archived only item"),
             ]
 
-            dev_status_storage.save_items(live_items, items_path)
-            dev_status_storage.save_archive(archive_items, archive_path)
+            work_tracker_storage.save_items(live_items, items_path)
+            work_tracker_storage.save_archive(archive_items, archive_path)
 
-            all_items = dev_status_storage.load_all_items(items_path, archive_path)
+            all_items = work_tracker_storage.load_all_items(items_path, archive_path)
             all_dict = {i["id"]: i["summary"] for i in all_items}
 
             self.assertEqual(
@@ -203,13 +203,13 @@ class JournalCrashSafetyTestCase(unittest.TestCase):
                 '{"ts":"2026-01-01T00:00:00+00:00","cmd":"a","rev":1}\n'
                 '{"ts":"2026-01-01T00:00:01+00:00","cmd":"b",'
             )
-            ok = dev_status_storage.append_journal_event(
+            ok = work_tracker_storage.append_journal_event(
                 {"cmd": "c"}, journal_file=jf, data_dir=tmp_path
             )
             self.assertTrue(ok)
             cmds = [
                 e["cmd"]
-                for e in dev_status_storage.read_journal_entries(journal_file=jf)
+                for e in work_tracker_storage.read_journal_entries(journal_file=jf)
             ]
             self.assertIn("c", cmds)
             self.assertNotIn("b", cmds)
@@ -221,7 +221,7 @@ class JournalCrashSafetyTestCase(unittest.TestCase):
                 '{"ts":"2026-01-01T00:00:00+00:00","cmd":"a","rev":1}\n'
                 '{"ts":"2026-01-01T00:00:01+00:00","cmd":"b",'
             )
-            entries = dev_status_storage.read_journal_entries(journal_file=jf)
+            entries = work_tracker_storage.read_journal_entries(journal_file=jf)
             self.assertEqual([e["cmd"] for e in entries], ["a"])
 
     @pytest.mark.regression(
@@ -233,9 +233,9 @@ class JournalCrashSafetyTestCase(unittest.TestCase):
             tmp_path = Path(tmp)
             jf = tmp_path / "journal.jsonl"
             with patch.object(
-                dev_status_storage.os, "fsync", side_effect=OSError("disk failure")
+                work_tracker_storage.os, "fsync", side_effect=OSError("disk failure")
             ):
-                ok = dev_status_storage.append_journal_event(
+                ok = work_tracker_storage.append_journal_event(
                     {"cmd": "x"}, journal_file=jf, data_dir=tmp_path
                 )
             self.assertFalse(ok)
@@ -251,9 +251,9 @@ class JournalCrashSafetyTestCase(unittest.TestCase):
             jf = sub / "journal.jsonl"
             called_dirs = []
             with patch.object(
-                dev_status_storage, "_fsync_dir", side_effect=called_dirs.append
+                work_tracker_storage, "_fsync_dir", side_effect=called_dirs.append
             ):
-                ok = dev_status_storage.append_journal_event(
+                ok = work_tracker_storage.append_journal_event(
                     {"cmd": "x"}, journal_file=jf
                 )
             self.assertTrue(ok)

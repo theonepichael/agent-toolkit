@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Canonical dev_status subcommand names, shared by CLI dispatch and slug validation.
+"""Canonical work_tracker subcommand names, shared by CLI dispatch and slug validation.
 
-Single source of truth for the ``dev_status.py`` subcommand surface. Both
-``dev_status_impl`` (argparse dispatch, ``choices``/metavar, and the
-``dispatch``/``SUBCOMMANDS`` drift check) and ``dev_status_mutation``
+Single source of truth for the ``work_tracker.py`` subcommand surface. Both
+``work_tracker_impl`` (argparse dispatch, ``choices``/metavar, and the
+``dispatch``/``SUBCOMMANDS`` drift check) and ``work_tracker_mutation``
 (reserved-slug validation in ``validate_slug``) import these rather than
 redefining them. Collapsed 2026-11-06 from two hand-maintained copies that
 had drifted: the mutation-side list was missing ``sendback``, ``slug-check``,

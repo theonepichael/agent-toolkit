@@ -5,8 +5,8 @@
 fully-implemented local sources (git commits, scoped backlog items) plus
 four adapter-backed sources (issue tracker, chat, email, calendar) that stay
 stubbed — and get reported under "skipped" — until the workplace's actual
-tools are known, plus dev_status.py's canonical pending-items list (read-only —
-mutate it via `dev_status.py pending add/update`, not here). All sources
+tools are known, plus work_tracker.py's canonical pending-items list (read-only —
+mutate it via `work_tracker.py pending add/update`, not here). All sources
 that support a time window use the same `since` boundary (last working day,
 or `--date` to override). See standup_adapters.py for the adapter
 interfaces.
@@ -181,8 +181,8 @@ def _config_from_mapping(config: dict[str, object]) -> StandupConfig:
 def load_canonical_pending(
     pending_file: Path | None = None,
 ) -> list[dict[str, object]]:
-    """Read-only view of dev_status.py's pending-items store. Mutate via
-    `dev_status.py pending add/update`, never here."""
+    """Read-only view of work_tracker.py's pending-items store. Mutate via
+    `work_tracker.py pending add/update`, never here."""
     target = pending_file if pending_file is not None else canonical_pending_file()
     if not target.exists():
         return []
@@ -456,7 +456,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="/standup skill CLI")
     # --quiet/-v are defined once, on every leaf subcommand parser only
     # (via this shared `parents=` parser) -- never on `parser` itself. See
-    # dev_status.py's build_parser() for the full rationale.
+    # work_tracker_impl.py's build_parser() for the full rationale.
     verbosity_parent = argparse.ArgumentParser(add_help=False)
     cli_common.add_verbosity_args(verbosity_parent)
     sub = parser.add_subparsers(dest="cmd")

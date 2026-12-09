@@ -293,7 +293,7 @@
       "reason": "Waits for a real harness subprocess to claim an item; its liveness is the subject."
     }
   ],
-  "test/test_dev_status.py": [
+  "test/test_work_tracker.py": [
     {
       "fingerprint": "[start] slug=my-slug status=in-progress rev=42 detail=\"Standard summary\"",
       "reason": "Deliberate serialization-contract test of format_compact_confirmation: pins exact field order, quoting, and ref placement (test/AGENTS.md wording-test exception; see comment in test_format_compact_confirmation_unit)."
@@ -335,7 +335,7 @@
       "reason": "Deliberate wording test: agents act on this deprecation line, and it must name both the retired variable and its replacement (see the test's deliberate-wording comment)."
     }
   ],
-  "test/test_dev_status_formatting.py": [
+  "test/test_work_tracker_formatting.py": [
     {
       "fingerprint": "in progress: 1, ready: 2, blocked: 3, in review: 4, done (latest 5 max): 5, pending: 6",
       "reason": "Exact formatted output of bucket_summary(); the recap-prompt fact format is the contract (see the test's deliberate-format comment)."
@@ -345,7 +345,7 @@
       "reason": "Exact formatted output of render_changelog(); the recap-prompt fact format is the contract (the reason must reach the recap model, named by summary not slug)."
     }
   ],
-  "test/test_dev_status_mutation.py": [
+  "test/test_work_tracker_mutation.py": [
     {
       "fingerprint": "[block] would create a cycle: item-one already depends on two-slug",
       "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
@@ -1059,7 +1059,7 @@
       "reason": "Wording contract: pins the explicit-roster guard's own message, so a test cannot pass on the old parser-level 'at least 2 distinct backends' error instead of reaching the new check."
     }
   ],
-  "agent-scripts/dev_status_mutation.py": [
+  "agent-scripts/work_tracker_mutation.py": [
     {
       "fingerprint": "os.replace in _publish_verifier_token",
       "reason": "Verifier-token publication renames the in-flight '.token.new' into place after the item save succeeds, so the old token stays valid until the new item is persisted — the same hash-gated rename protocol, not a content write."

@@ -1,7 +1,7 @@
 """Opt-in real-harness claim-liveness integration matrix.
 
 Each case asks one installed coding harness to run an isolated helper that
-starts a dev_status item, then holds the harness open while this test invokes
+starts a work_tracker item, then holds the harness open while this test invokes
 ``show`` from a separate process. This exercises real process ancestry rather
 than only synthetic ``/proc`` trees. It makes live model calls, so run it only
 when explicitly requested:
@@ -89,7 +89,7 @@ def _write_helper(workspace: Path, home: Path, item_id: str, harness: str) -> Pa
     helper = workspace / "claim_helper.py"
     ready = workspace / "ready"
     release = workspace / "release"
-    scripts = workspace / "agent-scripts" / "dev_status.py"
+    scripts = workspace / "agent-scripts" / "work_tracker.py"
     helper.write_text(
         "\n".join(
             [
@@ -219,7 +219,7 @@ def test_live_harness_claim_survives_separate_show(harness: str, tmp_path: Path)
     try:
         _wait_for_ready(ready, proc)
         show = subprocess.run(
-            [sys.executable, workspace / "agent-scripts" / "dev_status.py", "show", "harness-claim"],
+            [sys.executable, workspace / "agent-scripts" / "work_tracker.py", "show", "harness-claim"],
             env=dict(os.environ, HOME=str(home), WORK_TRACKER_RECAP_DISABLE="1"),
             capture_output=True,
             text=True,
@@ -264,7 +264,7 @@ def test_live_harnesses_share_dashboard_and_safe_takeover(tmp_path: Path) -> Non
                 text=True,
             )
             releases[harness] = workspace / "release"
-            scripts = workspace / "agent-scripts" / "dev_status.py"
+            scripts = workspace / "agent-scripts" / "work_tracker.py"
 
         for harness in harnesses:
             _wait_for_ready(tmp_path / harness / "ready", procs[harness])

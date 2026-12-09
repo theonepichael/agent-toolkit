@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Pure read-only facade over the dev_status backlog store.
+"""Pure read-only facade over the work_tracker backlog store.
 
-This module is deliberately not a replacement for the ``dev_status.py`` CLI
+This module is deliberately not a replacement for the ``work_tracker.py`` CLI
 read commands. ``cmd_show``, ``cmd_list`` and ``cmd_render`` perform a stale
 claim sweep that may bump the revision and save the store; these helpers do
 not. They expose the stored snapshot exactly as read by
-``dev_status_storage.load_items()`` and never sweep, journal, bump revisions,
+``work_tracker_storage.load_items()`` and never sweep, journal, bump revisions,
 or save.
 """
 
@@ -15,14 +15,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import dev_status_storage
-import dev_status_types
+import work_tracker_storage
+import work_tracker_types
 from backlog_claim_lookup import BacklogClaimLookup, ClaimInfo
-from dev_status_storage import BacklogItem
+from work_tracker_storage import BacklogItem
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "reader"
-TOOLKIT_DATA_VIA = ("dev_status_storage",)
+TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 
 @dataclass(frozen=True)
@@ -46,8 +46,8 @@ class BacklogSnapshot:
 
     @classmethod
     def from_path(cls, items_path: Path | None = None) -> BacklogSnapshot:
-        """Load one snapshot through :func:`dev_status_storage.load_items`."""
-        return cls(tuple(dev_status_storage.load_items(items_path)))
+        """Load one snapshot through :func:`work_tracker_storage.load_items`."""
+        return cls(tuple(work_tracker_storage.load_items(items_path)))
 
     def get_item(self, slug_or_id: str) -> BacklogItem | None:
         """Return the item whose stored ``id`` exactly matches ``slug_or_id``.
@@ -136,7 +136,7 @@ def claim_info(slug_or_id: str, *, items_path: Path | None = None) -> ClaimInfo 
 
 
 class DevStatusClaimLookup:
-    """``BacklogClaimLookup`` implementation over one dev_status snapshot."""
+    """``BacklogClaimLookup`` implementation over one work_tracker snapshot."""
 
     def __init__(self, items_path: Path | None = None) -> None:
         self._snapshot = BacklogSnapshot.from_path(items_path)
@@ -170,7 +170,7 @@ def _build_index(items: Sequence[BacklogItem]) -> dict[str, BacklogItem]:
 def _effective_blockers(item: BacklogItem, index: dict[str, BacklogItem]) -> list[str]:
     """Return blockers that keep ``item`` out of READY.
 
-    Mirrors ``dev_status_impl.effective_blockers`` for READY semantics:
+    Mirrors ``work_tracker_impl.effective_blockers`` for READY semantics:
     existing terminal (done or obe) blockers are satisfied; missing and
     non-terminal blockers remain unresolved. A malformed non-list
     ``blocked_by`` is treated as empty, matching the dashboard helper's
@@ -182,6 +182,6 @@ def _effective_blockers(item: BacklogItem, index: dict[str, BacklogItem]) -> lis
 
     result: list[str] = []
     for slug in blocked_by:
-        if not dev_status_types.blocker_resolved(index.get(slug)):
+        if not work_tracker_types.blocker_resolved(index.get(slug)):
             result.append(str(slug))
     return result

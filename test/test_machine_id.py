@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for dev_status_storage.machine_id(): stable, validated, persist-or-fail.
+"""Tests for work_tracker_storage.machine_id(): stable, validated, persist-or-fail.
 
 Run with: python3 test/test_machine_id.py (or under pytest).
 """
@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 
 import agent_toolkit_paths  # noqa: E402
-import dev_status_storage  # noqa: E402
+import work_tracker_storage  # noqa: E402
 import test_layouts  # noqa: E402
 
 AGENT_SCRIPTS = str(Path(__file__).resolve().parent.parent / "agent-scripts")
@@ -55,7 +55,7 @@ class MachineIdFixture(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def call(self) -> str:
-        return dev_status_storage.machine_id(self.mid_file, self.data_dir)
+        return work_tracker_storage.machine_id(self.mid_file, self.data_dir)
 
 
 class TestValidExisting(MachineIdFixture):
@@ -74,7 +74,7 @@ class TestValidExisting(MachineIdFixture):
         for legacy in ["0EE2EC8D", "0ee2ec8d00ff", "host-1.local_2", "a" * 64]:
             self.mid_file.write_text(legacy)
             self.assertEqual(self.call(), legacy)
-            result = dev_status_storage.repair_machine_id(self.mid_file, self.data_dir)
+            result = work_tracker_storage.repair_machine_id(self.mid_file, self.data_dir)
             self.assertEqual((result.action, result.machine_id), ("unchanged", legacy))
 
     def test_new_ids_are_eight_lowercase_hex(self) -> None:
@@ -98,7 +98,7 @@ class TestInvalidExisting(MachineIdFixture):
     def assert_rejected(self, content: bytes) -> None:
         self.data_dir.mkdir(parents=True)
         self.mid_file.write_bytes(content)
-        with self.assertRaises(dev_status_storage.MachineIdError) as ctx:
+        with self.assertRaises(work_tracker_storage.MachineIdError) as ctx:
             self.call()
         self.assertEqual(ctx.exception.path, self.mid_file)
         self.assertIn(str(self.mid_file), str(ctx.exception))
@@ -133,7 +133,7 @@ class TestInvalidExisting(MachineIdFixture):
         self.mid_file.write_text("0ee2ec8d")
         self.mid_file.chmod(0o000)
         try:
-            with self.assertRaises(dev_status_storage.MachineIdError):
+            with self.assertRaises(work_tracker_storage.MachineIdError):
                 self.call()
         finally:
             self.mid_file.chmod(0o644)
@@ -155,10 +155,10 @@ class TestCreation(MachineIdFixture):
         # Regression: this used to return a fresh random id on every call.
         self.data_dir.mkdir(parents=True)
         self.data_dir.chmod(0o555)
-        with self.assertRaises(dev_status_storage.MachineIdError) as ctx:
+        with self.assertRaises(work_tracker_storage.MachineIdError) as ctx:
             self.call()
         self.assertIn("cannot create machine id", str(ctx.exception))
-        with self.assertRaises(dev_status_storage.MachineIdError):
+        with self.assertRaises(work_tracker_storage.MachineIdError):
             self.call()
         self.assertFalse(self.mid_file.exists())
 
@@ -170,7 +170,7 @@ class TestCreation(MachineIdFixture):
             Path(dst).write_text("abcdef01")
             real_link(src, dst)  # raises FileExistsError
 
-        with patch.object(dev_status_storage.os, "link", racing_link):
+        with patch.object(work_tracker_storage.os, "link", racing_link):
             self.assertEqual(self.call(), "abcdef01")
         self.assertEqual(self.mid_file.read_text(), "abcdef01")
         leftovers = [p.name for p in self.data_dir.iterdir() if p.name.startswith(".machine_id_tmp_")]
@@ -184,7 +184,7 @@ class TestCreation(MachineIdFixture):
             seen.append(Path(dst).exists())
             real_link(src, dst)
 
-        with patch.object(dev_status_storage.os, "link", watching_link):
+        with patch.object(work_tracker_storage.os, "link", watching_link):
             self.call()
         self.assertEqual(seen, [False])
 
@@ -202,12 +202,12 @@ class TestConcurrentProcesses(MachineIdFixture):
                 f"""
                 import sys, time
                 sys.path.insert(0, {AGENT_SCRIPTS!r})
-                import dev_status_storage
+                import work_tracker_storage
                 from pathlib import Path
                 go = Path(sys.argv[3])
                 while not go.exists():
                     time.sleep(0.001)
-                print(dev_status_storage.machine_id(Path(sys.argv[1]), Path(sys.argv[2])))
+                print(work_tracker_storage.machine_id(Path(sys.argv[1]), Path(sys.argv[2])))
                 """
             )
         )
@@ -241,9 +241,9 @@ class TestCrashDuringPublish(MachineIdFixture):
                 f"""
                 import sys
                 sys.path.insert(0, {AGENT_SCRIPTS!r})
-                import dev_status_storage
+                import work_tracker_storage
                 from pathlib import Path
-                dev_status_storage.machine_id(Path(sys.argv[1]), Path(sys.argv[2]))
+                work_tracker_storage.machine_id(Path(sys.argv[1]), Path(sys.argv[2]))
                 """
             )
         )
@@ -265,9 +265,9 @@ class TestOperationIdentity(MachineIdFixture):
 
     def setUp(self) -> None:
         super().setUp()
-        import dev_status_mutation
+        import work_tracker_mutation
 
-        self.mut = dev_status_mutation
+        self.mut = work_tracker_mutation
         self.data_dir.mkdir(parents=True)
         self.items = self.data_dir / "items.json"
 
@@ -289,16 +289,16 @@ class TestOperationIdentity(MachineIdFixture):
         self.add("first-item")
         self.mid_file.write_text("bad id!")
         before = self.store_bytes()
-        with self.assertRaises(dev_status_storage.MachineIdError):
+        with self.assertRaises(work_tracker_storage.MachineIdError):
             self.add("second-item")
         self.assertEqual(self.store_bytes(), before)
 
     def test_lock_is_usable_after_an_identity_failure(self) -> None:
         self.mid_file.write_text("bad id!")
-        with self.assertRaises(dev_status_storage.MachineIdError):
+        with self.assertRaises(work_tracker_storage.MachineIdError):
             self.add("never-created")
-        self.assertEqual(dev_status_storage._backlog_lock_count, 0)
-        self.assertEqual(dev_status_storage._backlog_lock_fd, -1)
+        self.assertEqual(work_tracker_storage._backlog_lock_count, 0)
+        self.assertEqual(work_tracker_storage._backlog_lock_fd, -1)
         self.mid_file.write_text("0ee2ec8d")
         self.add("after-repair")
         self.assertIn("after-repair", self.items.read_text())
@@ -322,32 +322,32 @@ class TestOperationIdentity(MachineIdFixture):
 
     def test_snapshot_read_works_with_a_broken_id(self) -> None:
         self.mid_file.write_text("bad id!")
-        with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock", require_identity=False):
-            self.assertIsNone(dev_status_storage.operation_machine_id())
+        with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock", require_identity=False):
+            self.assertIsNone(work_tracker_storage.operation_machine_id())
 
     def test_nested_operation_on_another_store_is_refused(self) -> None:
         self.mid_file.write_text("0ee2ec8d")
         other = self.tmp / "other"
         other.mkdir()
         (other / "_machine_id").write_text("abcdef01")
-        with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
-            with self.assertRaises(dev_status_storage.BacklogLockStoreMismatch):
-                with dev_status_storage.backlog_lock(other, other / ".backlog.lock"):
+        with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
+            with self.assertRaises(work_tracker_storage.BacklogLockStoreMismatch):
+                with work_tracker_storage.backlog_lock(other, other / ".backlog.lock"):
                     pass
-        self.assertEqual(dev_status_storage._backlog_lock_count, 0)
+        self.assertEqual(work_tracker_storage._backlog_lock_count, 0)
 
     def test_lock_wait_diagnostic_needs_identity_and_never_raises(self) -> None:
         # The diagnostic goes to the journal of the store that was locked.
         journal = self.data_dir / "journal.jsonl"
         with patch.object(
-            dev_status_storage, "_BACKLOG_LOCK_WAIT_JOURNAL_THRESHOLD_SECONDS", -1
+            work_tracker_storage, "_BACKLOG_LOCK_WAIT_JOURNAL_THRESHOLD_SECONDS", -1
         ):
             self.mid_file.write_text("bad id!")
-            with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock", require_identity=False):
+            with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock", require_identity=False):
                 pass
             self.assertFalse(journal.exists())
             self.mid_file.write_text("0ee2ec8d")
-            with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
+            with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
                 pass
         kinds = [json.loads(line)["cmd"] for line in journal.read_text().splitlines()]
         self.assertEqual(kinds, ["lock-wait"])
@@ -355,17 +355,17 @@ class TestOperationIdentity(MachineIdFixture):
     def test_each_operation_rereads_the_id(self) -> None:
         # A long-lived process picks up a repair at its next operation.
         self.mid_file.write_text("0ee2ec8d")
-        with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
-            self.assertEqual(dev_status_storage.operation_machine_id(), "0ee2ec8d")
+        with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
+            self.assertEqual(work_tracker_storage.operation_machine_id(), "0ee2ec8d")
             self.mid_file.write_text("abcdef01")  # repaired by another process
-            self.assertEqual(dev_status_storage.operation_machine_id(), "0ee2ec8d")
-        with dev_status_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
-            self.assertEqual(dev_status_storage.operation_machine_id(), "abcdef01")
+            self.assertEqual(work_tracker_storage.operation_machine_id(), "0ee2ec8d")
+        with work_tracker_storage.backlog_lock(self.data_dir, self.data_dir / ".backlog.lock"):
+            self.assertEqual(work_tracker_storage.operation_machine_id(), "abcdef01")
 
 
 class TestRepair(MachineIdFixture):
-    def repair(self) -> "dev_status_storage.MachineIdRepair":
-        return dev_status_storage.repair_machine_id(self.mid_file, self.data_dir)
+    def repair(self) -> "work_tracker_storage.MachineIdRepair":
+        return work_tracker_storage.repair_machine_id(self.mid_file, self.data_dir)
 
     def backups(self) -> list[Path]:
         return sorted(self.data_dir.glob("_machine_id.bad-*"))
@@ -419,7 +419,7 @@ class TestRepair(MachineIdFixture):
         self.mid_file.write_text("0ee2ec8d")
         self.mid_file.chmod(0o000)
         try:
-            with self.assertRaises(dev_status_storage.MachineIdError) as ctx:
+            with self.assertRaises(work_tracker_storage.MachineIdError) as ctx:
                 self.repair()
             self.assertIn("never replaced", str(ctx.exception))
         finally:
@@ -432,7 +432,7 @@ class TestRepair(MachineIdFixture):
         self.data_dir.mkdir(parents=True)
         self.mid_file.write_text("bad id!")
         self.data_dir.chmod(0o555)
-        with self.assertRaises(dev_status_storage.MachineIdError) as ctx:
+        with self.assertRaises(work_tracker_storage.MachineIdError) as ctx:
             self.repair()
         self.assertIn("writable", str(ctx.exception))
 
@@ -446,12 +446,12 @@ class TestRepair(MachineIdFixture):
                 f"""
                 import sys, time
                 sys.path.insert(0, {AGENT_SCRIPTS!r})
-                import dev_status_storage
+                import work_tracker_storage
                 from pathlib import Path
                 go = Path(sys.argv[3])
                 while not go.exists():
                     time.sleep(0.001)
-                r = dev_status_storage.repair_machine_id(Path(sys.argv[1]), Path(sys.argv[2]))
+                r = work_tracker_storage.repair_machine_id(Path(sys.argv[1]), Path(sys.argv[2]))
                 print(r.action, r.machine_id)
                 """
             )
@@ -473,7 +473,7 @@ class TestRepair(MachineIdFixture):
 
 
 REPO = Path(__file__).resolve().parent.parent
-DEV_STATUS = str(REPO / "agent-scripts" / "dev_status.py")
+DEV_STATUS = str(REPO / "agent-scripts" / "work_tracker.py")
 RUNNER = str(REPO / "agent-scripts" / "to_tickets_runner.py")
 
 
@@ -585,7 +585,7 @@ class TestCliWithBrokenId(unittest.TestCase):
     def _detached_regen_children(self) -> set[int]:
         """PIDs of `_internal-regen` children whose environ carries this HOME."""
         home_field = f"HOME={self.home}".encode()
-        impl_field = str((REPO / "agent-scripts" / "dev_status_impl.py").resolve()).encode()
+        impl_field = str((REPO / "agent-scripts" / "work_tracker_impl.py").resolve()).encode()
         found: set[int] = set()
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
@@ -596,7 +596,7 @@ class TestCliWithBrokenId(unittest.TestCase):
                 continue
             argv = cmdline.split(b"\0")
             # The detached child's exact argv is [python,
-            # <repo>/agent-scripts/dev_status_impl.py, _internal-regen].
+            # <repo>/agent-scripts/work_tracker_impl.py, _internal-regen].
             # Match argv elements precisely, not substrings, so a candidate is
             # already this repo's child and not another worktree's or an
             # unrelated process.

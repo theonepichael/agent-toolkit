@@ -44,7 +44,7 @@ falling back to the slug-named branch heuristic where no live marker exists.
 Such a write is denied
 unless the calling session holds an active claim on that item. Session
 identity is the claim's ``owner_pid`` -- the harness process the claim's
-``dev_status.py start`` run anchored to by walking its ancestor chain --
+``work_tracker.py start`` run anchored to by walking its ancestor chain --
 found alive in the guard process's own walked ancestor chain (or equal to
 the walk's resolved owner, tolerating an extra spawn wrapper). On the same
 machine, liveness is the only test: a live owner is active however old the
@@ -61,7 +61,7 @@ of that worktree's branch. A git-side check (refuse a commit unless the
 committing session holds the claim) is the fallback if a real collision ever
 shows up, since it sees resolved state and leaves reads alone. Also, a harness
 running inside a container/other PID namespace sees every claim as
-foreign and is denied (kill-based liveness, as in dev_status.py itself, also
+foreign and is denied (kill-based liveness, as in work_tracker.py itself, also
 tolerates PID reuse).
 
 Two narrower gaps are accepted around a multi-path ``apply_patch``: the
@@ -807,15 +807,15 @@ def _session_identity() -> tuple[str, int, list[int]]:
 
     The guard runs as a child of the harness process -- directly for the
     hook-spawning harnesses, in-process for pi/opencode's extension spawns
-    -- so the same ancestor walk a claim's ``dev_status.py start`` used
-    anchors both to the same owner. dev_status_impl is imported lazily so a
+    -- so the same ancestor walk a claim's ``work_tracker.py start`` used
+    anchors both to the same owner. work_tracker_impl is imported lazily so a
     repo with no in-progress items never pays the import.
     """
-    import dev_status_impl
+    import work_tracker_impl
 
-    owner, ancestors = dev_status_impl._find_owner_pid()
+    owner, ancestors = work_tracker_impl._find_owner_pid()
     chain = [int(a["pid"]) for a in ancestors]
-    return dev_status_impl.machine_id(), owner, chain
+    return work_tracker_impl.machine_id(), owner, chain
 
 
 def _claim_is_active(
@@ -828,19 +828,19 @@ def _claim_is_active(
     spawn wrapper); an owner recorded but dead means the claim is not
     active, whatever the age. A claim from a different machine is never
     this session's, whatever its TTL says -- the TTL only governs whether
-    ``dev_status.py start`` may take the claim over, not whether the guard
+    ``work_tracker.py start`` may take the claim over, not whether the guard
     grants a write.
     """
     if claim is None or claim.machine_id != current_machine:
         return False
-    import dev_status_impl
+    import work_tracker_impl
 
     claim_owner = claim.owner_pid
     if claim_owner <= 0:
-        return claim.pid > 0 and dev_status_impl._is_pid_alive(claim.pid)
+        return claim.pid > 0 and work_tracker_impl._is_pid_alive(claim.pid)
     if claim_owner != owner_pid and claim_owner not in chain:
         return False
-    return dev_status_impl._is_pid_alive(claim_owner)
+    return work_tracker_impl._is_pid_alive(claim_owner)
 
 
 def _claim_holder_alive(claim: ClaimInfo | None, current_machine: str) -> bool:
@@ -848,15 +848,15 @@ def _claim_holder_alive(claim: ClaimInfo | None, current_machine: str) -> bool:
     used only to phrase the deny reason (a foreign live claim vs a dead or
     expired one), never to grant a write. Cross-machine claims are liveness-
     uncheckable, so their TTL stands in for liveness, mirroring
-    dev_status's collision semantics."""
+    work_tracker's collision semantics."""
     if claim is None:
         return False
-    import dev_status_impl
+    import work_tracker_impl
 
     if claim.machine_id == current_machine:
-        if claim.owner_pid > 0 and dev_status_impl._is_pid_alive(claim.owner_pid):
+        if claim.owner_pid > 0 and work_tracker_impl._is_pid_alive(claim.owner_pid):
             return True
-        return claim.pid > 0 and dev_status_impl._is_pid_alive(claim.pid)
+        return claim.pid > 0 and work_tracker_impl._is_pid_alive(claim.pid)
     stamp = claim.last_active or claim.claimed_at or ""
     if not stamp:
         return False
@@ -869,7 +869,7 @@ def _claim_holder_alive(claim: ClaimInfo | None, current_machine: str) -> bool:
     return (
         0
         <= (datetime.now(UTC) - dt).total_seconds()
-        < (dev_status_impl._claim_ttl_seconds())
+        < (work_tracker_impl._claim_ttl_seconds())
     )
 
 
@@ -916,11 +916,11 @@ def _evaluate_claim(
     if not pointed:
         return Verdict("allow")
 
-    import dev_status_storage  # lazy, like dev_status_impl in _session_identity
+    import work_tracker_storage  # lazy, like work_tracker_impl in _session_identity
 
     try:
         current_machine, owner_pid, chain = _session_identity()
-    except dev_status_storage.MachineIdError as exc:
+    except work_tracker_storage.MachineIdError as exc:
         # A missing or broken machine id means claims cannot be attributed
         # to this session; fail closed with the repair hint rather than
         # crashing the hook (a crash gives no verdict and some adapters then
@@ -960,7 +960,7 @@ def _evaluate_claim(
         "deny",
         f"Refusing to write to '{req.path}': backlog item(s) {slugs} in "
         "progress but not actively claimed by this session. Run: "
-        f"dev_status.py start <slug> (claims the item, reclaims a dead "
+        f"work_tracker.py start <slug> (claims the item, reclaims a dead "
         f"claim) and work in the worktree it requires.",
         rule="unclaimed-item-write",
     )
@@ -1249,7 +1249,7 @@ def live_install_repo(home: Path | None = None) -> Path | None:
         return Path(override).resolve()
     if home is None:
         home = Path.home()
-    for script_name in ("guard_rails.py", "dev_status.py"):
+    for script_name in ("guard_rails.py", "work_tracker.py"):
         candidate = home / ".agent-toolkit" / "scripts" / script_name
         if candidate.is_symlink():
             try:
@@ -1618,8 +1618,8 @@ def _checkout_off_default_reason(
                 f"Refusing to switch the live install checkout of {target_info.toplevel} "
                 f"off its default branch ('{target_info.branch}'). Harness scripts are symlinked "
                 f"into this checkout and run live from it. Do this work in a worktree instead: "
-                f"python3 ~/.agent-toolkit/scripts/dev_status.py worktree <slug> "
-                f"(or dev_status.py integration-merge to land integration-branch work)."
+                f"python3 ~/.agent-toolkit/scripts/work_tracker.py worktree <slug> "
+                f"(or work_tracker.py integration-merge to land integration-branch work)."
             )
 
     return None
