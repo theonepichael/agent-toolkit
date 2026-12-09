@@ -435,6 +435,68 @@ spaced-path layouts), plus a bash parse/source check. The live headless check
 against the installed CLI belongs to the foreman at landing, not to the
 worker.
 
+Live check at landing (2026-12-08, CLI 1.0.120): from a directory outside the
+repo, `copilot-work -p /dashboard` ran
+`DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py render` with
+no path prompt. The same run with the previous alias was refused with
+`Denied, no one to approve shell path (~/.agent-toolkit/scripts/dev_status.py)`.
+
+## 7. Foreman worker live proof (2026-12-08, CLI 1.0.120, Copilot Pro)
+
+A full foreman run with a Copilot worker (`herdr_queue_runner.py launch
+--kind copilot --model mai-code-2-flash --handoff`): launch, claim, spec,
+implementation, two cross-model diff reviews, one send-back, commit gate,
+handoff and landing (`7857a63`). Each point below was observed in that run's
+`~/.copilot/session-state/<id>/events.jsonl` or at the foreman, not inferred.
+
+- **No path prompts with `--allow-all-paths`.** 69 minutes and 289 tool calls
+  with no path-access prompt, while the worker read
+  `~/.agent-toolkit/scripts/*` (symlinks into the main checkout) and wrote in
+  its worktree.
+- **Guard hooks fire on every call.** `preToolUse` ran 231 times and
+  `postToolUse` 281 times, all successful. In an earlier session with an item
+  in progress, a `create` into the main checkout was refused ("Denied by
+  preToolUse hook"), while a shell `echo > file` got through — the shell gap
+  `guard_rails.py` documents under "Accepted gaps".
+- **Worktree pin.** The launch prompt carries the prepared worktree path
+  (`cb8d1e5`); the session's `session.start` context records that worktree as
+  its `cwd` and `gitRoot`.
+- **AIC metering is complete.** `watch` read the session's AIC live and
+  reported it `complete: true` in each report (24.8 AIC at the last report
+  before the commit); the `session.shutdown` accounting snapshot recorded 25.5
+  AIC for the whole session with `aiCreditsStatus: complete`. On the next
+  Copilot worker run, `watch`'s last figure (13.240907 AIC) equalled that
+  session's shutdown snapshot exactly. Every user-role
+  prompt — the launch and each foreman send-back or
+  approval — is billed as one premium request (6 for this run).
+- **Handoff from the event log.** `handoff` returned the `FOREMAN-HANDOFF`
+  line with `source: session`, independent of the pane's scroll position.
+- **Question pickers.** `answer --other` (cancel the `ask_user` call, then
+  prompt the text) worked every time. `answer --option`/`--index` returned
+  `needs_manual` on every gate until `bdb1355`: mai-code-2-flash omits the
+  schema's top-level `"type"`, and phrases yes/no gates (the commit approval)
+  as a single `boolean` field, neither of which the parser accepted. After
+  `bdb1355`, the next Copilot worker's commit gate (the same untyped boolean
+  schema) was approved live with `answer --option Yes`, which Copilot recorded
+  as `Answer: Yes (schema value: true)`. Schemas
+  are written by the model, so their shape varies by model. Once in the
+  session the model sent a schema Copilot itself rejected
+  (`requestedSchema.properties: Required`) and retried.
+- **Nested instructions.** Copilot attaches a nested `AGENTS.md` when a tool
+  first touches a file in that directory (session log: "Discovered
+  instruction" for `test/AGENTS.md`, `agent-scripts/AGENTS.md`,
+  `pi/AGENTS.md`), as Claude Code does.
+- **Shell environment.** Copilot's shell sets `COPILOT_CLI=1` and
+  `COPILOT_AGENT_SESSION_ID` (live probe, 2026-12-08); `dev_status.py` claims
+  read `COPILOT_CLI` to label the harness (`ab14feb`).
+- **Model availability.** `mai-code-2` fails every interactive turn on Copilot
+  Pro with 400 "no model endpoints available" (headless `-p` works); use
+  `mai-code-2-flash`. Workers ran at Copilot's default reasoning effort
+  (`medium`) until launch began passing `--reasoning-effort`.
+- **Where the time went.** About 45 of the 69 minutes were spent waiting on
+  the adversarial-review and review-diff backends; the first in-repo write came
+  15 minutes after start.
+
 ---
 
 ## Sources
