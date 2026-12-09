@@ -14,13 +14,14 @@ import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 // opencode's separate `external_directory` permission has no Pi analog.
 //
 // Pi's one recorded exception: the scripts that have a native Pi tool
-// (dev_status.py, grill.py, adversarial_review.py, decision_registry.py, plus the
-// DEVSTATUS_AGENT=1 forms) are NOT allowlisted here. Each is wrapped by an
-// extension in pi/extensions/ that replaces raw bash calls; leaving the bash
-// pattern allowed would let the model bypass the tool silently. Dropping to
-// the default ask makes a direct bash call require confirmation (or fail
-// headless), pushing usage toward the tool. The tool's own pi.exec calls never
-// go through the tool_call event this gate hooks.
+// (dev_status.py / work_tracker.py — both names during the rename window —
+// grill.py, adversarial_review.py, decision_registry.py, plus the
+// DEVSTATUS_AGENT=1 / WORK_TRACKER_AGENT=1 forms) are NOT allowlisted here.
+// Each is wrapped by an extension in pi/extensions/ that replaces raw bash
+// calls; leaving the bash pattern allowed would let the model bypass the tool
+// silently. Dropping to the default ask makes a direct bash call require
+// confirmation (or fail headless), pushing usage toward the tool. The tool's
+// own pi.exec calls never go through the tool_call event this gate hooks.
 //
 // Neutral pattern grammar (see permission_matrix.py): `*` matches any text
 // including newlines; a trailing ` *` that is the only `*` also matches the
@@ -129,7 +130,10 @@ export const ASK_PATTERNS: string[] = [
   "git -C <dir> difftool*",
   "sort -o *",
 ];
-export const DENY_PATTERNS: string[] = ["python3 ~/.agent-toolkit/scripts/dev_status.py prune*"];
+export const DENY_PATTERNS: string[] = [
+  "python3 ~/.agent-toolkit/scripts/dev_status.py prune*",
+  "python3 ~/.agent-toolkit/scripts/work_tracker.py prune*",
+];
 // <permission-matrix:end>
 
 export type PatternMode = "start" | "anywhere";

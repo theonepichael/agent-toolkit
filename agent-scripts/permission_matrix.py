@@ -98,7 +98,9 @@ class TokenException:
 
 
 _SCRIPTS = "~/.agent-toolkit/scripts"
+# rename-transition: remove after the clean-break renames
 _DEVSTATUS = f"python3 {_SCRIPTS}/dev_status.py *"
+_WORKTRACKER = f"python3 {_SCRIPTS}/work_tracker.py *"
 
 
 def _allow(group: str, *patterns: str, note: str = "") -> tuple[Rule, ...]:
@@ -136,7 +138,9 @@ RULES: tuple[Rule, ...] = (
     *_allow(
         "toolkit-scripts",
         f"python3 {_SCRIPTS}/herdr_queue_runner.py *",
+        # rename-transition: remove after the clean-break renames
         f"python3 {_SCRIPTS}/dev_status.py *",
+        _WORKTRACKER,
         f"python3 {_SCRIPTS}/grill.py *",
         f"python3 {_SCRIPTS}/adversarial_review.py *",
         f"python3 {_SCRIPTS}/settings_seed_drift_check.py *",
@@ -145,8 +149,11 @@ RULES: tuple[Rule, ...] = (
         "python3 agent-scripts/decision_registry.py *",
         f"python3 {_SCRIPTS}/worktree.py *",
         # Narrowed from `DEVSTATUS_AGENT=1 python3 *`, which allowed any script.
+        # rename-transition: remove after the clean-break renames (next two)
         f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
         f"env DEVSTATUS_AGENT=1 {_DEVSTATUS}",
+        f"WORK_TRACKER_AGENT=1 {_WORKTRACKER}",
+        f"env WORK_TRACKER_AGENT=1 {_WORKTRACKER}",
     ),
     *_allow(
         "repo-scripts",
@@ -237,7 +244,9 @@ RULES: tuple[Rule, ...] = (
     Rule(f"git -C {DIR_TOKEN} difftool*", Tier.ASK, "git-gates"),
     # sort -o writes its output into a file, overwriting it.
     Rule("sort -o *", Tier.ASK, "read-only", "`sort -o FILE` overwrites FILE"),
+    # rename-transition: remove after the clean-break renames
     Rule(f"python3 {_SCRIPTS}/dev_status.py prune*", Tier.DENY, "toolkit-scripts"),
+    Rule(f"python3 {_SCRIPTS}/work_tracker.py prune*", Tier.DENY, "toolkit-scripts"),
 )
 
 
@@ -267,13 +276,18 @@ EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
     *(
         PatternException("pi", p, _PI_NATIVE_TOOL_REASON)
         for p in (
+            # rename-transition: remove after the clean-break renames
             f"python3 {_SCRIPTS}/dev_status.py *",
+            _WORKTRACKER,
             f"python3 {_SCRIPTS}/grill.py *",
             f"python3 {_SCRIPTS}/adversarial_review.py *",
             f"python3 {_SCRIPTS}/decision_registry.py *",
             "python3 agent-scripts/decision_registry.py *",
+            # rename-transition: remove after the clean-break renames (next two)
             f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
             f"env DEVSTATUS_AGENT=1 {_DEVSTATUS}",
+            f"WORK_TRACKER_AGENT=1 {_WORKTRACKER}",
+            f"env WORK_TRACKER_AGENT=1 {_WORKTRACKER}",
         )
     ),
     *(

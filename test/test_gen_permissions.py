@@ -31,6 +31,12 @@ CORPUS = json.loads(
         encoding="utf-8"
     )
 )["cases"]
+_BOTH_BYPASS_SHAPES = (
+    "DEVSTATUS_AGENT=1 python3 *",
+    "env DEVSTATUS_AGENT=1 python3 *",
+    "WORK_TRACKER_AGENT=1 python3 *",
+    "env WORK_TRACKER_AGENT=1 python3 *",
+)
 TARGET_FILES = (
     "claude/settings.json",
     "claude/settings.work.json",
@@ -85,9 +91,9 @@ class CompileTests(unittest.TestCase):
             self.assertEqual(
                 perms["allow"], [f"Bash({p})" for p in neutral[Tier.ALLOW]], rel
             )
-            self.assertEqual(len(perms["allow"]), 73)
+            self.assertEqual(len(perms["allow"]), 76)
             self.assertEqual(len(perms["ask"]), 18)
-            self.assertEqual(len(perms["deny"]), 2)
+            self.assertEqual(len(perms["deny"]), 4)
             self.assertIn("Bash(git commit*)", perms["ask"])
             self.assertIn("Bash(git -C * commit*)", perms["ask"])
             self.assertIn("Bash(git difftool*)", perms["ask"])
@@ -102,9 +108,9 @@ class CompileTests(unittest.TestCase):
         verdicts = [v for _, v in items[1:]]
         # allows, then asks, then denies, so last-match-wins gives deny>ask>allow
         self.assertEqual(verdicts, sorted(verdicts, key=["allow", "ask", "deny"].index))
-        self.assertEqual(verdicts.count("allow"), 72)
+        self.assertEqual(verdicts.count("allow"), 75)
         self.assertEqual(verdicts.count("ask"), 18)
-        self.assertEqual(verdicts.count("deny"), 2)
+        self.assertEqual(verdicts.count("deny"), 4)
         self.assertEqual(bash["git commit*"], "ask")
         self.assertEqual(bash["git -C * commit*"], "ask")
         self.assertEqual(bash["git difftool*"], "ask")
@@ -136,12 +142,13 @@ class CompileTests(unittest.TestCase):
         for pattern in neutral[Tier.ALLOW] + neutral[Tier.ASK] + neutral[Tier.DENY]:
             self.assertIn(json.dumps(pattern), region)
         self.assertNotIn("dev_status.py *", region)
+        self.assertNotIn("work_tracker.py *", region)
 
     def test_bypass_patterns_never_allowed(self) -> None:
         bash = _compiled_json("opencode/opencode.jsonc")["permission"]["bash"]
         allowed = {k for k, v in bash.items() if v == "allow"}
         self.assertFalse(allowed & set(settings_seed._BYPASS_BASH_PATTERNS))
-        for pattern in ("DEVSTATUS_AGENT=1 python3 *", "sed -n *", "find *"):
+        for pattern in _BOTH_BYPASS_SHAPES + ("sed -n *", "find *"):
             self.assertIn(pattern, settings_seed._BYPASS_BASH_PATTERNS)
 
 

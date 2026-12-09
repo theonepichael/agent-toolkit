@@ -4,6 +4,7 @@
     "bash": {
       "*": "ask",
       "python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
+      "python3 ~/.agent-toolkit/scripts/work_tracker.py *": "allow",
       "python3 ~/.agent-toolkit/scripts/grill.py *": "allow",
       "python3 ~/.agent-toolkit/scripts/adversarial_review.py *": "allow",
       "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *": "allow",
@@ -13,6 +14,8 @@
       "python3 ~/.agent-toolkit/scripts/worktree.py *": "allow",
       "DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
       "env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
+      "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *": "allow",
+      "env WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *": "allow",
       "./scripts/bootstrap-worktree.sh*": "allow",
       "scripts/bootstrap-worktree.sh*": "allow",
       "npm install*": "allow",
@@ -94,7 +97,9 @@
       "sort -o *": "ask",
       "* sort -o *": "ask",
       "python3 ~/.agent-toolkit/scripts/dev_status.py prune*": "deny",
-      "* python3 ~/.agent-toolkit/scripts/dev_status.py prune*": "deny"
+      "* python3 ~/.agent-toolkit/scripts/dev_status.py prune*": "deny",
+      "python3 ~/.agent-toolkit/scripts/work_tracker.py prune*": "deny",
+      "* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*": "deny"
     },
     "external_directory": {
       "~/.claude/**": "allow",

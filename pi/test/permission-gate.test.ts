@@ -438,10 +438,13 @@ describe("patternToRegExp: neutral grammar", () => {
 
 describe("classify: generated policy", () => {
   test("the generated lists are non-empty and git commit is an ask everywhere", () => {
+    // Pi keeps both backlog CLI forms out of its allowlist, so the three new
+    // work_tracker.py allows are cancelled by three new exceptions: net 84.
     expect(ALLOW_PATTERNS.length).toBe(84);
     expect(ASK_PATTERNS).toContain("git commit*");
     expect(ASK_PATTERNS).toContain("git -C <dir> commit*");
     expect(DENY_PATTERNS).toContain("python3 ~/.agent-toolkit/scripts/dev_status.py prune*");
+    expect(DENY_PATTERNS).toContain("python3 ~/.agent-toolkit/scripts/work_tracker.py prune*");
   });
 
   test("an ask rule beats an allow rule", () => {
@@ -451,11 +454,15 @@ describe("classify: generated policy", () => {
   });
 
   test("the prune deny holds behind wrappers and assignments", () => {
-    const prune = "python3 ~/.agent-toolkit/scripts/dev_status.py prune";
-    expect(classify(prune)).toBe("deny");
-    expect(classify(`DEVSTATUS_AGENT=1 ${prune}`)).toBe("deny");
-    expect(classify(`env -i ${prune}`)).toBe("deny");
-    expect(classify(`nice -n 5 ${prune}`)).toBe("deny");
+    for (const [prune, agent] of [
+      ["python3 ~/.agent-toolkit/scripts/dev_status.py prune", "DEVSTATUS_AGENT=1"],
+      ["python3 ~/.agent-toolkit/scripts/work_tracker.py prune", "WORK_TRACKER_AGENT=1"],
+    ]) {
+      expect(classify(prune)).toBe("deny");
+      expect(classify(`${agent} ${prune}`)).toBe("deny");
+      expect(classify(`env -i ${prune}`)).toBe("deny");
+      expect(classify(`nice -n 5 ${prune}`)).toBe("deny");
+    }
   });
 
   test("every case in the shared cross-harness corpus", () => {

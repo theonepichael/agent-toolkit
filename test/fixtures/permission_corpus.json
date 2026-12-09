@@ -190,6 +190,73 @@
       "pi": "ask"
     },
     {
+      "command": "python3 ~/.agent-toolkit/scripts/work_tracker.py show 4",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "ask",
+      "note": "both-name window: new CLI form"
+    },
+    {
+      "command": "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "ask",
+      "note": "both-name window: env-prefixed form"
+    },
+    {
+      "command": "env WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "ask",
+      "note": "both-name window: env wrapper form"
+    },
+    {
+      "command": "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py prune",
+      "claude": "deny",
+      "opencode": "deny",
+      "pi": "deny",
+      "note": "red baseline: new-name prune is ask before the deny lands"
+    },
+    {
+      "command": "env WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py prune",
+      "claude": "deny",
+      "opencode": "deny",
+      "pi": "deny"
+    },
+    {
+      "command": "env -i python3 ~/.agent-toolkit/scripts/work_tracker.py prune --yes",
+      "claude": "deny",
+      "opencode": "deny",
+      "pi": "deny",
+      "note": "wrapper with arguments"
+    },
+    {
+      "command": "nice -n 5 python3 ~/.agent-toolkit/scripts/work_tracker.py prune",
+      "claude": "deny",
+      "opencode": "deny",
+      "pi": "deny",
+      "note": "wrapper with arguments"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/work_tracker.py prune --dry-run",
+      "claude": "deny",
+      "opencode": "deny",
+      "pi": "deny"
+    },
+    {
+      "command": "WORK_TRACKER_AGENT=1 python3 other.py",
+      "claude": "ask",
+      "opencode": "ask",
+      "pi": "ask",
+      "note": "narrowed from any python3 script"
+    },
+    {
+      "command": "env WORK_TRACKER_AGENT=1 python3 other.py",
+      "claude": "ask",
+      "opencode": "ask",
+      "pi": "ask"
+    },
+    {
       "command": "python3 ~/.agent-toolkit/scripts/worktree.py slug",
       "claude": "allow",
       "opencode": "allow",

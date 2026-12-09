@@ -376,9 +376,13 @@ _BYPASS_BASH_PATTERNS = (
     "copilot *",
     # Dropped from the shared allow when permission_matrix.py replaced the
     # hand-kept lists; fix never removes a live allow, so a live config that
-    # still has one is surfaced here instead.
+    # still has one is surfaced here instead. Both env spellings are permanent
+    # security detectors, not transition aliases: a live broad allow running
+    # any python3 script stays dangerous after the old CLI is removed.
     "DEVSTATUS_AGENT=1 python3 *",  # any python3 script, not just dev_status.py
     "env DEVSTATUS_AGENT=1 python3 *",
+    "WORK_TRACKER_AGENT=1 python3 *",
+    "env WORK_TRACKER_AGENT=1 python3 *",
     "find *",  # -exec/-delete/-fprint run commands or write files
     "sed -n *",  # GNU sed's e/w commands run shell or write files
 )

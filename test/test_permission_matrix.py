@@ -135,18 +135,24 @@ class RulesForTests(unittest.TestCase):
 
     def test_pi_omits_native_tool_scripts(self) -> None:
         allow = pm.rules_for("pi")[Tier.ALLOW]
-        for script in ("dev_status.py", "grill.py", "adversarial_review.py", "decision_registry.py"):
+        for script in (
+            "dev_status.py",
+            "work_tracker.py",
+            "grill.py",
+            "adversarial_review.py",
+            "decision_registry.py",
+        ):
             self.assertFalse([p for p in allow if script in p], script)
 
     def test_per_target_counts(self) -> None:
         counts = {
             t: tuple(len(pm.rules_for(t)[tier]) for tier in Tier) for t in pm.TARGETS
         }
-        self.assertEqual(len(pm.shared_allow()), 92)
-        self.assertEqual(counts["claude"], (73, 9, 1))
-        self.assertEqual(counts["claude-work"], (73, 9, 1))
-        self.assertEqual(counts["opencode"], (72, 9, 1))
-        self.assertEqual(counts["pi"], (84, 9, 1))
+        self.assertEqual(len(pm.shared_allow()), 95)
+        self.assertEqual(counts["claude"], (76, 9, 2))
+        self.assertEqual(counts["claude-work"], (76, 9, 2))
+        self.assertEqual(counts["opencode"], (75, 9, 2))
+        self.assertEqual(counts["pi"], (84, 9, 2))
 
     def test_work_profile_matches_personal(self) -> None:
         self.assertEqual(pm.rules_for("claude"), pm.rules_for("claude-work"))
@@ -157,6 +163,8 @@ class RulesForTests(unittest.TestCase):
             "find *",
             "sed -n *",
             "DEVSTATUS_AGENT=1 python3 *",
+            "WORK_TRACKER_AGENT=1 python3 *",
+            "env WORK_TRACKER_AGENT=1 python3 *",
             "git checkout*",
             "git branch*",
             "git worktree*",

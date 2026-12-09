@@ -157,6 +157,10 @@
     {
       "fingerprint": "python3 ~/.agent-toolkit/scripts/dev_status.py prune*",
       "reason": "Deny-list glob pattern: asserts the prune command is in DENY_PATTERNS."
+    },
+    {
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/work_tracker.py prune*",
+      "reason": "Deny-list glob pattern: asserts the new-name prune command is in DENY_PATTERNS."
     }
   ],
   "pi/test/question-tool.test.ts": [

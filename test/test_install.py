@@ -1324,6 +1324,8 @@ def test_opencode_bypass_drift_covers_all_extended_patterns():
         "nohup *",
         "DEVSTATUS_AGENT=1 python3 *",
         "env DEVSTATUS_AGENT=1 python3 *",
+        "WORK_TRACKER_AGENT=1 python3 *",
+        "env WORK_TRACKER_AGENT=1 python3 *",
         "find *",
         "sed -n *",
     ]
@@ -1364,6 +1366,7 @@ _APPROVED_BASH_PATTERNS = frozenset(
         # shared workflow scripts
         "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py *",
         "python3 ~/.agent-toolkit/scripts/dev_status.py *",
+        "python3 ~/.agent-toolkit/scripts/work_tracker.py *",
         "python3 ~/.agent-toolkit/scripts/grill.py *",
         "python3 ~/.agent-toolkit/scripts/adversarial_review.py *",
         "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *",
@@ -1371,9 +1374,12 @@ _APPROVED_BASH_PATTERNS = frozenset(
         "python3 ~/.agent-toolkit/scripts/decision_registry.py *",
         "python3 agent-scripts/decision_registry.py *",
         "python3 ~/.agent-toolkit/scripts/worktree.py *",
-        # dev_status behind DEVSTATUS_AGENT=1 -- narrowed from any python3 script
+        # backlog CLI behind AGENT=1 -- narrowed from any python3 script.
+        # Both names are approved during the rename window.
         "DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *",
         "env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *",
+        "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *",
+        "env WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *",
         # npm / TypeScript tooling -- enumerated rather than a bare `npm *`.
         # `npm install*` is a deliberate allow (it runs lifecycle scripts).
         "npm install*",

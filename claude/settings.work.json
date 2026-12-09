@@ -3,6 +3,7 @@
     "allow": [
       "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/dev_status.py *)",
+      "Bash(python3 ~/.agent-toolkit/scripts/work_tracker.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/grill.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/adversarial_review.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *)",
@@ -12,6 +13,8 @@
       "Bash(python3 ~/.agent-toolkit/scripts/worktree.py *)",
       "Bash(DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *)",
       "Bash(env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *)",
+      "Bash(WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *)",
+      "Bash(env WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *)",
       "Bash(./scripts/bootstrap-worktree.sh*)",
       "Bash(scripts/bootstrap-worktree.sh*)",
       "Bash(npm install*)",
@@ -77,7 +80,9 @@
     ],
     "deny": [
       "Bash(python3 ~/.agent-toolkit/scripts/dev_status.py prune*)",
-      "Bash(* python3 ~/.agent-toolkit/scripts/dev_status.py prune*)"
+      "Bash(* python3 ~/.agent-toolkit/scripts/dev_status.py prune*)",
+      "Bash(python3 ~/.agent-toolkit/scripts/work_tracker.py prune*)",
+      "Bash(* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*)"
     ],
     "ask": [
       "Bash(git commit*)",
