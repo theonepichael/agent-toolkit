@@ -6,7 +6,8 @@ Claude Code pipes to this script on stdin.
 This script is wired into Claude Code via the ``statusLine`` setting in
 ~/.claude/settings.json. It runs on every assistant message, so it must
 stay fast: stdlib-only, no subprocess, no network, nothing beyond stdin
-and stdout.
+and stdout except one test-only clock override read from the environment
+(normal/production use leaves it unset, so the real clock is used).
 
 Stdin:  JSON session payload from Claude Code's statusline contract —
         ``model.display_name`` and ``context_window.used_percentage``
@@ -27,7 +28,10 @@ Stdout: One line, e.g. ``[Opus] ▓▓▓▓░░░░░░ 42%``, with ANSI 
         stdin is empty, not valid JSON, or parses to a non-dict — those
         cases print nothing.
 Flags:  none.
-Env vars: none.
+Env vars: ``AGENT_TOOLKIT_STATUSLINE_NOW`` — test-only epoch-seconds float
+        that freezes the 5-hour countdown clock; absent, empty, malformed or
+        non-finite values are ignored. Documented here because an inherited
+        value can change production output too.
 Files read/written: none.
 Exit codes: 0 (always succeeds; failures produce empty output, never a
 nonzero exit or a traceback).
@@ -35,6 +39,7 @@ nonzero exit or a traceback).
 
 import json
 import math
+import os
 import sys
 import time
 
@@ -87,14 +92,32 @@ def _format_countdown(seconds_remaining: float) -> str:
     return f"{minutes}m"
 
 
+def _now_from_env() -> float | None:
+    """Return the test-only ``AGENT_TOOLKIT_STATUSLINE_NOW`` override, or
+    ``None`` when absent or unusable. Guard the empty/absent value before
+    calling ``float`` (``float(None)`` raises ``TypeError``); conversion
+    errors are caught defensively, and over-large decimal strings simply
+    parse to ``inf`` and are rejected by ``isfinite`` below. Bad values
+    degrade to the caller's real-clock default, so this stays total and
+    never breaks the script's exit-0 contract."""
+    raw = os.environ.get("AGENT_TOOLKIT_STATUSLINE_NOW")
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 def _render_rate_limit(payload: object, now: float | None = None) -> str:
     """Render the right-side 5-hour quota countdown segment from a parsed
     payload dict, or an empty string when ``rate_limits.five_hour`` is
     absent or any required field is unusable. Mirrors ``_render``'s
     defend-every-level pattern: every missing or wrong-typed level degrades
-    to ``""``. ``now`` defaults to ``time.time()`` at call time — real
-    callers never pass it, only tests do, which keeps countdown assertions
-    deterministic."""
+    to ``""``. ``now`` defaults to ``time.time()`` at call time; ``main()``
+    passes the test-only override when one is set, and tests pass it for
+    deterministic countdown assertions."""
     if not isinstance(payload, dict):
         return ""
     rate_limits = payload.get("rate_limits")
@@ -134,7 +157,12 @@ def _render_rate_limit(payload: object, now: float | None = None) -> str:
         color = YELLOW
     else:
         color = RED
-    countdown = _format_countdown(resets_at - now)
+    remaining = resets_at - now
+    # A past reset still renders 0m (even when the subtraction underflows to
+    # -inf); only +inf/NaN would break _format_countdown's int conversion.
+    if math.isnan(remaining) or remaining == math.inf:
+        return ""
+    countdown = _format_countdown(remaining)
     return f"5h: {color}{displayed}%{RESET} (resets in {countdown})"
 
 
@@ -198,7 +226,7 @@ def main() -> None:
     except Exception:
         sys.exit(0)
     left = _render(payload)
-    right = _render_rate_limit(payload)
+    right = _render_rate_limit(payload, now=_now_from_env())
     line = _combine_segments(left, right)
     if line:
         sys.stdout.write(line + "\n")

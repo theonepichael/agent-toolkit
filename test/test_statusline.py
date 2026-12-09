@@ -53,11 +53,39 @@ def rate_limit_payload(used_percentage: object, resets_at: object) -> dict:
 
 _NOW = 1_000_000.0
 _FUTURE_RESETS_AT = 4_102_444_800.0  # year 2100; a deterministic future anchor
+_INJECTED_NOW = "1000000.0"
+_BOUNDARY_RESETS_AT = 1_000_600.0  # 10m at 999999.9, 9m at 1000000.1
+_COLUMNS_RESETS_AT = 1_007_980.0  # 2h13m at the injected clock
 _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 
 def strip_ansi(s: str) -> str:
     return _ANSI_RE.sub("", s)
+
+
+class NowFromEnvTestCase(unittest.TestCase):
+    """The subprocess clock override: a finite float passes through, and
+    every unusable value degrades to ``None`` (the real-clock default)."""
+
+    def setUp(self) -> None:
+        self.previous = os.environ.pop("AGENT_TOOLKIT_STATUSLINE_NOW", None)
+        self.addCleanup(self._restore)
+
+    def _restore(self) -> None:
+        if self.previous is None:
+            os.environ.pop("AGENT_TOOLKIT_STATUSLINE_NOW", None)
+        else:
+            os.environ["AGENT_TOOLKIT_STATUSLINE_NOW"] = self.previous
+
+    def test_valid_float_override(self) -> None:
+        os.environ["AGENT_TOOLKIT_STATUSLINE_NOW"] = "1234.5"
+        self.assertEqual(statusline._now_from_env(), 1234.5)
+
+    def test_unset_and_malformed_overrides_are_none(self) -> None:
+        self.assertIsNone(statusline._now_from_env())
+        for raw in ("", "abc", "nan", "inf", "-inf", "9" * 400):
+            os.environ["AGENT_TOOLKIT_STATUSLINE_NOW"] = raw
+            self.assertIsNone(statusline._now_from_env())
 
 
 class RenderTestCase(unittest.TestCase):
@@ -304,6 +332,27 @@ class FiveHourSegmentTestCase(unittest.TestCase):
             f"5h: {GREEN}23%{RESET} (resets in 0m)",
         )
 
+    @pytest.mark.regression(
+        "statusline-non-finite-remaining",
+        "cannot convert float NaN to integer",
+    )
+    def test_non_finite_remaining_degrades_to_no_segment(self) -> None:
+        """Two finite timestamps can subtract to +/-inf; +inf degrades to
+        no segment instead of raising out of the exit-0 script, while a
+        past reset still renders 0m."""
+        self.assertEqual(
+            statusline._render_rate_limit(
+                rate_limit_payload(23.0, 1e308), now=-1e308
+            ),
+            "",
+        )
+        self.assertEqual(
+            statusline._render_rate_limit(
+                rate_limit_payload(23.0, -1e308), now=1e308
+            ),
+            f"5h: {GREEN}23%{RESET} (resets in 0m)",
+        )
+
 
 class CountdownFormatTestCase(unittest.TestCase):
     """_format_countdown: Hh/Mm formatting with floor semantics — never
@@ -501,10 +550,10 @@ class ProcessTestCase(unittest.TestCase):
             self.assertEqual(proc.stderr, "")
 
     @staticmethod
-    def _five_hour_stdin() -> str:
-        # A fixed far-future resets_at (year 2100) so the countdown renders
-        # for a real `now` without the test reading the wall clock; the value
-        # is huge but stable within any single minute.
+    def _five_hour_stdin(resets_at: float = _FUTURE_RESETS_AT) -> str:
+        # The default far-future resets_at (year 2100) renders hours/minutes
+        # under the real clock; the near-epoch override is paired with an
+        # injected clock, so neither test reads the wall clock.
         return json.dumps(
             {
                 "model": {"display_name": "Opus"},
@@ -512,11 +561,36 @@ class ProcessTestCase(unittest.TestCase):
                 "rate_limits": {
                     "five_hour": {
                         "used_percentage": 23.0,
-                        "resets_at": _FUTURE_RESETS_AT,
+                        "resets_at": resets_at,
                     },
                 },
             }
         )
+
+    @pytest.mark.regression(
+        "statusline-countdown-crosses-minute-boundary",
+        "['0m', '0m'] != ['10m', '9m']",
+    )
+    def test_clock_advance_across_minute_boundary_changes_countdown(self) -> None:
+        """Two injected times 0.2s apart straddling a minute boundary must
+        render 10m then 9m. Pre-change code ignores the override and reads
+        the real clock, rendering 0m for this near-epoch reset both times."""
+        countdowns = []
+        for now in ("999999.9", "1000000.1"):
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
+                input=self._five_hour_stdin(_BOUNDARY_RESETS_AT),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "AGENT_TOOLKIT_STATUSLINE_NOW": now},
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr, "")
+            match = re.search(r"resets in (\d+h?\d*m)\)", strip_ansi(proc.stdout))
+            self.assertIsNotNone(match)
+            assert match is not None  # narrows Optional for the type checker
+            countdowns.append(match.group(1))
+        self.assertEqual(countdowns, ["10m", "9m"])
 
     def test_columns_has_no_effect_on_output(self) -> None:
         """Regression test for the production truncation report: a wide,
@@ -532,40 +606,51 @@ class ProcessTestCase(unittest.TestCase):
         ):
             proc = subprocess.run(
                 [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
-                input=self._five_hour_stdin(),
+                input=self._five_hour_stdin(_COLUMNS_RESETS_AT),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "COLUMNS": columns},
+                env={
+                    **os.environ,
+                    "COLUMNS": columns,
+                    "AGENT_TOOLKIT_STATUSLINE_NOW": _INJECTED_NOW,
+                },
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, "")
             outputs[label] = proc.stdout
 
-        env_unset = {**os.environ}
+        env_unset = {**os.environ, "AGENT_TOOLKIT_STATUSLINE_NOW": _INJECTED_NOW}
         env_unset.pop("COLUMNS", None)
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
-            input=self._five_hour_stdin(),
+            input=self._five_hour_stdin(_COLUMNS_RESETS_AT),
             capture_output=True,
             text=True,
             env=env_unset,
         )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stderr, "")
         outputs["unset"] = proc.stdout
 
         self.assertEqual(len(set(outputs.values())), 1, outputs)
         self.assertIn(" | ", outputs["wide"])
         self.assertRegex(strip_ansi(outputs["wide"]), r"5h: .*% \(resets in \d+h\d+m\)")
+        self.assertIn("resets in 2h13m", strip_ansi(outputs["wide"]))
 
     def test_default_now_path_renders_well_formed_segment(self) -> None:
+        env_default = {**os.environ}
+        env_default.pop("AGENT_TOOLKIT_STATUSLINE_NOW", None)
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
             input=self._five_hour_stdin(),
             capture_output=True,
             text=True,
+            env=env_default,
         )
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stderr, "")
         self.assertRegex(strip_ansi(proc.stdout), r"5h: .*% \(resets in \d+h\d+m\)")
+
 
 
 if __name__ == "__main__":

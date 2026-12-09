@@ -1662,6 +1662,7 @@ Claude Code status line: render the model name and a color-coded context window 
 - Installed at: `~/.agent-toolkit/scripts/statusline.py` (all harnesses)
 - Entrypoint: executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
+- Environment: `AGENT_TOOLKIT_STATUSLINE_NOW`
 - Explicit exit codes: `0`
 - Tested by: `test/test_statusline.py`
 
