@@ -1845,7 +1845,7 @@ def check_contract_fingerprints(
                     f"changed. The docs below are where to START re-reading, not "
                     f"a list of known-wrong files: {docs_text}. Check the "
                     "script's non-doc consumers too — extension tool wrappers "
-                    "that mirror its CLI (e.g. pi/extensions/dev-status-tool.ts) "
+                    "that mirror its CLI (e.g. pi/extensions/work-tracker-tool.ts) "
                     "and other scripts importing it. Then run `gen_interfaces.py "
                     f"--update-fingerprints`:\n{detail}"
                 ),

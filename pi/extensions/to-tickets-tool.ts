@@ -5,8 +5,8 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
-// Wraps agent-scripts/to_tickets_runner.py, following the pattern set by
-// dev-status-tool.ts (see ~/.agent-toolkit/data/grill/pi-tool-dev-status-spec.md).
+// Wraps agent-scripts/to_tickets_runner.py, following the typed-tool pattern
+// set by work-tracker-tool.ts.
 //
 // One subcommand, one argument: path in, created slugs out. The value over
 // a bash call is not the argv shape but the shell: the batch file's

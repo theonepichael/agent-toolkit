@@ -914,8 +914,8 @@ dest = "~/.pi/agent/extensions/trust-session.ts"
 harness = "pi"
 
 [[link]]
-src = "pi/extensions/dev-status-tool.ts"
-dest = "~/.pi/agent/extensions/dev-status-tool.ts"
+src = "pi/extensions/work-tracker-tool.ts"
+dest = "~/.pi/agent/extensions/work-tracker-tool.ts"
 harness = "pi"
 
 [[link]]

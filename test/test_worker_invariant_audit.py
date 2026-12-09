@@ -109,8 +109,12 @@ def _session(events: list[Event], **kw: str) -> audit.WorkerSession:
     return s
 
 
+def _show_with(tool_name: str) -> Event:
+    return ("call", tool_name, {"action": "show", "slug": "4"}, json.dumps({"id": SLUG}))
+
+
 def _show() -> Event:
-    return ("call", "dev_status", {"action": "show", "slug": "4"}, json.dumps({"id": SLUG}))
+    return _show_with("dev_status")
 
 
 def _bash(cmd: str, result: str = "") -> Event:
@@ -140,6 +144,13 @@ class ParseSessionTests(unittest.TestCase):
         s = _session([], invocation=f"{SLUG}")
         self.assertEqual(s.slug, SLUG)
         self.assertFalse(s.handoff)
+
+    def test_slug_from_new_and_old_tracker_tool_show_results(self) -> None:
+        # Historical logs keep dev_status; current ones use work_tracker.
+        for name in ("dev_status", "work_tracker"):
+            with self.subTest(tool=name):
+                s = _session([_show_with(name)], invocation="--auto 4 --handoff")
+                self.assertEqual(s.slug, SLUG)
 
 
 class GitInvocationTests(unittest.TestCase):
@@ -301,6 +312,21 @@ class WritesTests(unittest.TestCase):
         )
         result = audit.check_no_write_outside_worktree(s, DATA, _fake_git({}))
         self.assertEqual(result.findings, [])
+
+    def test_work_tracker_start_cwd_selects_the_worktree(self) -> None:
+        for name in ("dev_status", "work_tracker"):
+            with self.subTest(tool=name):
+                s = _session(
+                    [
+                        (
+                            "call",
+                            name,
+                            {"action": "start", "slug": "other-item", "cwd": WORKTREE},
+                        )
+                    ],
+                    invocation="--auto other-item --handoff",
+                )
+                self.assertEqual(audit.session_worktree(s), Path(WORKTREE))
 
     def test_markdown_wrapped_handoff_line_is_parsed(self) -> None:
         other = "/elsewhere/wt"

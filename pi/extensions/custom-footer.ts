@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-const DEV_STATUS_PATH = join(homedir(), ".agent-toolkit", "scripts", "dev_status.py");
+const WORK_TRACKER_PATH = join(homedir(), ".agent-toolkit", "scripts", "work_tracker.py");
 
 interface PendingItem {
   id: string;
@@ -16,7 +16,7 @@ export default function (pi: ExtensionAPI) {
 
   async function refreshPendingCount(tui: { requestRender(): void }): Promise<void> {
     try {
-      const result = await pi.exec("python3", [DEV_STATUS_PATH, "pending", "list"], {
+      const result = await pi.exec("python3", [WORK_TRACKER_PATH, "pending", "list"], {
         timeout: 5000,
       });
       if (result.code !== 0) {

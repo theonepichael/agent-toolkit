@@ -72,6 +72,9 @@ INVARIANTS: tuple[tuple[str, str], ...] = (
 DEFAULT_BRANCH_REFS = frozenset(
     {"main", "master", "refs/heads/main", "refs/heads/master"}
 )
+# Pi's tracker tool was renamed, but saved sessions keep the old name.
+# Both spellings are data compatibility, not removal-tagged transition code.
+TRACKER_TOOL_NAMES = frozenset({"dev_status", "work_tracker"})
 GIT_TIMEOUT = 10
 
 _INVOCATION_RE = re.compile(r"The invocation \(or\s*`([^`]*)`\)")
@@ -206,7 +209,7 @@ def parse_session(path: Path, records: list[dict[str, object]]) -> WorkerSession
     slug = targets[0] if targets and not targets[0].isdigit() else None
     for call in calls:
         if (
-            call.name == "dev_status"
+            call.name in TRACKER_TOOL_NAMES
             and call.args.get("action") == "show"
             and call.result
         ):
@@ -317,14 +320,14 @@ def _bash_git(session: WorkerSession) -> list[tuple[int, ToolCall, GitCall]]:
 
 
 def session_worktree(session: WorkerSession) -> Path | None:
-    """The item worktree: the handoff line's, the dev_status start cwd, else
+    """The item worktree: the handoff line's, the work tracker start cwd, else
     the ``<checkout>-<slug>`` sibling convention."""
     for h in session.handoffs:
         if h.get("worktree"):
             return Path(h["worktree"])
     for call in session.calls:
         if (
-            call.name == "dev_status"
+            call.name in TRACKER_TOOL_NAMES
             and call.args.get("action") == "start"
             and isinstance(call.args.get("cwd"), str)
         ):

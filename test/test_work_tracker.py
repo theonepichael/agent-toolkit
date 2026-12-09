@@ -6945,7 +6945,7 @@ class RunEvidenceTestCase(BacklogFixture):
 
     def test_run_parser_accepts_the_documented_timeout_after_id_order(self):
         """`run <id> --timeout N -- <command>` is the order INTERFACES.md
-        documents and pi/extensions/dev-status-tool.ts's buildArgv actually
+        documents and pi/extensions/work-tracker-tool.ts's buildArgv actually
         generates. Pre-fix, nargs=REMAINDER swallowed --timeout into the
         command list the instant it started matching (a documented
         REMAINDER quirk), silently leaving args.timeout at the 1800s

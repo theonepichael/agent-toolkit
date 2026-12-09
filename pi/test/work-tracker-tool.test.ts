@@ -1,11 +1,11 @@
 import { describe, expect, test } from "./helpers/tap";
-import devStatusExtension, {
+import workTrackerExtension, {
   assertFields,
   assertNotNumericIdentity,
   buildArgv,
   type Action,
-  type DevStatusParams,
-} from "../extensions/dev-status-tool";
+  type WorkTrackerParams,
+} from "../extensions/work-tracker-tool";
 
 describe("assertNotNumericIdentity", () => {
   test("rejects numeric slugs on mutating actions", () => {
@@ -31,7 +31,7 @@ describe("assertNotNumericIdentity", () => {
 
   test("slugs pass through", () => {
     expect(() =>
-      assertNotNumericIdentity("update", { action: "update", slug: "pi-ts-tooling" }),
+      assertNotNumericIdentity("update", { action: "update", slug: "example-item" }),
     ).not.toThrow();
   });
 
@@ -354,7 +354,7 @@ describe("buildArgv", () => {
 
   test("ready, with and without a prefix", () => {
     // The tool has to cover this: its own guidelines forbid composing a
-    // `python3 dev_status.py ...` bash command for anything the tool does, so
+    // `python3 work_tracker.py ...` bash command for anything the tool does, so
     // an action missing here is one a pi session cannot reach at all.
     expect(buildArgv("ready", { action: "ready" })).toEqual(["ready"]);
     expect(buildArgv("ready", { action: "ready", prefix: "meta-" })).toEqual([
@@ -637,12 +637,42 @@ describe("buildArgv", () => {
 });
 
 // Type-surface smoke: these params are construction sites for the exported
-// helpers' signatures (DevStatusParams) — keeps tsc honest about the
+// helpers' signatures (WorkTrackerParams) — keeps tsc honest about the
 // exported type shape without needing a live Pi session.
-const _typeSurface: DevStatusParams = { action: "render" };
+const _typeSurface: WorkTrackerParams = { action: "render" };
 void _typeSurface;
 
-describe("devStatusExtension execute", () => {
+describe("work_tracker tool identity", () => {
+  test("registers as work_tracker and execs work_tracker.py with the new env", async () => {
+    let toolDef: any;
+    let capturedCommand = "";
+    let capturedArgv: string[] = [];
+    const mockPi = {
+      registerTool: (_def: any) => {
+        toolDef = _def;
+      },
+      exec: async (cmd: string, argv: string[], _options: any) => {
+        capturedCommand = cmd;
+        capturedArgv = argv;
+        return { code: 0, stdout: "ok", stderr: "" };
+      },
+    } as any;
+    workTrackerExtension(mockPi);
+
+    expect(toolDef.name).toBe("work_tracker");
+    expect(toolDef.description).toContain("work_tracker");
+    await toolDef.execute("call-0", { action: "render" }, undefined, undefined, undefined);
+    expect(capturedCommand).toBe("env");
+    expect(capturedArgv).toEqual([
+      "WORK_TRACKER_AGENT=1",
+      "python3",
+      expect.stringContaining("work_tracker.py"),
+      "render",
+    ]);
+  });
+});
+
+describe("workTrackerExtension execute", () => {
   test("start accepts explicit cwd and passes it to pi.exec", async () => {
     let capturedOptions: any;
     let capturedArgv: string[] = [];
@@ -657,7 +687,7 @@ describe("devStatusExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    devStatusExtension(mockPi);
+    workTrackerExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -689,7 +719,7 @@ describe("devStatusExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    devStatusExtension(mockPi);
+    workTrackerExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -714,7 +744,7 @@ describe("devStatusExtension execute", () => {
         return { code: 0, stdout: "ok", stderr: "" };
       },
     } as any;
-    devStatusExtension(mockPi);
+    workTrackerExtension(mockPi);
 
     const mockCtx = {
       cwd: "/launch/dir",
@@ -739,7 +769,7 @@ describe("devStatusExtension execute", () => {
         stderr: "",
       }),
     } as any;
-    devStatusExtension(mockPi);
+    workTrackerExtension(mockPi);
 
     const result = await toolDef.execute(
       "call-3",

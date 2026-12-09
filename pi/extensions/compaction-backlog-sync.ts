@@ -2,16 +2,16 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, SessionCompactEvent } from "@earendil-works/pi-coding-agent";
 
-// Wraps agent-scripts/dev_status.py's `update`, following the
-// pi.exec/DEVSTATUS_AGENT pattern set by dev-status-tool.ts. See
+// Wraps agent-scripts/work_tracker.py's `update`, following the
+// pi.exec/WORK_TRACKER_AGENT pattern set by work-tracker-tool.ts. See
 // ~/.agent-toolkit/data/grill/pi-compaction-backlog-sync-spec.md for the full
 // design and ~/.agent-toolkit/data/grill/pi-native-context-management-findings-critique-notes.md
 // for why this never auto-writes: session_compact fires with no user
 // present to resolve a target-item choice, confirm the merged text, or
-// retry a failed write, so every dev_status.py mutation here is triggered
+// retry a failed write, so every work_tracker.py mutation here is triggered
 // by the user explicitly running /backlog-sync, never by the hook itself.
 
-const DEV_STATUS_PATH = join(homedir(), ".agent-toolkit", "scripts", "dev_status.py");
+const WORK_TRACKER_PATH = join(homedir(), ".agent-toolkit", "scripts", "work_tracker.py");
 
 export const COMPACTION_SUMMARY_ENTRY_TYPE = "compaction-backlog-summary";
 
@@ -46,7 +46,7 @@ export interface BacklogListRow {
 }
 
 /**
- * Parse `dev_status.py list --status in-progress --raw` stdout into rows.
+ * Parse `work_tracker.py list --status in-progress --raw` stdout into rows.
  * Skips the leading `# rev=N` comment line.
  */
 export function parseBacklogListRaw(stdout: string): BacklogListRow[] {
@@ -63,7 +63,7 @@ export function parseBacklogListRaw(stdout: string): BacklogListRow[] {
 /**
  * Build the merged next_steps text: existing text (if any), a separator,
  * then the compaction summary block. Never drops existing text --
- * dev_status.py update's patch is a shallow replace, so this extension
+ * work_tracker.py update's patch is a shallow replace, so this extension
  * owns not clobbering it.
  */
 export function buildMergedNextSteps(
@@ -79,7 +79,7 @@ export function buildMergedNextSteps(
   return `${trimmedExisting}\n\n---\n${compactionBlock}`;
 }
 
-interface DevStatusItem {
+interface WorkTrackerItem {
   next_steps?: string;
 }
 
@@ -90,7 +90,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerCommand("backlog-sync", {
     description:
-      "Merge the most recent compaction summary into a dev_status.py backlog item's next_steps",
+      "Merge the most recent compaction summary into a work_tracker.py backlog item's next_steps",
     handler: async (_args, ctx) => {
       const entries = ctx.sessionManager.getEntries();
       let latestData: CompactionSummaryData | undefined;
@@ -109,7 +109,7 @@ export default function (pi: ExtensionAPI) {
         [
           "WORK_TRACKER_AGENT=1",
           "python3",
-          DEV_STATUS_PATH,
+          WORK_TRACKER_PATH,
           "list",
           "--status",
           "in-progress",
@@ -119,7 +119,7 @@ export default function (pi: ExtensionAPI) {
       );
       if (listResult.code !== 0) {
         ctx.ui.notify(
-          listResult.stderr || listResult.stdout || "dev_status.py list failed",
+          listResult.stderr || listResult.stdout || "work_tracker.py list failed",
           "error",
         );
         return;
@@ -143,18 +143,18 @@ export default function (pi: ExtensionAPI) {
 
       const showResult = await pi.exec(
         "env",
-        ["WORK_TRACKER_AGENT=1", "python3", DEV_STATUS_PATH, "show", chosen.slug],
+        ["WORK_TRACKER_AGENT=1", "python3", WORK_TRACKER_PATH, "show", chosen.slug],
         { signal: ctx.signal },
       );
       if (showResult.code !== 0) {
         ctx.ui.notify(
-          showResult.stderr || showResult.stdout || "dev_status.py show failed",
+          showResult.stderr || showResult.stdout || "work_tracker.py show failed",
           "error",
         );
         return;
       }
       const jsonStart = showResult.stdout.indexOf("{");
-      const item = JSON.parse(showResult.stdout.slice(jsonStart)) as DevStatusItem;
+      const item = JSON.parse(showResult.stdout.slice(jsonStart)) as WorkTrackerItem;
       const mergedNextSteps = buildMergedNextSteps(item.next_steps ?? "", latestData);
 
       const confirmed = await ctx.ui.confirm(
@@ -171,7 +171,7 @@ export default function (pi: ExtensionAPI) {
         [
           "WORK_TRACKER_AGENT=1",
           "python3",
-          DEV_STATUS_PATH,
+          WORK_TRACKER_PATH,
           "update",
           chosen.slug,
           JSON.stringify({ next_steps: mergedNextSteps }),
@@ -180,7 +180,7 @@ export default function (pi: ExtensionAPI) {
       );
       if (updateResult.code !== 0) {
         ctx.ui.notify(
-          updateResult.stderr || updateResult.stdout || "dev_status.py update failed",
+          updateResult.stderr || updateResult.stdout || "work_tracker.py update failed",
           "error",
         );
         return;

@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
 // Wraps agent-scripts/decision_registry.py, following the pattern set by
-// dev-status-tool.ts.
+// work-tracker-tool.ts.
 //
 // The script has no subcommands, only flags, so the two things a caller
 // actually wants -- run the promotion pass, or search the decision registry for

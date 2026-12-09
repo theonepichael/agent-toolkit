@@ -6,7 +6,7 @@ import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
 // Wraps agent-scripts/adversarial_review.py, following the pattern set by
-// dev-status-tool.ts.
+// work-tracker-tool.ts.
 //
 // The script is single-round by design: one call, one critique. The
 // multi-round loop, plan revision, and convergence judgment stay in the
@@ -515,7 +515,7 @@ export default function (pi: ExtensionAPI) {
       const cwd = ctx ? getEffectiveCwd(ctx) : undefined;
 
       // pi.exec has no `env` option, so env is delivered via the `env`
-      // coreutil as the command (same pattern as dev-status-tool's
+      // coreutil as the command (same pattern as work-tracker-tool's
       // WORK_TRACKER_AGENT=1). No env to set -> keep invoking python3 directly.
       const command = envPrefix.length > 0 ? "env" : "python3";
       const baseArgs =

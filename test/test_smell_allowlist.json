@@ -67,7 +67,7 @@
       "reason": "Constructed subprocess argv for the opencode delegate command."
     }
   ],
-  "pi/test/dev-status-tool.test.ts": [
+  "pi/test/work-tracker-tool.test.ts": [
     {
       "fingerprint": "acceptance-set\", \"abc\", JSON.stringify(acceptance),",
       "reason": "Constructed subprocess argv for the acceptance_set action."

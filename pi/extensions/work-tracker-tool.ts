@@ -5,14 +5,12 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
-// Wraps agent-scripts/dev_status.py -- see
-// ~/.agent-toolkit/data/grill/pi-tool-dev-status-spec.md for the full design and
-// ~/.agent-toolkit/data/grill/pi-tool-dev-status-spec-critique-notes.md for why
-// the numeric-identity handling below looks the way it does (two earlier
-// designs both silently risked mutating the wrong item; this one refuses
-// instead).
+// Wraps agent-scripts/work_tracker.py. Numeric slugs are refused on
+// mutating actions: two earlier designs both risked silently mutating the
+// wrong item when a number drifted between the model's decision and the
+// call landing.
 
-const DEV_STATUS_PATH = join(homedir(), ".agent-toolkit", "scripts", "dev_status.py");
+const WORK_TRACKER_PATH = join(homedir(), ".agent-toolkit", "scripts", "work_tracker.py");
 
 const ACTIONS = [
   "render",
@@ -218,7 +216,7 @@ const MUTATING_ACTIONS: ReadonlySet<Action> = new Set([
 
 const NUMERIC_ID = /^\d+$/;
 
-export interface DevStatusParams {
+export interface WorkTrackerParams {
   action: Action;
   slug?: string;
   secondarySlug?: string;
@@ -259,7 +257,7 @@ export interface DevStatusParams {
   dry_run?: boolean;
 }
 
-export function assertNotNumericIdentity(action: Action, params: DevStatusParams): void {
+export function assertNotNumericIdentity(action: Action, params: WorkTrackerParams): void {
   if (!MUTATING_ACTIONS.has(action)) return;
   for (const field of ["slug", "secondarySlug"] as const) {
     const value = params[field];
@@ -273,11 +271,11 @@ export function assertNotNumericIdentity(action: Action, params: DevStatusParams
   }
 }
 
-export function assertFields(action: Action, params: DevStatusParams): void {
+export function assertFields(action: Action, params: WorkTrackerParams): void {
   const { allowed, required } = ACTION_FIELDS[action];
   const allowedSet = new Set<Field>(allowed);
 
-  const supplied = (Object.keys(params) as (keyof DevStatusParams)[]).filter(
+  const supplied = (Object.keys(params) as (keyof WorkTrackerParams)[]).filter(
     (key) => key !== "action" && params[key] !== undefined,
   ) as Field[];
 
@@ -308,7 +306,7 @@ export function assertFields(action: Action, params: DevStatusParams): void {
   }
 }
 
-export function buildArgv(action: Action, params: DevStatusParams): string[] {
+export function buildArgv(action: Action, params: WorkTrackerParams): string[] {
   const patchJson = () => JSON.stringify(params.patch);
   switch (action) {
     case "render":
@@ -499,16 +497,16 @@ export function buildArgv(action: Action, params: DevStatusParams): string[] {
 
 export default function (pi: ExtensionAPI) {
   pi.registerTool({
-    name: "dev_status",
+    name: "work_tracker",
     label: "Backlog",
-    description: "Read and mutate the personal dev_status.py backlog/pending store.",
+    description: "Read and mutate the personal work_tracker.py backlog/pending store.",
     promptSnippet: "Read or mutate the personal backlog/pending store",
     promptGuidelines: [
-      "Never invoke dev_status.py via bash, for any reason, including a plain read like listing pending items or checking status -- always use dev_status instead. This applies to every action, not just ones a slash command already told you to use dev_status for.",
-      "dev_status covers everything dev_status.py's CLI does: render, list, ready, show, add, update, validate, start, done, obe, reopen, review, approve, reject, sendback, gate_set, gate_pass, acceptance_set, verifier_check, contract_touch, slug_check, cited_by, run, runs, backfill_gate, rename, remove, block, unblock, prune, archive, recap, worktree, machine_id, integration_merge, pending_add, pending_update, pending_list, and the out_of_scope_* actions. If you're about to compose a `python3 ~/.agent-toolkit/scripts/dev_status.py ...` bash command for any of these, use dev_status with the matching action instead.",
+      "Never invoke work_tracker.py via bash, for any reason, including a plain read like listing pending items or checking status -- always use work_tracker instead. This applies to every action, not just ones a slash command already told you to use work_tracker for.",
+      "work_tracker covers everything work_tracker.py's CLI does: render, list, ready, show, add, update, validate, start, done, obe, reopen, review, approve, reject, sendback, gate_set, gate_pass, acceptance_set, verifier_check, contract_touch, slug_check, cited_by, run, runs, backfill_gate, rename, remove, block, unblock, prune, archive, recap, worktree, machine_id, integration_merge, pending_add, pending_update, pending_list, and the out_of_scope_* actions. If you're about to compose a `python3 ~/.agent-toolkit/scripts/work_tracker.py ...` bash command for any of these, use work_tracker with the matching action instead.",
       "verifier tokens are private: acceptance_set prints a token-file path (never the token); pass that path via verifier_token_file to gate_pass/verifier_check, never the file's contents. Keep the path out of item notes, feedback, and worker prompts.",
-      "dev_status's patch field is a plain object, not a JSON string -- never hand-encode it.",
-      'dev_status refuses a numeric slug on any mutating action -- call action: "show" first to resolve a numeric position to its real slug.',
+      "work_tracker's patch field is a plain object, not a JSON string -- never hand-encode it.",
+      'work_tracker refuses a numeric slug on any mutating action -- call action: "show" first to resolve a numeric position to its real slug.',
       "start refuses to run from a main/master checkout (worktree guard) or when the item is actively claimed by another live session (claim collision) -- pass cwd to evaluate the guard and stamp the claim from a dedicated worktree, allowMain to bypass the guard, force to take over a live claim, or claimedBy to correct a wrong auto-detected harness name.",
       "Lifecycle status moves go through the dedicated actions (start/review/approve/reject/done/obe/reopen) -- the update action's patch refuses status, claimed_by, and obe; reopen (in-progress, done, or obe -> open) releases the claim and invalidates a passed gate, force to release a foreign live claim.",
       "obe closes an open item as overtaken by events: its need went away without this item doing the work (pass supersededBy when something else delivered it). It is not done (nothing shipped), not out_of_scope_add (a need deliberately declined), and not remove (an item that should never have existed). Propose it with concrete evidence and run it only after the user confirms that item; never use it to close an item whose work stalled or whose gate failed. It refuses while other open items still depend on the item -- OBE or unblock those first.",
@@ -723,7 +721,7 @@ export default function (pi: ExtensionAPI) {
       ),
     }),
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
-      const typed = params as DevStatusParams;
+      const typed = params as WorkTrackerParams;
 
       assertNotNumericIdentity(typed.action, typed);
       assertFields(typed.action, typed);
@@ -738,7 +736,7 @@ export default function (pi: ExtensionAPI) {
       // actual command, not via a (nonexistent) options.env.
       const result = await pi.exec(
         "env",
-        ["WORK_TRACKER_AGENT=1", "python3", DEV_STATUS_PATH, ...argv],
+        ["WORK_TRACKER_AGENT=1", "python3", WORK_TRACKER_PATH, ...argv],
         { signal, ...(cwd ? { cwd } : {}) },
       );
 
@@ -747,7 +745,7 @@ export default function (pi: ExtensionAPI) {
       // stdout names the candidates to keep -- rather than throwing, so a
       // caller can read which files to retain.
       if (result.code !== 0 && typed.action !== "cited_by") {
-        throw new Error(result.stderr || result.stdout || `dev_status.py exited ${result.code}`);
+        throw new Error(result.stderr || result.stdout || `work_tracker.py exited ${result.code}`);
       }
 
       const text = result.stderr ? `${result.stdout}\n\n${result.stderr}` : result.stdout;

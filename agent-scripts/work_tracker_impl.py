@@ -959,7 +959,7 @@ def _prefix_check_reminder(
     beside it. Agents always pass ``WORK_TRACKER_AGENT=1``, and an agent is the
     only caller that ever adds an item, so a reminder silenced by quiet mode
     would be invisible to its entire audience. It does reach the agent:
-    ``pi/extensions/dev-status-tool.ts`` folds stderr into the tool result on
+    ``pi/extensions/work-tracker-tool.ts`` folds stderr into the tool result on
     success and throws only on a nonzero exit.
     """
     stream = err if err is not None else sys.stderr
@@ -5089,7 +5089,7 @@ class _CommandSeparatorParser(argparse.ArgumentParser):
     work on either side of the id. Neither stock behavior fits ``run``:
     ``nargs=REMAINDER`` swallows every token the instant it starts matching
     (so ``run <id> --timeout N -- <cmd>`` -- the documented order, and what
-    ``pi/extensions/dev-status-tool.ts`` generates -- folded ``--timeout``
+    ``pi/extensions/work-tracker-tool.ts`` generates -- folded ``--timeout``
     into the command and left it at its default), and ``nargs="*"`` cannot
     re-attach positionals once an optional has matched (the tokens after
     ``--`` came back as extras) while argparse's native ``--`` handling

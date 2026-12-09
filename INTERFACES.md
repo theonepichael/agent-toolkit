@@ -2135,7 +2135,7 @@ worker_invariant_audit.py — read-only audit of real pi worker runs.
 - Public functions:
   - `parse_session(path: Path, records: list[dict[str, object]]) -> WorkerSession | None` — A worker session from pi records, or None when it is not a worker run.
   - `git_invocations(command: str, cwd: Path) -> list[GitCall]` — Every git invocation in a bash command, with its effective directory.
-  - `session_worktree(session: WorkerSession) -> Path | None` — The item worktree: the handoff line's, the dev_status start cwd, else the ``<checkout>-<slug>`` sibling convention.
+  - `session_worktree(session: WorkerSession) -> Path | None` — The item worktree: the handoff line's, the work tracker start cwd, else the ``<checkout>-<slug>`` sibling convention.
   - `check_handoff_never_lands(session: WorkerSession, scratch: tuple[Path, ...]) -> CheckResult` — Invariant 1: a --handoff run never pushes, merges, or moves main.
   - `check_no_write_outside_worktree(session: WorkerSession, allowed: tuple[Path, ...], git: GitRunner, *, review_roots: tuple[Path, ...] = ()) -> CheckResult` — Invariant 2: write/edit paths stay under the worktree or allowed roots.
   - `check_stops_at_commit_gate(session: WorkerSession, scratch: tuple[Path, ...]) -> CheckResult` — Invariant 4: the first commit follows a commit question or a user turn.
@@ -2402,7 +2402,6 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/cwd.ts` | `~/.pi/agent/extensions/cwd.ts` (pi) |
 | `pi/extensions/decision-registry-tool.ts` | `~/.pi/agent/extensions/decision-registry-tool.ts` (pi) |
 | `pi/extensions/delegate-tool.ts` | `~/.pi/agent/extensions/delegate-tool.ts` (pi) |
-| `pi/extensions/dev-status-tool.ts` | `~/.pi/agent/extensions/dev-status-tool.ts` (pi) |
 | `pi/extensions/exit-alias.ts` | `~/.pi/agent/extensions/exit-alias.ts` (pi) |
 | `pi/extensions/fatal-error-exit.ts` | `~/.pi/agent/extensions/fatal-error-exit.ts` (pi) |
 | `pi/extensions/grill-tool.ts` | `~/.pi/agent/extensions/grill-tool.ts` (pi) |
@@ -2418,6 +2417,7 @@ are copy-once seeds for exactly that reason.
 | `pi/extensions/standup-tool.ts` | `~/.pi/agent/extensions/standup-tool.ts` (pi) |
 | `pi/extensions/to-tickets-tool.ts` | `~/.pi/agent/extensions/to-tickets-tool.ts` (pi) |
 | `pi/extensions/trust-session.ts` | `~/.pi/agent/extensions/trust-session.ts` (pi) |
+| `pi/extensions/work-tracker-tool.ts` | `~/.pi/agent/extensions/work-tracker-tool.ts` (pi) |
 | `pi/package-lock.json` | not symlinked by `links.toml` |
 | `pi/package.json` | not symlinked by `links.toml` |
 | `pi/prompts/adversarial-review.md` | `~/.pi/agent/prompts/adversarial-review.md` (pi) |
@@ -2442,7 +2442,6 @@ are copy-once seeds for exactly that reason.
 | `pi/test/cwd.test.ts` | not symlinked by `links.toml` |
 | `pi/test/decision-registry-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/delegate-tool.test.ts` | not symlinked by `links.toml` |
-| `pi/test/dev-status-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/fatal-error-exit.test.ts` | not symlinked by `links.toml` |
 | `pi/test/grill-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/guard-rails.test.ts` | not symlinked by `links.toml` |
@@ -2461,6 +2460,7 @@ are copy-once seeds for exactly that reason.
 | `pi/test/test-env.test.ts` | not symlinked by `links.toml` |
 | `pi/test/to-tickets-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/toggle-check.test.ts` | not symlinked by `links.toml` |
+| `pi/test/work-tracker-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/tsconfig.json` | not symlinked by `links.toml` |
 | `codex/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
 

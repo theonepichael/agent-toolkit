@@ -1,7 +1,7 @@
-"""Coverage guard: pi's dev-status-tool ACTIONS vs work_tracker.py's real CLI.
+"""Coverage guard: pi's work-tracker-tool ACTIONS vs work_tracker.py's real CLI.
 
 Adding the ``ready`` subcommand to ``agent-scripts/work_tracker.py`` left
-``pi/extensions/dev-status-tool.ts`` without it and nothing failed — the TS
+``pi/extensions/work-tracker-tool.ts`` without it and nothing failed — the TS
 suite stayed green with an action no pi session could reach, while the
 contract-fingerprint check pointed at 21 skill docs, none of which
 enumerates subcommands. This module closes that gap: ACTIONS must cover
@@ -41,8 +41,8 @@ sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import gen_interfaces as gi  # noqa: E402  (needs the sys.path insert above)
 
-DEV_STATUS_PATH = REPO_ROOT / "agent-scripts" / "work_tracker.py"
-TOOL_PATH = REPO_ROOT / "pi" / "extensions" / "dev-status-tool.ts"
+CLI_PATH = REPO_ROOT / "agent-scripts" / "work_tracker.py"
+TOOL_PATH = REPO_ROOT / "pi" / "extensions" / "work-tracker-tool.ts"
 
 #: Leaf subcommands intentionally not exposed as tool actions, keyed by
 #: the **mapped action name**. Empty today — the structure exists so
@@ -65,7 +65,7 @@ def extract_actions_from_ts_source(text: str) -> list[str]:
     """Extract the string literals of the ``const ACTIONS = [...]`` array.
 
     A small state machine, not a bracket count: double-quoted string
-    literals (the only quoting style in dev-status-tool.ts) and ``//`` /
+    literals (the only quoting style in work-tracker-tool.ts) and ``//`` /
     ``/* */`` comments are consumed without interpreting any bracket
     inside them, so a ``]`` in either can never end the array early.
 
@@ -77,7 +77,7 @@ def extract_actions_from_ts_source(text: str) -> list[str]:
     if start == -1:
         raise ValueError(
             "no `const ACTIONS = [` declaration found in the TypeScript source — "
-            "the array was renamed, moved, or the file is not dev-status-tool.ts"
+            "the array was renamed, moved, or the file is not work-tracker-tool.ts"
         )
     i = start + len(declaration)
     literals: list[str] = []
@@ -201,7 +201,7 @@ def describe_problems(diff: CoverageDiff) -> list[str]:
     for path, name in diff.missing:
         problems.append(
             f"missing action {name!r} — work_tracker.py's leaf subcommand "
-            f"`{' '.join(path)}` is unreachable from pi's dev-status-tool"
+            f"`{' '.join(path)}` is unreachable from pi's work-tracker-tool"
         )
     for action in diff.stale:
         problems.append(
@@ -259,7 +259,7 @@ def allowlist_problems(
 
 def real_cli_leaves() -> set[tuple[str, ...]]:
     """Leaf subcommand paths of work_tracker.py, via gen_interfaces' parser."""
-    _, source = gi.resolve_script_source(DEV_STATUS_PATH)
+    _, source = gi.resolve_script_source(CLI_PATH)
     tree = ast.parse(source)
     spec = gi.extract_cli(tree, ast.get_docstring(tree) or "")
     assert spec is not None, (
@@ -275,7 +275,7 @@ def real_cli_leaves() -> set[tuple[str, ...]]:
 
 
 def real_tool_actions() -> list[str]:
-    """ACTIONS from dev-status-tool.ts, with extraction failure as failure."""
+    """ACTIONS from work-tracker-tool.ts, with extraction failure as failure."""
     try:
         return extract_actions_from_ts_source(TOOL_PATH.read_text(encoding="utf-8"))
     except ValueError as exc:

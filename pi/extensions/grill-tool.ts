@@ -5,13 +5,13 @@ import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
 
-// Wraps agent-scripts/grill.py, following the pattern set by
-// dev-status-tool.ts (see ~/.agent-toolkit/data/grill/pi-tool-dev-status-spec.md).
+// Wraps agent-scripts/grill.py, following the typed-tool pattern set by
+// work-tracker-tool.ts.
 //
-// Unlike dev_status.py, grill.py addresses sessions by slug or unique
+// Unlike work_tracker.py, grill.py addresses sessions by slug or unique
 // substring only -- never by a numeric position that can drift between the
 // model deciding to act and the call landing. So the numeric-identity
-// rejection that dominates dev-status-tool.ts has no analogue here, and
+// rejection that dominates work-tracker-tool.ts has no analogue here, and
 // `session` is passed through as-is.
 
 const GRILL_PATH = join(homedir(), ".agent-toolkit", "scripts", "grill.py");
@@ -216,7 +216,7 @@ export default function (pi: ExtensionAPI) {
       backlogSlug: Type.Optional(
         Type.String({
           description:
-            "mark_pending_execution: the dev_status.py item this plan belongs to, if any. Use the backlog item's slug, not the grill session's.",
+            "mark_pending_execution: the work_tracker.py item this plan belongs to, if any. Use the backlog item's slug, not the grill session's.",
         }),
       ),
       force: Type.Optional(

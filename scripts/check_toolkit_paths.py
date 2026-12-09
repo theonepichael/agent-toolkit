@@ -182,7 +182,7 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "no-toolkit-data",
         "writes only a log in a fresh OS temp directory",
     ),
-    "pi/extensions/dev-status-tool.ts": (
+    "pi/extensions/work-tracker-tool.ts": (
         "no-toolkit-data",
         "calls the locked Python CLI; writes no toolkit data itself",
     ),
