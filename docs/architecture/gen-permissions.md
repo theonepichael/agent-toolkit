@@ -71,10 +71,12 @@ had 3 allows where opencode had 86, and only Claude had the
 - Codex's `.codex/rules/default.rules` and the repo-local
   `.claude/settings.json` are not generated.
 - `~/.claude/settings.local.json` is never read or written.
-- Live configs are not rewritten. `settings_seed_drift_check.py fix` adds
-  seed rules to live (allows go right after opencode's catch-all; deny and
-  ask merge as a union). It never removes a live allow or reorders live
-  keys, so `--audit-live` reports what still needs pruning by hand.
+- Live configs are not rewritten wholesale. `settings_seed_drift_check.py
+  fix` adds seed rules to live (allows go right after opencode's catch-all;
+  deny and ask merge as a union). It removes only the curated allowlist
+  bypasses `check` reports (patterns allowed live but absent from the seed),
+  and never reorders the surviving live rules, so `--audit-live` reports
+  what still needs pruning by hand.
 
 ## Concurrency
 

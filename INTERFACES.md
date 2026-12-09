@@ -1547,7 +1547,7 @@ Copy-once settings seeding, adoption, reseed, and drift detection.
   - `filter_hook_entries(data: dict[str, object], *, layout: str, home: Path | None = None, matches: Callable[[object], bool] | None = None) -> dict[str, object]` — The document without the hook entries ``matches`` selects.
   - `preserve_herdr_entries(seed_text: str, live_text: str, *, layout: str, home: Path | None = None) -> str | None` — Return ``seed_text`` carrying live's herdr entries — what a seed->live write publishes, so a reseed refreshes our entries without deleting herdr's.
   - `describe_agy_hooks_drift(seed: Path, live: Path, *, home: Path | None = None) -> str` — Describe how a live agy hooks.json diverged from its seed.
-  - `opencode_bypass_drift(seed: dict[str, object], live: dict[str, object]) -> list[str]` — Return allowlist-bypass bash patterns present live but not in the seed.
+  - `opencode_bypass_drift(seed: dict[str, object], live: dict[str, object]) -> list[str]` — Return curated bypass patterns allowed live but absent from the seed.
   - `describe_settings_drift(seed: Path, live: Path, *, home: Path | None = None) -> str` — Describe how a live settings.json diverged from its seed, ignoring herdr's own hook entries.
   - `describe_opencode_drift(seed: Path, live: Path) -> str` — Describe how a live opencode.jsonc diverged from its seed.
   - `describe_vscode_drift(seed: Path, live: Path) -> str` — Describe how a live VS Code settings/keybindings file diverged from its seed.

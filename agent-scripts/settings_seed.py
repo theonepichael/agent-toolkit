@@ -375,8 +375,8 @@ _BYPASS_BASH_PATTERNS = (
     "opencode run*",  # --auto/--dir make this a real bypass
     "copilot *",
     # Dropped from the shared allow when permission_matrix.py replaced the
-    # hand-kept lists; fix never removes a live allow, so a live config that
-    # still has one is surfaced here instead. Both env spellings are permanent
+    # hand-kept lists; a live config that still allows one is surfaced here
+    # and stripped by fix. Both env spellings are permanent
     # security detectors, not transition aliases: a live broad allow running
     # any python3 script stays dangerous after the old CLI is removed.
     "DEVSTATUS_AGENT=1 python3 *",  # any python3 script, not just dev_status.py
@@ -391,7 +391,7 @@ _BYPASS_BASH_PATTERNS = (
 def opencode_bypass_drift(
     seed: dict[str, object], live: dict[str, object]
 ) -> list[str]:
-    """Return allowlist-bypass bash patterns present live but not in the seed.
+    """Return curated bypass patterns allowed live but absent from the seed.
 
     This is a curated, fixed set — not a generalized "any key live has
     that seed doesn't" diff. A generalized version would flag a live-only
@@ -405,9 +405,10 @@ def opencode_bypass_drift(
     category, evaluates code inline, fetches and runs external code, or
     delegates to a separate CLI/permission model entirely.
 
-    This check is diff-gated (only runs when a caller already detected
-    seed≠live) and deliberately doesn't attempt full policy compliance —
-    only this bypass-shaped subset. It's also a snapshot of known bypass
+    Callers usually invoke it after detecting seed≠live, though the drift
+    hook calls it unconditionally; either way it reports only this
+    bypass-shaped subset and deliberately doesn't attempt full policy
+    compliance. It's also a snapshot of known bypass
     shapes, not a taxonomy: a future bypass-shaped tool not in this tuple
     (e.g. ``perl -e *``) isn't automatically caught here or by the seed's
     own policy-compliance test — a policy review has to catch that, same
@@ -418,7 +419,11 @@ def opencode_bypass_drift(
     """
     seed_bash = _bash_permissions(seed)
     live_bash = _bash_permissions(live)
-    return [k for k in _BYPASS_BASH_PATTERNS if k in live_bash and k not in seed_bash]
+    return [
+        pattern
+        for pattern in _BYPASS_BASH_PATTERNS
+        if live_bash.get(pattern) == "allow" and pattern not in seed_bash
+    ]
 
 
 def _describe_opencode_text(
@@ -781,7 +786,12 @@ def _opencode_adopt_blocker(
     seed_text: str,
     live_text: str,
 ) -> str | None:
-    """Refuse live opencode parses that fail or introduce an allowlist bypass."""
+    """Refuse live parses that fail or would make the generated seed stale.
+
+    An allow verdict on a curated pattern is reported as an allowlist
+    bypass; a deny/ask on one is refused with generated-seed wording,
+    since that key does not belong in the generated repo copy either.
+    """
     try:
         live_data = json.loads(live_text)
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -804,13 +814,29 @@ def _opencode_adopt_blocker(
     if not isinstance(seed_data, dict):
         seed_data = {}
 
+    seed_bash = _bash_permissions(seed_data)
+    live_bash = _bash_permissions(live_data)
     bypasses = opencode_bypass_drift(seed_data, live_data)
-    if not bypasses:
-        return None
-    return (
-        f"SECURITY: {', '.join(bypasses)} present in live {ctx.display(dest)} "
-        "(allowlist bypass) — resolve the security change manually before adopting"
-    )
+    if bypasses:
+        return (
+            f"SECURITY: {', '.join(bypasses)} present in live {ctx.display(dest)} "
+            "(allowlist bypass) — resolve the security change manually before adopting"
+        )
+    # Different invariant from the live check: opencode.jsonc is generated,
+    # so a curated key in live would make the adopted seed stale whatever
+    # its verdict. Refuse it without calling a deny an allowlist bypass.
+    curated = [
+        pattern
+        for pattern in _BYPASS_BASH_PATTERNS
+        if pattern in live_bash and pattern not in seed_bash
+    ]
+    if curated:
+        return (
+            f"live {ctx.display(dest)} has curated bash patterns "
+            f"{', '.join(curated)} that would make the generated opencode.jsonc "
+            "seed stale — resolve the security change manually before adopting"
+        )
+    return None
 
 
 def _reseed_file(

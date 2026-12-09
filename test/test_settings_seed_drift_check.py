@@ -627,11 +627,11 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
 
     def test_check_opencode_security_uses_settings_seed_bypass_curation(self) -> None:
         # After the un-vendor rewire, check imports opencode_bypass_drift
-        # from settings_seed.py, so its bypass curation (16 patterns) is the
+        # from settings_seed.py, so its bypass curation (19 patterns) is the
         # single canonical list — a live-only newer pattern (uv *, not one of
         # the hook's old vendored xargs/awk two) is surfaced as SECURITY,
-        # same as install.py's drift layer reports it. The fix path's strip
-        # policy stays deliberately narrower (see OPENCODE_BYPASS_PATTERNS).
+        # same as install.py's drift layer reports it. The fix path strips
+        # that same reported set, so check and fix cannot drift apart again.
         self.write_settings_seed({"permissions": {"allow": []}})
         self.write_opencode_seed({"permission": {"bash": {"git status*": "allow"}}})
         self.write_live_opencode(
@@ -1372,30 +1372,219 @@ class SettingsSeedDriftCheckTestCase(unittest.TestCase):
         }
         self.write_settings_seed({"permissions": {"allow": []}})
         self.write_opencode_seed(seed_oc)
-        # live has git status* (matches seed) plus a live-only approval
+        # live has git status* (matches seed) plus a live-only approval that
+        # is not a curated bypass (copilot * is covered by the strip test)
         self.write_live_opencode(
-            {"permission": {"bash": {"git status*": "allow", "copilot *": "allow"}}}
+            {"permission": {"bash": {"git status*": "allow", "rm -f *": "allow"}}}
         )
         self.run_fix()
         repaired = self.load_live_opencode()
         bash = repaired["permission"]["bash"]  # type: ignore[index]
         self.assertIn("git status*", bash)
         self.assertIn("npm run*", bash)  # appended from seed
-        self.assertIn("copilot *", bash)  # live-only preserved
+        self.assertIn("rm -f *", bash)  # live-only preserved
 
     def test_fix_opencode_strips_bypass_patterns_even_under_additive(self) -> None:
-        # xargs * present live but not seed → stripped even though additive
-        # policy would otherwise preserve live-only entries.
+        # Curated patterns present live but not seed → stripped even though
+        # additive policy would otherwise preserve live-only entries. Cover
+        # both the old two-pattern strip and a pattern it never handled.
         self.write_settings_seed({"permissions": {"allow": []}})
         self.write_opencode_seed({"permission": {"bash": {"git status*": "allow"}}})
         self.write_live_opencode(
-            {"permission": {"bash": {"git status*": "allow", "xargs *": "allow"}}}
+            {
+                "permission": {
+                    "bash": {
+                        "git status*": "allow",
+                        "xargs *": "allow",
+                        "copilot *": "allow",
+                    }
+                }
+            }
         )
         self.run_fix()
         repaired = self.load_live_opencode()
         bash = repaired["permission"]["bash"]  # type: ignore[index]
         self.assertNotIn("xargs *", bash)
+        self.assertNotIn("copilot *", bash)
         self.assertIn("git status*", bash)
+
+    def test_check_only_reports_allow_verdicts_as_bypasses(self) -> None:
+        # A deny or ask on a curated key is not an allow bypass. The second
+        # fixture is the positive control: an allow on another curated key
+        # must still produce a SECURITY line, so silence cannot pass this test.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        seed_oc = {"permission": {"bash": {"git status*": "allow"}}}
+        self.write_opencode_seed(seed_oc)
+        self.write_live_opencode(
+            {
+                "permission": {
+                    "bash": {
+                        "git status*": "allow",
+                        "xargs *": "deny",
+                        "awk *": "ask",
+                    }
+                }
+            }
+        )
+        out, code = self.run_check()
+        self.assertNotIn("SECURITY:", out)
+        self.assertEqual(code, 1)  # generic permission-key drift remains
+
+        live = self.load_live_opencode()
+        live["permission"]["bash"]["DEVSTATUS_AGENT=1 python3 *"] = "allow"  # type: ignore[index]
+        self.write_live_opencode(live)
+        out, _ = self.run_check()
+        self.assertIn("SECURITY:", out)
+        self.assertIn("DEVSTATUS_AGENT=1 python3 *", out)
+
+    def test_fix_removes_every_reported_bypass_and_recheck_is_clean(self) -> None:
+        # check and fix must agree on the same fixture: every curated allow
+        # check reports is removed by fix; deny and seed-present keys survive.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed(
+            {"permission": {"bash": {"git status*": "allow", "awk *": "allow"}}}
+        )
+        self.write_live_opencode(
+            {
+                "permission": {
+                    "bash": {
+                        "git status*": "allow",
+                        "awk *": "allow",  # seed-present: exempt
+                        "DEVSTATUS_AGENT=1 python3 *": "allow",
+                        "WORK_TRACKER_AGENT=1 python3 *": "allow",
+                        "xargs *": "deny",  # not a bypass, must survive
+                        "sed -n *": "ask",  # live-only ask, must survive
+                        "rm -f *": "allow",  # ordinary live-only approval
+                    }
+                }
+            }
+        )
+        out, _ = self.run_check()
+        security = next(line for line in out.splitlines() if "SECURITY:" in line)
+        self.assertIn("DEVSTATUS_AGENT=1 python3 *", security)
+        self.assertIn("WORK_TRACKER_AGENT=1 python3 *", security)
+        self.assertNotIn("xargs *", security)
+
+        fix_out, _ = self.run_fix()
+        for pat in ("DEVSTATUS_AGENT=1 python3 *", "WORK_TRACKER_AGENT=1 python3 *"):
+            self.assertEqual(
+                fix_out.count(f"-[{pat!r}]"), 1
+            )
+        bash = self.load_live_opencode()["permission"]["bash"]  # type: ignore[index]
+        self.assertNotIn("DEVSTATUS_AGENT=1 python3 *", bash)
+        self.assertNotIn("WORK_TRACKER_AGENT=1 python3 *", bash)
+        self.assertEqual(bash["xargs *"], "deny")
+        self.assertEqual(bash["sed -n *"], "ask")
+        self.assertEqual(bash["awk *"], "allow")
+        self.assertEqual(bash["rm -f *"], "allow")
+
+        out2, _ = self.run_check()
+        self.assertNotIn("SECURITY:", out2)
+
+    def test_fix_with_missing_seed_permission_still_removes_reported_bypass(
+        self,
+    ) -> None:
+        # check reports a curated allow against a seed with no permission
+        # block; fix must still repair it rather than exiting with no-op.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed({})
+        self.write_live_opencode(
+            {"permission": {"bash": {"uv *": "allow", "git status*": "allow"}}}
+        )
+        out, _ = self.run_check()
+        self.assertIn("SECURITY:", out)
+        self.assertIn("uv *", out)
+        fix_out, _ = self.run_fix()
+        self.assertIn("uv *", fix_out)
+        bash = self.load_live_opencode()["permission"]["bash"]  # type: ignore[index]
+        self.assertNotIn("uv *", bash)
+        self.assertEqual(bash["git status*"], "allow")
+        out2, _ = self.run_check()
+        self.assertNotIn("SECURITY:", out2)
+
+    def test_fix_unrelated_repair_does_not_materialize_empty_bash(self) -> None:
+        # A seed with an empty bash map plus a non-bash repair must not add
+        # a `bash: {}` key to live — nothing in bash was repaired.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed(
+            {"permission": {"bash": {}, "edit": "ask"}}
+        )
+        self.write_live_opencode({"permission": {"read": "allow"}})
+        self.run_fix()
+        perm = self.load_live_opencode()["permission"]  # type: ignore[index]
+        self.assertEqual(perm["edit"], "ask")
+        self.assertNotIn("bash", perm)
+
+    def test_seed_present_curated_key_exempts_live_allow(self) -> None:
+        # Exact-key seed presence exempts a curated pattern whatever the
+        # seed's verdict — pre-existing diff-gating, documented here.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed(
+            {"permission": {"bash": {"xargs *": "deny"}}}
+        )
+        self.write_live_opencode(
+            {"permission": {"bash": {"xargs *": "allow", "git status*": "allow"}}}
+        )
+        out, _ = self.run_check()
+        self.assertNotIn("SECURITY:", out)
+        fix_out, _ = self.run_fix()
+        self.assertNotIn("-['xargs *']", fix_out)
+        bash = self.load_live_opencode()["permission"]["bash"]  # type: ignore[index]
+        self.assertEqual(bash["xargs *"], "allow")
+
+    def test_fix_seed_ask_shadowed_by_stripped_broad_allow_lands_in_one_pass(
+        self,
+    ) -> None:
+        # The seed asks a narrower key that overlaps the live broad allow.
+        # Removing the broad allow before the overlap guard must let the ask
+        # be added in the same pass (xargs * is already stripped by old fix,
+        # so this isolates moving the strip earlier, not widening the list).
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed(
+            {"permission": {"bash": {"xargs -0 *": "ask"}}}
+        )
+        self.write_live_opencode(
+            {
+                "permission": {
+                    "bash": {
+                        "git status*": "allow",
+                        "rm -rf *": "deny",
+                        "xargs *": "allow",
+                    }
+                }
+            }
+        )
+        self.run_fix()
+        bash = self.load_live_opencode()["permission"]["bash"]  # type: ignore[index]
+        self.assertNotIn("xargs *", bash)
+        self.assertEqual(bash["xargs -0 *"], "ask")
+        keys = list(bash)
+        self.assertLess(keys.index("xargs -0 *"), keys.index("rm -rf *"))
+
+    def test_fix_strip_before_catch_all_keeps_added_allow_ahead_of_deny(
+        self,
+    ) -> None:
+        # A stripped allow before "*" must not shift star_pos: the seed
+        # allow belongs right after "*", before the surviving live deny.
+        self.write_settings_seed({"permissions": {"allow": []}})
+        self.write_opencode_seed({"permission": {"bash": {"ls *": "allow"}}})
+        self.write_live_opencode(
+            {
+                "permission": {
+                    "bash": {
+                        "xargs *": "allow",
+                        "*": "ask",
+                        "rm -rf *": "deny",
+                    }
+                }
+            }
+        )
+        self.run_fix()
+        bash = self.load_live_opencode()["permission"]["bash"]  # type: ignore[index]
+        self.assertNotIn("xargs *", bash)
+        keys = list(bash)
+        self.assertEqual(keys[0], "*")
+        self.assertLess(keys.index("ls *"), keys.index("rm -rf *"))
 
     def test_fix_opencode_bash_flag_and_skip_differing_verdicts(self) -> None:
         # shared pattern with differing verdict → preserve live, report.

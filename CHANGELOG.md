@@ -14,6 +14,17 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## Unreleased
 
+- **`settings_seed_drift_check.py fix` now removes every allowlist bypass it
+  reports:** the detector used to judge by pattern key alone, so a live
+  `deny` on a broad pattern such as `WORK_TRACKER_AGENT=1 python3 *` was
+  reported as "still allowed"; the fix path stripped only `xargs *` and
+  `awk *`, leaving the other reported broad allows active while claiming a
+  repair. `check` now reports only `allow` verdicts and `fix` removes
+  exactly the patterns `check` reports, in one pass, while preserving live
+  `deny`/`ask` rules and seed-present patterns. Adoption of a generated
+  opencode seed still refuses any curated key, without calling a `deny` a
+  bypass.
+
 - **`herdr_queue_runner.py`'s agy launch checks read agy's own state, not its
   screen:** three launch decisions were made from rendered or anecdotal text,
   so a reflowed pane or a reworded log changed them. (1) Prompt delivery was

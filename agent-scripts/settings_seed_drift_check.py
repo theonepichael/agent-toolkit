@@ -46,10 +46,9 @@ forcing a human to either silence it (add to cosmetics) or investigate.
                     unknown future top-level key)
     opencode.jsonc  cosmetic: $schema, agent, model
                     reported: everything else (permission, and any unknown
-                    future top-level key); an ``xargs *`` / ``awk *``
-                    bypass under ``permission.bash`` is surfaced verbatim
-                    as a ``SECURITY:`` line, exactly as install.py prints
-                    it.
+                    future top-level key); a curated allowlist bypass
+                    under ``permission.bash`` is surfaced verbatim as a
+                    ``SECURITY:`` line, exactly as install.py prints it.
     pi settings.json report-only, no cosmetic split and no fix path: each
                     seed key missing from the live file is reported by its
                     dotted path (e.g. ``retry.maxRetries``); pi-maintained
@@ -82,13 +81,12 @@ small, stdlib-only module install.py's drift layer was extracted into,
 which imports only its ``cli_common`` sibling — already this hook's
 dependency), so the failure-isolation concern does not transfer and the
 "keep in sync if it drifts" burden is gone: the check path tracks
-settings_seed's canonical curation automatically. The fix path keeps
-its own, deliberately narrower strip list (``OPENCODE_BYPASS_PATTERNS``
-below) — stripping patterns from a live config is destructive, so
-widening it is a separate policy decision, which also means ``check``
-can flag a bypass that ``fix`` will not auto-repair (its message still
-points at ``fix``, which repairs the two original patterns and
-flag-and-skips the rest).
+settings_seed's canonical curation automatically. The fix path strips
+that same reported set (curated patterns allowed live but absent from
+seed) — stripping patterns from a live config is destructive, so the
+policy decision to widen it from two patterns to the full curation is
+explicit: a reported bypass is now always auto-repaired, and ``check``
+and ``fix`` cannot disagree about which patterns those are.
 
 Subcommands
 -----------
@@ -131,9 +129,10 @@ Subcommands
               live, placed for last-match-wins — the ``"*"`` catch-all
               first, a new allow right after it, a new ask just before the
               first live deny, a new deny last; never
-              remove live patterns — **except** the ``xargs *`` /
-              ``awk *`` allowlist bypasses, which are stripped from live
-              even under additive policy.
+              remove live patterns — **except** the allowlist bypasses
+              ``check`` reports (curated patterns allowed live but absent
+              from the seed), which are stripped from live even under
+              additive policy.
             * ``fix`` never narrows a live allow or repairs a live key
               order it did not write; run ``gen_permissions.py
               --audit-live`` afterwards to see what still differs.
@@ -312,17 +311,6 @@ OPENCODE_COSMETIC_KEYS: frozenset[str] = frozenset({"$schema", "agent", "model"}
 # *absence* from the live file — report-only, see pi_settings_drift.
 PI_MAINTAINED_KEYS: frozenset[str] = frozenset({"lastChangelogVersion"})
 
-# opencode allowlist-bypass patterns stripped by the FIX path (see
-# _merge_opencode_permission). This is the hook's fix-strip policy, not a
-# vendored copy: the check path's bypass detection now comes from
-# settings_seed.opencode_bypass_drift and its wider canonical curation
-# (xargs/awk/sqlite3/nohup/git --no-pager/uv/python3/node/npm/npx/opencode
-# run/copilot), which install.py's drift layer uses too. Widening this fix
-# strip to match is a separate policy decision — stripping patterns from a
-# live config is destructive, so it stays deliberately narrow (and narrower
-# than check's report scope) until that decision is made.
-OPENCODE_BYPASS_PATTERNS: tuple[str, ...] = ("xargs *", "awk *")
-
 PROFILE_MARKER = HOME / ".local" / "state" / "agent-toolkit" / "profile"
 
 
@@ -348,9 +336,9 @@ class DriftCheckError(Exception):
 # harness_spec, so the failure surface of the import is the same directory of
 # files that ship together.
 #
-# Scope note: only the check path uses the imported (wider) bypass
-# curation. The fix path keeps its own OPENCODE_BYPASS_PATTERNS strip list
-# (see that constant's comment) — a deliberate, narrower policy, not drift.
+# Scope note: both the check path and the fix path use the imported bypass
+# curation — the fix path strips exactly what check reports for the same
+# seed/live pair, so the two cannot drift apart.
 # Also deliberately NOT delegated: the strict loaders (_load_json_strict /
 # _load_json_pair — loud-fail on parse failure, unlike settings_seed's
 # silent-None model, which would disconnect the smoke detector from its
@@ -585,9 +573,10 @@ def settings_drift(seed: Path, live: Path) -> list[str]:
 def opencode_drift(seed: Path, live: Path) -> str:
     """Return a drift description for opencode.jsonc non-cosmetic keys, or "".
 
-    A SECURITY bypass (xargs/awk) outranks a plain permission-key diff and
-    is returned verbatim with the ``SECURITY:`` prefix, matching
-    install.describe_opencode_drift. Raise on a parse failure.
+    A SECURITY bypass (a curated pattern allowed live but absent from
+    seed) outranks a plain permission-key diff and is returned verbatim
+    with the ``SECURITY:`` prefix, matching install.describe_opencode_drift.
+    Raise on a parse failure.
     """
     pair = _load_json_pair(seed, live)
     if pair is None:
@@ -1008,10 +997,10 @@ def _merge_opencode_permission(
       patterns are flag-and-skip; seed allows *and asks* are skipped under
       a live deny catch-all (both would loosen the lockdown), as are asks
       an overlapping live allow after the first deny would shadow (last
-      match wins — the ask would be inert); bypass
-      patterns (``xargs *`` / ``awk *``) present live-but-not-seed are
-      stripped (security regression takes priority over preserving
-      live-only entries).
+      match wins — the ask would be inert); curated bypass patterns
+      allowed live but absent from the seed are filtered out before those
+      placement decisions (security regression takes priority over
+      preserving live-only entries).
     * ``permission.external_directory``: union of path keys (append seed
       paths not in live; differing verdicts flag-and-skip).
     * Other ``permission`` sub-keys: append from seed if missing;
@@ -1022,11 +1011,25 @@ def _merge_opencode_permission(
     skipped: list[str] = []
 
     # bash patterns: additive union + bypass removal + flag-and-skip differing
-    seed_bash = seed_perm.get("bash", {})
-    live_bash = new.get("bash", {})
+    # No `{}` default: when neither side has a bash dict there is nothing to
+    # merge, so a malformed live `bash` is left alone. Seed rules stay
+    # authoritative when the seed does have a bash dict.
+    seed_bash = seed_perm.get("bash")
+    live_bash = new.get("bash")
     if isinstance(seed_bash, dict) or isinstance(live_bash, dict):
         seed_bash_d = seed_bash if isinstance(seed_bash, dict) else {}
         live_bash_d = live_bash if isinstance(live_bash, dict) else {}
+        # Strip exactly what the check path reports for this same pair.
+        # Filter `live_pairs` (never `live_bash_d`: `new` is a shallow copy,
+        # so mutating it would suppress the write-back at the end) and do
+        # it before star_pos/first_deny are computed from those indices,
+        # or a removed entry before "*" would shift them and let a new
+        # allow override a live deny.
+        stripped = opencode_bypass_drift(
+            {"permission": seed_perm}, {"permission": live_perm}
+        )
+        for pat in stripped:
+            applied.append(f"permission.bash -[{pat!r}] (allowlist bypass removed)")
         # Last match wins in opencode, so placement decides the verdict:
         # - the "*" catch-all goes first (anywhere later it shadows rules);
         # - a new allow goes right after it, before every other live key, so
@@ -1037,7 +1040,11 @@ def _merge_opencode_permission(
         added: dict[str, dict[str, object]] = {"allow": {}, "ask": {}, "deny": {}}
         added_catch_all: dict[str, object] = {}
         live_denies_all = live_bash_d.get("*") == "deny"
-        live_pairs = list(live_bash_d.items())
+        live_pairs = [
+            (pat, verdict)
+            for pat, verdict in live_bash_d.items()
+            if pat not in stripped
+        ]
         star_pos = next((i for i, (p, _) in enumerate(live_pairs) if p == "*"), None)
         # A new ask is inserted just before the first live deny so it can
         # never weaken one — but a live *allow* positioned after that point
@@ -1109,18 +1116,11 @@ def _merge_opencode_permission(
             merged_pairs.extend(added["ask"].items())
         merged_pairs.extend(added["deny"].items())
         merged_bash: dict[str, object] = dict(merged_pairs)
-        # strip bypass patterns present live-but-not-seed (security regression)
-        stripped = [
-            pat
-            for pat in OPENCODE_BYPASS_PATTERNS
-            if pat in merged_bash and pat not in seed_bash_d
-        ]
-        for pat in stripped:
-            del merged_bash[pat]
-            applied.append(f"permission.bash -[{pat!r}] (allowlist bypass removed)")
-        # write back if changed (only when live actually had a bash dict or
-        # the merge produced one)
-        if merged_bash != live_bash_d or not isinstance(live_bash, dict):
+        # Write back only when the merge produced an actual change. A live
+        # non-dict `bash` normalises to `{}` on both sides, so an unrelated
+        # non-bash repair neither materialises `bash: {}` nor clobbers a
+        # live shorthand verdict with an empty map.
+        if merged_bash != live_bash_d:
             new["bash"] = merged_bash
 
     # external_directory: additive union of path keys
@@ -1278,16 +1278,21 @@ def _fix_opencode_file(live_path: Path, seed_path: Path, quiet: bool = False) ->
     applied: list[str] = []
     skipped: list[str] = []
 
-    if "permission" in seed and isinstance(seed["permission"], dict):
-        live_perm = live.get("permission", {})
-        if not isinstance(live_perm, dict):
-            skipped.append("permission: live value not an object — skipping")
-        else:
-            new_perm, ap, sk = _merge_opencode_permission(seed["permission"], live_perm)
-            applied.extend(ap)
-            skipped.extend(sk)
-            if new_perm != live_perm:
-                live["permission"] = new_perm
+    seed_perm = seed.get("permission")
+    live_perm = live.get("permission", {})
+    # Enter the merge when either side has a permission object: a seed
+    # without one can still have a reported live bypass that fix must strip.
+    # Keep the skip message for the case the seed actually declares.
+    if isinstance(live_perm, dict):
+        new_perm, ap, sk = _merge_opencode_permission(
+            seed_perm if isinstance(seed_perm, dict) else {}, live_perm
+        )
+        applied.extend(ap)
+        skipped.extend(sk)
+        if new_perm != live_perm:
+            live["permission"] = new_perm
+    elif isinstance(seed_perm, dict):
+        skipped.append("permission: live value not an object — skipping")
 
     if not applied:
         cli_common.qprint(

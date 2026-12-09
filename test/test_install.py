@@ -1350,6 +1350,20 @@ def test_opencode_bypass_drift_does_not_catch_unnamed_patterns():
     )
 
 
+def test_opencode_bypass_drift_only_reports_allow_verdicts():
+    """A deny or ask on a curated key is not an allow bypass."""
+    live_bash = {
+        "uv *": "allow",
+        "xargs *": "deny",
+        "awk *": "ask",
+        "copilot *": "allow",
+    }
+    assert install.opencode_bypass_drift(
+        {"permission": {"bash": {}}},
+        {"permission": {"bash": live_bash}},
+    ) == ["uv *", "copilot *"]
+
+
 # ── seed policy compliance (allowlist equality) ─────────────────────────────
 
 # The second key of a two-key policy review. The policy itself lives in

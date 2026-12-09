@@ -325,6 +325,35 @@ class AdoptSeedTests(unittest.TestCase):
             )
         )
 
+    def test_opencode_adopt_blocker_refuses_curated_deny_without_bypass_wording(
+        self,
+    ) -> None:
+        # The generated seed must not gain a curated key whatever its verdict,
+        # but a deny must not be described as an allowlist bypass.
+        seed = self.repo / "opencode.jsonc"
+        seed.write_text('{"permission": {"bash": {"git log*": "allow"}}}\n')
+        seed_text = seed.read_text(encoding="utf-8")
+        blocker = ss._opencode_adopt_blocker
+        deny_reason = blocker(  # type: ignore[arg-type]
+            FakeContext(self.home, self.repo),
+            seed,
+            self.dest,
+            seed_text,
+            '{"permission": {"bash": {"git log*": "allow", "node -e *": "deny"}}}',
+        )
+        self.assertIsNotNone(deny_reason)
+        self.assertNotIn("SECURITY:", deny_reason)
+        self.assertIn("node -e *", deny_reason)
+        allow_reason = blocker(  # type: ignore[arg-type]
+            FakeContext(self.home, self.repo),
+            seed,
+            self.dest,
+            seed_text,
+            '{"permission": {"bash": {"git log*": "allow", "node -e *": "allow"}}}',
+        )
+        self.assertIsNotNone(allow_reason)
+        self.assertIn("SECURITY:", allow_reason)
+
 
 # ── run_command seam: install entrypoints late-bind the stub ────────────────
 
