@@ -612,7 +612,9 @@ def bootstrap() -> None:
     # assignment) preserves an explicit opt-out value (""/"0") a caller set
     # before import, so a test that genuinely needs live recap regen can still
     # opt out.
-    os.environ.setdefault("DEVSTATUS_RECAP_DISABLE", "1")
+    # rename-transition: remove after the clean-break renames. The sandbox
+    # scrub clears retired DEVSTATUS_* names, so default the current one.
+    os.environ.setdefault("WORK_TRACKER_RECAP_DISABLE", "1")
 
 
 def activate(*, subprocess: bool, paths: bool) -> None:  # noqa: A002
@@ -645,17 +647,17 @@ def guards(**flags: bool) -> Iterator[None]:
 def cli_env(**overrides: str) -> dict[str, str]:
     """Env for a subprocess running the real dev_status CLI under test.
 
-    Sets ``DEVSTATUS_RECAP_DISABLE=1`` (a default a caller may override) so a
+    Sets ``WORK_TRACKER_RECAP_DISABLE=1`` (a default a caller may override) so a
     test-spawned CLI mutation cannot leave a detached ``_internal-regen`` child
     alive past the harness — the conftest subprocess guard wraps ``Popen``
     only in the test process, so it cannot see a detached grandchild the CLI
     itself spawns. Redundant with the process-wide default ``bootstrap()`` now
     sets, but kept explicit so this helper's contract stays self-contained.
-    Callers pass their own overrides (e.g. ``HOME``, ``DEVSTATUS_AGENT``)
+    Callers pass their own overrides (e.g. ``HOME``, ``WORK_TRACKER_AGENT``)
     positionally-by-keyword.
     """
     env = dict(os.environ)
-    env["DEVSTATUS_RECAP_DISABLE"] = "1"
+    env["WORK_TRACKER_RECAP_DISABLE"] = "1"
     env.update(overrides)
     return env
 

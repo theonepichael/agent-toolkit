@@ -325,6 +325,10 @@
     {
       "fingerprint": "item-map: rev=7 1=backlog:map-active,2=backlog:map-ready",
       "reason": "The item-map stderr line is the machine channel agents resolve numbers from; this test pins its exact bytes (rev plus number=namespace:slug pairs) so a display change cannot silently alter it."
+    },
+    {
+      "fingerprint": "DEVSTATUS_AGENT is deprecated; rename it to WORK_TRACKER_AGENT",
+      "reason": "Deliberate wording test: agents act on this deprecation line, and it must name both the retired variable and its replacement (see the test's deliberate-wording comment)."
     }
   ],
   "test/test_dev_status_formatting.py": [

@@ -115,6 +115,23 @@ LEGACY_ENV: tuple[LegacyEnv, ...] = (
             "release-9",
         )
     ),
+    # release-9: dev_status -> work_tracker (the modules keep their old names
+    # until the rest of the rename lands; only the env family moves now).
+    *family(
+        "DEVSTATUS_" + PLACEHOLDER,
+        "WORK_TRACKER_" + PLACEHOLDER,
+        (
+            "AGENT",
+            "VERIFIER_TOKEN_FILE",
+            "RECAP_DISABLE",
+            "HARNESS",
+            "RECAP_TIMEOUT_SECONDS",
+            "RECAP_DEBOUNCE_SECONDS",
+            "CLAIM_TTL_SECONDS",
+            "RECAP_AGY_MODEL",
+        ),
+        "release-9",
+    ),
 )
 
 _warned: set[str] = set()

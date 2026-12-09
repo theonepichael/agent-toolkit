@@ -486,11 +486,11 @@ class TestCliWithBrokenId(unittest.TestCase):
             HOME=str(self.home),
             XDG_STATE_HOME=str(self.home / ".local" / "state"),
             PYTHONDONTWRITEBYTECODE="1",
-            DEVSTATUS_AGENT="1",
+            WORK_TRACKER_AGENT="1",
             # Keep any (pre-fix) detached child sleeping long enough for the
             # regression test's scan to observe it, regardless of an inherited
-            # DEVSTATUS_RECAP_DEBOUNCE_SECONDS.
-            DEVSTATUS_RECAP_DEBOUNCE_SECONDS="3600",
+            # WORK_TRACKER_RECAP_DEBOUNCE_SECONDS.
+            WORK_TRACKER_RECAP_DEBOUNCE_SECONDS="3600",
         )
         self.env.pop("AGENT_TOOLKIT_HOME", None)
         self.env.pop("AGENT_TOOLKIT_TIMING", None)

@@ -734,11 +734,11 @@ export default function (pi: ExtensionAPI) {
 
       // pi.exec's ExecOptions has no `env` field (confirmed against the
       // real, installed dist/core/exec.d.ts -- {signal?, timeout?, cwd?}
-      // only), so DEVSTATUS_AGENT=1 is set via the `env` coreutil as the
+      // only), so WORK_TRACKER_AGENT=1 is set via the `env` coreutil as the
       // actual command, not via a (nonexistent) options.env.
       const result = await pi.exec(
         "env",
-        ["DEVSTATUS_AGENT=1", "python3", DEV_STATUS_PATH, ...argv],
+        ["WORK_TRACKER_AGENT=1", "python3", DEV_STATUS_PATH, ...argv],
         { signal, ...(cwd ? { cwd } : {}) },
       );
 

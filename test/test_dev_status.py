@@ -134,7 +134,7 @@ _PREFIX_MARKER = "carries the prefix"
 def _recap_dispatch_enabled(func):
     """Opt a recap test back into the live dispatch/display path.
 
-    ``test_bootstrap`` sets ``DEVSTATUS_RECAP_DISABLE=1`` process-wide so
+    ``test_bootstrap`` sets ``WORK_TRACKER_RECAP_DISABLE=1`` process-wide so
     every test subprocess inherits the kill-switch by default; the recap
     dispatch/display tests exercise that code path itself, so they must
     unset it explicitly to keep asserting their real behavior.
@@ -142,7 +142,7 @@ def _recap_dispatch_enabled(func):
 
     @functools.wraps(func)
     def wrapper(*args, **kwargs):
-        with patch.dict("os.environ", {"DEVSTATUS_RECAP_DISABLE": ""}):
+        with patch.dict("os.environ", {"WORK_TRACKER_RECAP_DISABLE": ""}):
             return func(*args, **kwargs)
 
     return wrapper
@@ -3479,7 +3479,7 @@ class BacklogTestCase(BacklogFixture):
         # by loading dev_status_impl fresh with the override env var unset.
         # exec_module is in-process (conftest blocks real subprocess.Popen).
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DEVSTATUS_RECAP_TIMEOUT_SECONDS", None)
+            os.environ.pop("WORK_TRACKER_RECAP_TIMEOUT_SECONDS", None)
             spec = importlib.util.spec_from_file_location(
                 "dev_status_impl_recap_timeout_default",
                 Path(dev_status.__file__).resolve(),
@@ -3491,7 +3491,7 @@ class BacklogTestCase(BacklogFixture):
 
     def test_recap_timeout_env_override_still_wins(self):
         # The constant stays an env read; an explicit override beats the default.
-        with patch.dict(os.environ, {"DEVSTATUS_RECAP_TIMEOUT_SECONDS": "90"}):
+        with patch.dict(os.environ, {"WORK_TRACKER_RECAP_TIMEOUT_SECONDS": "90"}):
             spec = importlib.util.spec_from_file_location(
                 "dev_status_impl_recap_timeout_override",
                 Path(dev_status.__file__).resolve(),
@@ -3872,14 +3872,14 @@ class BacklogTestCase(BacklogFixture):
         self._seed_recent_journal()
         self._write_cache("Should be hidden.", age_hours=0)
         # Baseline: with the kill-switch off, a fresh cache displays.
-        with patch.dict("os.environ", {"DEVSTATUS_RECAP_DISABLE": ""}):
+        with patch.dict("os.environ", {"WORK_TRACKER_RECAP_DISABLE": ""}):
             out = io.StringIO()
             with patch("sys.stdout", out):
                 dev_status.render()
             self.assertIn("RECAP", out.getvalue())
             self.assertIn("Should be hidden", out.getvalue())
         # With the kill-switch on, nothing spawns and nothing displays.
-        with patch.dict("os.environ", {"DEVSTATUS_RECAP_DISABLE": "1"}):
+        with patch.dict("os.environ", {"WORK_TRACKER_RECAP_DISABLE": "1"}):
             dev_status._maybe_dispatch_recap_regen()
             self.mock_popen.assert_not_called()
             out = io.StringIO()
@@ -4894,7 +4894,7 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual(thefts[0]["slug"], "task-a")
         self.assertTrue(thefts[0]["diagnostic"])
 
-    # ── DEVSTATUS_AGENT: suppress agent-only stderr noise on request ────────
+    # ── WORK_TRACKER_AGENT: suppress agent-only stderr noise on request ────────
     # Five success-path stderr sites (never on an error path -- those stay
     # unconditional regardless of this env var): render()'s item-map line,
     # confirm_resolution() (shared by 10 mutating commands), cmd_rename's own
@@ -4905,7 +4905,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         out = io.StringIO()
         err = io.StringIO()
-        with patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}):
+        with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}):
             dev_status.render(out=out, err=err)
         self.assertNotIn("item-map:", err.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard body intact
@@ -4913,7 +4913,7 @@ class BacklogTestCase(BacklogFixture):
     def test_r38_confirm_resolution_suppressed_when_dev_status_agent_set(self):
         err = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
             dev_status.confirm_resolution("start", "1", make_item("my-item"))
@@ -4923,7 +4923,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         err = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
             dev_status.cmd_start(_args(id="my-item"))
@@ -4934,7 +4934,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("old-name")])
         err = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
             dev_status.cmd_rename(_args(old_slug="old-name", new_slug="new-name"))
@@ -4944,7 +4944,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("a")])
         err = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stderr", err),
         ):
             dev_status.cmd_pending_add(
@@ -4962,7 +4962,7 @@ class BacklogTestCase(BacklogFixture):
         out = io.StringIO()
         err = io.StringIO()
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DEVSTATUS_AGENT", None)
+            os.environ.pop("WORK_TRACKER_AGENT", None)
             dev_status.render(out=out, err=err)
         self.assertIn("item-map:", err.getvalue())
 
@@ -5484,11 +5484,11 @@ class BacklogTestCase(BacklogFixture):
 
     def test_p7_quiet_does_not_suppress_it(self):
         # Deliberately unlike _blocker_check_reminder and
-        # _out_of_scope_check_reminder. Every agent passes DEVSTATUS_AGENT=1,
+        # _out_of_scope_check_reminder. Every agent passes WORK_TRACKER_AGENT=1,
         # and an agent is the only caller that ever adds an item, so a reminder
         # silenced by quiet would be invisible to its entire audience.
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch.object(
                 dev_status, "_repo_name_for_path", return_value="agent-toolkit"
             ),
@@ -6032,6 +6032,9 @@ class SerialRepoNameRealGitTests(unittest.TestCase):
 
 # Every env var _detect_harness consults, in its documented resolution order.
 _HARNESS_ENV_VARS = (
+    "WORK_TRACKER_HARNESS",
+    # rename-transition: remove after the clean-break renames. The retired
+    # name is still consulted as a fallback.
     "DEVSTATUS_HARNESS",
     "PI_SESSION",
     "PI_CODING_AGENT",
@@ -6067,7 +6070,7 @@ def _only_harness_env(**active: str) -> dict[str, str]:
 class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
     def test_detect_harness(self):
         self.assertEqual(dev_status._detect_harness("custom"), "custom")
-        with patch.dict(os.environ, _only_harness_env(DEVSTATUS_HARNESS="my-env")):
+        with patch.dict(os.environ, _only_harness_env(WORK_TRACKER_HARNESS="my-env")):
             self.assertEqual(dev_status._detect_harness(), "my-env")
         with patch.dict(os.environ, _only_harness_env(PI_SESSION="1")):
             self.assertEqual(dev_status._detect_harness(), "pi")
@@ -6111,7 +6114,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         """
         with patch.dict(
             os.environ,
-            _only_harness_env(DEVSTATUS_HARNESS="my-env", PI_SESSION="1"),
+            _only_harness_env(WORK_TRACKER_HARNESS="my-env", PI_SESSION="1"),
         ):
             self.assertEqual(dev_status._detect_harness(), "my-env")
         with patch.dict(os.environ, _only_harness_env(PI_SESSION="1", CLAUDE_CODE="1")):
@@ -6168,7 +6171,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
     def test_claim_creation_on_start(self, mock_wt):
         item = make_item("task-a", status="open")
         self.write_items([item])
-        with patch.dict(os.environ, {"DEVSTATUS_HARNESS": "pi"}):
+        with patch.dict(os.environ, {"WORK_TRACKER_HARNESS": "pi"}):
             dev_status.cmd_start(_args(id="task-a", claimed_by=None, force=False))
         items = dev_status.load_items()
         claim = items[0].get("claimed_by")
@@ -6861,18 +6864,23 @@ class RunEvidenceTestCase(BacklogFixture):
         dev_status.py run <item> -- uv run pytest -q` (a natural thing to type,
         since CLAUDE.md has agents prefix DEVSTATUS_AGENT=1 on dev_status.py
         mutating calls, and `run` needs --if-rev like every other one) leaked
-        the env var into the pytest subprocess and spuriously failed every
-        test asserting on the stderr echo DEVSTATUS_AGENT suppresses -- false
-        evidence for a command that was actually fine."""
+        the env var (now under either its old or new name) into the pytest
+        subprocess and spuriously failed every test asserting on the stderr
+        echo it suppresses -- false evidence for a command that was actually
+        fine."""
         self.write_items([make_item("gt-item")])
         fake = MagicMock(return_value=MagicMock(returncode=0))
         with (
             patch("subprocess.run", fake),
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(
+                os.environ,
+                {"DEVSTATUS_AGENT": "1", "WORK_TRACKER_AGENT": "1"},
+            ),
         ):
             dev_status.cmd_run(_args(id="gt-item", command=["true"], timeout=60))
         child_env = fake.call_args.kwargs["env"]
         self.assertNotIn("DEVSTATUS_AGENT", child_env)
+        self.assertNotIn("WORK_TRACKER_AGENT", child_env)
 
     def test_run_records_failing_command(self):
         self.write_items([make_item("gt-item")])
@@ -7267,7 +7275,7 @@ class ThinLauncherTests(unittest.TestCase):
     def test_recap_agy_model_default(self):
         import dev_status_impl
 
-        expected = os.environ.get("DEVSTATUS_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
+        expected = os.environ.get("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
         self.assertEqual(dev_status_impl.RECAP_AGY_MODEL, expected)
 
     def test_old_store_path_names_resolve_per_read(self):
@@ -7623,6 +7631,89 @@ class OwnerPidClaimTestCase(BacklogFixture):
         self.assertEqual(items[0]["claimed_by"]["harness"], "claude")
 
 
+class EnvFallbackSubprocessTestCase(unittest.TestCase):
+    """Real CLI checks for the DEVSTATUS_* -> WORK_TRACKER_* rename window."""
+
+    @pytest.mark.allow_real_subprocess  # runs the installed CLI in a temp HOME
+    def _run_start(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+        scripts = Path(__file__).resolve().parent.parent / "agent-scripts"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            home = Path(tmpdir)
+            data_dir = home / ".agent-toolkit" / "data" / "backlog"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            (data_dir / "items.json").write_text(
+                json.dumps(
+                    {
+                        "schema_version": 2,
+                        "items": [
+                            {
+                                "id": "task-env",
+                                "summary": "env fallback test item",
+                                "status": "open",
+                                "category": "bug",
+                                "created": "2026-09-09",
+                                "updated": "2026-09-09",
+                                "blocked_by": [],
+                                "related_files": [],
+                            }
+                        ],
+                    }
+                )
+            )
+            (data_dir / "_meta.json").write_text(json.dumps({"rev": 1}))
+            env = test_bootstrap.cli_env(HOME=str(home))
+            env.pop("DEVSTATUS_AGENT", None)
+            env.pop("WORK_TRACKER_AGENT", None)
+            env.pop("DEVSTATUS_RECAP_DISABLE", None)
+            env["WORK_TRACKER_RECAP_DISABLE"] = "1"
+            env.update(overrides)
+            return subprocess.run(
+                [
+                    sys.executable,
+                    str(scripts / "dev_status.py"),
+                    "start",
+                    "--allow-main",
+                    "task-env",
+                ],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+
+    @pytest.mark.allow_real_subprocess
+    def test_new_agent_name_alone_gives_compact_stdout_without_warning(self):
+        proc = self._run_start(WORK_TRACKER_AGENT="1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("[start] slug=task-env "), proc.stdout)
+        self.assertNotIn("deprecated", proc.stderr)
+
+    @pytest.mark.allow_real_subprocess
+    def test_old_agent_name_warns_once_on_stderr_not_stdout(self):
+        # Deliberate wording check: agents act on this line, so it must name
+        # both the retired variable and its replacement.
+        proc = self._run_start(DEVSTATUS_AGENT="1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("[start] slug=task-env "), proc.stdout)
+        self.assertEqual(
+            proc.stderr.count(
+                "DEVSTATUS_AGENT is deprecated; rename it to WORK_TRACKER_AGENT"
+            ),
+            1,
+            proc.stderr,
+        )
+        self.assertEqual(proc.stderr.count("is deprecated"), 1, proc.stderr)
+        self.assertNotIn("deprecated", proc.stdout)
+
+    @pytest.mark.allow_real_subprocess
+    def test_blank_new_agent_name_wins_over_old_name_silently(self):
+        proc = self._run_start(DEVSTATUS_AGENT="1", WORK_TRACKER_AGENT="")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("┌─", proc.stdout)
+        self.assertNotIn("deprecated", proc.stderr)
+
+
 def _owner_subprocess_code(scripts: Path) -> str:
     return (
         "import json,sys;"
@@ -7684,6 +7775,7 @@ class OwnerPidSubprocessTestCase(unittest.TestCase):
             )
             meta_file.write_text(json.dumps({"rev": 1}))
             env = test_bootstrap.cli_env(HOME=str(home))
+            env.pop("WORK_TRACKER_HARNESS", None)
             env.pop("DEVSTATUS_HARNESS", None)
 
             # Invoke start from an ephemeral bash -lc subshell
@@ -7810,13 +7902,13 @@ class CompactMutationOutputTestCase(BacklogFixture):
     def test_is_compact_resolution(self):
         # Default with no env var
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DEVSTATUS_AGENT", None)
+            os.environ.pop("WORK_TRACKER_AGENT", None)
             self.assertFalse(dev_status._is_compact(_args()))
             self.assertTrue(dev_status._is_compact(_args(compact=True)))
             self.assertFalse(dev_status._is_compact(_args(full=True)))
 
-        # With DEVSTATUS_AGENT=1
-        with patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}):
+        # With WORK_TRACKER_AGENT=1
+        with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}):
             self.assertTrue(dev_status._is_compact(_args()))
             self.assertFalse(dev_status._is_compact(_args(full=True)))
             self.assertTrue(dev_status._is_compact(_args(compact=True)))
@@ -7825,7 +7917,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one"), make_item("item-two")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_start(_args(id="item-one"))
@@ -7837,7 +7929,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         out2 = io.StringIO()
         cur_rev = self.read_rev()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out2),
         ):
             dev_status.cmd_start(_args(id="2", if_rev=cur_rev))
@@ -7849,7 +7941,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_done(_args(id="item-one"))
@@ -7861,7 +7953,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one", status="in-progress")])
         out_rev = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_rev),
         ):
             dev_status.cmd_review(_args(id="item-one"))
@@ -7871,7 +7963,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         # reject sends back to in-progress
         out_rej = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_rej),
         ):
             dev_status.cmd_reject(_args(id="item-one", feedback="needs work"))
@@ -7882,7 +7974,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         dev_status.cmd_review(_args(id="item-one"))
         out_app = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_app),
         ):
             dev_status.cmd_approve(_args(id="item-one"))
@@ -7916,7 +8008,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
             patch.object(
                 worktree_provenance, "inspect_item_worktrees", side_effect=inspect
             ),
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -7930,7 +8022,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
     def test_add_compact_output(self):
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_add(_args(json='{"id": "new-item", "summary": "Fresh summary"}'))
@@ -7941,7 +8033,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
     def test_pending_add_and_update_compact_output(self):
         out_add = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_add),
         ):
             dev_status.cmd_pending_add(
@@ -7955,7 +8047,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
 
         out_up = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_up),
         ):
             dev_status.cmd_pending_update(
@@ -7971,7 +8063,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one", summary="Original summary")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_update(_args(id="item-one", patch='{"summary": "New summary"}'))
@@ -7985,7 +8077,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("blocker-item"), make_item("blocked-item")])
         out_blk = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_blk),
         ):
             dev_status.cmd_block(_args(id="blocked-item", blocker="blocker-item"))
@@ -7997,7 +8089,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
 
         out_unblk = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_unblk),
         ):
             dev_status.cmd_unblock(_args(id="blocked-item", blocker="blocker-item"))
@@ -8011,7 +8103,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("gated-item")])
         out_set = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_set),
         ):
             dev_status.cmd_gate_set(_args(id="gated-item", json='{"required": true, "criteria": ["Crit 1", "Crit 2"]}'))
@@ -8027,7 +8119,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
 
         out_pass = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out_pass),
         ):
             dev_status.cmd_gate_pass(_args(id="gated-item", json='{"coverage": {"1": "manual:ok", "2": "manual:ok"}}'))
@@ -8041,7 +8133,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("old-slug")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_rename(_args(old_slug="old-slug", new_slug="new-slug"))
@@ -8055,7 +8147,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("doomed-slug", summary="Going away")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_remove(_args(id="doomed-slug"))
@@ -8067,7 +8159,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one")])
         out = io.StringIO()
         with (
-            patch.dict(os.environ, {"DEVSTATUS_AGENT": "1"}),
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
         ):
             dev_status.cmd_start(_args(id="item-one", full=True))
@@ -8078,7 +8170,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one")])
         out = io.StringIO()
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DEVSTATUS_AGENT", None)
+            os.environ.pop("WORK_TRACKER_AGENT", None)
             with patch("sys.stdout", out):
                 dev_status.cmd_start(_args(id="item-one", compact=True))
         val = out.getvalue().strip()
@@ -8089,7 +8181,7 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.write_items([make_item("item-one")])
         out = io.StringIO()
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("DEVSTATUS_AGENT", None)
+            os.environ.pop("WORK_TRACKER_AGENT", None)
             with patch("sys.stdout", out):
                 dev_status.cmd_start(_args(id="item-one"))
         val = out.getvalue()

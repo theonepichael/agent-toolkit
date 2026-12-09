@@ -176,7 +176,7 @@ class AcceptanceFixture(unittest.TestCase):
         """Run one cmd_* handler in compact mode; return (stdout, stderr)."""
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -187,7 +187,7 @@ class AcceptanceFixture(unittest.TestCase):
         """Run one cmd_* handler expecting SystemExit(1); return (stderr, code)."""
         err = io.StringIO()
         with (
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", err),
         ):

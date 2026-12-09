@@ -135,7 +135,7 @@
   ],
   "dev_status.py": [
     "arg (top-level) --compact: \u2014 single-line structured confirmation on stdout instead of full dashboard (default: False)",
-    "arg (top-level) --full/--no-compact: \u2014 force full dashboard render even under DEVSTATUS_AGENT=1 (default: False)",
+    "arg (top-level) --full/--no-compact: \u2014 force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)",
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --verbose/-v: ",
     "arg acceptance-set --if-rev: \u2014 required even for a slug id; get the current value from render/list/show immediately before this call",
@@ -160,7 +160,7 @@
     "arg done --if-rev: \u2014 required when <id> is numeric; get the current value from render/list/show immediately before this call",
     "arg done id: ",
     "arg gate-pass --if-rev: \u2014 required when <id> is numeric; get the current value from render/list/show immediately before this call",
-    "arg gate-pass --verifier-token-file: \u2014 path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to DEVSTATUS_VERIFIER_TOKEN_FILE)",
+    "arg gate-pass --verifier-token-file: \u2014 path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to WORK_TRACKER_VERIFIER_TOKEN_FILE)",
     "arg gate-pass id: ",
     "arg gate-pass json: \u2014 per-criterion coverage: run evidence or a manual note per criterion (nargs: ?)",
     "arg gate-set --if-rev: \u2014 required when <id> is numeric; get the current value from render/list/show immediately before this call",

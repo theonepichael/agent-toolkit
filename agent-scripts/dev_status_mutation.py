@@ -52,11 +52,19 @@ import dev_status_formatting
 import dev_status_storage
 import dev_status_types
 import harness_spec
+import rename_transition  # rename-transition: remove after the clean-break renames
 import worktree_provenance
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
 TOOLKIT_DATA_VIA = ("dev_status_storage",)
+
+
+# rename-transition: remove after the clean-break renames
+def _env(var: str, default: str | None = None) -> str | None:
+    """Read ``var`` through the env fallback: new names win, old ones warn once."""
+    return rename_transition.env(var, default)
+
 
 # Re-exported storage types
 BacklogItem = dev_status_storage.BacklogItem
@@ -854,9 +862,7 @@ def _claim_ttl_seconds() -> float:
     """Return configured claim TTL in seconds."""
     try:
         return float(
-            os.environ.get(
-                "DEVSTATUS_CLAIM_TTL_SECONDS", str(DEFAULT_CLAIM_TTL_SECONDS)
-            )
+            _env("WORK_TRACKER_CLAIM_TTL_SECONDS", str(DEFAULT_CLAIM_TTL_SECONDS))
         )
     except (ValueError, TypeError):
         return float(DEFAULT_CLAIM_TTL_SECONDS)
@@ -1046,7 +1052,7 @@ def _detect_harness(explicit: str | None = None) -> str:
     """Detect current agent/environment harness name."""
     if explicit:
         return explicit.strip()
-    if env := os.environ.get("DEVSTATUS_HARNESS"):
+    if env := _env("WORK_TRACKER_HARNESS"):
         return env.strip()
     if os.environ.get("PI_SESSION") or os.environ.get("PI_CODING_AGENT"):
         return "pi"
@@ -3737,8 +3743,8 @@ def pass_gate(
         )
         if need_verifier:
             _recover_verifier_token(item, paths["data_dir"], slug)
-            token_path_str = verifier_token_file or os.environ.get(
-                "DEVSTATUS_VERIFIER_TOKEN_FILE"
+            token_path_str = verifier_token_file or _env(
+                "WORK_TRACKER_VERIFIER_TOKEN_FILE"
             )
             token = (
                 _read_token_file(Path(token_path_str).expanduser())
@@ -4703,7 +4709,14 @@ def run_item(
         raise ValidationError(
             f"[run] {head_problem} — a run must name the commit it exercised"
         )
-    child_env = {k: v for k, v in os.environ.items() if k != "DEVSTATUS_AGENT"}
+    # rename-transition: remove after the clean-break renames. Both names must
+    # be scrubbed, or a caller using the new name leaks compact mode into the
+    # child process.
+    child_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("DEVSTATUS_AGENT", "WORK_TRACKER_AGENT")
+    }
     started_at = datetime.now(UTC).isoformat()
     start_mono = time.monotonic()
 

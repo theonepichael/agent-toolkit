@@ -182,7 +182,7 @@ class MutationFixture(unittest.TestCase):
         out, err = io.StringIO(), io.StringIO()
         with (
             patch.dict("sys.modules", {}),
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
             patch("sys.stderr", err),
         ):
@@ -193,7 +193,7 @@ class MutationFixture(unittest.TestCase):
         """Run one cmd_* handler expecting SystemExit(1); return (stderr, code)."""
         err = io.StringIO()
         with (
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", err),
         ):
@@ -652,7 +652,7 @@ class MutationCliCharacterizationTestCase(MutationFixture):
         proc.returncode = 0
         out = io.StringIO()
         with (
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", out),
             patch("sys.stderr", io.StringIO()),
             patch("subprocess.run", return_value=proc) as run_mock,
@@ -679,7 +679,7 @@ class MutationCliCharacterizationTestCase(MutationFixture):
         self.write_items([make_item("item-one")])
         err = io.StringIO()
         with (
-            patch.dict("os.environ", {"DEVSTATUS_AGENT": "1"}),
+            patch.dict("os.environ", {"WORK_TRACKER_AGENT": "1"}),
             patch("sys.stdout", io.StringIO()),
             patch("sys.stderr", err),
             patch("subprocess.run", side_effect=dev_status.subprocess.TimeoutExpired("cmd", 5)),

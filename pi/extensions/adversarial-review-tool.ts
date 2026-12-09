@@ -516,7 +516,7 @@ export default function (pi: ExtensionAPI) {
 
       // pi.exec has no `env` option, so env is delivered via the `env`
       // coreutil as the command (same pattern as dev-status-tool's
-      // DEVSTATUS_AGENT=1). No env to set -> keep invoking python3 directly.
+      // WORK_TRACKER_AGENT=1). No env to set -> keep invoking python3 directly.
       const command = envPrefix.length > 0 ? "env" : "python3";
       const baseArgs =
         envPrefix.length > 0

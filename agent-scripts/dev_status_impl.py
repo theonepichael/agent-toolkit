@@ -72,6 +72,7 @@ import dev_status_storage
 import dev_status_types
 import llm_backends
 import migration_lock
+import rename_transition  # rename-transition: remove after the clean-break renames
 from dev_status_mutation import (
     BACKLOG_MUTABLE_FIELDS,
     KNOWN_PROJECT_PREFIXES,
@@ -225,6 +226,12 @@ from dev_status_types import Gate as Gate
 TOOLKIT_DATA = "writer"
 
 
+# rename-transition: remove after the clean-break renames
+def _env(var: str, default: str | None = None) -> str | None:
+    """Read ``var`` through the env fallback: new names win, old ones warn once."""
+    return rename_transition.env(var, default)
+
+
 def __getattr__(name: str) -> Path:
     """Serve the old upper-case store path names, resolved on every read.
 
@@ -256,12 +263,12 @@ RECAP_MIN_KEEP = RECAP_MAX_CHARS // 2
 # worst-case wall time is ~2 × this value (stall near the end of the first
 # budget + a full fresh budget on the retry) — see
 # llm_backends.run_opencode's docstring.
-RECAP_TIMEOUT_SECONDS = float(os.environ.get("DEVSTATUS_RECAP_TIMEOUT_SECONDS", "120"))
+RECAP_TIMEOUT_SECONDS = float(_env("WORK_TRACKER_RECAP_TIMEOUT_SECONDS", "120"))
 # agy recap-call timeout floor. agy's recap latency tail runs to ~119s, so it
 # outruns the shared budget; floor it above RECAP_TIMEOUT_SECONDS without
 # lifting opencode/pi/copilot. A raised shared override still applies (max).
 RECAP_AGY_TIMEOUT_SECONDS = max(RECAP_TIMEOUT_SECONDS, 180.0)
-RECAP_AGY_MODEL = os.environ.get("DEVSTATUS_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
+RECAP_AGY_MODEL = _env("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
 # Trailing-edge debounce for background recap regeneration: a burst of board
 # mutations each spawns a detached ``_internal-regen`` child, but a child sleeps
 # this long *before* taking the regen lock and then bails out (without a backend
@@ -271,9 +278,7 @@ RECAP_AGY_MODEL = os.environ.get("DEVSTATUS_RECAP_AGY_MODEL", "Gemini 3.8 Flash 
 # cutting N concurrent regens down to one. A render-triggered regen (stale
 # cache, quiet journal) also waits one window, but its result is only shown on
 # the next render anyway, so nothing observable is lost.
-RECAP_DEBOUNCE_SECONDS = float(
-    os.environ.get("DEVSTATUS_RECAP_DEBOUNCE_SECONDS", "300")
-)
+RECAP_DEBOUNCE_SECONDS = float(_env("WORK_TRACKER_RECAP_DEBOUNCE_SECONDS", "300"))
 
 VALID_STATUSES = dev_status_types.STATUSES
 VALID_PRIORITIES = {"high", "normal", "low"}
@@ -287,13 +292,13 @@ def _agent_quiet() -> bool:
     per invocation either way; a function also lets tests toggle it
     per-test without needing to reload the module).
     """
-    return bool(os.environ.get("DEVSTATUS_AGENT"))
+    return bool(_env("WORK_TRACKER_AGENT"))
 
 
 def _is_compact(args: argparse.Namespace | None = None) -> bool:
     """True when mutating commands should emit a single-line structured confirmation.
 
-    Compact mode is active when DEVSTATUS_AGENT is truthy or --compact is
+    Compact mode is active when WORK_TRACKER_AGENT is truthy or --compact is
     explicitly supplied, unless overridden by --full / --no-compact.
     """
     if args is not None:
@@ -951,7 +956,7 @@ def _prefix_check_reminder(
 
     Deliberately takes no ``quiet`` parameter, unlike
     :func:`_blocker_check_reminder` and :func:`_out_of_scope_check_reminder`
-    beside it. Agents always pass ``DEVSTATUS_AGENT=1``, and an agent is the
+    beside it. Agents always pass ``WORK_TRACKER_AGENT=1``, and an agent is the
     only caller that ever adds an item, so a reminder silenced by quiet mode
     would be invisible to its entire audience. It does reach the agent:
     ``pi/extensions/dev-status-tool.ts`` folds stderr into the tool result on
@@ -1803,7 +1808,7 @@ journal_last_entry_age_seconds = _journal_last_entry_age_seconds
 
 def _recap_disabled() -> bool:
     """Kill-switch: checked both before dispatching a regen and at display time."""
-    return os.environ.get("DEVSTATUS_RECAP_DISABLE") == "1"
+    return _env("WORK_TRACKER_RECAP_DISABLE") == "1"
 
 
 def _load_recap_cache() -> dict[str, object] | None:
@@ -2750,7 +2755,7 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
 
-    if os.environ.get("DEVSTATUS_AGENT") == "1":
+    if _env("WORK_TRACKER_AGENT") == "1":
         print(
             f"[integration-merge] slug={slug} branch={source_branch} target={target_branch} "
             f"commit={new_head[:7]} pushed={'true' if pushed else 'false'}"
@@ -5150,7 +5155,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="full",
         action="store_true",
         default=False,
-        help="force full dashboard render even under DEVSTATUS_AGENT=1",
+        help="force full dashboard render even under WORK_TRACKER_AGENT=1",
     )
     sub = parser.add_subparsers(
         dest="cmd",
@@ -5380,7 +5385,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         help="path to the verifier token file (required when the item's "
         "acceptance sets independent_verifier: true; falls back to "
-        "DEVSTATUS_VERIFIER_TOKEN_FILE)",
+        "WORK_TRACKER_VERIFIER_TOKEN_FILE)",
     )
     _add_if_rev_arg(p)
 

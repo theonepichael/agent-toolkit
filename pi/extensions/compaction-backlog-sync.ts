@@ -107,7 +107,7 @@ export default function (pi: ExtensionAPI) {
       const listResult = await pi.exec(
         "env",
         [
-          "DEVSTATUS_AGENT=1",
+          "WORK_TRACKER_AGENT=1",
           "python3",
           DEV_STATUS_PATH,
           "list",
@@ -143,7 +143,7 @@ export default function (pi: ExtensionAPI) {
 
       const showResult = await pi.exec(
         "env",
-        ["DEVSTATUS_AGENT=1", "python3", DEV_STATUS_PATH, "show", chosen.slug],
+        ["WORK_TRACKER_AGENT=1", "python3", DEV_STATUS_PATH, "show", chosen.slug],
         { signal: ctx.signal },
       );
       if (showResult.code !== 0) {
@@ -169,7 +169,7 @@ export default function (pi: ExtensionAPI) {
       const updateResult = await pi.exec(
         "env",
         [
-          "DEVSTATUS_AGENT=1",
+          "WORK_TRACKER_AGENT=1",
           "python3",
           DEV_STATUS_PATH,
           "update",

@@ -91,7 +91,7 @@ def test_shipped_table_validates():
     rt.validate_legacy_env()
 
 
-def test_shipped_table_is_the_adversarial_review_family():
+def test_shipped_table_contains_the_adversarial_review_family():
     # Literal names, not rebuilt from the family() templates, so a typo in a
     # template or a dropped backend fails here.
     expected = {
@@ -127,9 +127,48 @@ def test_shipped_table_is_the_adversarial_review_family():
             "ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS",
         ),
     }
-    assert {(row.old, row.new) for row in rt.LEGACY_ENV} == expected
-    assert len(rt.LEGACY_ENV) == 16
+    assert expected <= {(row.old, row.new) for row in rt.LEGACY_ENV}
+    assert len(rt.LEGACY_ENV) == 24
     assert {row.removed_after for row in rt.LEGACY_ENV} == {"release-9"}
+
+
+def test_shipped_table_has_all_eight_dev_status_rows():
+    # Literal names: rebuilding them from family() would hide a typo in the
+    # template or a dropped suffix.
+    expected = {
+        ("DEVSTATUS_AGENT", "WORK_TRACKER_AGENT"),
+        ("DEVSTATUS_VERIFIER_TOKEN_FILE", "WORK_TRACKER_VERIFIER_TOKEN_FILE"),
+        ("DEVSTATUS_RECAP_DISABLE", "WORK_TRACKER_RECAP_DISABLE"),
+        ("DEVSTATUS_HARNESS", "WORK_TRACKER_HARNESS"),
+        ("DEVSTATUS_RECAP_TIMEOUT_SECONDS", "WORK_TRACKER_RECAP_TIMEOUT_SECONDS"),
+        ("DEVSTATUS_RECAP_DEBOUNCE_SECONDS", "WORK_TRACKER_RECAP_DEBOUNCE_SECONDS"),
+        ("DEVSTATUS_CLAIM_TTL_SECONDS", "WORK_TRACKER_CLAIM_TTL_SECONDS"),
+        ("DEVSTATUS_RECAP_AGY_MODEL", "WORK_TRACKER_RECAP_AGY_MODEL"),
+    }
+    assert expected <= {(row.old, row.new) for row in rt.LEGACY_ENV}
+    assert all(
+        row.removed_after == "release-9"
+        for row in rt.LEGACY_ENV
+        if (row.old, row.new) in expected
+    )
+
+
+def test_shipped_dev_status_row_falls_back_with_one_warning(capsys):
+    environ = {"DEVSTATUS_AGENT": "1"}
+    assert rt.env("WORK_TRACKER_AGENT", environ=environ) == "1"
+    assert rt.env("WORK_TRACKER_AGENT", environ=environ) == "1"
+    err = capsys.readouterr().err
+    assert err.count("DEVSTATUS_AGENT is deprecated") == 1
+    assert "rename it to WORK_TRACKER_AGENT" in err
+    assert "release-9" in err
+
+
+def test_shipped_dev_status_pair_is_reported():
+    environ = {"DEVSTATUS_AGENT": "1", "DEVSTATUS_HARNESS": "pi"}
+    assert rt.legacy_env_report(environ) == [
+        ("DEVSTATUS_AGENT", "WORK_TRACKER_AGENT"),
+        ("DEVSTATUS_HARNESS", "WORK_TRACKER_HARNESS"),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -413,7 +452,7 @@ def _writer_subprocess(tmp_path: Path, state: Path) -> subprocess.CompletedProce
         **os.environ,
         "HOME": str(home),
         "XDG_STATE_HOME": str(state),
-        "DEVSTATUS_AGENT": "1",
+        "WORK_TRACKER_AGENT": "1",
     }
     payload = json.dumps(
         {"id": "atk-lock-probe", "summary": "probe", "category": "chore"}

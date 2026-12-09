@@ -483,7 +483,7 @@ dev_status.py v2 — slug IDs, structured dependency graph, pure render.
   - `--quiet/-q`
   - `--verbose/-v`
   - `--compact` — single-line structured confirmation on stdout instead of full dashboard (default: False)
-  - `--full/--no-compact` — force full dashboard render even under DEVSTATUS_AGENT=1 (default: False)
+  - `--full/--no-compact` — force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)
 - Subcommands:
   - `render` — render dashboard (pure — no side effects)
   - `list [--status <STATUS>] [--raw]` — grouped backlog table (--raw for tab-separated output)
@@ -526,7 +526,7 @@ dev_status.py v2 — slug IDs, structured dependency graph, pure render.
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
   - `gate-pass <slug|N> ['{"coverage": {"1": "run:<run_id>" | "manual:<note>"}}'] [--verifier-token-file PATH] [--if-rev <N>]` — record that an item's gate criteria are satisfied
     - `json` — per-criterion coverage: run evidence or a manual note per criterion (nargs: ?)
-    - `--verifier-token-file` — path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to DEVSTATUS_VERIFIER_TOKEN_FILE)
+    - `--verifier-token-file` — path to the verifier token file (required when the item's acceptance sets independent_verifier: true; falls back to WORK_TRACKER_VERIFIER_TOKEN_FILE)
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
   - `acceptance-set <slug|N> '{"criteria": [{"text": "...", "refs": [{"repo": "...", "path": "...", "clause": "..."}]}], "independent_verifier": false}' [--if-rev <N>] [--operator-override] [--rotate-token]` — set or replace an item's contract-derived acceptance criteria
     - `--if-rev` — required even for a slug id; get the current value from render/list/show immediately before this call
@@ -596,9 +596,9 @@ dev_status.py v2 — slug IDs, structured dependency graph, pure render.
   - `out-of-scope remove <concept-slug>` — delete a rejected concept's record
   - `out-of-scope list` — list rejected concepts, newest-first
   - `out-of-scope show <concept-slug>` — print a rejected concept's full record
-- Environment: `DEVSTATUS_AGENT`, `DEVSTATUS_RECAP_AGY_MODEL`, `DEVSTATUS_RECAP_DEBOUNCE_SECONDS`, `DEVSTATUS_RECAP_DISABLE`, `DEVSTATUS_RECAP_TIMEOUT_SECONDS`
+- Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_types.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `to_tickets_runner.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_mutation.py`, `dev_status_storage.py`, `dev_status_types.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `worktree.py`
 - Public functions:
   - `format_compact_confirmation(cmd: str, slug: str, status: str, rev: int, ref: str | int | None = None, detail: str = '') -> str` — Format a single-line structured confirmation for mutating commands under compact mode.
   - `machine_id() -> str` — Return this machine's stable short id, creating it on first use.
@@ -665,8 +665,8 @@ Typed mutation service and transaction manager for dev_status (Candidate 12).
 - Installed at: `~/.agent-toolkit/scripts/dev_status_mutation.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
-- Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `COPILOT_CLI`, `DEVSTATUS_CLAIM_TTL_SECONDS`, `DEVSTATUS_HARNESS`, `DEVSTATUS_VERIFIER_TOKEN_FILE`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`
-- Depends on: `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_storage.py`, `dev_status_types.py`, `harness_spec.py`, `worktree_provenance.py`
+- Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `COPILOT_CLI`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`, `WORK_TRACKER_CLAIM_TTL_SECONDS`, `WORK_TRACKER_HARNESS`, `WORK_TRACKER_VERIFIER_TOKEN_FILE`
+- Depends on: `cli_common.py`, `dev_status_commands.py`, `dev_status_formatting.py`, `dev_status_storage.py`, `dev_status_types.py`, `harness_spec.py`, `rename_transition.py`, `worktree_provenance.py`
 - Exceptions:
   - `class BacklogMutationError(Exception)` — Base class for all typed mutation refusals.
   - `class RevisionConflictError(BacklogMutationError)` — Refusal when --if-rev is missing or stale on numeric position mutations.

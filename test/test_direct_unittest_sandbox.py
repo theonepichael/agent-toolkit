@@ -1030,7 +1030,7 @@ def test_direct_run_scrubs_git_config_env(tmp_path):
 @pytest.mark.allow_real_subprocess
 @pytest.mark.regression(
     "recap-disable-not-set-process-wide",
-    "assert os.environ.get('DEVSTATUS_RECAP_DISABLE') == '1'",
+    "assert os.environ.get('WORK_TRACKER_RECAP_DISABLE') == '1'",
 )
 def test_direct_run_sets_recap_disable_by_default(tmp_path):
     # The recap kill-switch must be set process-wide by test_bootstrap's
@@ -1043,17 +1043,17 @@ def test_direct_run_sets_recap_disable_by_default(tmp_path):
         "import os, subprocess, sys\n"
         f"sys.path.insert(0, {str(REPO_ROOT / 'agent-scripts')!r})\n"
         "import test_bootstrap\n"
-        "assert os.environ.get('DEVSTATUS_RECAP_DISABLE') == '1'\n"
+        "assert os.environ.get('WORK_TRACKER_RECAP_DISABLE') == '1'\n"
         "grandchild = subprocess.run(\n"
         "    [sys.executable, '-c', "
-        "\"import os; assert os.environ.get('DEVSTATUS_RECAP_DISABLE') == '1'\"],\n"
+        "\"import os; assert os.environ.get('WORK_TRACKER_RECAP_DISABLE') == '1'\"],\n"
         "    env=os.environ.copy(), capture_output=True, text=True,\n"
         ")\n"
         "assert grandchild.returncode == 0, grandchild.stderr\n"
         "print('recap-disable-ok')\n"
     )
     env = os.environ.copy()
-    env.pop("DEVSTATUS_RECAP_DISABLE", None)
+    env.pop("WORK_TRACKER_RECAP_DISABLE", None)
     result = subprocess.run(
         [sys.executable, str(driver)],
         env=env,
@@ -1075,11 +1075,11 @@ def test_direct_run_preserves_recap_disable_optout(tmp_path):
         "import os, sys\n"
         f"sys.path.insert(0, {str(REPO_ROOT / 'agent-scripts')!r})\n"
         "import test_bootstrap\n"
-        "assert os.environ.get('DEVSTATUS_RECAP_DISABLE') == '0'\n"
+        "assert os.environ.get('WORK_TRACKER_RECAP_DISABLE') == '0'\n"
         "print('optout-preserved')\n"
     )
     env = os.environ.copy()
-    env["DEVSTATUS_RECAP_DISABLE"] = "0"
+    env["WORK_TRACKER_RECAP_DISABLE"] = "0"
     result = subprocess.run(
         [sys.executable, str(driver)],
         env=env,
