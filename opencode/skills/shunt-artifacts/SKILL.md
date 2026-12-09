@@ -24,7 +24,7 @@ left in place, never deleted.
 3. **Fix the destination** when `error` is set, then re-run `scan` with the
    added flags:
    - `root` is null → **warn only**: show step 4's table, warn that leftover
-     untracked files block `git worktree remove` and `dev_status.py`
+     untracked files block `git worktree remove` and `work_tracker.py`
      `review`/`approve`, and name the fix (`root` in
      `~/.agent-toolkit/data/artifacts/config.json`, or `TICKET_ARTIFACTS_ROOT`).
      Move nothing. Stop.

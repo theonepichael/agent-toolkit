@@ -11,12 +11,12 @@ checkout you happen to be in.
 {{SHUNT_HOW}} with the worktree path, adding `--handoff` in a handoff run
 (there it only counts them, for the `untracked=<n>` field of the
 `FOREMAN-HANDOFF` line). Untracked files left behind block `git worktree
-remove` and `dev_status.py` `review`/`approve`; that skill stages forgotten
+remove` and `work_tracker.py` `review`/`approve`; that skill stages forgotten
 code and moves personal artifacts out, each on the user's confirmation.
 Nothing untracked → it returns silently.
 
 **Slug-guard callout.** Before requesting commit approval, run
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py slug-check --repo <worktree> --slug <slug>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py slug-check --repo <worktree> --slug <slug>`
 (omit `--slug` on an ad-hoc commit with no backlog item) — the no-slugs
 rule in enforced form: it scans the staged diff's added lines for the
 item's resolved slug and any other backlog-store id. Any nonzero exit
@@ -46,7 +46,7 @@ plainly at the gate — "review-diff did not run", with the reason, e.g.
 
 **Contract-touch callout.** If the item's `acceptance` criteria cite contract
 files (`refs[].path`), check whether this staged tree touches any of them:
-run `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py contract-touch <slug> --repo <path>`
+run `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py contract-touch <slug> --repo <path>`
 (NUL-delimited `git diff --cached --name-status -z -M -C` under the hood, so
 unusual filenames and both sides of renames/copies survive; JSON output) or
 `--range <base>..<head>` for the whole branch. If it reports matches, call

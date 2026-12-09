@@ -17,9 +17,9 @@ targeted fetches against threads already in `pending_items_open` — don't
 rely on `messages`/`email_correspondence` alone to catch a reply to a
 tracked item.
 
-`pending_items_open` is a read-only view of `dev_status.py`'s canonical
+`pending_items_open` is a read-only view of `work_tracker.py`'s canonical
 pending-items store — `standup.py` never mutates it; all pending-item writes
-below go through `dev_status.py`.
+below go through `work_tracker.py`.
 
 `skipped` lists every source that couldn't run (adapter not yet configured,
 no git repos set up, `work_backlog_prefixes` missing, etc.) with a reason.

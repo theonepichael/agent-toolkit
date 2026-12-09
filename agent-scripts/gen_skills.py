@@ -143,7 +143,7 @@ TEMPLATE_PATHS: dict[str, str] = {
 # skill: `pi/prompts/{name}.md` binds pi's literal `/name` slash command
 # (prompt-template mechanism), and `pi/skills/{name}/SKILL.md` binds
 # `/skill:name` or semantic match. Some skills integrate pi-native
-# extension tools (`dev_status`, `grill`, `standup`, `question`, `delegate`)
+# extension tools (`work_tracker`, `grill`, `standup`, `question`, `delegate`)
 # that the generic bash-oriented templates never
 # reference. Both Pi surfaces (`pi` and `pi-prompt`) render from the dedicated
 # native template for those skills, unifying Pi's behavior across `/name`

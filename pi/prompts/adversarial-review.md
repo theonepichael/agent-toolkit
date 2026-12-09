@@ -165,14 +165,14 @@ Whenever the resolved plan has no backing file yet — inline `$ARGUMENTS` text,
 or the "visible in the current conversation" fallback — write it to
 `~/.agent-toolkit/data/grill/<topic-slug>-plan.md` first, the same central
 location `grill.py` plans use (never the per-session scratchpad dir — it can be
-gone by the time anything references this path later, e.g. a `dev_status.py`
+gone by the time anything references this path later, e.g. a `work_tracker.py`
 `related_files` entry read back in a future session). Use that path as
 `current_plan` for the rest of this skill. Never `mkdir -p` that directory
 first — `grill.py` and `adversarial_review.py` each create it on every
 invocation, so just write the file. Never pass inline plan text to
 `adversarial_review.py review`, and never embed full plan text into a prose
 field meant for short descriptions (a `context`/`next_steps`/note field on a
-`dev_status.py` item, etc.) — reference the file path there instead.
+`work_tracker.py` item, etc.) — reference the file path there instead.
 
 ## Deriving focus hints
 
@@ -275,9 +275,9 @@ payloads to backends to conserve payload bandwidth, but the saved plan file
 itself must still be cleaned up manually. Then rewrite each affected step in
 the plan itself to state the final decision plainly, as if it had been correct
 from the start, and drop any trailing per-round changelog section. Downstream
-tooling (`dev_status.py` `related_files`, a future executor session, `grill.py
-plan_path`) reads the plan file as *the* plan — the critique history is a
-companion artifact, not inline noise in it.
+tooling (`work_tracker.py` `related_files`, a future executor session,
+`grill.py show`'s `plan_path`) reads the plan file as *the* plan — the critique
+history is a companion artifact, not inline noise in it.
 
 ## On convergence
 

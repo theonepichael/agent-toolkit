@@ -7,7 +7,7 @@ description: "surfaces backlog and pending items as a dashboard. use when the us
 If invoked with `recap` (e.g. `/dashboard recap`), run the recap command instead, display stdout verbatim, and stop:
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py recap
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py recap
 ```
 
 (pass `--refresh` if requested).
@@ -15,11 +15,11 @@ DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py recap
 Otherwise, run:
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py render
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render
 ```
 
-Display stdout is already presented to the user by the tool runner — do not copy the ASCII dashboard into the assistant response, do not narrate, do not reformat. `DEVSTATUS_AGENT=1` suppresses the agent-only `item-map:` line at the source, so stdout is just the dashboard; there's nothing to filter.
+Display stdout is already presented to the user by the tool runner — do not copy the ASCII dashboard into the assistant response, do not narrate, do not reformat. `WORK_TRACKER_AGENT=1` suppresses the agent-only `item-map:` line at the source, so stdout is just the dashboard; there's nothing to filter.
 
-If a natural-language reference ("mark 3 done", "work on 2") needs resolving into a slug, that needs the item-map — run a *separate* `render` **without** `DEVSTATUS_AGENT` for that (the shared instructions file's Backlog section already requires this fresh, non-quiet render immediately before any numeric `--if-rev` mutation, to guard against staleness). That call's output is for your own resolution use only — never quote it to the user, same as before this env var existed.
+If a natural-language reference ("mark 3 done", "work on 2") needs resolving into a slug, that needs the item-map — run a *separate* `render` **without** `WORK_TRACKER_AGENT` for that (the shared instructions file's Backlog section already requires this fresh, non-quiet render immediately before any numeric `--if-rev` mutation, to guard against staleness). That call's output is for your own resolution use only — never quote it to the user, same as before this env var existed.
 
-Mutating commands (`start`, `done`, `obe`, `reopen`, `update`, `review`, `approve`, `reject`, `add`, `pending *`, `block`, `unblock`, `gate-*`, `rename`, `remove`) default to `DEVSTATUS_AGENT=1`, emitting a single structured confirmation line on stdout: `[<cmd>] slug=<slug> status=<status> rev=<rev> [ref=<ref>] detail="<detail>"`. Because the tool runner displays stdout directly, do not repeat the confirmation in the response. Numbers shift as items change, so after running one, verify against misresolution by checking that `slug`, `ref` (if numeric), and `detail` match the item intended. If they don't, revert (`reopen <slug>` or similar) and ask. For `start`/`done`/`obe`/`approve` that same `reopen <slug>` revert applies (`update` can no longer patch `status` or `claimed_by` at all — every lifecycle move goes through its command); if a `review` resolved to the wrong item, send it back with `reject <slug> <feedback>` or ask the user how to proceed rather than attempting an automatic fix.
+Mutating commands (`start`, `done`, `obe`, `reopen`, `update`, `review`, `approve`, `reject`, `add`, `pending *`, `block`, `unblock`, `gate-*`, `rename`, `remove`) default to `WORK_TRACKER_AGENT=1`, emitting a single structured confirmation line on stdout: `[<cmd>] slug=<slug> status=<status> rev=<rev> [ref=<ref>] detail="<detail>"`. Because the tool runner displays stdout directly, do not repeat the confirmation in the response. Numbers shift as items change, so after running one, verify against misresolution by checking that `slug`, `ref` (if numeric), and `detail` match the item intended. If they don't, revert (`reopen <slug>` or similar) and ask. For `start`/`done`/`obe`/`approve` that same `reopen <slug>` revert applies (`update` can no longer patch `status` or `claimed_by` at all — every lifecycle move goes through its command); if a `review` resolved to the wrong item, send it back with `reject <slug> <feedback>` or ask the user how to proceed rather than attempting an automatic fix.

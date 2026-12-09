@@ -28,9 +28,9 @@ targeted fetches against threads already in `pending_items_open` — don't
 rely on `messages`/`email_correspondence` alone to catch a reply to a
 tracked item.
 
-`pending_items_open` is a read-only view of `dev_status.py`'s canonical
+`pending_items_open` is a read-only view of `work_tracker.py`'s canonical
 pending-items store — `standup.py` never mutates it; all pending-item writes
-below go through `dev_status.py`.
+below go through `work_tracker.py`.
 
 `skipped` lists every source that couldn't run (adapter not yet configured,
 no git repos set up, `work_backlog_prefixes` missing, etc.) with a reason.
@@ -52,14 +52,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 ~/.agent-toolkit/scripts/dev_status.py pending update <id> '{"status": "reply_received"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 ~/.agent-toolkit/scripts/dev_status.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -68,10 +68,10 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 ~/.agent-toolkit/scripts/dev_status.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.

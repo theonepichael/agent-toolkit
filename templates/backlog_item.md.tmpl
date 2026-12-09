@@ -27,7 +27,7 @@ yes, `reopen` it and continue.
 {{STEP2_BODY}}
 
 ## 3. Branch
-Create or reuse a dedicated worktree and bootstrap dependencies via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py worktree <slug|N>`. (If multiple project repos are involved or resolution fails, specify `--repo <path>`). Reuse a worktree this session already made for this item instead of a second one.
+Create or reuse a dedicated worktree and bootstrap dependencies via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py worktree <slug|N>`. (If multiple project repos are involved or resolution fails, specify `--repo <path>`). Reuse a worktree this session already made for this item instead of a second one.
 
 Work that lands on an integration branch rather than the default branch (e.g. `release-1`)? Make sure the item's `integration_branch` is set (`update <slug> '{"integration_branch": "<branch>"}'`) *before* creating the worktree: a new item branch starts from it (else from `HEAD`), and `land`'s close (step 11) checks the merge against it. Confirm the base the command reports (`Created branch '<slug>' from '<base>'`); `--base <ref>` overrides it for one call. A branch that already exists is attached as-is, never re-based.
 
@@ -93,7 +93,7 @@ STYLE.md) and cite the clause each criterion covers; a criterion with no
 contract clause is labelled as your own, never as contract-derived:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py gate-set <slug|N> '{"required": true, "criteria": ["<short imperative criterion per judgment step>", "..."]}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py gate-set <slug|N> '{"required": true, "criteria": ["<short imperative criterion per judgment step>", "..."]}'
 ```
 
 If every step is mechanical and the item has no `acceptance`, leave the

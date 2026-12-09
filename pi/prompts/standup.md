@@ -29,9 +29,9 @@ targeted fetches against threads already in `pending_items_open` — don't
 rely on `messages`/`email_correspondence` alone to catch a reply to a
 tracked item.
 
-`pending_items_open` is a read-only view of `dev_status.py`'s canonical
+`pending_items_open` is a read-only view of `work_tracker.py`'s canonical
 pending-items store — `standup.py` never mutates it; all pending-item writes
-below go through `dev_status.py`.
+below go through `work_tracker.py`.
 
 `skipped` lists every source that couldn't run (adapter not yet configured,
 no git repos set up, `work_backlog_prefixes` missing, etc.) with a reason.
@@ -51,7 +51,7 @@ For each entry in `pending_items_open`, check `chat_thread_updates` /
 those targeted fetches missed) for a reply. Propose the transition to the
 user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match — then call
-the `dev_status` tool with `action: "pending_update", slug: "<id>", patch:
+the `work_tracker` tool with `action: "pending_update", slug: "<id>", patch:
 {"status": "reply_received"}`.
 
 Only move an item to `resolved` when the user confirms it's actually done,
@@ -66,13 +66,13 @@ propose adding it: `action: "pending_add", patch: {"id", "description",
 "due"}`.
 
 `<id>` must be the pending item's real slug — `standup.py`'s `fetch` output
-already gives you it directly. The `dev_status` tool refuses a numeric
+already gives you it directly. The `work_tracker` tool refuses a numeric
 `slug` on `pending_update` outright (call it with `action: "show", slug:
 "<N>"` first if you only have a cross-section number, e.g. from the
 dashboard).
 
-If the `dev_status` tool is genuinely unavailable, fall back to bash —
-`python3 ~/.agent-toolkit/scripts/dev_status.py pending update <id> '{...}'` /
+If the `work_tracker` tool is genuinely unavailable, fall back to bash —
+`python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <id> '{...}'` /
 `pending add '{...}'`, same JSON shapes as above.
 
 `kind` is one of `email`, `chat`, `approval`. `source_ref` is a structured

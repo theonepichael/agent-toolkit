@@ -10,7 +10,7 @@ user confirms. What OBE means, and how it differs from `done`, out-of-scope,
 and `remove`, is in the shared instructions file's Backlog section. An optional prefix
 from the invocation's arguments scopes the sweep.
 
-1. **Collect.** `python3 ~/.agent-toolkit/scripts/dev_status.py list --raw` lists
+1. **Collect.** `python3 ~/.agent-toolkit/scripts/work_tracker.py list --raw` lists
    every item with its status. Candidates are the open items (in the prefix,
    if one was given); `show` each for `created`, `context`, `next_steps`, and
    `related_files`. In-progress and in-review items are never candidates.
@@ -39,6 +39,6 @@ from the invocation's arguments scopes the sweep.
 6. **Apply leaves-first.** `unblock` the confirmed edges, then close the
    confirmed items so none closes while something still depends on it. Per
    item, write the reason to a scratch file and run
-   `DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py obe <slug> --reason-file <path> [--superseded-by <ref>]`.
+   `WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug> --reason-file <path> [--superseded-by <ref>]`.
    Slugs only, never display numbers. A blocker whose dependent the user
    kept blocked stays open; say so. `reopen <slug>` undoes a wrong close.

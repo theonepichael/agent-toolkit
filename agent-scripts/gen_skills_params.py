@@ -61,11 +61,11 @@ def probe_add_dir() -> str:
 _DASHBOARD_RENDER_DISPLAY_QUIET = (
     "Display stdout is already presented to the user by the tool runner — do not copy "
     "the ASCII dashboard into the assistant response, do not narrate, do not "
-    "reformat. `DEVSTATUS_AGENT=1` suppresses the agent-only `item-map:` line at the "
+    "reformat. `WORK_TRACKER_AGENT=1` suppresses the agent-only `item-map:` line at the "
     "source, so stdout is just the dashboard; there's nothing to filter."
 )
 _DASHBOARD_RENDER_DISPLAY_VERBATIM = (
-    "Display stdout verbatim — do not narrate, do not reformat. `DEVSTATUS_AGENT=1` "
+    "Display stdout verbatim — do not narrate, do not reformat. `WORK_TRACKER_AGENT=1` "
     "suppresses the agent-only `item-map:` line at the source, so stdout is just the "
     "dashboard; there's nothing to filter."
 )
@@ -611,7 +611,7 @@ _REVIEW_DIFF_PI_DESCRIPTION = (
 _LAND_DESCRIPTION = (
     "Land finished work from a worktree: the commit approval gate (showing the "
     "review-diff triage table), the merge/push/cleanup gate, and, given a "
-    "backlog slug, the dev_status review/approve close. Every gate stops for "
+    "backlog slug, the work_tracker review/approve close. Every gate stops for "
     "the user. Use when the user says 'land this', 'commit and merge', 'ship "
     "it', or when backlog-item delegates its landing step."
 )
@@ -711,14 +711,14 @@ BACKLOG_ITEM_PARAMS: dict[str, dict[str, str]] = {
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 argument-hint: "[--auto] [slug|N]"
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. Every user-approval gate
 in step 11 (`land`'s commit and merge gates) stops and waits for the user — never collapse two
 gates into one approval. Distinct from those: the item's own `gate` field in
-`dev_status.py` (step 5, and `land`'s close in step 11) is a judgment-step verification checkpoint,
+`work_tracker.py` (step 5, and `land`'s close in step 11) is a judgment-step verification checkpoint,
 not a user-approval stop — same word, different mechanism, don't conflate
 them.
 
@@ -726,7 +726,7 @@ Invoked with `--auto` (`/backlog-item --auto [slug|N]`)? Skip straight to
 the `--auto mode` section at the end of this file instead of running the
 numbered steps live.""",
         "STEP1_BODY": """\
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show <slug|N>`. Read the full
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show <slug|N>`. Read the full
 record — never start from the dashboard's one-line summary (CLAUDE.md).
 Empty context/next_steps/related_files: stop and ask the user to fill them
 in; don't fabricate a plan from the title. Numeric id: note the rendered rev
@@ -758,15 +758,15 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): run `dev_status.py start <slug|N>` (`--if-rev <N>`
+Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
 If `start` instead exits 3 naming this machine's id file, run
-`dev_status.py machine-id --repair` and retry; never edit the id file by hand.""",
+`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the `spec` skill (Skill tool) with the item's context/next_steps
 as the task and the item's slug as its topic slug, so it saves
@@ -846,7 +846,7 @@ an `out-of-scope add`), confirming or declining each in turn.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 allowed-tools: shell
 ---""",
         "OPENING_PARAGRAPH": """\
@@ -860,11 +860,11 @@ Otherwise, if no target item was named, ask which item — never guess.
 Work the named item to done, one step at a time. Every user-approval gate
 in step 11 (`land`'s commit and merge gates) stops and waits for the user — never collapse two
 gates into one approval. Distinct from those: the item's own `gate` field in
-`dev_status.py` (step 5, and `land`'s close in step 11) is a judgment-step verification checkpoint,
+`work_tracker.py` (step 5, and `land`'s close in step 11) is a judgment-step verification checkpoint,
 not a user-approval stop — same word, different mechanism, don't conflate
 them.""",
         "STEP1_BODY": """\
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show <slug|N>`. Read the full
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show <slug|N>`. Read the full
 record — never start from the dashboard's one-line summary (the shared
 instructions file). Empty context/next_steps/related_files: stop and ask
 the user to fill them in; don't fabricate a plan from the title. Numeric
@@ -902,15 +902,15 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): run `dev_status.py start <slug|N>` (`--if-rev <N>`
+Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
 If `start` instead exits 3 naming this machine's id file, run
-`dev_status.py machine-id --repair` and retry; never edit the id file by hand.""",
+`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the `spec` skill (its `skill` tool) with the item's
 context/next_steps as the task and the item's slug as its topic slug, so it saves
@@ -1054,7 +1054,7 @@ for an actual reply before each next entry.""",
     "opencode": {
         "FRONTMATTER": """\
 ---
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. `$ARGUMENTS` holds the
@@ -1065,11 +1065,11 @@ of this file instead of running the numbered steps live. Otherwise, if the
 remaining target is empty, ask the user which item — never guess. Every
 user-approval gate in step 11 (`land`'s commit and merge gates) stops and waits for the user —
 never collapse two gates into one approval. Distinct from those: the item's
-own `gate` field in `dev_status.py` (step 5, and `land`'s close in step 11) is a judgment-step
+own `gate` field in `work_tracker.py` (step 5, and `land`'s close in step 11) is a judgment-step
 verification checkpoint, not a user-approval stop — same word, different
 mechanism, don't conflate them.""",
         "STEP1_BODY": """\
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show $ARGUMENTS`. Read the full
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show $ARGUMENTS`. Read the full
 record — never start from the dashboard's one-line summary (the shared
 instructions file). Empty context/next_steps/related_files: stop and ask
 the user to fill them in; don't fabricate a plan from the title. Numeric
@@ -1101,15 +1101,15 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): run `dev_status.py start $ARGUMENTS` (`--if-rev <N>`
+Otherwise (item is open): run `work_tracker.py start $ARGUMENTS` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
 If `start` instead exits 3 naming this machine's id file, run
-`dev_status.py machine-id --repair` and retry; never edit the id file by hand.""",
+`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
         "STEP5_BODY": """\
 Load the `spec` skill via opencode's native skill tool
 (`skill({ name: "spec" })`) with the item's context/next_steps as the task
@@ -1187,7 +1187,7 @@ its originating CLAUDE.md protocol specifies (a backlog `add`, a
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the user's prompt names
@@ -1197,11 +1197,11 @@ steps live. Otherwise, if the user didn't name a specific item (slug or N),
 ask which one — never guess. Every user-approval gate in step 11 (`land`'s
 commit and merge gates) stops and waits for the user — never collapse two gates into one
 approval. Distinct from those: the item's own `gate` field in
-`dev_status.py` (step 5, and `land`'s close in step 11) is a judgment-step verification
+`work_tracker.py` (step 5, and `land`'s close in step 11) is a judgment-step verification
 checkpoint, not a user-approval stop — same word, different mechanism,
 don't conflate them.""",
         "STEP1_BODY": """\
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show <slug|N>`. Read the full
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show <slug|N>`. Read the full
 record — never start from the dashboard's one-line summary (the shared
 instructions file). Empty context/next_steps/related_files: stop and ask
 the user to fill them in; don't fabricate a plan from the title. Numeric
@@ -1235,15 +1235,15 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): run `dev_status.py start <slug|N>` (`--if-rev <N>`
+Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
 If `start` instead exits 3 naming this machine's id file, run
-`dev_status.py machine-id --repair` and retry; never edit the id file by hand.""",
+`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the spec skill with the item's context/next_steps as the task
 and the item's slug as its topic slug, so it saves
@@ -1258,7 +1258,7 @@ This is the suspend-and-return framing steps 6, 10, and 11 reuse:
    at step 5 for spec; resume recording its artifact when it finishes]`.
 2. Persist the same return pointer somewhere that outlives the chat
    transcript — this harness auto-compresses context under length
-   pressure, so the marker alone isn't enough: `dev_status.py update
+   pressure, so the marker alone isn't enough: `work_tracker.py update
    <slug> '{"next_steps": "Resume backlog-item at step 5 after spec
    finishes - <original next_steps preserved/appended>"}'`.
 3. Run spec's protocol to actual completion: let it draft and save the
@@ -1270,7 +1270,7 @@ This is the suspend-and-return framing steps 6, 10, and 11 reuse:
 4. On return, read `~/.gemini/antigravity-cli/skills/backlog-item/SKILL.md`'s own
    step 5 text by its literal absolute path before resuming — don't rely on
    recalling it from earlier in the conversation. Then restore the item's
-   original next_steps with another `dev_status.py update`, so the resume
+   original next_steps with another `work_tracker.py update`, so the resume
    pointer doesn't outlive the suspension.
 
 Once spec records its artifact path, add it to the item's related_files if
@@ -1382,7 +1382,7 @@ for an actual reply before each next entry.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec/plan, adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the user's prompt names
@@ -1392,11 +1392,11 @@ steps live. Otherwise, if the user didn't name a specific item (slug or N),
 ask which one — never guess. Every user-approval gate in step 11 (`land`'s
 commit and merge gates) stops and waits for the user — never collapse two gates into one
 approval. Distinct from those: the item's own `gate` field in
-`dev_status.py` (step 5, and `land`'s close in step 11) is a judgment-step verification
+`work_tracker.py` (step 5, and `land`'s close in step 11) is a judgment-step verification
 checkpoint, not a user-approval stop — same word, different mechanism,
 don't conflate them.""",
         "STEP1_BODY": """\
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show <slug|N>`. Read the full
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show <slug|N>`. Read the full
 record — never start from the dashboard's one-line summary (the shared
 instructions file). Empty context/next_steps/related_files: stop and ask
 the user to fill them in; don't fabricate a plan from the title. Numeric
@@ -1430,15 +1430,15 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): run `dev_status.py start <slug|N>` (`--if-rev <N>`
+Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
 If `start` instead exits 3 naming this machine's id file, run
-`dev_status.py machine-id --repair` and retry; never edit the id file by hand.""",
+`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the spec skill with the item's context/next_steps as the task
 and the item's slug as its topic slug, so it saves
@@ -1452,7 +1452,7 @@ This is the suspend-and-return framing steps 6, 10, and 11 reuse:
 1. Print a literal checkpoint marker: `[CHECKPOINT: suspending backlog-item
    at step 5 for spec; resume recording its artifact when it finishes]`.
 2. Persist the same return pointer somewhere that outlives the chat
-   transcript: `dev_status.py update <slug> '{"next_steps": "Resume
+   transcript: `work_tracker.py update <slug> '{"next_steps": "Resume
    backlog-item at step 5 after spec finishes - <original next_steps
    preserved/appended>"}'`.
 3. Run spec's protocol to actual completion: let it draft and save the
@@ -1464,7 +1464,7 @@ This is the suspend-and-return framing steps 6, 10, and 11 reuse:
 4. On return, read `~/.codex/skills/backlog-item/SKILL.md`'s own
    step 5 text by its literal absolute path before resuming — don't rely on
    recalling it from earlier in the conversation. Then restore the item's
-   original next_steps with another `dev_status.py update`, so the resume
+   original next_steps with another `work_tracker.py update`, so the resume
    pointer doesn't outlive the suspension.
 
 Once spec records its artifact path, add it to the item's related_files if
@@ -1553,7 +1553,7 @@ each next entry.""",
         "FRONTMATTER": """\
 ---
 name: backlog-item
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
 ---""",
         "OPENING_PARAGRAPH": """\
 Work the named item to done, one step at a time. If the invocation names
@@ -1562,16 +1562,16 @@ mode` section at the end of this file instead of running the numbered
 steps live. Otherwise, if no target item (slug or N) was named, ask which
 one — never guess. Every user-approval gate in step 11 (`land`'s commit and merge gates) stops
 and waits for the user — never collapse two gates into one approval.
-Distinct from those: the item's own `gate` field in `dev_status.py` (step
+Distinct from those: the item's own `gate` field in `work_tracker.py` (step
 5, and `land`'s close in step 11) is a judgment-step verification checkpoint, not a
 user-approval stop — same word, different mechanism, don't conflate them.""",
         "STEP1_BODY": """\
-Call the `dev_status` tool with `action: "show", slug: "<slug|N>"` (works
+Call the `work_tracker` tool with `action: "show", slug: "<slug|N>"` (works
 whether the identifier is a real slug or a numeric position — `show` is
 read-only except for the dead-claim sweep: a dead session's stale claim on
 any in-progress item it sees is reverted to open, live claims are never
 touched). Its response's `id` field is this item's real slug — use that
-resolved slug for every remaining step below (every mutating `dev_status`
+resolved slug for every remaining step below (every mutating `work_tracker`
 action refuses a numeric slug outright). Read the full record — never start
 from the dashboard's one-line summary (CLAUDE.md). Empty
 context/next_steps/related_files: stop and ask the user to fill them in;
@@ -1597,10 +1597,10 @@ classifying", so redo only step 5's gate classification against that
 artifact, then continue at step 6 (which skips itself if the gate stays
 unset). Worktree already has implemented, uncommitted changes (e.g. handed
 back from an external executor)? Skip straight to step 9 (a gated item
-takes the binding check above first). If the `dev_status` tool is
+takes the binding check above first). If the `work_tracker` tool is
 genuinely unavailable (e.g.
 the session was started with `--no-extensions`), fall back to
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py show <slug|N>` for this and every
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py show <slug|N>` for this and every
 other step below — in that fallback path only, a numeric id needs a fresh,
 non-quiet `render` immediately before each mutating call to read the
 current rev for `--if-rev` (CLAUDE.md's Backlog section).""",
@@ -1609,16 +1609,16 @@ If the item is already in-progress: STOP immediately — do not proceed to
 step 3 or touch any worktree. Report the existing claim details (`claimed_by`
 harness, PID, and timestamp from `show`) to the user and ask how to proceed.
 Never attempt a manual PID liveness check (e.g. `ps -p <pid>`) to decide
-whether to take over — `dev_status start`'s claim-collision refusal is the
+whether to take over — `work_tracker start`'s claim-collision refusal is the
 authoritative enforcement path, and `--force` (`-f`) is used only on explicit
 user instruction.
 
-Otherwise (item is open): call the `dev_status` tool with `action: "start",
+Otherwise (item is open): call the `work_tracker` tool with `action: "start",
 slug: "<resolved slug>"` (or the bash fallback named in step 1). On a
 main/master checkout, `start` now refuses (worktree guard), and the typed tool
 has no `--allow-main` escape hatch — do step 3 first, then run `start` from
 inside the fresh worktree. If `start` fails naming this machine's id file, call
-`dev_status` with `action: "machine_id", repair: true` and retry; never edit
+`work_tracker` with `action: "machine_id", repair: true` and retry; never edit
 the id file by hand.""",
         "STEP5_BODY": """\
 Load the `spec` skill via `/skill:spec` with the item's context/next_steps
@@ -1733,7 +1733,7 @@ environment variable:
     "pi-prompt": {
         "FRONTMATTER": """\
 ---
-description: "Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work."
+description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto for unattended single-item or READY-batch work."
 argument-hint: "[--auto] [slug|N]"
 ---""",
     },
@@ -1761,9 +1761,9 @@ single line
 — the commit you just made, and the count `shunt-artifacts` reported in step
 1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
 does — leave the branch unmerged. A session holding the verifier token is
 the verifier and continues through merge and Close normally.
 
@@ -1776,12 +1776,12 @@ clean up the worktree?" — then merge locally, push, `git worktree remove`,
 separately for merge and for push — never bundle.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout."""
         ),
         "CLOSE_BODY": (
             """\
-`dev_status.py review <slug>` then `approve <slug>` — never a bare
+`work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the
 item's attributable local work is uncommitted or not merged into its
@@ -1794,7 +1794,7 @@ merge target; planning-only items with no attributable local work
 pass. If `approve` refuses citing an unmet gate,
 actually check each criterion from `show <slug>` against the diff — don't
 pass it reflexively — then cover every criterion with evidence:
-`dev_status.py run <slug> -- <command>` executes and records a command —
+`work_tracker.py run <slug> -- <command>` executes and records a command —
 in the item's own worktree by default; once that is gone it refuses unless
 the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
@@ -1823,9 +1823,9 @@ single line
 — the commit you just made, and the count `shunt-artifacts` reported in step
 1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
 does — leave the branch unmerged. A session holding the verifier token is
 the verifier and continues through merge and Close normally.
 
@@ -1842,12 +1842,12 @@ from inside the worktree being removed — a branch cannot merge into
 itself.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout."""
         ),
         "CLOSE_BODY": (
             """\
-`dev_status.py review <slug>` then `approve <slug>` — never a bare
+`work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the
 item's attributable local work is uncommitted or not merged into its
@@ -1860,7 +1860,7 @@ merge target; planning-only items with no attributable local work
 pass. If `approve` refuses citing an unmet gate,
 actually check each criterion from `show <slug>` against the diff — don't
 pass it reflexively — then cover every criterion with evidence:
-`dev_status.py run <slug> -- <command>` executes and records a command —
+`work_tracker.py run <slug> -- <command>` executes and records a command —
 in the item's own worktree by default; once that is gone it refuses unless
 the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
@@ -1891,9 +1891,9 @@ single line
 — the commit you just made, and the count `shunt-artifacts` reported in step
 1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
 does — leave the branch unmerged. A session holding the verifier token is
 the verifier and continues through merge and Close normally.
 
@@ -1906,12 +1906,12 @@ worktree remove`, `git branch -d` on that single approval. Work-related or
 ambiguous: ask separately for merge and for push — never bundle.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout."""
         ),
         "CLOSE_BODY": (
             """\
-`dev_status.py review <slug>` then `approve <slug>` — never a bare
+`work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the
 item's attributable local work is uncommitted or not merged into its
@@ -1924,7 +1924,7 @@ merge target; planning-only items with no attributable local work
 pass. If `approve` refuses citing an unmet gate,
 actually check each criterion from `show <slug>` against the diff —
 don't pass it reflexively — then cover every criterion with evidence:
-`dev_status.py run <slug> -- <command>` executes and records a command —
+`work_tracker.py run <slug> -- <command>` executes and records a command —
 in the item's own worktree by default; once that is gone it refuses unless
 the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
@@ -1958,9 +1958,9 @@ single line
 — the commit you just made, and the count `shunt-artifacts` reported in step
 1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
 does — leave the branch unmerged. A session holding the verifier token is
 the verifier and continues through merge and Close normally.
 
@@ -1973,12 +1973,12 @@ worktree remove`, `git branch -d` on that single approval. Work-related or
 ambiguous: ask separately for merge and for push — never bundle.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout."""
         ),
         "CLOSE_BODY": (
             """\
-`dev_status.py review <slug>` then `approve <slug>` — never a bare
+`work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the
 item's attributable local work is uncommitted or not merged into its
@@ -1991,7 +1991,7 @@ merge target; planning-only items with no attributable local work
 pass. If `approve` refuses citing an unmet gate,
 actually check each criterion from `show <slug>` against the diff — don't
 pass it reflexively — then cover every criterion with evidence:
-`dev_status.py run <slug> -- <command>` executes and records a command —
+`work_tracker.py run <slug> -- <command>` executes and records a command —
 in the item's own worktree by default; once that is gone it refuses unless
 the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
@@ -2025,9 +2025,9 @@ single line
 — the commit you just made, and the count `shunt-artifacts` reported in step
 1; never merge, push, clean up, or run Close.
 Otherwise, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
 does — leave the branch unmerged. A session holding the verifier token is
 the verifier and continues through merge and Close normally.
 
@@ -2040,12 +2040,12 @@ worktree remove`, `git branch -d` on that single approval. Work-related or
 ambiguous: ask separately for merge and for push — never bundle.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout."""
         ),
         "CLOSE_BODY": (
             """\
-`dev_status.py review <slug>` then `approve <slug>` — never a bare
+`work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the
 item's attributable local work is uncommitted or not merged into its
@@ -2058,7 +2058,7 @@ merge target; planning-only items with no attributable local work
 pass. If `approve` refuses citing an unmet gate,
 actually check each criterion from `show <slug>` against the diff — don't
 pass it reflexively — then cover every criterion with evidence:
-`dev_status.py run <slug> -- <command>` executes and records a command —
+`work_tracker.py run <slug> -- <command>` executes and records a command —
 in the item's own worktree by default; once that is gone it refuses unless
 the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
@@ -2103,9 +2103,9 @@ run.
 **Independent-verifier handoff, before merge, workers only.** Token or not,
 a `--handoff` run always stops above. Otherwise, if the item has
 `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py verifier-check <slug> --verifier-token-file <path>`
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`DEVSTATUS_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff` does —
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff` does —
 leave the branch unmerged and report a handoff record including a
 `contract-touch` result for the commit. A session holding the verifier
 token is the verifier and continues through merge and Close normally.
@@ -2121,7 +2121,7 @@ tool — never bundle. Same reason as step 1: `question`, not plain text, so
 this gate registers as `blocked`, not indistinguishable from done.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/dev_status.py integration-merge <slug> [--push]`
+through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout. Then remove the
 worktree and branch as normal.""",
         "CLOSE_BODY": """\
@@ -2154,8 +2154,8 @@ never runs `gate_pass` on an `acceptance.independent_verifier` item; the
 verifier does, passing `verifier_token_file` (a path, never the token
 value).
 
-If the `dev_status` tool is genuinely unavailable at any of the steps
-above, fall back to the equivalent bash `dev_status.py` command named in
+If the `work_tracker` tool is genuinely unavailable at any of the steps
+above, fall back to the equivalent bash `work_tracker.py` command named in
 this repo's other harness prompts (`show`/`start`/`gate-set`/`review`/
 `approve`/`gate-pass <slug|N> [--if-rev <N>]`) — in that fallback path
 only, a numeric id needs a fresh, non-quiet `render` immediately before
@@ -2774,7 +2774,7 @@ STANDUP_PARAMS: dict[str, dict[str, str]] = {
 ---
 name: standup
 description: "Gather assigned work, chat signal, calendar events, pending replies, git commits, and backlog activity into a daily standup draft, saved to a dated file. Use when the user says 'standup', 'prep for standup', or wants their daily status pulled together."
-allowed-tools: [Read, Write, Glob, Grep, "Bash(python3 {{TOOLKIT_SCRIPTS}}/standup.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/dev_status.py:*)", "Bash(git log:*)"]
+allowed-tools: [Read, Write, Glob, Grep, "Bash(python3 {{TOOLKIT_SCRIPTS}}/standup.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py:*)", "Bash(git log:*)"]
 ---""",
         "FETCH_MECHANISM": """\
 ```
@@ -2799,7 +2799,7 @@ across days (an email/chat message still awaiting a reply, an access
 request not yet approved) but isn't already in `pending_items_open`,
 propose adding it per CLAUDE.md's pending-item protocol.
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.""",
@@ -2830,14 +2830,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "reply_received"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -2846,10 +2846,10 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.
@@ -2885,7 +2885,7 @@ For each entry in `pending_items_open`, check `chat_thread_updates` /
 those targeted fetches missed) for a reply. Propose the transition to the
 user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match — then call
-the `dev_status` tool with `action: "pending_update", slug: "<id>", patch:
+the `work_tracker` tool with `action: "pending_update", slug: "<id>", patch:
 {"status": "reply_received"}`.
 
 Only move an item to `resolved` when the user confirms it's actually done,
@@ -2900,13 +2900,13 @@ propose adding it: `action: "pending_add", patch: {"id", "description",
 "due"}`.
 
 `<id>` must be the pending item's real slug — `standup.py`'s `fetch` output
-already gives you it directly. The `dev_status` tool refuses a numeric
+already gives you it directly. The `work_tracker` tool refuses a numeric
 `slug` on `pending_update` outright (call it with `action: "show", slug:
 "<N>"` first if you only have a cross-section number, e.g. from the
 dashboard).
 
-If the `dev_status` tool is genuinely unavailable, fall back to bash —
-`python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{...}'` /
+If the `work_tracker` tool is genuinely unavailable, fall back to bash —
+`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{...}'` /
 `pending add '{...}'`, same JSON shapes as above.
 
 `kind` is one of `email`, `chat`, `approval`. `source_ref` is a structured
@@ -2950,14 +2950,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "reply_received"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -2966,10 +2966,10 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.
@@ -3008,14 +3008,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "reply_received"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -3024,10 +3024,10 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.
@@ -3066,14 +3066,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "reply_received"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -3082,10 +3082,10 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 {{TOOLKIT_SCRIPTS}}/dev_status.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
-`<id>` can be the pending item's slug — `dev_status.py`'s cross-section
+`<id>` can be the pending item's slug — `work_tracker.py`'s cross-section
 numbering (visible via `/dashboard`) also works, but its numbers shift as
 items change, so prefer the slug here since `standup.py`'s `fetch` output
 already gives you it directly.
@@ -3105,7 +3105,7 @@ TO_TICKETS_PARAMS: dict[str, dict[str, str]] = {
         "FRONTMATTER": """\
 ---
 name: to-tickets
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 argument-hint: [plan or spec file path]
 allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/to_tickets_runner.py:*)"]
 ---""",
@@ -3134,7 +3134,7 @@ allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKI
     "opencode": {
         "FRONTMATTER": """\
 ---
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 ---""",
         "OPENING_LINE": (
             "If $ARGUMENTS is empty, use the plan or spec under discussion in "
@@ -3161,7 +3161,7 @@ description: "Decompose a plan or spec into multiple linked dev_status.py backlo
         "FRONTMATTER": """\
 ---
 name: to-tickets
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 ---""",
         "OPENING_LINE": (
             "If the user didn't name a specific plan or spec (and isn't "
@@ -3199,7 +3199,7 @@ description: "Decompose a plan or spec into multiple linked dev_status.py backlo
     "pi-prompt": {
         "FRONTMATTER": """\
 ---
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 argument-hint: [plan or spec file path]
 ---""",
     },
@@ -3207,7 +3207,7 @@ argument-hint: [plan or spec file path]
         "FRONTMATTER": """\
 ---
 name: to-tickets
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 allowed-tools: shell
 ---""",
         "OPENING_LINE": (
@@ -3240,7 +3240,7 @@ allowed-tools: shell
         "FRONTMATTER": """\
 ---
 name: to-tickets
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 ---""",
         "OPENING_LINE": (
             "If the user didn't name a specific plan or spec (and isn't "
@@ -3272,7 +3272,7 @@ description: "Decompose a plan or spec into multiple linked dev_status.py backlo
         "FRONTMATTER": """\
 ---
 name: to-tickets
-description: "Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
+description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 ---""",
         "OPENING_LINE": (
             "If the user didn't name a specific plan or spec (and isn't "

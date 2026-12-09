@@ -193,7 +193,7 @@ class CapabilityFixtureTests(unittest.TestCase):
                 # suspend-and-return framing, so step 5 must define it.
                 self.assertIn("[CHECKPOINT: suspending backlog-item", step5, path)
                 self.assertIn("at step 5 for spec", step5, path)
-                self.assertIn("dev_status.py update", step5, path)
+                self.assertIn("work_tracker.py update", step5, path)
                 self.assertIn(return_paths[harness], step5, path)
                 self.assertIn("restore the item's original next_steps", step5, path)
                 auto = " ".join(text.split("## `--auto` mode", 1)[1].split())
@@ -452,7 +452,7 @@ class CapabilityFixtureTests(unittest.TestCase):
         "as a landing route: pi/skills/land/SKILL.md",
     )
     def test_land_never_offers_a_manual_landing_bypass(self) -> None:
-        """`dev_status.py integration-merge` is the only documented route.
+        """`work_tracker.py integration-merge` is the only documented route.
 
         The manual `git worktree add --detach ...; git merge ...; git
         update-ref ...` recipe skips integration-merge's checked-out-target
@@ -603,7 +603,7 @@ class CapabilityFixtureTests(unittest.TestCase):
         text = self._render("dashboard", "pi")
         self.assertIn("name: dashboard", text)
         self.assertIn('action: "render"', text)
-        self.assertIn("dev_status` tool", text)
+        self.assertIn("work_tracker` tool", text)
         # wording contract: rendered skill text
         self.assertNotIn("the shared instructions file's Backlog section", text)
 
@@ -612,29 +612,29 @@ class CapabilityFixtureTests(unittest.TestCase):
     def test_recap_claude(self) -> None:
         text = self._render("recap", "claude")
         self.assertIn("name: recap", text)
-        self.assertIn("dev_status.py recap", text)
+        self.assertIn("work_tracker.py recap", text)
 
     def test_recap_copilot(self) -> None:
         text = self._render("recap", "copilot")
         self.assertIn("allowed-tools: shell", text)
         self.assertIn("name: recap", text)
-        self.assertIn("dev_status.py recap", text)
+        self.assertIn("work_tracker.py recap", text)
 
     def test_recap_opencode(self) -> None:
         text = self._render("recap", "opencode")
         self.assertNotIn("\nname:", text.split("---", 2)[1])
-        self.assertIn("dev_status.py recap", text)
+        self.assertIn("work_tracker.py recap", text)
 
     def test_recap_agy(self) -> None:
         text = self._render("recap", "agy")
         self.assertIn("name: recap", text)
-        self.assertIn("dev_status.py recap", text)
+        self.assertIn("work_tracker.py recap", text)
 
     def test_recap_pi(self) -> None:
         text = self._render("recap", "pi")
         self.assertIn("name: recap", text)
         self.assertIn('action: "recap"', text)
-        self.assertIn("dev_status` tool", text)
+        self.assertIn("work_tracker` tool", text)
 
     # -- grill-me -----------------------------------------------------------
 
@@ -722,7 +722,7 @@ class CapabilityFixtureTests(unittest.TestCase):
         text = self._render("backlog-item", "pi")
         self.assertIn("Fresh Pi session", text)
         self.assertIn("`delegate` tool", text)
-        self.assertIn("dev_status` tool", text)
+        self.assertIn("work_tracker` tool", text)
         # wording contract: rendered skill text
         self.assertIn("If the item is already in-progress: STOP immediately", text)
         # wording contract: rendered skill text
@@ -864,30 +864,30 @@ class CapabilityFixtureTests(unittest.TestCase):
         self.assertIn("name: standup", text)
         self.assertIn("allowed-tools: shell", text)
         self.assertIn("python3 ~/.agent-toolkit/scripts/standup.py fetch", text)
-        self.assertIn("python3 ~/.agent-toolkit/scripts/dev_status.py pending update", text)
+        self.assertIn("python3 ~/.agent-toolkit/scripts/work_tracker.py pending update", text)
 
     def test_standup_opencode(self) -> None:
         text = self._render("standup", "opencode")
-        self.assertIn("python3 ~/.agent-toolkit/scripts/dev_status.py pending update", text)
+        self.assertIn("python3 ~/.agent-toolkit/scripts/work_tracker.py pending update", text)
         self.assertIn("visible via `/dashboard`", text)
 
     def test_standup_agy(self) -> None:
         text = self._render("standup", "agy")
         self.assertIn("name: standup", text)
         self.assertIn("python3 ~/.agent-toolkit/scripts/standup.py fetch", text)
-        self.assertIn("python3 ~/.agent-toolkit/scripts/dev_status.py pending update", text)
+        self.assertIn("python3 ~/.agent-toolkit/scripts/work_tracker.py pending update", text)
 
     def test_standup_pi(self) -> None:
         text = self._render("standup", "pi")
         # wording contract: rendered skill text
         self.assertIn("Call the `standup` tool with action `fetch`", text)
-        self.assertIn("`dev_status` tool", text)
+        self.assertIn("`work_tracker` tool", text)
 
     def test_standup_codex(self) -> None:
         text = self._render("standup", "codex")
         self.assertIn("name: standup", text)
         self.assertIn("python3 ~/.agent-toolkit/scripts/standup.py fetch", text)
-        self.assertIn("python3 ~/.agent-toolkit/scripts/dev_status.py pending update", text)
+        self.assertIn("python3 ~/.agent-toolkit/scripts/work_tracker.py pending update", text)
 
     # -- to-tickets -----------------------------------------------------
 

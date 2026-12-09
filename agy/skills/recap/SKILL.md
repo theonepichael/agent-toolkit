@@ -7,7 +7,7 @@ description: "prints a friendly prose recap of recent activity. use when the use
 Run:
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py recap
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py recap
 ```
 
 Display stdout verbatim — do not narrate, do not reformat.
@@ -15,5 +15,5 @@ Display stdout verbatim — do not narrate, do not reformat.
 If invoked with `--refresh` or if the user asks to refresh/regenerate the recap, pass `--refresh`:
 
 ```bash
-DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py recap --refresh
+WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py recap --refresh
 ```

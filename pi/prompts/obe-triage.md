@@ -8,9 +8,9 @@ Find open backlog items overtaken by events (OBE) and close the ones the
 user confirms. What OBE means, and how it differs from `done`, out-of-scope,
 and `remove`, is in the shared instructions file's Backlog section. An optional prefix
 from `$ARGUMENTS` scopes the sweep. Every backlog read and write goes through
-the `dev_status` tool, never `dev_status.py` through bash.
+the `work_tracker` tool, never `work_tracker.py` through bash.
 
-1. **Collect.** `dev_status` with `action: "list", raw: true` lists every
+1. **Collect.** `work_tracker` with `action: "list", raw: true` lists every
    item with its status. Candidates are the open items (in the prefix, if one
    was given); `show` each for `created`, `context`, `next_steps`, and
    `related_files`. In-progress and in-review items are never candidates.

@@ -2269,7 +2269,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/analyze_sessions.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/analyze-sessions.md` (claude)
-- **`/backlog-item`** — Runs a dev_status.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item.
+- **`/backlog-item`** — Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item.
   - Generated from: `templates/backlog_item.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/backlog-item.md` (claude)
@@ -2292,7 +2292,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/guidance_audit.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/guidance-audit.md` (claude)
-- **`/land`** — Land finished work from a worktree: the commit approval gate (showing the review-diff triage table), the merge/push/cleanup gate, and, given a backlog slug, the dev_status review/approve close. Every gate stops for the user. Use when the user says 'land this', 'commit and merge', 'ship it', or when backlog-item delegates its landing step.
+- **`/land`** — Land finished work from a worktree: the commit approval gate (showing the review-diff triage table), the merge/push/cleanup gate, and, given a backlog slug, the work_tracker review/approve close. Every gate stops for the user. Use when the user says 'land this', 'commit and merge', 'ship it', or when backlog-item delegates its landing step.
   - Generated from: `templates/land.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/land.md` (claude)
@@ -2334,7 +2334,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/standup.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/standup.md` (claude)
-- **`/to-tickets`** — Decompose a plan or spec into multiple linked dev_status.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets.
+- **`/to-tickets`** — Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets.
   - Generated from: `templates/to_tickets.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/to-tickets.md` (claude)
@@ -2868,6 +2868,69 @@ named doc, not regenerating this file.
 | `copilot/skills/to-tickets/SKILL.md` | OK |
 | `opencode/command/to-tickets.md` | OK |
 | `pi/skills/to-tickets/SKILL.md` | OK |
+
+### `work_tracker.py`
+
+| Doc | Status |
+| --- | --- |
+| `agy/skills/adversarial-review/SKILL.md` | OK |
+| `agy/skills/backlog-item/SKILL.md` | OK |
+| `agy/skills/dashboard/SKILL.md` | OK |
+| `agy/skills/land/SKILL.md` | OK |
+| `agy/skills/obe-triage/SKILL.md` | OK |
+| `agy/skills/recap/SKILL.md` | OK |
+| `agy/skills/shunt-artifacts/SKILL.md` | OK |
+| `agy/skills/standup/SKILL.md` | OK |
+| `agy/skills/to-tickets/SKILL.md` | OK |
+| `claude/commands/adversarial-review.md` | OK |
+| `claude/commands/backlog-item.md` | OK |
+| `claude/commands/dashboard.md` | OK |
+| `claude/commands/foreman.md` | OK |
+| `claude/commands/land.md` | OK |
+| `claude/commands/obe-triage.md` | OK |
+| `claude/commands/recap.md` | OK |
+| `claude/commands/shunt-artifacts.md` | OK |
+| `claude/commands/standup.md` | OK |
+| `claude/commands/to-tickets.md` | OK |
+| `codex/skills/adversarial-review/SKILL.md` | OK |
+| `codex/skills/backlog-item/SKILL.md` | OK |
+| `codex/skills/dashboard/SKILL.md` | OK |
+| `codex/skills/land/SKILL.md` | OK |
+| `codex/skills/obe-triage/SKILL.md` | OK |
+| `codex/skills/recap/SKILL.md` | OK |
+| `codex/skills/shunt-artifacts/SKILL.md` | OK |
+| `codex/skills/standup/SKILL.md` | OK |
+| `codex/skills/to-tickets/SKILL.md` | OK |
+| `copilot/skills/adversarial-review/SKILL.md` | OK |
+| `copilot/skills/backlog-item/SKILL.md` | OK |
+| `copilot/skills/dashboard/SKILL.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
+| `copilot/skills/land/SKILL.md` | OK |
+| `copilot/skills/obe-triage/SKILL.md` | OK |
+| `copilot/skills/recap/SKILL.md` | OK |
+| `copilot/skills/shunt-artifacts/SKILL.md` | OK |
+| `copilot/skills/standup/SKILL.md` | OK |
+| `copilot/skills/to-tickets/SKILL.md` | OK |
+| `opencode/command/adversarial-review.md` | OK |
+| `opencode/command/backlog-item.md` | OK |
+| `opencode/command/dashboard.md` | OK |
+| `opencode/command/land.md` | OK |
+| `opencode/command/obe-triage.md` | OK |
+| `opencode/command/recap.md` | OK |
+| `opencode/command/shunt-artifacts.md` | OK |
+| `opencode/command/standup.md` | OK |
+| `opencode/command/to-tickets.md` | OK |
+| `opencode/skills/adversarial-review/SKILL.md` | OK |
+| `opencode/skills/land/SKILL.md` | OK |
+| `opencode/skills/shunt-artifacts/SKILL.md` | OK |
+| `pi/skills/adversarial-review/SKILL.md` | OK |
+| `pi/skills/backlog-item/SKILL.md` | OK |
+| `pi/skills/dashboard/SKILL.md` | OK |
+| `pi/skills/land/SKILL.md` | OK |
+| `pi/skills/obe-triage/SKILL.md` | OK |
+| `pi/skills/recap/SKILL.md` | OK |
+| `pi/skills/shunt-artifacts/SKILL.md` | OK |
+| `pi/skills/standup/SKILL.md` | OK |
 
 ### `worker_run_metrics.py`
 

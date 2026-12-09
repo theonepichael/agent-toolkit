@@ -593,19 +593,19 @@
       "reason": "Wording contract: asserts the review-diff skill's render-copy instruction (rendered text)."
     },
     {
-      "fingerprint": "python3 ~/.agent-toolkit/scripts/dev_status.py pending update",
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/work_tracker.py pending update",
       "reason": "Command invocation (script path and args; data, not prose)."
     },
     {
-      "fingerprint": "python3 ~/.agent-toolkit/scripts/dev_status.py pending update",
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/work_tracker.py pending update",
       "reason": "Command invocation (script path and args; data, not prose)."
     },
     {
-      "fingerprint": "python3 ~/.agent-toolkit/scripts/dev_status.py pending update",
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/work_tracker.py pending update",
       "reason": "Command invocation (script path and args; data, not prose)."
     },
     {
-      "fingerprint": "python3 ~/.agent-toolkit/scripts/dev_status.py pending update",
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/work_tracker.py pending update",
       "reason": "Command invocation (script path and args; data, not prose)."
     },
     {
