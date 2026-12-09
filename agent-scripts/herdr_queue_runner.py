@@ -60,6 +60,21 @@ ledger the first time it observes the worker's session (keyed by pane, never
 the truncated agent name; see ``_record_worker_session``), so the foreman no
 longer copies agent-to-session links by hand.
 
+A watched Copilot worker's turn failure is read from its own ``events.jsonl``:
+a ``session.error`` after its last user turn makes the report carry a
+``failed`` attention status plus an ``errors`` entry with the provider's
+message (``errors`` is added to the report only when something is there). A
+failed turn is never reported as a plain ``done`` -- herdr's pane status says
+done/idle after the provider call failed, which is exactly the miss. An
+``errors`` entry with ``"message": null`` and a ``problems`` list means the
+log could not be read (``unreadable``, ``unparseable-error@line:N``): that is
+reported fail-closed instead of counting as no error, and the pane status is
+left alone. ``--ack-error`` takes the entry's printed ``ack`` token; it
+silences that error and the acked turn's own ``done``/``idle`` status, while a
+later user turn clears the error by itself. The session id comes from live
+agent metadata only (never the launch ledger, whose newest row for a reused
+pane can name an older session).
+
 ``handoff`` answers "what did this worker hand off?" from the worker's own
 session record rather than the pane alone — pi's session JSONL, or Copilot's
 per-session ``events.jsonl`` for the session id the launch assigned — because
@@ -92,6 +107,7 @@ Usage:
                              [--kind {pi,copilot,agy,codex}] [--handoff]
     herdr_queue_runner.py watch <agent>... [--prefix <prefix>] --state <file>
                              [--ack <name>=<seq>]... [--ack-gone <name>]...
+                             [--ack-error <token>]...
                              [--grace-s <n>] [--timeout-s <n>] [--poll-s <n>]
                              [--strict]
                              [--cost-cap-agent <usd>] [--cost-cap-total <usd>]
@@ -917,6 +933,17 @@ def _validate_watch_state(state: object) -> dict[str, object]:
                 "corrupt watch state: agent entry missing acked_seq/"
                 "first_seen_at/ever_working"
             )
+        error_ack = rec.get("error_ack")
+        if error_ack is not None and not (
+            isinstance(error_ack, dict)
+            and isinstance(error_ack.get("session_hash"), str)
+            and error_ack["session_hash"].strip()
+            and isinstance(error_ack.get("identity"), str)
+            and error_ack["identity"].strip()
+            and isinstance(error_ack.get("acked_at"), (int, float))
+            and not isinstance(error_ack.get("acked_at"), bool)
+        ):
+            raise RefusedError("corrupt watch state: invalid error_ack")
     membership = state.get("membership")
     pending_gone = state.get("pending_gone")
     if not isinstance(membership, list) or not all(
@@ -1474,6 +1501,44 @@ def _truncate_problems(problems: tuple[str, ...]) -> list[str]:
     return shown
 
 
+def _copilot_error_token(name: str, session_id: str | None, identity: str) -> str:
+    """The ``--ack-error`` token for one reported Copilot turn failure.
+
+    The session hash rides in the token rather than being looked up at ack time:
+    acknowledgements are applied before the first poll, when a fresh state file
+    has no agent record and no listing exists to resolve a session from.
+    """
+    return f"error:{name}:{_session_hash(session_id)}:{identity}"
+
+
+def _copilot_error_entry(
+    name: str, session_id: str | None, failure: CopilotTurnError
+) -> dict[str, object]:
+    """One ``errors`` report entry for a current failure or reading problem."""
+    entry: dict[str, object] = {
+        "message": failure.message,
+        "ack": _copilot_error_token(name, session_id, failure.identity),
+    }
+    if failure.error_type is not None:
+        entry["type"] = failure.error_type
+    if failure.at is not None:
+        entry["at"] = failure.at
+    if failure.problems:
+        entry["problems"] = _truncate_problems(failure.problems)
+    return entry
+
+
+def _copilot_error_ack_covers(
+    ack: object, session_id: str | None, failure: CopilotTurnError
+) -> bool:
+    """True while a stored ``error_ack`` still covers this session's failure."""
+    return (
+        isinstance(ack, dict)
+        and ack.get("identity") == failure.identity
+        and ack.get("session_hash") == _session_hash(session_id)
+    )
+
+
 def _watched_aic(
     agents: dict[str, str | None], measured: dict[str, CopilotAIC]
 ) -> CopilotAIC:
@@ -1923,6 +1988,55 @@ def _measure_agy_caps(
     return calls_report, elapsed_report
 
 
+_ERROR_ACK_SESSION = re.compile(r"[0-9a-f]{16}|-")
+"""Shapes ``_session_hash`` prints for an ``--ack-error`` token."""
+_ERROR_ACK_IDENTITY = re.compile(r"[0-9a-f]{16}|unreadable")
+"""Shapes a reported turn-failure identity takes (``_short_hash`` or a problem)."""
+
+
+def _parse_error_token(token: str) -> tuple[str, dict[str, object]]:
+    """Decode an ``--ack-error`` token into (agent name, stored ack); refuse junk.
+
+    The token is ``error:<agent name>:<session hash>:<identity>``: the name may
+    contain colons, so it is split from the right, where every field is
+    colon-free and one of the two shapes this report prints (a 16-hex
+    ``_short_hash``, ``-`` for a session-less run, or the fixed ``unreadable``
+    identity). Refusing anything else means a typo cannot overwrite a good ack
+    with one that matches nothing.
+    """
+    head, sep, rest = token.partition(":")
+    parts = rest.rsplit(":", 2) if sep else []
+    if head != "error" or len(parts) != 3:
+        raise RefusedError(
+            f"--ack-error {token!r} is not error:<agent name>:<session>:<identity>"
+        )
+    name, session_hash, identity = parts
+    if (
+        not name.strip()
+        or not _ERROR_ACK_SESSION.fullmatch(session_hash)
+        or not _ERROR_ACK_IDENTITY.fullmatch(identity)
+    ):
+        raise RefusedError(f"--ack-error {token!r} is not a token this report prints")
+    return name.strip(), {"session_hash": session_hash, "identity": identity}
+
+
+def _apply_error_acks(args: argparse.Namespace, state: dict[str, object]) -> None:
+    """Store each ``--ack-error`` token on the agent it names.
+
+    Applied before the first poll, like every other ack, so a crash after a
+    report but before the foreman acts re-reports the same failure.
+    """
+    if not args.ack_error:
+        return
+    now_ts = _watch_now().timestamp()
+    for token in args.ack_error:
+        name, ack = _parse_error_token(token)
+        rec = state["agents"].setdefault(
+            name, {"acked_seq": 0, "first_seen_at": now_ts, "ever_working": False}
+        )
+        rec["error_ack"] = {**ack, "acked_at": now_ts}
+
+
 def _apply_cost_acks(args: argparse.Namespace, state: dict[str, object]) -> None:
     """Store each ``--ack-cost`` token's reported snapshot.
 
@@ -2034,6 +2148,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             state["membership"] = [n for n in state["membership"] if n != name]
             state["agents"].pop(name, None)
         _apply_cost_acks(args, state)
+        _apply_error_acks(args, state)
         capped = (
             args.cost_cap_agent is not None
             or args.cost_cap_total is not None
@@ -2119,10 +2234,52 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 ):
                     state["agents"][name]["logged_session"] = cur_session_id
 
+            # A Copilot worker's own event log is the only place a failed turn
+            # shows: herdr reports the pane idle/done after the provider call
+            # failed. Live metadata only -- the launch ledger's newest row for a
+            # pane can be an older Copilot session, which would attach that dead
+            # session's real error message to a live worker.
+            failures: dict[str, tuple[str | None, CopilotTurnError]] = {}
+            acked_failures: set[str] = set()
+            for name in sorted(present & targets):
+                raw = by_name[name]["raw_agent"]
+                if not _is_copilot_agent(raw):
+                    continue
+                session_id = _worker_session_id(
+                    raw.get("agent_session"), harness="copilot"
+                )
+                failure = copilot_turn_error(session_id)
+                if failure is None:
+                    continue
+                ack = state["agents"][name].get("error_ack")
+                if _copilot_error_ack_covers(ack, session_id, failure):
+                    # Only a confirmed failure's own pane status is suppressed
+                    # below; a reading problem never had that entry to begin
+                    # with, so it is simply quiet until its cause changes.
+                    if failure.confirmed:
+                        acked_failures.add(name)
+                    continue
+                failures[name] = (session_id, failure)
+            errors = {
+                name: _copilot_error_entry(name, session_id, failure)
+                for name, (session_id, failure) in failures.items()
+            }
+
             attention: dict[str, dict[str, object]] = {}
             for name in sorted(present & targets):
                 rec = by_name[name]
                 agent = state["agents"][name]
+                if name in failures and failures[name][1].confirmed:
+                    # A read failure outranks the pane status: that is the whole
+                    # point (herdr calls the pane done/idle after the error), and
+                    # it may also be a `working` pane that is really stuck.
+                    attention[name] = {"status": "failed", "seq": rec["seq"]}
+                    continue
+                if name in acked_failures and rec["status"] in ("done", "idle"):
+                    # The acked dead turn: re-reporting its own done/idle right
+                    # after the ack is the noise this item removes. A `blocked`
+                    # or any other status still reports normally below.
+                    continue
                 if rec["status"] not in WATCH_ATTENTION_STATUSES:
                     continue
                 if rec["seq"] == agent["acked_seq"]:
@@ -2152,6 +2309,8 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 "gone": gone,
                 "all": all_records,
             }
+            if errors:
+                report["errors"] = errors
             if capped:
                 cost_agents = {
                     n: by_name[n]["session_path"] for n in sorted(present & targets)
@@ -2212,6 +2371,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             if (
                 attention
                 or gone
+                or errors
                 or cost_alerts
                 or aic_alerts
                 or calls_alerts
@@ -2433,6 +2593,133 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
 # Copilot's write-family tool names: what a file modification looks like on
 # its event log (``guard_rails`` guards the same three).
 _COPILOT_WRITE_TOOLS = frozenset({"create", "edit", "apply_patch"})
+
+COPILOT_TURN_ERROR_EVENT = "session.error"
+"""The Copilot event type that marks a failed turn (a prefix; see the reader)."""
+COPILOT_TURN_BOUNDARY_EVENT = "user.message"
+"""The Copilot event type that starts a new user turn (a prefix; see the reader)."""
+COPILOT_UNREADABLE_IDENTITY = "unreadable"
+"""The fixed ack identity for a log that exists but cannot be read."""
+
+
+@dataclass(frozen=True)
+class CopilotTurnError:
+    """One Copilot session's current, unread failure, or a problem reading it.
+
+    ``confirmed`` is True only when a ``session.error`` record was read: a
+    problems-only result says the log could not be read, never that a turn died.
+    """
+
+    message: str | None
+    error_type: str | None
+    at: str | None
+    identity: str
+    problems: tuple[str, ...]
+    confirmed: bool
+
+
+def _copilot_turn_identity(line_no: int, line: str) -> str:
+    """A per-record ack identity: a digest of the line number and its text.
+
+    Deliberately not the record's own ``id``: nothing establishes that Copilot
+    mints a fresh one per record, and an identity reused across turns would let
+    one ack silence a later failure. The line number keeps an identical record
+    on a later turn distinct; the content keeps a rewritten log from reusing an
+    acknowledged identity.
+    """
+    return _short_hash(f"{line_no}\n{line}")
+
+
+def _copilot_unreadable_turn() -> CopilotTurnError:
+    """An unreadable log's result: a problem, never a confirmed dead turn."""
+    return CopilotTurnError(
+        None, None, None, COPILOT_UNREADABLE_IDENTITY, ("unreadable",), False
+    )
+
+
+def _copilot_turn_error_record(
+    record: dict[str, object], line_no: int, line: str
+) -> CopilotTurnError:
+    """Read one ``session.error``-shaped record into a result (fail closed)."""
+    identity = _copilot_turn_identity(line_no, line)
+    data = record.get("data")
+    message = data.get("message") if isinstance(data, dict) else None
+    stamp = record.get("timestamp")
+    at = stamp.strip() if isinstance(stamp, str) and stamp.strip() else None
+    if not isinstance(message, str) or not message.strip():
+        return CopilotTurnError(
+            None, None, at, identity, (f"unparseable-error@line:{line_no}",), False
+        )
+    error_type = data.get("errorType")
+    return CopilotTurnError(
+        message,
+        error_type.strip()
+        if isinstance(error_type, str) and error_type.strip()
+        else None,
+        at,
+        identity,
+        (),
+        True,
+    )
+
+
+def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
+    """The session log's current failed turn; None when it names none.
+
+    Reads ``~/.copilot/session-state/<session_id>/events.jsonl`` as raw bytes and
+    splits on newline bytes only, so a live appender's unterminated tail is
+    ignored rather than read as a partial record -- the same rule
+    :func:`copilot_session_aic` uses on the same file.
+
+    The current failure is the last ``session.error``-shaped record with no
+    ``user.message`` (or renamed ``user.message.*``) record after it: a new user
+    turn means the operator already moved past the failure. Nothing else clears
+    it -- an error is a turn's last word in every real log observed.
+
+    Fail-closed on the payload, not on the type: a ``session.error*`` record whose
+    payload is not ``{"data": {"message": <non-blank string>}}`` is a named
+    problem (``confirmed=False``), and an unreadable log is a problem too. A
+    record this module cannot classify at all (malformed JSON, non-object, an
+    unknown type) is skipped, as :func:`_copilot_handoff_line` skips it.
+    """
+    path = copilot_events_path(session_id)
+    if path is None:
+        return None
+    candidate: CopilotTurnError | None = None
+    try:
+        handle = path.open("rb")
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        # Including NotADirectoryError: a session id that names a regular file
+        # is a layout this code does not understand, not a missing log.
+        return _copilot_unreadable_turn()
+
+    with handle:
+        try:
+            for line_no, raw in enumerate(handle, 1):
+                if not raw.endswith(b"\n") or not raw.strip():
+                    continue
+                try:
+                    line = raw.decode("utf-8")
+                    record = json.loads(line)
+                except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                kind = record.get("type")
+                if not isinstance(kind, str):
+                    continue
+                if kind == COPILOT_TURN_BOUNDARY_EVENT or kind.startswith(
+                    f"{COPILOT_TURN_BOUNDARY_EVENT}."
+                ):
+                    candidate = None
+                    continue
+                if kind.startswith(COPILOT_TURN_ERROR_EVENT):
+                    candidate = _copilot_turn_error_record(record, line_no, line)
+        except OSError:
+            return _copilot_unreadable_turn()
+    return candidate
 
 
 @dataclass(frozen=True)
@@ -4885,6 +5172,13 @@ def main() -> None:
         action="append",
         metavar="NAME",
         help="acknowledge a gone agent before polling (repeatable)",
+    )
+    watch.add_argument(
+        "--ack-error",
+        action="append",
+        metavar="TOKEN",
+        help="acknowledge a reported Copilot turn failure before polling "
+        "(repeatable; pass the report's error ack token verbatim)",
     )
     watch.add_argument(
         "--grace-s",

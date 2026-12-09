@@ -1073,12 +1073,13 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
-  - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
+  - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
     - `--state` — watch state file (required)
     - `--ack` — acknowledge NAME at SEQ before polling (repeatable)
     - `--ack-gone` — acknowledge a gone agent before polling (repeatable)
+    - `--ack-error` — acknowledge a reported Copilot turn failure before polling (repeatable; pass the report's error ack token verbatim)
     - `--grace-s` — suppress idle reports for this long after first sight (default 60)
     - `--timeout-s` — exit 124 after this long with nothing to report (required)
     - `--poll-s` — seconds between polls (default 15)
@@ -1126,6 +1127,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
 - Public classes:
   - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
+  - `class CopilotTurnError` — One Copilot session's current, unread failure, or a problem reading it.
   - `class CopilotFirstWrite` — One Copilot session's time from session start to its first file write.
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
@@ -1152,6 +1154,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `copilot_events_path(session_id: str | None) -> Path | None` — Copilot's event-log path for ``session_id``; else None.
   - `copilot_events_file(session_id: str | None) -> Path | None` — Copilot's own event log for ``session_id``; else None.
   - `copilot_session_aic(session_id: str | None) -> CopilotAIC` — Sum one Copilot session's native AI Credits from its event log.
+  - `copilot_turn_error(session_id: str | None) -> CopilotTurnError | None` — The session log's current failed turn; None when it names none.
   - `copilot_first_write(session_id: str | None) -> CopilotFirstWrite` — Time from one Copilot session's start to its first file write.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.
   - `build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]` — `herdr pane send-keys` argv, one key per trailing element.

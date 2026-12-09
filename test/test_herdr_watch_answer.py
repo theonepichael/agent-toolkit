@@ -3073,6 +3073,398 @@ class WatchCostTests(unittest.TestCase):
                 self.assertEqual(code, 2)
 
 
+def _copilot_event_log(*records: str) -> str:
+    """One Copilot event-log body: each argument is one JSON record."""
+    return "".join(record + "\n" for record in records)
+
+
+def _copilot_user(content: str = "do the work", *, kind: str = "user.message") -> str:
+    return json.dumps({"type": kind, "data": {"content": content}})
+
+
+def _copilot_error(
+    message: object = "You have exceeded your monthly quota",
+    *,
+    data: object | None = None,
+) -> str:
+    payload = (
+        data
+        if data is not None
+        else {"errorType": "quota", "message": message, "statusCode": 402}
+    )
+    return json.dumps(
+        {
+            "type": "session.error",
+            "data": payload,
+            "id": "2df20506-09f5-41a2-b1d4-79c716ead3ae",
+            "timestamp": "2026-12-08T16:37:42.315Z",
+        }
+    )
+
+
+class WatchCopilotTurnErrorTests(unittest.TestCase):
+    """`watch`: a Copilot `session.error` after its last user turn is a failure."""
+
+    session_id = "123e4567-e89b-12d3-a456-426614174010"
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state = self.tmp / "watch.json"
+
+    def events(self, *records: str, session: str | None = None) -> str:
+        ident = session or self.session_id
+        directory = Path.home() / ".copilot" / "session-state" / ident
+        directory.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, directory, True)
+        (directory / "events.jsonl").write_text(_copilot_event_log(*records))
+        return ident
+
+    def events_body(self, body: str, session: str | None = None) -> str:
+        """Write an exact (possibly unterminated) log body."""
+        ident = session or self.session_id
+        directory = Path.home() / ".copilot" / "session-state" / ident
+        directory.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, directory, True)
+        (directory / "events.jsonl").write_text(body)
+        return ident
+
+    def run_watch(
+        self, agents: list[dict[str, object]], *extra: str
+    ) -> tuple[int, dict[str, object], str]:
+        fake = WatchFakeHerdr([agents])
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "watch",
+                *(a["name"] for a in agents),
+                *extra,
+                "--state",
+                str(self.state),
+                "--timeout-s",
+                "0",
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        text = out.getvalue()
+        return code, (json.loads(text) if text.strip() else {}), err.getvalue()
+
+    def test_error_after_last_user_turn_reports_failed_not_done(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+
+        code, out, _ = self.run_watch(agents)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["attention"]["atk-w1"], {"status": "failed", "seq": 5})
+        entry = out["errors"]["atk-w1"]
+        self.assertEqual(entry["message"], "You have exceeded your monthly quota")
+        self.assertEqual(entry["type"], "quota")
+        self.assertTrue(entry["ack"].startswith("error:atk-w1:"))
+
+    def test_later_user_turn_clears_the_error(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        code, out, _ = self.run_watch(agents)
+        self.assertEqual(code, 0)  # positive control: the error was reported
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+
+        for boundary in ("user.message", "user.message.renamed"):
+            with self.subTest(boundary=boundary):
+                self.events(_copilot_user(), _copilot_error(), _copilot_user(kind=boundary))
+                self.state.unlink(missing_ok=True)
+                code, out, _ = self.run_watch(agents)
+                self.assertNotIn("errors", out)
+                self.assertEqual(out["attention"]["atk-w1"], {"status": "done", "seq": 5})
+
+    def test_unparseable_error_payload_is_reported_without_rewriting_the_pane(self) -> None:
+        for bad_record in (
+            _copilot_error(message=None),
+            _copilot_error(data="boom"),
+            _copilot_error(message="  "),
+        ):
+            with self.subTest(record=bad_record):
+                session = self.events(_copilot_user(), bad_record)
+                self.state.unlink(missing_ok=True)
+                agents = [_copilot_agent("atk-w1", "working", 5, session)]
+
+                code, out, _ = self.run_watch(agents)
+
+                self.assertEqual(code, 0)
+                self.assertEqual(out["attention"], {})
+                self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+                entry = out["errors"]["atk-w1"]
+                self.assertIsNone(entry["message"])
+                self.assertEqual(entry["problems"], ["unparseable-error@line:2"])
+
+    def test_ack_silences_the_error_and_the_acked_turns_done_status(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(agents)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        token = out["errors"]["atk-w1"]["ack"]
+
+        code, out, _ = self.run_watch(agents, "--ack-error", token)
+
+        self.assertEqual(code, 124)
+        self.assertEqual(out["attention"], {})
+        self.assertNotIn("errors", out)
+        self.assertEqual(json.loads(self.state.read_text())["agents"]["atk-w1"]["error_ack"]["identity"], token.rsplit(":", 1)[1])
+
+    def test_ack_of_a_working_failure_does_not_leak_a_later_done(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        _, out, _ = self.run_watch([_copilot_agent("atk-w1", "working", 5, session)])
+        self.assertEqual(out["attention"].get("atk-w1"), {"status": "failed", "seq": 5})
+        token = out["errors"]["atk-w1"]["ack"]
+
+        # The same dead turn finally settles to done at a higher seq.
+        code, out, _ = self.run_watch(
+            [_copilot_agent("atk-w1", "done", 6, session)], "--ack-error", token
+        )
+
+        self.assertEqual(code, 124)
+        self.assertEqual(out["attention"], {})
+        self.assertNotIn("errors", out)
+
+    def test_acked_error_does_not_hide_a_later_blocked_status(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        done = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(done)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        token = out["errors"]["atk-w1"]["ack"]
+
+        code, out, _ = self.run_watch(
+            [_copilot_agent("atk-w1", "blocked", 9, session)], "--ack-error", token
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["attention"]["atk-w1"], {"status": "blocked", "seq": 9})
+        self.assertNotIn("errors", out)
+
+    def test_newer_error_re_reports_after_an_ack(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(agents)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        token = out["errors"]["atk-w1"]["ack"]
+
+        self.events(_copilot_user(), _copilot_error(), _copilot_error("another"))
+        code, out, _ = self.run_watch(agents, "--ack-error", token)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["errors"]["atk-w1"]["message"], "another")
+
+    def test_malformed_ack_error_token_is_refused(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(agents)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        good = out["errors"]["atk-w1"]["ack"]
+
+        for token in (
+            "nonsense",
+            "cost:atk-w1:-",
+            "error:atk-w1:",
+            "error::x:y",
+            "error:atk-w1:bogus:bogus",
+            "error:atk-w1:0123456789abcdef:not-a-digest",
+        ):
+            with self.subTest(token=token):
+                code, _, _ = self.run_watch(agents, "--ack-error", token)
+                self.assertEqual(code, 2)
+
+        # Positive control: the flag is known, and a reported token is accepted.
+        code, _, _ = self.run_watch(agents, "--ack-error", good)
+        self.assertEqual(code, 124)
+
+    def test_non_copilot_agent_is_never_read(self) -> None:
+        # The codex record names a codex session, the pane has a *stale* Copilot
+        # launch row pointing at a log with a real error, and a pi worker sits
+        # beside them: only the Copilot agent may be read.
+        session = self.events(_copilot_user(), _copilot_error())
+        log = Path.home() / ".agent-toolkit" / "data" / "launch_log.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        self.addCleanup(shutil.rmtree, log.parent.parent, True)
+        log.write_text(
+            json.dumps(
+                {
+                    "pane": "pane-codex",
+                    "worker_harness": "copilot",
+                    "worker_session": session,
+                }
+            )
+            + "\n"
+        )
+        codex = _agent("atk-codex", "done", 4)
+        codex["agent"] = "codex"
+        codex["pane_id"] = "pane-codex"
+        codex["agent_session"] = {
+            "agent": "codex",
+            "kind": "session",
+            "value": "some-codex-rollout",
+        }
+        copilot = _copilot_agent("atk-w1", "done", 5, session)
+        pi_worker = _pi_agent("atk-pi", "done", 6, str(self.tmp / "pi-session.jsonl"))
+        (self.tmp / "pi-session.jsonl").write_text("")
+        agents = [copilot, codex, pi_worker]
+
+        code, out, _ = self.run_watch(agents)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        self.assertEqual(out["attention"]["atk-codex"], {"status": "done", "seq": 4})
+        self.assertIn("atk-pi", out["attention"])
+
+    def test_legacy_state_without_error_ack_still_loads(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        self.state.write_text(
+            json.dumps(
+                {
+                    "agents": {
+                        "atk-w1": {
+                            "acked_seq": 0,
+                            "first_seen_at": 1.0,
+                            "ever_working": True,
+                        }
+                    },
+                    "membership": ["atk-w1"],
+                    "pending_gone": [],
+                }
+            )
+        )
+
+        code, out, _ = self.run_watch([_copilot_agent("atk-w1", "done", 5, session)])
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+
+    def test_unreadable_log_is_a_problem_not_a_failed_turn(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        log = Path.home() / ".copilot" / "session-state" / session / "events.jsonl"
+        log.unlink()
+        log.mkdir()  # an established path this reader cannot open as a file
+        agents = [_copilot_agent("atk-w1", "working", 5, session)]
+
+        code, out, _ = self.run_watch(agents)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out["attention"], {})
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        entry = out["errors"]["atk-w1"]
+        self.assertIsNone(entry["message"])
+        self.assertEqual(entry["problems"], ["unreadable"])
+        code, out, _ = self.run_watch(agents, "--ack-error", entry["ack"])
+        self.assertEqual(code, 124)
+
+    def test_pane_ack_alone_leaves_the_error_reporting(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+
+        code, out, _ = self.run_watch(agents, "--ack", "atk-w1=5")
+
+        # A pane ack acknowledges the pane status, not the dead turn: only
+        # `--ack-error` clears the failure the log records.
+        self.assertEqual(code, 0)
+        self.assertEqual(out["attention"]["atk-w1"], {"status": "failed", "seq": 5})
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+
+    def test_identical_error_on_a_later_line_re_reports_after_an_ack(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(agents)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        token = out["errors"]["atk-w1"]["ack"]
+
+        # Byte-identical error record, but on a later turn (and later line).
+        self.events(
+            _copilot_user(), _copilot_error(), _copilot_user(), _copilot_error()
+        )
+        code, out, _ = self.run_watch(agents, "--ack-error", token)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+
+    def test_ack_is_bound_to_its_session(self) -> None:
+        first = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, first)]
+        _, out, _ = self.run_watch(agents)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        token = out["errors"]["atk-w1"]["ack"]
+
+        relaunched = self.events(
+            _copilot_user(), _copilot_error(), session=f"{self.session_id}-b"
+        )
+        code, out, _ = self.run_watch(
+            [_copilot_agent("atk-w1", "done", 7, relaunched)], "--ack-error", token
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+
+    def test_torn_final_line_is_not_read(self) -> None:
+        # A complete error, then a second one whose final line is still being
+        # written: the torn tail is ignored, so the reported failure is the
+        # complete record, with no unparseable-problem from the half line.
+        session = self.events_body(
+            _copilot_user() + "\n" + _copilot_error() + "\n" + _copilot_error()[:-5]
+        )
+
+        code, out, _ = self.run_watch([_copilot_agent("atk-w1", "done", 5, session)])
+
+        self.assertEqual(code, 0)
+        entry = out["errors"]["atk-w1"]
+        self.assertEqual(entry["message"], "You have exceeded your monthly quota")
+        self.assertNotIn("problems", entry)
+
+    def test_session_path_as_a_regular_file_is_unreadable(self) -> None:
+        path = Path.home() / ".copilot" / "session-state" / self.session_id
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        self.addCleanup(path.unlink)
+
+        code, out, _ = self.run_watch(
+            [_copilot_agent("atk-w1", "working", 5, self.session_id)]
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
+        self.assertEqual(out["errors"]["atk-w1"]["problems"], ["unreadable"])
+        self.assertEqual(out["attention"], {})
+
+    def test_corrupt_error_ack_in_state_is_refused(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        self.state.write_text(
+            json.dumps(
+                {
+                    "agents": {
+                        "atk-w1": {
+                            "acked_seq": 0,
+                            "first_seen_at": 1.0,
+                            "ever_working": True,
+                            "error_ack": [],
+                        }
+                    },
+                    "membership": [],
+                    "pending_gone": [],
+                }
+            )
+        )
+
+        code, _, err = self.run_watch([_copilot_agent("atk-w1", "done", 5, session)])
+
+        self.assertEqual(code, 2)
+        self.assertIn("error_ack", err)
+
+
 def _agy_agent(
     name: str, status: str, seq: int, db_path: Path | str | None
 ) -> dict[str, object]:

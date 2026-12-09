@@ -71,7 +71,7 @@ call cap, send-back, approve and close — as a pi worker does (drill of
 agy, and appends the item's prepared worktree path to that prompt so the
 worker never rebuilds it from the slug. `handoff` answers from the worker's own
 session record — Copilot's per-session `events.jsonl` for the session id the
-launch assigned — before falling back to the pane. Four differences matter to
+launch assigned — before falling back to the pane. Five differences matter to
 the operator:
 
 - **Launch starts the tab in the item's worktree with path verification off.**
@@ -106,6 +106,11 @@ the operator:
 - **Spend uses native units.** Copilot AI Credits (AIC) are read from its
   session `events.jsonl`; report AIC only, never convert to USD or sum with
   pi USD or agy calls (see step 3's spend rule).
+
+- **A failed turn is reported, not a silent done.** A turn killed by a provider
+  error (quota exhausted, no model endpoints for the requested model) arrives as
+  a `failed` status with Copilot's own error message, never `done` — only
+  Copilot workers get this, and step 3 says what to do about it.
 
 ## 2. Scheduling by hand
 
@@ -185,7 +190,7 @@ not valid with pi, agy, or codex.
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]...
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]... [--ack-error <token>]...
 ```
 
 Always pass `--strict`: every `<agent>` just came from a `launch` you ran
@@ -204,6 +209,22 @@ re-reports the same event. Exit 124 means timeout with nothing to report. The
 limitation to know: it reports current state only, so a transient block that
 resolved before a poll is not reported — for a settle you cannot afford to
 miss, lower `--poll-s`.
+
+### Copilot turn failures
+
+A Copilot worker's dead turn is invisible in its pane: herdr reports the pane
+`done`/`idle` after the provider call failed. `watch` reads the worker's own
+`events.jsonl`, so a report for such a worker carries
+`attention.<name>.status` `failed` plus an `errors` entry with the provider's
+message. Treat that as a dead worker, never as done: read the message, then
+stop it or send it a new prompt. An `errors` entry with `"message": null` and
+a `problems` list (`unreadable`, `unparseable-error@line:N`) means the log
+could not be read, so the pane status is not evidence of success — inspect the
+log before deciding. Ack with `--ack-error <that entry's ack>` only after
+acting; it also drops that dead turn's own `done`/`idle` from the next report,
+while a `blocked` prompt still reports. An ordinary `--ack name=seq`
+acknowledges the pane status only — the error keeps waking you. A later prompt
+clears the error by itself, so an ack is for a worker left standing.
 
 ### Spend and call caps
 
