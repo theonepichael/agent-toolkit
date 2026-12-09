@@ -19,17 +19,66 @@ which is exactly the "Failed to load extension" regression the
 swarm-picker/swarm-scheduling/swarm-herdr split first shipped with.
 
 Standing exception: herdr-agent-state.ts in the installed directory is
-installed by herdr itself, not by this repo's installer — the [[managed_dir]] entry for
+installed by herdr itself, not by this repo's installer -- the [[managed_dir]] entry for
 ~/.pi/agent/extensions ignore-lists it. The tests below pin both halves of
 that arrangement.
 """
 
+import sys
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXTENSIONS_DIR = REPO_ROOT / "pi" / "extensions"
 LINKS_TOML = REPO_ROOT / "links.toml"
+
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
+
+import check_toolkit_paths as c  # noqa: E402
+import link_inspect  # noqa: E402
+
+
+@dataclass(frozen=True)
+class ScriptProblem:
+    path: str
+    script: str | None
+    reason: str
+
+
+def _installed_pi_scripts(root: Path) -> set[str]:
+    """Script destinations a Pi install actually declares."""
+    installed: set[str] = set()
+    for spec in link_inspect.load_links(root / "links.toml"):
+        if spec.dir or spec.harness not in (None, "pi"):
+            continue
+        prefix = "~/.agent-toolkit/scripts/"
+        if spec.dest.startswith(prefix) and spec.dest.endswith(".py"):
+            installed.add(spec.dest[len(prefix) :])
+    return installed
+
+
+def _script_problems(
+    root: Path, files: list[str], installed: set[str]
+) -> list[ScriptProblem]:
+    problems: list[ScriptProblem] = []
+    for rel in files:
+        for ref in c.ts_script_references((root / rel).read_text()):
+            if ref.script is None:
+                problems.append(ScriptProblem(rel, None, "unresolved"))
+            elif ref.script not in installed:
+                problems.append(ScriptProblem(rel, ref.script, "not-installed"))
+    return problems
+
+
+def _write_ts(root: Path, rel: str, text: str) -> str:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return rel
 
 
 def _pi_extension_links() -> list[dict[str, object]]:
@@ -106,3 +155,115 @@ def test_extension_links_target_the_pi_harness() -> None:
         and link.get("harness") != "pi"
     )
     assert not wrong, f'pi extension links missing harness = "pi": {wrong}'
+
+
+# ── script paths named inside extensions ────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("source", "script"),
+    [
+        (
+            'const P = "python3 ~/.agent-toolkit/scripts/bogus_literal.py prune*";\n',
+            "bogus_literal.py",
+        ),
+        (
+            'const P = join(homedir(), ".agent-toolkit", "scripts", '
+            '"bogus_join.py");\n',
+            "bogus_join.py",
+        ),
+        (
+            'const P = join(\n  homedir(),\n  ".agent-toolkit",\n  "scripts",\n'
+            '  "bogus_split.py",\n);\n',
+            "bogus_split.py",
+        ),
+        (
+            'const P = path.resolve(\n  homedir(),\n  ".agent-toolkit",\n'
+            '  "scripts",\n  "bogus_resolve.py",\n);\n',
+            "bogus_resolve.py",
+        ),
+    ],
+)
+def test_bogus_script_in_each_path_form_fails(
+    tmp_path: Path, source: str, script: str
+) -> None:
+    rel = _write_ts(tmp_path, "pi/extensions/bogus.ts", source)
+    assert {(p.path, p.script, p.reason) for p in _script_problems(
+        tmp_path, [rel], {"work_tracker.py"}
+    )} == {(rel, script, "not-installed")}
+
+
+def test_unresolved_script_reference_fails_with_positive_controls(
+    tmp_path: Path,
+) -> None:
+    rel = _write_ts(
+        tmp_path,
+        "pi/extensions/dynamic.ts",
+        'const A = join(homedir(), ".agent-toolkit", "scripts", SCRIPT);\n'
+        'const B = "~/.agent-toolkit/data/grill/<slug>-plan.md";\n'
+        'const C = "python3 ~/.agent-toolkit/scripts/work_tracker.py show";\n',
+    )
+    problems = _script_problems(tmp_path, [rel], {"work_tracker.py"})
+    assert {(p.script, p.reason) for p in problems} == {(None, "unresolved")}
+    assert "work_tracker.py" in {
+        ref.script for ref in c.ts_script_references((tmp_path / rel).read_text())
+    }
+
+
+def test_non_script_join_argument_is_ignored(tmp_path: Path) -> None:
+    rel = _write_ts(
+        tmp_path,
+        "pi/extensions/other-dir.ts",
+        'const P = join(homedir(), ".agent-toolkit", "scripts-backup", '
+        '"bogus.py");\n',
+    )
+    assert _script_problems(tmp_path, [rel], {"work_tracker.py"}) == []
+
+
+def test_harness_gated_destination_does_not_count_as_installed(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "links.toml").write_text(
+        '[[link]]\nsrc = "agent-scripts/work_tracker.py"\n'
+        'dest = "~/.agent-toolkit/scripts/work_tracker.py"\n'
+        '[[link]]\nsrc = "agent-scripts/opencode_trust.py"\n'
+        'dest = "~/.agent-toolkit/scripts/opencode_trust.py"\n'
+        'harness = "opencode"\n'
+        '[[link]]\nsrc = "pi/extensions"\n'
+        'dest = "~/.pi/agent/extensions"\ndir = true\n'
+        '[[link]]\nsrc = "agent-scripts/dir_only.py"\n'
+        'dest = "~/.agent-toolkit/scripts/dir_only.py"\ndir = true\n'
+    )
+    installed = _installed_pi_scripts(tmp_path)
+    assert installed == {"work_tracker.py"}
+    rel = _write_ts(
+        tmp_path,
+        "pi/extensions/gated.ts",
+        'const P = join(homedir(), ".agent-toolkit", "scripts", '
+        '"opencode_trust.py");\n',
+    )
+    problems = _script_problems(tmp_path, [rel], installed)
+    assert {(p.script, p.reason) for p in problems} == {
+        ("opencode_trust.py", "not-installed")
+    }
+
+
+def test_real_extensions_only_name_installed_scripts() -> None:
+    rels = [
+        str(path.relative_to(REPO_ROOT)) for path in EXTENSIONS_DIR.rglob("*.ts")
+    ]
+    assert rels, "no pi extensions found to scan"
+    assert _script_problems(REPO_ROOT, rels, _installed_pi_scripts(REPO_ROOT)) == []
+
+    found = {
+        (rel, ref.script)
+        for rel in rels
+        for ref in c.ts_script_references((REPO_ROOT / rel).read_text())
+    }
+    assert {
+        ("pi/extensions/custom-footer.ts", "work_tracker.py"),
+        ("pi/extensions/adversarial-review-tool.ts", "adversarial_review.py"),
+        ("pi/extensions/guard-rails.ts", "guard_rails.py"),
+        ("pi/extensions/decision-registry-tool.ts", "decision_registry.py"),
+        ("pi/extensions/permission-gate.ts", "dev_status.py"),
+    } <= found

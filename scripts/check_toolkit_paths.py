@@ -57,11 +57,11 @@ import subprocess
 import sys
 import tomllib
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from link_inspect import LinkSpec
@@ -264,6 +264,7 @@ ADOPTION_TESTS = REPO / "test" / "test_migration_lock_adoption.py"
 
 # ── reference extraction ─────────────────────────────────────────────────────
 
+
 _TEXT_RE = re.compile(
     r"(?:^|(?<=[\s/~\"'(=`$\[,]))\.claude((?:/[A-Za-z0-9_.-]+)*)(/(?:\*|<))?"
 )
@@ -299,18 +300,20 @@ def _flatten_div(node: ast.AST, env: dict[str, list[str | None]]) -> list[str | 
     return [None]
 
 
-def _claude_segments(parts: Sequence[str | None]) -> tuple[str, ...] | None:
-    """Segments after the first ``.claude`` in ``parts``, or None if absent."""
+def _root_segments(
+    parts: Sequence[str | None], root: str = ".claude"
+) -> tuple[str, ...] | None:
+    """Segments after the first ``root`` in ``parts``, or None if absent."""
     flat: list[str | None] = []
     for p in parts:
         if p is None:
             flat.append(None)
         else:
             flat.extend(x for x in p.replace("~/", "/").split("/") if x)
-    if ".claude" not in flat:
+    if root not in flat:
         return None
     after: list[str] = []
-    for p in flat[flat.index(".claude") + 1 :]:
+    for p in flat[flat.index(root) + 1 :]:
         if p is None or _SEGMENT_STOP.search(p):
             break
         after.append(p)
@@ -327,7 +330,7 @@ def python_references(tree: ast.AST) -> list[tuple[int, tuple[str, ...]]]:
             target = node.targets[0]
             if isinstance(target, ast.Name) and isinstance(node.value, ast.BinOp):
                 parts = _flatten_div(node.value, env)
-                if _claude_segments(parts) is not None:
+                if _root_segments(parts) is not None:
                     env[target.id] = parts
     for node in ast.walk(tree):
         parts: list[str | None] | None = None
@@ -349,7 +352,7 @@ def python_references(tree: ast.AST) -> list[tuple[int, tuple[str, ...]]]:
                 ]
         if parts is None:
             continue
-        segs = _claude_segments(parts)
+        segs = _root_segments(parts)
         line = getattr(node, "lineno", 0)
         key = hash((line, segs))
         if segs is not None and key not in seen:
@@ -359,23 +362,87 @@ def python_references(tree: ast.AST) -> list[tuple[int, tuple[str, ...]]]:
 
 
 # esbuild renames colliding imports with a numeric suffix (join2, resolve3).
-_JS_JOIN_RE = re.compile(r"\b(?:join|resolve)\d*\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
+_JS_CALL_PATTERN = r"(?:join|resolve)\d*"
+_JS_JOIN_RE = re.compile(rf"\b{_JS_CALL_PATTERN}\(([^()]*(?:\([^()]*\)[^()]*)*)\)")
 _JS_STR_RE = re.compile(r"""^\s*["'`]([^"'`]*)["'`]\s*$""")
+_SCRIPT_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+\.py")
+# A script-shaped root is either a literal `~/.agent-toolkit/scripts/<name>`
+# or the two quoted arguments of a join/resolve call.
+_LITERAL_SCRIPT_RE = re.compile(r"\.agent-toolkit/scripts/([^\s\"'`)\];,]+)")
+_JOIN_SCRIPT_MARKER_RE = re.compile(
+    r"\.agent-toolkit[\"'`]\s*,\s*[\"'`]\s*scripts[\"'`]"
+)
+
+
+def _js_arg(raw: str) -> str | None:
+    """The quoted string argument, or None for an opaque argument."""
+    s = _JS_STR_RE.match(raw)
+    return s.group(1) if s else None
 
 
 def js_references(text: str) -> list[tuple[int, tuple[str, ...]]]:
     refs: list[tuple[int, tuple[str, ...]]] = []
     for lineno, line in enumerate(text.splitlines(), 1):
         for m in _JS_JOIN_RE.finditer(line):
-            args = [a for a in m.group(1).split(",")]
-            parts: list[str | None] = []
-            for a in args:
-                s = _JS_STR_RE.match(a)
-                parts.append(s.group(1) if s else None)
-            segs = _claude_segments(parts)
+            parts = [_js_arg(a) for a in m.group(1).split(",")]
+            segs = _root_segments(parts)
             if segs is not None:
                 refs.append((lineno, segs))
     return refs
+
+
+class ScriptRef(NamedTuple):
+    """A `~/.agent-toolkit/scripts/...` reference in a TS/JS source."""
+
+    line: int
+    script: str | None  # None marks a reference the extractor cannot resolve
+
+
+def script_markers(text: str) -> Iterator[re.Match[str]]:
+    """Every script-shaped toolkit root in the source, in file order."""
+    yield from _LITERAL_SCRIPT_RE.finditer(text)
+    yield from _JOIN_SCRIPT_MARKER_RE.finditer(text)
+
+
+def ts_script_references(text: str) -> list[ScriptRef]:
+    """Find toolkit script references in TypeScript/JavaScript source.
+
+    The two extractors cover the join/resolve and literal spellings. Every
+    script-shaped root left unaccounted for by either one fails loudly, so a
+    form the extractors do not understand is never silently skipped.
+    """
+    found: dict[tuple[int, str | None], None] = {}
+    resolved: set[int] = set()
+
+    def add(line: int, script: str | None, pos: int) -> None:
+        found.setdefault((line, script))
+        if script is not None:
+            resolved.add(pos)
+
+    for m in _JS_JOIN_RE.finditer(text):
+        parts = [_js_arg(a) for a in m.group(1).split(",")]
+        segs = _root_segments(parts, ".agent-toolkit")
+        marker = _JOIN_SCRIPT_MARKER_RE.search(m.group(0))
+        if marker is None:
+            continue
+        pos = m.start() + marker.start()
+        line = text.count("\n", 0, pos) + 1
+        if segs is not None and len(segs) == 2 and _SCRIPT_NAME_RE.fullmatch(segs[1]):
+            add(line, segs[1], pos)
+
+    for m in _LITERAL_SCRIPT_RE.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        leaf = m.group(1)
+        add(line, leaf if _SCRIPT_NAME_RE.fullmatch(leaf) else None, m.start())
+
+    for m in script_markers(text):
+        if m.start() not in resolved:
+            add(text.count("\n", 0, m.start()) + 1, None, m.start())
+
+    return [
+        ScriptRef(line, script)
+        for line, script in sorted(found, key=lambda ref: (ref[0], ref[1] or ""))
+    ]
 
 
 def classify(segs: tuple[str, ...]) -> str | None:

@@ -1103,6 +1103,12 @@
       "reason": "Store-directory moves (os.rename(old, new) on whole directories) inside migration_lock.exclusive — not a file-content publish."
     }
   ],
+  "test/test_pi_extension_links.py": [
+    {
+      "fingerprint": "pi/extensions/adversarial-review-tool.ts",
+      "reason": "Path data: positive control for the multiline join reference in the real extension tree; the literal path is the assertion, not message prose."
+    }
+  ],
   "agent-scripts/test_bootstrap.py": [
     {
       "fingerprint": "Path.rename in _probe_path_rename",
