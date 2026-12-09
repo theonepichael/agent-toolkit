@@ -65,25 +65,25 @@ def _layout(tmp_path: Path, name: str, kind: str) -> tuple[Path, Path]:
     scripts.mkdir(parents=True)
     checkout = tmp_path / name / "checkout"
     (checkout / "agent-scripts").mkdir(parents=True)
-    target = checkout / "agent-scripts" / "dev_status.py"
+    target = checkout / "agent-scripts" / "work_tracker.py"
     target.write_text("# fixture\n")
-    link = scripts / "dev_status.py"
+    link = scripts / "work_tracker.py"
     if kind == "linked":
         link.symlink_to(target)
     elif kind == "broken":
-        link.symlink_to(checkout / "missing" / "dev_status.py")
+        link.symlink_to(checkout / "missing" / "work_tracker.py")
     elif kind == "regular":
         link.write_text("# plain file\n")
     elif kind == "same-root":
         same = home / "agent-scripts"
         same.mkdir()
-        (same / "dev_status.py").write_text("# fixture\n")
-        link.symlink_to(same / "dev_status.py")
+        (same / "work_tracker.py").write_text("# fixture\n")
+        link.symlink_to(same / "work_tracker.py")
     elif kind == "anchor-dir":
         same = home / ".agent-toolkit" / "agent-scripts"
         same.mkdir()
-        (same / "dev_status.py").write_text("# fixture\n")
-        link.symlink_to(same / "dev_status.py")
+        (same / "work_tracker.py").write_text("# fixture\n")
+        link.symlink_to(same / "work_tracker.py")
     return home.resolve(), checkout.resolve()
 
 

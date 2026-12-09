@@ -27,7 +27,7 @@ if [[ -n ${ZSH_VERSION-} ]]; then
     anchor=$HOME/.agent-toolkit
     anchor=${anchor:A}
     user_home=${HOME:A}
-    link=$anchor/scripts/dev_status.py
+    link=$anchor/scripts/work_tracker.py
     dirs=" --add-dir ${(q)anchor}"
     if [[ -L $link && -e $link ]]; then
       root=${link:A:h:h}

@@ -407,7 +407,9 @@ worker *processes*, not in-session subagents).
 
 Operator decision: `copilot-work` grants `--add-dir` roots for
 `~/.agent-toolkit` and for the checkout that
-`~/.agent-toolkit/scripts/dev_status.py` resolves into. It does **not** use
+`~/.agent-toolkit/scripts/work_tracker.py` resolves into (the backlog CLI's
+link, `dev_status.py` before release-9; re-anchored so the grant survives the
+old name's removal). It does **not** use
 `--allow-all-paths`. This closes the headless failure where a skill command
 run from another cwd was refused at `~/.agent-toolkit/scripts/dev_status.py`
 with no approver: `--allow-tool` pre-approves command execution, not file
@@ -417,7 +419,7 @@ the shell after `install.sh` re-points the symlink, since the root is resolved
 once per source. Bash parses the file and keeps the legacy alias (without
 path grants) because `README.md` also sources the wrapper from `~/.bashrc`;
 the headless grant is zsh behavior. `AGENT_TOOLKIT_HOME` relocation and an
-anchor other than `dev_status.py` are out of scope here: the first root is the
+anchor other than `work_tracker.py` are out of scope here: the first root is the
 symlink anchor, not necessarily the relocated data home, and the derivation
 follows that one script link.
 
