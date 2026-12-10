@@ -115,8 +115,7 @@ LEGACY_ENV: tuple[LegacyEnv, ...] = (
             "release-9",
         )
     ),
-    # release-9: dev_status -> work_tracker (the modules keep their old names
-    # until the rest of the rename lands; only the env family moves now).
+    # release-9: dev_status -> work_tracker
     *family(
         "DEVSTATUS_" + PLACEHOLDER,
         "WORK_TRACKER_" + PLACEHOLDER,

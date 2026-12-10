@@ -12,7 +12,115 @@ the clean-break series also lists its renamed environment variables, which
 keep working under the old name, with a warning, until the release named in
 the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
-## Unreleased
+## release-9 — 2026-12-10
+
+- **Clean-break rename 6 (`dev_status` → `work_tracker`):** the backlog tool's
+  module family is renamed `agent-scripts/dev_status{,_commands,_formatting,_impl,_mutation,_read,_storage,_types}.py`
+  → `work_tracker{…}.py`, and its CLI is `work_tracker.py`. The Pi extension
+  `dev-status-tool.ts` → `work-tracker-tool.ts` registers the native tool as
+  `work_tracker` (its parameters are unchanged). Every generated skill in all
+  six harnesses, `claude/CORE_INSTRUCTIONS.md`, `README.md`, `GLOSSARY.md`,
+  `AGENTS.md`, the parity and architecture docs, `INTERFACES.md`, `links.toml`
+  and the Claude, opencode and Pi permission seeds (via
+  `permission_matrix.py`) name the new script, and instructions set
+  `WORK_TRACKER_AGENT=1`. Unchanged: the store directory `backlog/`, the word
+  "backlog" in commands and prose, every skill name, and the compact
+  `[<cmd>] slug=… status=… rev=…` confirmation line. A downstream overlay
+  repo's `dev_status_sync.py` keeps its name until the window below closes: it is
+  called over SSH between machines, so renaming it on one machine would break
+  sync mid-rollout.
+- **A forwarder keeps the old CLI path working (removal-tagged).** Unlike
+  release-8, this rename keeps an alias for the script itself, because agents,
+  in-flight sessions, the other machines, other repos' docs and every
+  permission pattern type the old path. `~/.agent-toolkit/scripts/dev_status.py`
+  stays installed: it prints one stderr line (`dev_status.py is now
+  work_tracker.py; this forwarder is removed once every machine is switched`)
+  and runs `work_tracker_impl.main()` with argv untouched, so stdout, exit
+  codes and `--if-rev` behaviour are identical. Usage and help text name
+  `dev_status.py` when reached through it. It forwards the CLI only:
+  `import dev_status` is not supported. The permission seeds keep the old
+  `dev_status.py`, `DEVSTATUS_AGENT=1 …` and `env DEVSTATUS_AGENT=1 …` allows
+  and the old `prune*` deny for the same window, so an unattended worker on an
+  unswitched instruction set is never stalled by a prompt.
+- **Renamed environment variables (fallback until the window closes).** All
+  eight `DEVSTATUS_*` variables become `WORK_TRACKER_*`: `_AGENT`,
+  `_VERIFIER_TOKEN_FILE`, `_RECAP_DISABLE`, `_HARNESS`,
+  `_RECAP_TIMEOUT_SECONDS`, `_RECAP_DEBOUNCE_SECONDS`, `_CLAIM_TTL_SECONDS`
+  and `_RECAP_AGY_MODEL`. The precedence is release-8's: a set new name wins,
+  even blank; otherwise the old name is read with one stderr deprecation line
+  per variable per process, so the stdout confirmation line agents verify is
+  unchanged.
+- **How the window closes.** There is one user, so the forwarder, the
+  `DEVSTATUS_*` rows and the old permission patterns are removed when every
+  machine is switched, not after a fixed number of releases.
+  `--report-legacy-env` sees only its own process's environment, so it
+  cannot prove that no caller remains. The window closes when, on every
+  machine: (a) `git grep -i -E 'dev[_-]?status|DEVSTATUS'` in every checkout
+  (agent-toolkit, the work fork, the overlay repo, iron-logbook, mvc2-cloud) hits only
+  historical records and the transition pieces themselves; (b) the installed
+  live configs (Claude settings, `opencode.jsonc`, Codex rules, Pi's
+  permission gate) and any scheduled entry points (crontab, systemd user
+  units, shell aliases) name no old form; and (c) `--report-legacy-env` is
+  clean in a fresh login shell. The removal pass then deletes the forwarder,
+  the env rows and the old patterns, and renames the overlay repo's
+  `dev_status_sync.py`.
+- **Timing label.** Backlog-command spans in the opt-in timing log now carry
+  `"script": "work_tracker"`. Older spans keep `"dev_status"`; nothing filters
+  on the label, so nothing restarts from zero.
+- **Historical records keep their spelling.** Backlog ids, grill files,
+  CHANGELOG history, other repos' historical reports, and the per-worktree
+  provenance marker file `$(git rev-parse --git-dir)/devstatus_item` (a
+  persisted name in every existing worktree) are not rewritten.
+  - **Roll out between runs.** No worker may be running during the install.
+    herdr restores and resumes saved Pi sessions after a restart, so a
+    pre-release-9 Pi session can come back calling the old `dev_status` native
+    tool: close every Pi session (`herdr agent list`) before installing, and
+    afterwards close and restart any Pi pane that resumed an old session. A
+    missed one gets an unknown-tool error and falls back to the CLI forwarder.
+  - **Per-machine steps, in this order:**
+    1. Pull, then immediately run the installer explicitly with this machine's
+       own harness list (include `codex` wherever Codex is used) and profile:
+       the overlay wrapper where one exists, otherwise
+       `./install.sh --harness=... --profile=<profile>` (release-8 step 1
+       explains why `postMergeInstall` is not enough).
+    2. **Before `--check-links`**, confirm that the old module destinations
+       `~/.agent-toolkit/scripts/dev_status_{commands,formatting,impl,mutation,read,storage,types}.py`
+       and `~/.pi/agent/extensions/dev-status-tool.ts` are gone, dangling links
+       included. `~/.agent-toolkit/scripts/dev_status.py` must remain and point
+       at the forwarder. Check a leftover's target before removing it.
+    3. Codex skills are copied, not linked: `grep -rliE 'dev[-_]?status|DEVSTATUS' ~/.codex/skills/`
+       must print nothing. A hit is a copy the install didn't refresh (rerun
+       it with `codex` in the harness list). While there, delete a leftover
+       `~/.codex/skills/second-opinion/` from release-8 step 4.
+    4. Close every Claude Code session, then add the `work_tracker.py` forms
+       to the copy-once live files: in `~/.claude/settings.json` and
+       `~/.config/opencode/opencode.jsonc` (where it exists), add the plain,
+       `WORK_TRACKER_AGENT=1` and `env WORK_TRACKER_AGENT=1` allows beside
+       their `dev_status.py` twins, and the `work_tracker.py prune*` denies
+       (last in opencode's last-match-wins map). Keep the old forms until the
+       window closes. Don't use `settings_seed_drift_check.py fix`; it only
+       adds seed entries. Verify with
+       `python3 ~/.agent-toolkit/scripts/gen_permissions.py --audit-live`
+       before any worker starts.
+    5. Rename every `DEVSTATUS_*` variable in your shell config to
+       `WORK_TRACKER_*`. In a fresh shell, `./install.sh --report-legacy-env`
+       must not list a `DEVSTATUS_*` name.
+    6. Run `./install.sh --check-links` with the same `--harness` and
+       `--profile` values.
+    7. Start fresh Claude Code, Copilot, opencode, agy, Pi and Codex sessions.
+       The session-start dashboard now runs through `work_tracker.py`.
+    8. Run `python3 ~/.agent-toolkit/scripts/rename_transition.py checklist
+       dev_status work_tracker --release release-9`, then the same for
+       `dev-status work-tracker` and `DEVSTATUS WORK_TRACKER`, each once more
+       with `--file ~/.claude/settings.json --file ~/.config/opencode/opencode.jsonc`.
+       Where `~/.claude/CLAUDE.md` is composed from a personal overlay, edit
+       the overlay's source.
+  - **The fork-installed work machine** additionally merges the `release-9`
+    tag and runs the step 8 checklist over its fork-only files (its Jira and
+    contact tooling may name `dev_status` or `import dev_status`, which the
+    forwarder does not serve). Other checkouts: iron-logbook's `AGENTS.md`
+    still names `dev_status.py`, which the forwarder serves until it is
+    updated.
 
 - **`settings_seed_drift_check.py fix` now removes every allowlist bypass it
   reports:** the detector used to judge by pattern key alone, so a live
@@ -159,6 +267,23 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
   first session's drift notice can still be missed). Run
   `python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py fix` to
   rewrite the hook from the seed, or re-run the installer with reseed.
+
+### release-9: `dev_status` -> `work_tracker` checklist
+
+- [x] Defining source file renamed (the eight `dev_status*.py` modules → `work_tracker*.py`; Pi `dev-status-tool.ts` → `work-tracker-tool.ts`, tool `work_tracker`)
+- [x] Every Python import updated (the family plus `backlog_claim_lookup.py`, `guard_rails.py`, `herdr_queue_runner.py`, `to_tickets_runner.py`, `worktree.py`)
+- [x] `links.toml` destination and manifest entry updated (one row per new module and the Pi extension; the forwarder row removal-tagged)
+- [x] `install.py` / `install.sh` references updated (`install.py` names the CLI only through `links.toml`; its remaining `dev_status_sync.py` comment names the overlay repo's sync script, which keeps its name)
+- [x] Workflow files regenerated, per harness, from templates — never hand-edited
+- [x] Generator parameter tables updated (`permission_matrix.py` compiled by `gen_permissions.py`, both names during the window; `gen_skills_params.py`)
+- [x] `INTERFACES.md` regenerated (lists `WORK_TRACKER_*`)
+- [x] `GLOSSARY.md` term added with its first-use definition (*work tracker*, formerly `dev_status`)
+- [x] `README.md` references updated
+- [x] Tests and fixtures updated; drift checks pass
+- [x] Persisted field or value transform written, with a version bump (N/A: the store carries no `dev_status` value; the timing label switches with no transform; the `devstatus_item` worktree marker keeps its name)
+- [x] Environment variable fallback added with a deprecation warning (8 `LEGACY_ENV` rows, removed with the forwarder when the window closes)
+- [x] Manual-edit checklist emitted for external instruction files (`rename_transition.py checklist`, three spellings; each machine runs its own scan at rollout, per step 8)
+- [x] No undocumented alias left behind, except the forwarder, the env-var fallback rows and the old permission patterns, all removal-tagged
 
 ## release-8 — 2026-12-04
 
