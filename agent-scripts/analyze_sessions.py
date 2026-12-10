@@ -1154,7 +1154,7 @@ def read_agy_session_calls(
 
 def agy_session_calls(path: Path) -> AgyCalls:
     """Total distinct request IDs of one AgY conversation SQLite database; never raises."""
-    return read_agy_session_calls(path)
+    return read_agy_session_calls(path, strict_read_only=True)
 
 
 def load_claude_records(

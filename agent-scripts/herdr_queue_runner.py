@@ -1981,7 +1981,9 @@ def _measure_agy_caps(
             )
             sess_key = f"unknown:{name}"
         else:
-            measured = analyze_sessions.read_agy_session_calls(db_path)
+            measured = analyze_sessions.read_agy_session_calls(
+                db_path, strict_read_only=True
+            )
             sess_key = str(db_path)
 
         agy_sessions[sess_key] = {

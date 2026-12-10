@@ -4319,6 +4319,51 @@ class WatchAgyCallsTests(unittest.TestCase):
         alert = out["calls"]["alerts"]["agent:atk-w1"]
         self.assertEqual((alert["reason"], alert["calls"]), ("incomplete", 1))
 
+    @pytest.mark.regression(
+        "agy-call-cap-failed-ro-open-never-reopens-rw",
+        "AssertionError: 2 != 1 : no second connection after ro open fails",
+    )
+    def test_failed_read_only_open_reports_unmeasured_without_fallback(self) -> None:
+        db_path = self.db("w1", ["req-1"])
+        agents = [_agy_agent("atk-w1", "working", 3, db_path)]
+        ro_uri = f"file:{db_path}?mode=ro"
+        real_connect = sqlite3.connect
+        attempts: list[tuple[str, bool]] = []
+
+        def fail_fixture_ro(
+            target: str | Path, *args: object, **kwargs: object
+        ) -> sqlite3.Connection:
+            uri = kwargs.get("uri") is True
+            attempts.append((str(target), uri))
+            if str(target) == ro_uri and uri:
+                raise sqlite3.OperationalError("simulated read-only open failure")
+            return real_connect(target, *args, **kwargs)
+
+        # sqlite3 is a shared module: the patch is process-global, so the fixture
+        # is built first and the working-status worker never reaches watch's own
+        # later agy connect.
+        with mock.patch.object(
+            herdr_queue_runner.analyze_sessions.sqlite3, "connect", fail_fixture_ro
+        ):
+            code, out, _ = self.run_watch(
+                ["atk-w1", "--call-cap-agent", "4"], agents
+            )
+
+        self.assertEqual(
+            len(attempts),
+            1,
+            "no second connection after ro open fails",
+        )
+        self.assertEqual(
+            attempts, [(ro_uri, True)], "only the fixture's mode=ro open"
+        )
+        alert = out["calls"]["alerts"]["agent:atk-w1"]
+        self.assertEqual(
+            (alert["reason"], alert["calls"], alert["unit"]),
+            ("unmeasured", None, "calls"),
+        )
+        self.assertEqual(code, 0)
+
     def test_elapsed_cap_fallback_only_on_unreadable_db(self) -> None:
         missing_db = self.dbs / "missing.db"
         agents = [_agy_agent("atk-w1", "working", 3, missing_db)]

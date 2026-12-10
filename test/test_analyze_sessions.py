@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402
 
 import analyze_sessions  # noqa: E402
+from pytest_shim import pytest  # noqa: E402
 
 
 class TestAnalyzeSessionsAdapters(unittest.TestCase):
@@ -2630,6 +2631,52 @@ class TestAgySessionCalls(unittest.TestCase):
         self.assertIsNone(calls.calls)
         self.assertFalse(calls.complete)
         self.assertTrue(calls.unreadable)
+
+    @pytest.mark.regression(
+        "agy-wrapper-failed-ro-open-is-unreadable",
+        "AssertionError: 2 != 1 : no second connection after ro open fails",
+    )
+    def test_agy_session_calls_failed_read_only_open_is_unreadable(self) -> None:
+        db_path = self.root / "wrapper-ro.db"
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)"
+        )
+        con.execute(
+            "INSERT INTO gen_metadata (idx, data) VALUES (?, ?)",
+            (1, self._make_req_proto("req-w")),
+        )
+        con.commit()
+        con.close()
+        ro_uri = f"file:{db_path}?mode=ro"
+        real_connect = sqlite3.connect
+        attempts: list[tuple[str, bool]] = []
+
+        def fail_ro(
+            target: str | Path, *args: object, **kwargs: object
+        ) -> sqlite3.Connection:
+            uri = kwargs.get("uri") is True
+            attempts.append((str(target), uri))
+            if str(target) == ro_uri and uri:
+                raise sqlite3.OperationalError("simulated read-only open failure")
+            return real_connect(target, *args, **kwargs)
+
+        with mock.patch.object(analyze_sessions.sqlite3, "connect", fail_ro):
+            calls = analyze_sessions.agy_session_calls(db_path)
+
+        self.assertEqual(
+            len(attempts),
+            1,
+            "no second connection after ro open fails",
+        )
+        self.assertEqual(
+            attempts, [(ro_uri, True)], "only the fixture's mode=ro open"
+        )
+        self.assertEqual(
+            (calls.unreadable, calls.calls),
+            (True, None),
+            "failed ro open must be unreadable",
+        )
 
     def test_agy_session_calls_wrapper(self) -> None:
         db_path = self.root / "wrap.db"
