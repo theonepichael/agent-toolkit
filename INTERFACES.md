@@ -396,9 +396,12 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `load_agy_model_catalogue(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout: int = 60) -> ModelCatalogue` — Read agy's model catalogue, raising instead of silently passing.
   - `load_pi_model_catalogue(*, home: Path | None = None, provider: str | None = None) -> ModelCatalogue` — Read pi's structured models-store.json for one or all providers.
   - `resolve_pi_provider(*, home: Path | None = None) -> str` — Resolve pi's launch provider from its settings, fail loudly on drift.
-  - `validate_pinned_model(kind: str, model: str, *, provider: str | None = None, home: Path | None = None, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> None` — Fail if a pinned launch model is absent or invalid for kind.
-  - `match_model(model: str, catalogue: ModelCatalogue, *, thinking_suffix: bool = False) -> tuple[Literal['matched', 'model_missing', 'suffix_invalid'], str, str | None]` — Match an exact model id first, then an optional pi :thinking suffix.
-  - `nearest_model_ids(model: str, entries: frozenset[str], limit: int = 5) -> str` — Render the closest catalogue ids for a model refusal.
+  - `load_copilot_model_catalogue(*, run_acp: Callable[[float], object] | None = None, timeout: int = 60) -> ModelCatalogue` — Read Copilot's session model list over its ACP server, failing loudly.
+  - `parse_copilot_acp_models(result: object) -> ModelCatalogue` — Extract Copilot's model list from a validated ``session/new`` result.
+  - `copilot_acp_requests(workdir: str) -> list[dict[str, object]]` — The two ACP requests the model list needs, in order.
+  - `validate_pinned_model(kind: str, model: str, *, provider: str | None = None, home: Path | None = None, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, run_acp: Callable[[float], object] | None = None) -> None` — Fail if a pinned launch model is absent or invalid for kind.
+  - `match_model(model: str, catalogue: ModelCatalogue, *, thinking_suffix: bool = False, exact: bool = False) -> tuple[Literal['matched', 'model_missing', 'suffix_invalid'], str, str | None]` — Match an exact model id first, then an optional pi :thinking suffix.
+  - `nearest_model_ids(model: str, entries: frozenset[str], limit: int = 5, *, qualify: bool = False) -> str` — Render the closest catalogue ids for a model refusal.
   - `add_verbosity_args(parser: argparse.ArgumentParser) -> None` — Add mutually-exclusive --quiet/-q and --verbose/-v flags to a parser.
   - `vprint(msg: str, *, verbose: bool, file: TextIO | None = None) -> None` — Print a diagnostic message when verbose mode is enabled.
   - `qprint(msg: str, *, quiet: bool, file: TextIO | None = None) -> None` — Print a message unless quiet mode is enabled.
@@ -1068,7 +1071,7 @@ Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
   - `launch --slug <SLUG> [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
-    - `--model` — pinned model; pi/agy are preflighted against their catalogues before launch
+    - `--model` — pinned model; pi/agy/copilot are preflighted against their catalogues before launch
     - `--reasoning-effort` — Copilot reasoning effort (default: high) (choices computed at runtime)
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)

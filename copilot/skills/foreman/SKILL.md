@@ -137,9 +137,13 @@ Launch one item per worker:
 python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy,copilot} [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
 ```
 
-For pi and agy, `--model` is preflighted against the harness catalogue before
-any tab, worktree, pane, or trust mutation. An unknown model or invalid pi
-thinking suffix refuses with the nearest listed model ids.
+For pi, agy, and copilot, `--model` is preflighted against the harness
+catalogue before any tab, worktree, pane, or trust mutation. An unknown model
+or invalid pi thinking suffix refuses with the nearest listed model ids. pi
+reads its model store, agy runs `agy models`, and copilot reads the model list
+of a throwaway `copilot --acp` session (the same account-filtered list its
+`/model` picker offers) -- matched exactly, since Copilot is not known to accept
+a case or whitespace variant of a listed selector.
 
 For Copilot, `--reasoning-effort` is optional and defaults to `high`; it is
 not valid with pi, agy, or codex.

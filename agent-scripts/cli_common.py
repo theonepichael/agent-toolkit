@@ -15,11 +15,13 @@ import difflib
 import json
 import logging
 import os
+import queue
 import re
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -276,6 +278,275 @@ def resolve_pi_provider(*, home: Path | None = None) -> str:
     return provider.strip()
 
 
+_COPILOT_ACP_INITIALIZE_ID = 1
+_COPILOT_ACP_SESSION_NEW_ID = 2
+_COPILOT_ACP_TERMINATE_TIMEOUT_S = 5.0
+_NEAREST_MODEL_CUTOFF = 0.6
+
+
+def load_copilot_model_catalogue(
+    *,
+    run_acp: Callable[[float], object] | None = None,
+    timeout: int = 60,
+) -> ModelCatalogue:
+    """Read Copilot's session model list over its ACP server, failing loudly.
+
+    Copilot publishes no model-listing command: this asks a throwaway
+    ``copilot --acp`` session and reads ``session/new``'s
+    ``result.models.availableModels`` -- the same account-filtered list its
+    ``/model`` picker offers. ``run_acp`` is resolved at call time (default
+    :func:`_run_copilot_acp`) so a test can patch the boundary, the shape
+    :func:`load_agy_model_catalogue` gives ``run_command``. It returns the
+    validated ``session/new`` result object, which is what
+    :func:`parse_copilot_acp_models` reads.
+    """
+    runner = run_acp if run_acp is not None else _run_copilot_acp
+    try:
+        result = runner(timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ModelCatalogueError(
+            f"could not read copilot model catalogue: {exc}",
+            code="model_catalogue_unreadable",
+        ) from exc
+    return parse_copilot_acp_models(result)
+
+
+def parse_copilot_acp_models(result: object) -> ModelCatalogue:
+    """Extract Copilot's model list from a validated ``session/new`` result.
+
+    The ACP envelope (which response, ``result`` vs ``error``, a malformed
+    line) is checked once, by :func:`_drive_copilot_acp` and
+    :func:`_acp_response_result`, because that is where the stream is read.
+    This function only reads the payload that arrives here.
+    """
+    models = result.get("models") if isinstance(result, dict) else None
+    available = models.get("availableModels") if isinstance(models, dict) else None
+    if not isinstance(available, list):
+        raise ModelCatalogueError(
+            "copilot session/new result has no models.availableModels list",
+            code="model_catalogue_unrecognised",
+        )
+    entries: set[str] = set()
+    for entry in available:
+        if not isinstance(entry, dict):
+            raise ModelCatalogueError(
+                "copilot session/new models.availableModels has a non-object entry",
+                code="model_catalogue_unrecognised",
+            )
+        model_id = entry.get("modelId")
+        if not isinstance(model_id, str) or not model_id.strip():
+            raise ModelCatalogueError(
+                f"copilot model entry has no usable modelId: {entry!r}",
+                code="model_catalogue_unrecognised",
+            )
+        entries.add(model_id.strip())
+    if not entries:
+        raise ModelCatalogueError(
+            "copilot session/new reported an empty model list",
+            code="model_catalogue_unrecognised",
+        )
+    return ModelCatalogue(entries=frozenset(entries), thinking_levels={})
+
+
+def _acp_response_result(message: dict[str, object], method: str) -> object:
+    """Return a JSON-RPC response's ``result``, or raise ModelCatalogueError."""
+    has_result = "result" in message
+    has_error = "error" in message
+    if has_result == has_error:
+        raise ModelCatalogueError(
+            f"copilot {method} response carried "
+            f"{'both' if has_result else 'neither'} a result and an error",
+            code="model_catalogue_unrecognised",
+        )
+    if has_error:
+        raise ModelCatalogueError(
+            f"copilot {method} failed: {message['error']}",
+            code="model_catalogue_unreadable",
+        )
+    return message["result"]
+
+
+def _run_copilot_acp(timeout: float) -> object:
+    """Ask a throwaway ``copilot --acp`` session for its model list.
+
+    Returns the validated ``session/new`` result object. ``initialize`` and
+    ``session/new`` go out one at a time: closing stdin is the ACP server's
+    shutdown signal, so a pipelined write races it.
+    """
+    env = {
+        name: value
+        for name, value in os.environ.items()
+        if not name.startswith("HERDR_")
+    }
+    with tempfile.TemporaryDirectory(prefix="copilot-acp-") as workdir:
+        requests = copilot_acp_requests(workdir)
+        process = subprocess.Popen(
+            ["copilot", "--acp"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            # Never PIPE: an undrained stderr can deadlock the child.
+            stderr=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            cwd=workdir,
+            env=env,
+        )
+        return _drive_copilot_acp(
+            process, requests, timeout, _COPILOT_ACP_TERMINATE_TIMEOUT_S
+        )
+
+
+def copilot_acp_requests(workdir: str) -> list[dict[str, object]]:
+    """The two ACP requests the model list needs, in order."""
+    return [
+        {
+            "jsonrpc": "2.0",
+            "id": _COPILOT_ACP_INITIALIZE_ID,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {
+                    "fs": {"readTextFile": False, "writeTextFile": False}
+                },
+            },
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": _COPILOT_ACP_SESSION_NEW_ID,
+            "method": "session/new",
+            "params": {"cwd": workdir, "mcpServers": []},
+        },
+    ]
+
+
+def _drive_copilot_acp(
+    process: subprocess.Popen[str],
+    requests: list[dict[str, object]],
+    timeout: float,
+    terminate_timeout: float,
+) -> object:
+    """Send each request and collect stdout through its response."""
+    lines: queue.Queue[str | None] = queue.Queue()
+
+    def pump() -> None:
+        stdout = process.stdout
+        try:
+            if stdout is not None:
+                for line in stdout:
+                    lines.put(line)
+        finally:
+            lines.put(None)
+
+    reader = threading.Thread(target=pump, name="copilot-acp-reader", daemon=True)
+    reader.start()
+    deadline = time.monotonic() + timeout
+    result: object = None
+    responded: set[int] = set()
+    try:
+        for request in requests:
+            stdin = process.stdin
+            if stdin is None:
+                raise ModelCatalogueError(
+                    f"copilot --acp has no stdin for {request.get('method')}",
+                    code="model_catalogue_unreadable",
+                )
+            try:
+                stdin.write(json.dumps(request) + "\n")
+                stdin.flush()
+            except (OSError, ValueError) as exc:
+                raise ModelCatalogueError(
+                    f"could not send {request.get('method')} to copilot --acp: {exc}",
+                    code="model_catalogue_unreadable",
+                ) from exc
+            while True:
+                line = _next_acp_line(lines, deadline, request)
+                if not line.strip():
+                    continue
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    raise ModelCatalogueError(
+                        f"copilot ACP stream carried a non-JSON line: {line[:80]!r}",
+                        code="model_catalogue_unrecognised",
+                    ) from exc
+                if not isinstance(message, dict):
+                    raise ModelCatalogueError(
+                        "copilot ACP stream carried a non-object JSON line",
+                        code="model_catalogue_unrecognised",
+                    )
+                message_id = message.get("id")
+                if isinstance(message_id, bool) or not isinstance(message_id, int):
+                    continue
+                if message_id in responded:
+                    raise ModelCatalogueError(
+                        f"copilot ACP stream carried two responses for request "
+                        f"{message_id}",
+                        code="model_catalogue_unrecognised",
+                    )
+                if message_id != request["id"]:
+                    continue
+                responded.add(message_id)
+                result = _acp_response_result(message, str(request.get("method")))
+                break
+        return result
+    finally:
+        _shutdown_copilot_acp(process, terminate_timeout)
+        reader.join(timeout=terminate_timeout)
+        # Only when the reader has actually finished: closing the stream under
+        # a reader still blocked on it can wait on the same buffer lock (a
+        # descendant that inherited the pipe keeps it open after the child is
+        # gone), which would make this shutdown unbounded.
+        stdout = process.stdout
+        if stdout is not None and not reader.is_alive():
+            with suppress(OSError, ValueError):
+                stdout.close()
+
+
+def _next_acp_line(
+    lines: queue.Queue[str | None],
+    deadline: float,
+    request: dict[str, object],
+) -> str:
+    """Block until the next stdout line, the deadline, or end of output."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise ModelCatalogueError(
+            f"copilot --acp did not answer {request.get('method')} in time",
+            code="model_catalogue_unreadable",
+        )
+    try:
+        line = lines.get(timeout=remaining)
+    except queue.Empty:
+        raise ModelCatalogueError(
+            f"copilot --acp did not answer {request.get('method')} in time",
+            code="model_catalogue_unreadable",
+        ) from None
+    if line is None:
+        raise ModelCatalogueError(
+            f"copilot --acp ended its output before answering {request.get('method')}",
+            code="model_catalogue_unreadable",
+        )
+    return line
+
+
+def _shutdown_copilot_acp(
+    process: subprocess.Popen[str], terminate_timeout: float
+) -> None:
+    """Close stdin, then a bounded wait -> kill -> wait. Never blocks forever."""
+    stdin = process.stdin
+    if stdin is not None:
+        with suppress(OSError, ValueError):
+            stdin.close()
+    try:
+        process.wait(timeout=terminate_timeout)
+    except subprocess.TimeoutExpired:
+        with suppress(OSError):
+            process.kill()
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=terminate_timeout)
+
+
 def validate_pinned_model(
     kind: str,
     model: str,
@@ -283,6 +554,7 @@ def validate_pinned_model(
     provider: str | None = None,
     home: Path | None = None,
     run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None,
+    run_acp: Callable[[float], object] | None = None,
 ) -> None:
     """Fail if a pinned launch model is absent or invalid for kind."""
     wanted = model.strip()
@@ -295,15 +567,23 @@ def validate_pinned_model(
         catalogue = load_pi_model_catalogue(home=home, provider=provider)
     elif kind == "agy":
         catalogue = load_agy_model_catalogue(run_command=run_command)
+    elif kind == "copilot":
+        catalogue = load_copilot_model_catalogue(run_acp=run_acp)
     else:
         return
+    # Copilot takes no :thinking suffix, and its tolerance for case or
+    # whitespace variants of a listed selector is unverified -- so it is
+    # matched exactly. A value this check accepted would otherwise be forwarded
+    # verbatim and fail in the tab, which is the bug the check exists to stop.
+    exact = kind == "copilot"
     status, base, suffix = match_model(
-        wanted,
+        model if exact else wanted,
         catalogue,
         thinking_suffix=(kind == "pi"),
+        exact=exact,
     )
     if status == "model_missing":
-        nearest = nearest_model_ids(wanted, catalogue.entries)
+        nearest = nearest_model_ids(wanted, catalogue.entries, qualify=exact)
         raise ModelCatalogueError(
             f"--model {model!r} is not in {kind}'s model catalogue; "
             f"nearest listed ids: {nearest}",
@@ -323,8 +603,20 @@ def match_model(
     catalogue: ModelCatalogue,
     *,
     thinking_suffix: bool = False,
+    exact: bool = False,
 ) -> tuple[Literal["matched", "model_missing", "suffix_invalid"], str, str | None]:
-    """Match an exact model id first, then an optional pi :thinking suffix."""
+    """Match an exact model id first, then an optional pi :thinking suffix.
+
+    ``exact`` compares the value as given -- no case folding, no stripping, no
+    suffix -- for a caller whose CLI is not known to be lenient and which
+    forwards the string verbatim.
+    """
+    if exact:
+        return (
+            "matched" if model in catalogue.entries else "model_missing",
+            model,
+            None,
+        )
     wanted = model.strip()
     entries_folded = {entry.strip().casefold(): entry for entry in catalogue.entries}
     if wanted.casefold() in entries_folded:
@@ -347,8 +639,36 @@ def match_model(
     return "matched", base_entry, suffix
 
 
-def nearest_model_ids(model: str, entries: frozenset[str], limit: int = 5) -> str:
-    """Render the closest catalogue ids for a model refusal."""
+def nearest_model_ids(
+    model: str,
+    entries: frozenset[str],
+    limit: int = 5,
+    *,
+    qualify: bool = False,
+) -> str:
+    """Render the closest catalogue ids for a model refusal.
+
+    ``qualify`` keeps the catalogue's full selectors, and scores each one on
+    both its full form and its bare suffix: a BYOK selector
+    (``provider/id``) is only usable with its provider, but the mistake people
+    actually make is typing the bare id, which alone scores 0.538 against
+    ``difflib``'s 0.6 cutoff and would otherwise suggest nothing relevant.
+    """
+    if qualify:
+        wanted = model.strip().casefold()
+        selectors = sorted(entries, key=str.casefold)
+        scored: list[tuple[float, str]] = []
+        for selector in selectors:
+            bare = selector.rsplit("/", 1)[1] if "/" in selector else selector
+            score = max(
+                difflib.SequenceMatcher(None, wanted, selector.casefold()).ratio(),
+                difflib.SequenceMatcher(None, wanted, bare.casefold()).ratio(),
+            )
+            if score >= _NEAREST_MODEL_CUTOFF:
+                scored.append((score, selector))
+        scored.sort(key=lambda item: (-item[0], item[1].casefold()))
+        rendered = [selector for _score, selector in scored[:limit]]
+        return ", ".join(rendered or selectors[:limit]) or "(none)"
     candidates = sorted(
         {entry.rsplit("/", 1)[1] if "/" in entry else entry for entry in entries},
         key=str.casefold,

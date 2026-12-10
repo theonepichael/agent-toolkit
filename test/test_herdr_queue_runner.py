@@ -15,6 +15,7 @@ import io
 import argparse
 import json
 import os
+import queue
 import re
 import shutil
 import subprocess
@@ -302,6 +303,129 @@ def run_launch(fake: Callable[[list[str]], dict[str, object]]) -> int:
         except SystemExit as e:
             return int(e.code or 0)
         return 0
+
+
+def copilot_acp_result(*models: str) -> dict[str, object]:
+    """A ``session/new`` result object shaped like the real one.
+
+    Captured from Copilot CLI 1.0.120 (2026-12-09); ``auto`` appears twice there
+    (a plain picker entry plus a policy-annotated one), which is what makes the
+    dedupe worth proving.
+    """
+    entries: list[dict[str, object]] = []
+    for model in models:
+        entries.append({"modelId": model, "name": model})
+        if model == "auto":
+            entries.append(
+                {
+                    "modelId": model,
+                    "name": model,
+                    "_meta": {"copilotEnablement": "enabled"},
+                }
+            )
+    return {
+        "sessionId": "00000000-0000-4000-8000-000000000000",
+        "models": {"currentModelId": "auto", "availableModels": entries},
+    }
+
+
+_FAKE_ACP_COPILOT = """#!/usr/bin/env python3
+\"\"\"A fake `copilot --acp`: records the requests it receives, answers them.\"\"\"
+import json
+import os
+import pathlib
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+RECORDED = HERE / "recorded.json"
+MODELS = json.loads((HERE / "models.json").read_text())
+
+(HERE / "pid.json").write_text(json.dumps({"pid": os.getpid()}))
+
+
+def record(entry):
+    entries = json.loads(RECORDED.read_text())
+    entries.append(entry)
+    RECORDED.write_text(json.dumps(entries))
+
+
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    request = json.loads(line)
+    record(
+        {
+            "id": request.get("id"),
+            "method": request.get("method"),
+            "env": sorted(os.environ),
+            "cwd": os.getcwd(),
+        }
+    )
+    if request.get("id") == 1:
+        response = {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1}}
+    else:
+        response = {
+            "jsonrpc": "2.0",
+            "id": request.get("id"),
+            "result": {
+                "sessionId": "00000000-0000-4000-8000-000000000000",
+                "models": {
+                    "currentModelId": MODELS[0],
+                    "availableModels": [
+                        {"modelId": model, "name": model} for model in MODELS
+                    ],
+                },
+            },
+        }
+    sys.stdout.write(json.dumps(response) + "\\n")
+    sys.stdout.flush()
+"""
+
+
+class FakeAcpProcess:
+    """An in-memory stand-in for a `copilot --acp` child.
+
+    The driver reads stdout through a pump thread and writes to stdin, so a
+    scripted StringIO pair exercises the whole exchange -- and every stream
+    classification branch -- without a process or a wall-clock wait.
+    """
+
+    def __init__(self, lines: list[str], *, hang: bool = False) -> None:
+        self.stdin = io.StringIO()
+        self.stdout = io.StringIO("".join(line + "\n" for line in lines))
+        self.hang = hang
+        self.killed = False
+        self.waits = 0
+
+    def wait(self, timeout: float | None = None) -> int:
+        self.waits += 1
+        if self.hang and not self.killed:
+            raise subprocess.TimeoutExpired(["copilot", "--acp"], timeout or 0)
+        return 0
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+def acp_line(**fields: object) -> str:
+    """One JSON-RPC line for FakeAcpProcess."""
+    return json.dumps(fields)
+
+
+def write_fake_acp_copilot(
+    *,
+    base: str,
+    models: tuple[str, ...],
+) -> Path:
+    """Write an executable fake ``copilot`` into ``base``; return its path."""
+    directory = Path(base)
+    (directory / "recorded.json").write_text("[]", encoding="utf-8")
+    (directory / "models.json").write_text(json.dumps(list(models)), encoding="utf-8")
+    script = directory / "copilot"
+    script.write_text(_FAKE_ACP_COPILOT, encoding="utf-8")
+    script.chmod(0o755)
+    return script
 
 
 class LaunchFailureCleanupTests(unittest.TestCase):
@@ -1106,32 +1230,183 @@ class LaunchTests(DelegateTests):
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.fake.named("tab", "create")), 1)
 
-    def test_copilot_codex_model_do_not_query_catalogue(self) -> None:
-        for kind in ("copilot", "codex"):
-            with self.subTest(kind=kind):
+    def test_codex_model_does_not_query_a_catalogue(self) -> None:
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "validate_pinned_model",
+            ) as validate,
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_backlog_item",
+                return_value={
+                    "id": "atk-example",
+                    "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+                },
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/item",
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "codex_writable_roots",
+                return_value=[],
+            ),
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "codex",
+                    "--model",
+                    "model-that-is-never-checked",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        validate.assert_not_called()
+
+    def test_launch_rejects_unknown_copilot_model_before_worktree_setup(self) -> None:
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result("claude-sonnet-5.5", "gpt-6-luna"),
+            ) as run_acp,
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree"
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "copilot",
+                    "--model",
+                    "gpt-5",
+                ]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("gpt-5", err)
+        self.assertIn("nearest listed ids", err)
+        self.assertIn("gpt-6-luna", err)
+        run_acp.assert_called_once()
+        prepare.assert_not_called()
+        self.assertEqual(self.fake.named("tab", "create"), [])
+        self.assertEqual(self.fake.named("agent", "start"), [])
+
+    def test_launch_refuses_when_the_copilot_catalogue_cannot_be_read(self) -> None:
+        # A real transport failure, so the message asserted below can only come
+        # from load_copilot_model_catalogue's own wrapper.
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                side_effect=OSError("copilot vanished"),
+            ),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree"
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "copilot",
+                    "--model",
+                    "gpt-6-luna",
+                ]
+            )
+        self.assertEqual(code, 1)
+        # The message itself is load_copilot_model_catalogue's wording; what
+        # matters here is that the launch refuses and touches nothing.
+        self.assertIn("copilot vanished", err)
+        prepare.assert_not_called()
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_cmd_launch_carries_the_catalogue_failure_code(self) -> None:
+        args = argparse.Namespace(
+            kind="copilot",
+            model="gpt-6-luna",
+            reasoning_effort=None,
+            slug="atk-example",
+            cwd=None,
+            handoff=False,
+        )
+        with (
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            # The real chain: OSError -> loader wrapper -> RefusedError code.
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                side_effect=OSError("copilot vanished"),
+            ),
+            mock.patch.object(herdr_queue_runner, "check_launchable"),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree"
+            ) as prepare,
+        ):
+            with self.assertRaises(herdr_queue_runner.RefusedError) as raised:
+                herdr_queue_runner.cmd_launch(args)
+        self.assertEqual(raised.exception.code, "model_catalogue_unreadable")
+        prepare.assert_not_called()
+
+    def test_launch_accepts_a_listed_copilot_model_and_passes_it_through(self) -> None:
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result(
+                    "claude-sonnet-5.5", "gpt-6-luna"
+                ),
+            ) as run_acp,
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "copilot",
+                    "--model",
+                    "gpt-6-luna",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        run_acp.assert_called_once()
+        prepare.assert_called_once()
+        self.assertEqual(len(self.fake.named("tab", "create")), 1)
+        start = self.fake.named("agent", "start")[0]
+        passthrough = start[start.index("--") + 1 :]
+        self.assertEqual(
+            passthrough[passthrough.index("--model") + 1],
+            "gpt-6-luna",
+        )
+
+    def test_launch_refuses_copilot_case_and_whitespace_variants(self) -> None:
+        for variant in ("GPT-6-LUNA", " gpt-6-luna"):
+            with self.subTest(variant=variant):
                 with (
                     mock.patch.object(
                         herdr_queue_runner.cli_common,
-                        "validate_pinned_model",
-                    ) as validate,
-                    mock.patch.object(
-                        herdr_queue_runner,
-                        "resolve_backlog_item",
-                        return_value={
-                            "id": "atk-example",
-                            "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
-                        },
+                        "_run_copilot_acp",
+                        return_value=copilot_acp_result("gpt-6-luna"),
                     ),
                     mock.patch.object(
-                        herdr_queue_runner,
-                        "prepare_worker_worktree",
-                        return_value="/tmp/item",
-                    ),
-                    mock.patch.object(
-                        herdr_queue_runner,
-                        "codex_writable_roots",
-                        return_value=[],
-                    ),
+                        herdr_queue_runner, "prepare_worker_worktree"
+                    ) as prepare,
                 ):
                     code, _, err = self.run_main(
                         [
@@ -1139,13 +1414,451 @@ class LaunchTests(DelegateTests):
                             "--slug",
                             "atk-example",
                             "--kind",
-                            kind,
+                            "copilot",
                             "--model",
-                            "model-that-is-never-checked",
+                            variant,
                         ]
                     )
-                self.assertEqual(code, 0, err)
-                validate.assert_not_called()
+                self.assertEqual(code, 1)
+                self.assertIn("gpt-6-luna", err)
+                prepare.assert_not_called()
+                self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_parse_copilot_acp_models_reads_and_dedupes_the_model_list(self) -> None:
+        catalogue = herdr_queue_runner.cli_common.parse_copilot_acp_models(
+            copilot_acp_result("claude-sonnet-5.5", "auto", "opencode-go/glm-5.2")
+        )
+        self.assertEqual(
+            catalogue.entries,
+            frozenset({"auto", "claude-sonnet-5.5", "opencode-go/glm-5.2"}),
+        )
+
+    def test_parse_copilot_acp_models_rejects_unrecognised_payloads(self) -> None:
+        cases: dict[str, object] = {
+            "not-a-result-object": ["not", "a", "dict"],
+            "no-models": {},
+            "models-not-a-dict": {"models": []},
+            "models-not-a-list": {"models": {"availableModels": {}}},
+            "entry-not-an-object": {"models": {"availableModels": [7]}},
+            "entry-without-model-id": {"models": {"availableModels": [{"name": "Auto"}]}},
+            "whitespace-model-id": {"models": {"availableModels": [{"modelId": "   "}]}},
+            "non-string-model-id": {"models": {"availableModels": [{"modelId": 7}]}},
+            "empty-catalogue": {"models": {"availableModels": []}},
+        }
+        for name, result in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaises(
+                    herdr_queue_runner.cli_common.ModelCatalogueError
+                ) as raised:
+                    herdr_queue_runner.cli_common.parse_copilot_acp_models(result)
+                self.assertEqual(raised.exception.code, "model_catalogue_unrecognised")
+
+    def test_load_copilot_model_catalogue_maps_transport_failures(self) -> None:
+        failure = herdr_queue_runner.cli_common.ModelCatalogueError
+        cases: dict[str, Callable[..., str]] = {
+            "spawn-failure": mock.Mock(side_effect=OSError("copilot is not on PATH")),
+            "timeout": mock.Mock(
+                side_effect=subprocess.TimeoutExpired(["copilot", "--acp"], 60)
+            ),
+        }
+        for name, runner in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaises(failure) as raised:
+                    herdr_queue_runner.cli_common.load_copilot_model_catalogue(
+                        run_acp=runner
+                    )
+                self.assertEqual(
+                    raised.exception.code, "model_catalogue_unreadable"
+                )
+
+    @pytest.mark.allow_real_subprocess  # runs a fake `copilot` fixture script, never the real binary
+    def test_run_copilot_acp_exchanges_both_requests_without_herdr_env(self) -> None:
+        script = write_fake_acp_copilot(
+            base=tempfile.mkdtemp(dir=str(Path.home())),
+            models=("claude-sonnet-5.5", "gpt-6-luna"),
+        )
+        recorded = json.loads((script.parent / "recorded.json").read_text())
+        self.assertEqual(recorded, [])
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HERDR_ENV": "1",
+                "HERDR_PANE_ID": "w1:p1",
+                "HERDR_TAB_ID": "w1:t1",
+                "HERDR_SOCKET_PATH": "/tmp/herdr.sock",
+                "PATH": f"{script.parent}{os.pathsep}{os.environ['PATH']}",
+            },
+        ):
+            catalogue = herdr_queue_runner.cli_common.load_copilot_model_catalogue()
+        self.assertEqual(
+            catalogue.entries, frozenset({"claude-sonnet-5.5", "gpt-6-luna"})
+        )
+        recorded = json.loads((script.parent / "recorded.json").read_text())
+        self.assertEqual(
+            [(entry["id"], entry["method"]) for entry in recorded],
+            [(1, "initialize"), (2, "session/new")],
+        )
+        self.assertEqual(
+            [name for name in recorded[0]["env"] if name.startswith("HERDR_")],
+            [],
+        )
+        # Reaped, not merely exited: a zombie would still answer kill(pid, 0).
+        pid = json.loads((script.parent / "pid.json").read_text())["pid"]
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_next_acp_line_refuses_a_passed_deadline(self) -> None:
+        with self.assertRaises(
+            herdr_queue_runner.cli_common.ModelCatalogueError
+        ) as raised:
+            herdr_queue_runner.cli_common._next_acp_line(
+                queue.Queue(), -1.0, {"method": "initialize"}
+            )
+        self.assertEqual(raised.exception.code, "model_catalogue_unreadable")
+
+    def test_next_acp_line_refuses_an_empty_queue_and_an_eof(self) -> None:
+        class EmptyQueue:
+            def get(self, timeout: float) -> None:
+                raise queue.Empty
+
+        class ClosedQueue:
+            def get(self, timeout: float) -> None:
+                return None
+
+        for name, line_queue in (("empty", EmptyQueue()), ("eof", ClosedQueue())):
+            with self.subTest(name=name):
+                with self.assertRaises(
+                    herdr_queue_runner.cli_common.ModelCatalogueError
+                ) as raised:
+                    herdr_queue_runner.cli_common._next_acp_line(
+                        line_queue,
+                        float("inf"),
+                        {"method": "session/new"},
+                    )
+                self.assertEqual(
+                    raised.exception.code, "model_catalogue_unreadable"
+                )
+
+    def test_shutdown_copilot_acp_kills_a_child_that_ignores_stdin_close(self) -> None:
+        class HangingProcess:
+            def __init__(self) -> None:
+                self.stdin = mock.Mock()
+                self.waits: list[float] = []
+                self.killed = False
+                self.kills = 0
+
+            def wait(self, timeout: float) -> int:
+                self.waits.append(timeout)
+                if not self.killed:
+                    raise subprocess.TimeoutExpired(["copilot"], timeout)
+                return 0
+
+            def kill(self) -> None:
+                self.killed = True
+                self.kills += 1
+
+        process = HangingProcess()
+        herdr_queue_runner.cli_common._shutdown_copilot_acp(process, 5)
+        self.assertEqual(process.kills, 1)
+        self.assertEqual(len(process.waits), 2)
+        process.stdin.close.assert_called_once()
+
+    def test_acp_response_result_enforces_the_envelope(self) -> None:
+        parse = herdr_queue_runner.cli_common._acp_response_result
+        self.assertEqual(
+            parse({"id": 1, "result": {"protocolVersion": 1}}, "initialize"),
+            {"protocolVersion": 1},
+        )
+        with self.assertRaises(
+            herdr_queue_runner.cli_common.ModelCatalogueError
+        ) as raised:
+            parse({"id": 1}, "initialize")
+        self.assertEqual(raised.exception.code, "model_catalogue_unrecognised")
+        with self.assertRaises(
+            herdr_queue_runner.cli_common.ModelCatalogueError
+        ) as raised:
+            parse({"id": 1, "result": {}, "error": {}}, "initialize")
+        self.assertEqual(raised.exception.code, "model_catalogue_unrecognised")
+        with self.assertRaises(
+            herdr_queue_runner.cli_common.ModelCatalogueError
+        ) as raised:
+            parse({"id": 1, "error": {"message": "401"}}, "initialize")
+        self.assertEqual(raised.exception.code, "model_catalogue_unreadable")
+
+    def drive_acp(self, *lines: str, hang: bool = False) -> object:
+        """Run the real driver against an in-memory child."""
+        return herdr_queue_runner.cli_common._drive_copilot_acp(
+            FakeAcpProcess(list(lines), hang=hang),
+            herdr_queue_runner.cli_common.copilot_acp_requests("/tmp/item"),
+            5,
+            5,
+        )
+
+    def test_drive_copilot_acp_scans_by_id_not_position(self) -> None:
+        # Real Copilot emits session/update notifications and blank separators
+        # around the responses, and a bool id must not match an int one.
+        result = self.drive_acp(
+            '{"jsonrpc": "2.0", "method": "session/update", "params": {}}',
+            "",
+            '{"jsonrpc": "2.0", "id": true, "result": {}}',
+            acp_line(
+                jsonrpc="2.0", id=1, result={"protocolVersion": 1}
+            ),
+            '{"jsonrpc": "2.0", "method": "session/update", "params": {}}',
+            acp_line(
+                jsonrpc="2.0",
+                id=2,
+                result=copilot_acp_result("auto", "opencode-go/glm-5.2"),
+            ),
+        )
+        catalogue = herdr_queue_runner.cli_common.parse_copilot_acp_models(result)
+        self.assertEqual(
+            catalogue.entries, frozenset({"auto", "opencode-go/glm-5.2"})
+        )
+
+    def test_drive_copilot_acp_refuses_stream_drift(self) -> None:
+        cases = {
+            "non-json": ("this is not a JSON-RPC line",),
+            "non-object": ("[1, 2]",),
+            "repeated-response-id": (
+                acp_line(jsonrpc="2.0", id=1, result={"protocolVersion": 1}),
+                acp_line(jsonrpc="2.0", id=1, result={"protocolVersion": 1}),
+                acp_line(
+                    jsonrpc="2.0",
+                    id=2,
+                    result=copilot_acp_result("gpt-6-luna"),
+                ),
+            ),
+            "response-without-result-or-error": (
+                acp_line(jsonrpc="2.0", id=1),
+                acp_line(
+                    jsonrpc="2.0",
+                    id=2,
+                    result=copilot_acp_result("gpt-6-luna"),
+                ),
+            ),
+        }
+        for name, lines in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaises(
+                    herdr_queue_runner.cli_common.ModelCatalogueError
+                ) as raised:
+                    self.drive_acp(*lines)
+                self.assertEqual(
+                    raised.exception.code, "model_catalogue_unrecognised"
+                )
+
+    def test_drive_copilot_acp_maps_a_jsonrpc_error_to_unreadable(self) -> None:
+        with self.assertRaises(
+            herdr_queue_runner.cli_common.ModelCatalogueError
+        ) as raised:
+            self.drive_acp(
+                acp_line(jsonrpc="2.0", id=1, result={"protocolVersion": 1}),
+                acp_line(
+                    jsonrpc="2.0",
+                    id=2,
+                    error={"code": -32603, "message": "401 unauthorized"},
+                ),
+            )
+        self.assertEqual(raised.exception.code, "model_catalogue_unreadable")
+
+    def test_drive_copilot_acp_ends_cleanly_on_a_hung_child(self) -> None:
+        # The child answers, then ignores the stdin close. The driver must still
+        # return its result, killing and reaping it on the way out.
+        process = FakeAcpProcess(
+            [
+                acp_line(jsonrpc="2.0", id=1, result={"protocolVersion": 1}),
+                acp_line(
+                    jsonrpc="2.0",
+                    id=2,
+                    result=copilot_acp_result("gpt-6-luna"),
+                ),
+            ],
+            hang=True,
+        )
+        result = herdr_queue_runner.cli_common._drive_copilot_acp(
+            process,
+            herdr_queue_runner.cli_common.copilot_acp_requests("/tmp/item"),
+            5,
+            5,
+        )
+        catalogue = herdr_queue_runner.cli_common.parse_copilot_acp_models(result)
+        self.assertEqual(catalogue.entries, frozenset({"gpt-6-luna"}))
+        self.assertTrue(process.killed)
+        self.assertEqual(process.waits, 2)
+
+    @pytest.mark.allow_real_subprocess  # runs a fake `copilot` fixture script, never the real binary
+    def test_run_copilot_acp_refuses_a_child_that_exits_before_answering(self) -> None:
+        directory = Path(tempfile.mkdtemp(dir=str(Path.home())))
+        script = directory / "copilot"
+        script.write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(3)\n")
+        script.chmod(0o755)
+        with mock.patch.dict(
+            os.environ,
+            {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}"},
+        ):
+            with self.assertRaises(
+                herdr_queue_runner.cli_common.ModelCatalogueError
+            ) as raised:
+                herdr_queue_runner.cli_common.load_copilot_model_catalogue()
+        self.assertEqual(raised.exception.code, "model_catalogue_unreadable")
+
+    def test_launch_refuses_a_no_worker_item_before_reading_the_catalogue(
+        self,
+    ) -> None:
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+            ) as run_acp,
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_backlog_item",
+                return_value={
+                    "id": "atk-opted",
+                    "no_worker": True,
+                    "no_worker_reason": "cross-repo",
+                },
+            ),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree"
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-opted",
+                    "--kind",
+                    "copilot",
+                    "--model",
+                    "gpt-6-luna",
+                ]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("cross-repo", err)
+        run_acp.assert_not_called()
+        prepare.assert_not_called()
+
+        # Positive control: a launchable item does reach the catalogue read, so
+        # this test cannot pass by never calling the runner at all.
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result("gpt-6-luna"),
+            ) as runner,
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_backlog_item",
+                return_value={
+                    "id": "atk-example",
+                    "related_files": [{"path": "/tmp/agent-toolkit/f.py"}],
+                },
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/item",
+            ),
+        ):
+            code, _, err = self.run_main(
+                [
+                    "launch",
+                    "--slug",
+                    "atk-example",
+                    "--kind",
+                    "copilot",
+                    "--model",
+                    "gpt-6-luna",
+                ]
+            )
+        self.assertEqual(code, 0, err)
+        runner.assert_called_once()
+
+    def test_cmd_launch_refusal_carries_model_not_in_catalogue(self) -> None:
+        args = argparse.Namespace(
+            kind="copilot",
+            model="GPT-6-LUNA",
+            reasoning_effort=None,
+            slug="atk-example",
+            cwd=None,
+            handoff=False,
+        )
+        with (
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result("gpt-6-luna"),
+            ),
+            mock.patch.object(herdr_queue_runner, "check_launchable"),
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree"
+            ) as prepare,
+        ):
+            with self.assertRaises(herdr_queue_runner.RefusedError) as raised:
+                herdr_queue_runner.cmd_launch(args)
+        self.assertEqual(raised.exception.code, "model_not_in_catalogue")
+        prepare.assert_not_called()
+
+    def test_nearest_model_ids_qualify_keeps_full_selectors(self) -> None:
+        entries = frozenset(
+            {"auto", "claude-sonnet-5.5", "opencode-go/glm-5.2", "other/glm-5.2"}
+        )
+        rendered = herdr_queue_runner.cli_common.nearest_model_ids(
+            "glm-5.2", entries, qualify=True
+        )
+        self.assertEqual(rendered, "opencode-go/glm-5.2, other/glm-5.2")
+        # A tighter limit ranks the unrelated entries out, so a scoring loop
+        # that silently fell back to alphabetical order fails.
+        self.assertEqual(
+            herdr_queue_runner.cli_common.nearest_model_ids(
+                "glm-5.2", entries, limit=2, qualify=True
+            ),
+            "opencode-go/glm-5.2, other/glm-5.2",
+        )
+
+    def test_match_model_exact_mode_requires_the_listed_selector(self) -> None:
+        catalogue = herdr_queue_runner.cli_common.ModelCatalogue(
+            entries=frozenset({"gpt-6-luna", "opencode-go/glm-5.2"}),
+            thinking_levels={},
+        )
+        matched, base, _ = herdr_queue_runner.cli_common.match_model(
+            "gpt-6-luna", catalogue, exact=True
+        )
+        self.assertEqual((matched, base), ("matched", "gpt-6-luna"))
+        for variant in ("GPT-6-LUNA", " gpt-6-luna", "gpt-6-luna ", "gpt-6-luna:high"):
+            with self.subTest(variant=variant):
+                self.assertEqual(
+                    herdr_queue_runner.cli_common.match_model(
+                        variant, catalogue, exact=True
+                    )[0],
+                    "model_missing",
+                )
+        # A thinking suffix must not leak into exact mode even when the caller
+        # also asks for suffix handling, and the level map must stay unused.
+        catalogue_with_levels = herdr_queue_runner.cli_common.ModelCatalogue(
+            entries=frozenset({"gpt-6-luna"}),
+            thinking_levels={"gpt-6-luna": frozenset({"high"})},
+        )
+        self.assertEqual(
+            herdr_queue_runner.cli_common.match_model(
+                "gpt-6-luna:high",
+                catalogue_with_levels,
+                thinking_suffix=True,
+                exact=True,
+            )[0],
+            "model_missing",
+        )
+        self.assertEqual(
+            herdr_queue_runner.cli_common.match_model(
+                "gpt-6-luna:high",
+                catalogue_with_levels,
+                thinking_suffix=True,
+            )[0],
+            "matched",
+        )
 
 
     def test_launch_slug_refuses_no_worker_item(self) -> None:
@@ -1788,6 +2501,11 @@ class CopilotKindTests(DelegateTests):
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result("gpt-5", "gpt-6-luna"),
+            ),
             mock.patch.object(
                 herdr_queue_runner,
                 "prepare_worker_worktree",

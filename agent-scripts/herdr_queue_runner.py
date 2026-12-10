@@ -4960,16 +4960,20 @@ def cmd_launch(args: argparse.Namespace) -> None:
     kind = getattr(args, "kind", "pi")
     reasoning_effort = getattr(args, "reasoning_effort", None)
     _validate_reasoning_effort(kind, reasoning_effort)
-    if args.model and kind in ("pi", "agy"):
-        try:
-            cli_common.validate_pinned_model(kind, args.model)
-        except cli_common.ModelCatalogueError as exc:
-            raise RefusedError(str(exc), code=exc.code) from exc
     # copilot: --session-id belongs on every copilot `agent start` so the
     # launch is nameable for a later --resume=<id>.
     session_id = str(uuid.uuid4()) if kind == "copilot" else None
     handoff_slug = args.slug if args.handoff else None
     check_launchable(slug=args.slug)
+    # After check_launchable, before any worktree/tab/pane mutation: the cheap
+    # local refusal goes first, and the catalogue read (which spawns a process
+    # for agy and copilot) never runs for an item this launch would refuse
+    # anyway.
+    if args.model and kind in ("pi", "agy", "copilot"):
+        try:
+            cli_common.validate_pinned_model(kind, args.model)
+        except cli_common.ModelCatalogueError as exc:
+            raise RefusedError(str(exc), code=exc.code) from exc
 
     cwd = args.cwd or os.getcwd()
     writable_roots: list[str] | None = None
@@ -5125,7 +5129,10 @@ def main() -> None:
     )
     launch.add_argument(
         "--model",
-        help="pinned model; pi/agy are preflighted against their catalogues before launch",
+        help=(
+            "pinned model; pi/agy/copilot are preflighted against their "
+            "catalogues before launch"
+        ),
     )
     launch.add_argument(
         "--reasoning-effort",
