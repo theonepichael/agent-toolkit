@@ -50,6 +50,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent-scripts"))
 
 import cli_common  # noqa: E402 — sibling dir inserted above
+import gen_permissions  # noqa: E402 — sibling dir inserted above (codex seed expansion)
 import harness_spec  # noqa: E402 — sibling dir inserted above
 import link_inspect  # noqa: E402 — sibling dir inserted above
 import settings_seed  # noqa: E402 — sibling dir inserted above
@@ -1535,6 +1536,77 @@ def seed_pi_settings(ctx: Context) -> tuple[str, str]:
         adopt_drift=settings_seed._describe_settings_text,
         run_command=run_command,
     )
+
+
+def sync_codex_rules(ctx: Context) -> bool:
+    """Write ``~/.codex/rules/agent-toolkit.rules`` from the generated seed.
+
+    Like ``sync_codex_skills`` and for the same two reasons: Codex's rule
+    scanner ignores a *symlinked* ``.rules`` file (confirmed live on
+    0.174.0), and nothing in this file is meant for a user to hand-customize —
+    it is compiled from ``permission_matrix.py``. So this overwrites a stale
+    copy back into sync on every run instead of the copy-once-and-report
+    semantics of ``settings_seed.seed_file``; Codex never writes this file
+    (its own approvals go to ``default.rules``), so there is nothing to
+    preserve. ``os.replace`` never follows a symlink target, so a destination
+    left as a symlink ends as a real file and the linked file is untouched.
+
+    The writes are home-expanded: a command containing ``~`` is not split by
+    Codex and can never match a rule, so the live copy carries absolute paths
+    while the tracked seed stays machine-independent.
+
+    Returns:
+        Whether this run wrote the file (created or updated); ``False`` when
+        Codex wasn't selected, the copy was already current, or the seed could
+        not be rendered (reported as a skipped step).
+    """
+    if not ctx.has_harness("codex"):
+        return False
+    seed = ctx.repo_root / "codex" / "rules" / "agent-toolkit.rules"
+    if not seed.is_file():
+        ctx.reporter.skip(
+            "codex rules", "repo seed codex/rules/agent-toolkit.rules is missing"
+        )
+        return False
+    try:
+        content = gen_permissions.expand_codex_paths(
+            seed.read_text(encoding="utf-8"), ctx.home
+        )
+    except (OSError, ValueError):
+        ctx.reporter.skip(
+            "codex rules",
+            "repo seed is unreadable or its pattern list does not parse — "
+            "regenerate it with gen_permissions.py",
+        )
+        return False
+    dest = ctx.home / ".codex" / "rules" / "agent-toolkit.rules"
+    want = content.encode("utf-8")
+    try:
+        current = (
+            dest.read_bytes() if dest.is_file() and not dest.is_symlink() else None
+        )
+    except OSError:
+        # Unreadable (a stray mode) means it cannot be current: rewrite it.
+        current = None
+    if current == want:
+        return False
+    if ctx.opts.dry_run:
+        _preview(
+            f"would sync {ctx.display(dest)} ← {ctx.display(seed)}",
+            quiet=ctx.opts.quiet,
+        )
+        return True
+    try:
+        # atomic_write_bytes creates the parent directory. follow_symlinks=False:
+        # a symlink here is ignored by Codex, so the write replaces the directory
+        # entry itself and leaves whatever it pointed at untouched.
+        cli_common.atomic_write_bytes(dest, want, mode=0o644, follow_symlinks=False)
+    except OSError:
+        ctx.reporter.skip("codex rules", "copy failed")
+        return False
+    ctx.manifest.record_copy(dest)
+    cli_common.qprint(PALETTE.ok(f"  synced {ctx.display(dest)}"), quiet=ctx.opts.quiet)
+    return True
 
 
 def seed_opencode_config(ctx: Context) -> tuple[str, str]:
@@ -3075,6 +3147,7 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
     _cleanup_orphaned_links(ctx, links)
     run_data_transforms(ctx)
     sync_codex_skills(ctx)
+    sync_codex_rules(ctx)
     opencode_drift = seed_opencode_config(ctx)
     merge_opencode_cli_config(ctx)
     settings_drift = seed_claude_settings(ctx)

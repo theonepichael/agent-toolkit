@@ -25,12 +25,17 @@ wrap lives in `agent-scripts/`.
   `gen_skills.SKILL_HARNESSES` and a `links.toml` entry, or the load fails.
 - `opencode.jsonc`'s `permission.bash` block is generated — never hand-edit
   it. `agent-scripts/gen_permissions.py` compiles it, Claude's
-  `settings*.json` permissions and Pi's `permission-gate.ts` lists from the
-  one matrix in `agent-scripts/permission_matrix.py` (last-match-wins order
-  behind a `"*": "ask"` catch-all). Edit the matrix and the hand-approved
-  literal in `test/test_install.py`, then regenerate; `--check` fails
-  pre-commit and CI on drift. `external_directory` is still hand-authored.
-  Codex's rules are not generated and stay aligned by hand.
+  `settings*.json` permissions, Pi's `permission-gate.ts` lists and Codex's
+  `codex/rules/agent-toolkit.rules` from the one matrix in
+  `agent-scripts/permission_matrix.py` (last-match-wins order behind a
+  `"*": "ask"` catch-all; Codex gets exact argv prefixes, most restrictive
+  wins). Edit the matrix and the hand-approved literal in
+  `test/test_install.py`, then regenerate; `--check` fails pre-commit and CI
+  on drift. `external_directory` is still hand-authored. Codex's seed is
+  written on every install as `~/.codex/rules/agent-toolkit.rules` (a *second*
+  file beside Codex's own `default.rules`, which holds its runtime
+  approvals; Codex loads every `.rules` file in that directory, and ignores a
+  symlinked one, so the copy is synced rather than linked).
 - `package.json` pins one plugin SDK at an exact version: @opencode/plugin
   (v2), used by every runtime plugin under `opencode/plugin/`,
   `opencode/plugins/`, and `opencode/tui/` and doubling as the release marker

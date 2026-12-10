@@ -12,6 +12,41 @@ the clean-break series also lists its renamed environment variables, which
 keep working under the old name, with a warning, until the release named in
 the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
+## release-10 — unreleased
+
+- **Codex's permission rules are compiled from the one matrix.**
+  `gen_permissions.py` now renders `codex/rules/agent-toolkit.rules` from
+  `permission_matrix.py`, beside the Claude, opencode and Pi seeds, and
+  `--check` fails on drift as it does for the other three. `install.py` writes
+  it on every run to `~/.codex/rules/agent-toolkit.rules` with the seeding
+  machine's home substituted for `~` (a stale or symlinked copy is replaced,
+  the way Codex's skills already are), and rollback, uninstall, `--dry-run` and
+  `--audit-live` cover it (it has no `links.toml` row, so `--check-links` does
+  not). A downstream overlay
+  repo can drop its hand-kept `~/.codex/rules/default.rules` (and its
+  `links.toml` row) once this is installed, because nothing there is toolkit
+  policy any more.
+
+  The file is deliberately *not* Codex's own `default.rules`: Codex appends
+  the approvals its TUI records to that file, so writing that one would either
+  go stale or discard them, and Codex silently ignores a symlinked `.rules` file
+  (probed on 0.174.0, which also confirmed every `.rules` file in the
+  directory is loaded). Three Codex limits are documented rather than papered
+  over: its patterns are exact argv prefixes with no wildcard element, so
+  `git -C <dir> …` and bare commands cannot be expressed and fall back to a
+  prompt; a fence that hinges on a wildcard inside a token drops its own
+  allow (`git checkout -b *`, `git worktree add *`); and a command containing
+  shell expansion (`~`, an assignment) is not split by Codex, which is why
+  the live copy carries absolute paths. Every drop is in the safe direction —
+  Codex prompts where the matrix asks — and an unrepresentable *deny* fails
+  the generator instead of disappearing.
+
+- **`~/.codex` joins the sandbox's guarded home subtrees.** The test
+  bootstrap used to deny writes to `~/.claude`, `~/.config`,
+  `~/.local/state/agent-toolkit` and `~/.agent-toolkit` only; with a seeded
+  Codex rules file a leaked test write there would now be real damage, so it
+  is guarded like the rest.
+
 ## release-9 — 2026-12-10
 
 - **Clean-break rename 6 (`dev_status` → `work_tracker`):** the backlog tool's

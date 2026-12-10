@@ -190,6 +190,11 @@ def test_toolkit_home_is_in_the_guarded_set():
     )
 
 
+def test_codex_home_is_in_the_guarded_set():
+    """No test may write the real ~/.codex, which now holds seeded rules."""
+    assert test_bootstrap.REAL_HOME / ".codex" in test_bootstrap.GUARDED_HOME_SUBDIRS
+
+
 @pytest.mark.regression(
     "sandbox-guard-blocks-toolkit-home-write",
     "Failed: DID NOT RAISE RuntimeError",

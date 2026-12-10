@@ -24,7 +24,7 @@ A modular, multi-harness platform for AI agent workflows and paired development 
 - **Seed Rewrite Guard**: A pre-commit check refuses a commit whose staged seed would lose SessionStart hook groups relative to HEAD — the lossy-rewrite race that once committed a seed without its matcher-`*` herdr group. Intentional drops use `SEED_HOOK_ALLOW_DROP=1`, never `--no-verify`.
 - **Auto-Formatting on Tool Use**: Automatic Ruff formatting/lint fixing on Python edits.
 - **Shell Completions & Environment Helpers**: Portable `shell/agent-tools.zsh` providing completions, PATH setup, and harness aliases.
-- **Cross-Harness Code Generation**: Generators keep documentation (`INTERFACES.md`) and prompt templates (`templates/*.tmpl`) in sync across all 6 harnesses, compile one bash permission matrix (`permission_matrix.py`) into the Claude, opencode and Pi permission seeds (`gen_permissions.py`), and compile lifecycle hooks for Claude, Copilot and agy from one manifest (`gen_hooks.py`).
+- **Cross-Harness Code Generation**: Generators keep documentation (`INTERFACES.md`) and prompt templates (`templates/*.tmpl`) in sync across all 6 harnesses, compile one bash permission matrix (`permission_matrix.py`) into the Claude, opencode, Pi and Codex permission seeds (`gen_permissions.py`), and compile lifecycle hooks for Claude, Copilot and agy from one manifest (`gen_hooks.py`).
 - **Architectural Overview & Progressive Disclosure**: System diagrams, component maps, and lifecycle flows are detailed in [docs/architecture/overview.md](docs/architecture/overview.md), complemented by the [progressive disclosure rubric](docs/architecture/progressive-disclosure-rubric.md).
 
 ---
@@ -289,6 +289,18 @@ the same way. One caveat: Codex caps the combined instruction chain at
 chain — raise `project_doc_max_bytes` in `~/.codex/config.toml` if a
 heavy-AGENTS.md repo truncates. `~/.codex/config.toml` itself (auth, model,
 trust) is never provisioned or managed.
+
+Codex's bash permission rules are compiled too: `gen_permissions.py` renders
+`codex/rules/agent-toolkit.rules` from the shared matrix, and `install.py`
+writes it to `~/.codex/rules/agent-toolkit.rules` on every run with the home
+path substituted for `~` (a stale or symlinked copy is replaced — Codex ignores
+symlinked `.rules` files, probed on 0.174.0). It lives in its own file on
+purpose — Codex appends TUI approvals to `~/.codex/rules/default.rules`, so
+writing that one would go stale or discard them. Two Codex limits are worth
+knowing: its patterns are exact argv prefixes with no wildcard element, so
+`git -C <dir> …` and bare commands are not expressible and fall back to a
+prompt; and a command containing shell expansion (`~`, an assignment, a
+substitution) is not split by Codex, so it matches no rule at all and prompts.
 
 **Structured choices in Pi.** Pi has no *built-in* multi-choice prompt, but the bundled `question-tool.ts` extension supplies a `question` tool for interactive sessions. It is a hard error in headless `-p`/JSON modes and absent when Pi is launched with `--no-extensions`, so the ported skills route enumerable judgment calls to the `question` tool and fall back to plain conversational text only where it is genuinely unavailable.
 

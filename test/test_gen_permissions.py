@@ -6,6 +6,7 @@ Run with: python3 test/test_gen_permissions.py or uv run pytest test/test_gen_pe
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import os
@@ -42,6 +43,7 @@ TARGET_FILES = (
     "claude/settings.work.json",
     "opencode/opencode.jsonc",
     "pi/extensions/permission-gate.ts",
+    "codex/rules/agent-toolkit.rules",
 )
 # gen_hooks.compile_hooks reads these too, so a scratch root needs them.
 HOOK_FILES = (
@@ -74,7 +76,7 @@ def _compiled_json(rel: str) -> dict[str, object]:
 
 
 class CompileTests(unittest.TestCase):
-    def test_compiles_all_four_targets(self) -> None:
+    def test_compiles_all_targets(self) -> None:
         outputs = gp.compile_permissions(REPO_ROOT)
         self.assertEqual(
             {p.relative_to(REPO_ROOT).as_posix() for p in outputs}, set(TARGET_FILES)
@@ -190,6 +192,293 @@ class CorpusTests(unittest.TestCase):
         self.assertFalse(gp.claude_match("npm --help", "* --help *"))
 
 
+class CodexEmitterTests(unittest.TestCase):
+    """The argv-prefix translation: never broader than the matrix."""
+
+    def setUp(self) -> None:
+        self.pairs = gp.codex_rules_for(pm.rules_for("codex"))
+        self.decisions = {
+            tuple(tokens): decision for tokens, decision in self.pairs
+        }
+
+    def test_tokens_translation_table(self) -> None:
+        table = {
+            "git log*": ["git", "log"],
+            "git status*": ["git", "status"],
+            "npm install*": ["npm", "install"],
+            "ls*": ["ls"],
+            "sort *": ["sort"],
+            "sort -o *": ["sort", "-o"],
+            "git branch --list *": ["git", "branch", "--list"],
+            "python3 ~/.agent-toolkit/scripts/work_tracker.py *": [
+                "python3",
+                "~/.agent-toolkit/scripts/work_tracker.py",
+            ],
+            "./scripts/bootstrap-worktree.sh*": ["./scripts/bootstrap-worktree.sh"],
+        }
+        for pattern, tokens in table.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(gp.codex_tokens(pattern), tokens)
+
+    def test_tokens_unrepresentable(self) -> None:
+        for pattern in (
+            "git -C <dir> log*",
+            "git checkout -b * -*f*",
+            "git worktree add*-B*",
+            "git branch",
+            "git branch -v",
+            "env",
+            "pwd",
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertIsNone(gp.codex_tokens(pattern))
+
+    def test_emitted_tiers_and_counts(self) -> None:
+        counts = {
+            decision: sum(1 for _, d in self.pairs if d == decision)
+            for decision in gp.CODEX_PRECEDENCE
+        }
+        self.assertEqual(counts, {"allow": 64, "prompt": 3, "forbidden": 6})
+
+    def test_no_dir_dir_token_or_bare_prefix(self) -> None:
+        for tokens, _decision in self.pairs:
+            self.assertNotIn("<dir>", " ".join(tokens))
+        # A bare command's prefix would grant every trailing argument.
+        for bare in (("env",), ("pwd",), ("git", "branch")):
+            self.assertNotIn(bare, self.decisions)
+
+    def test_unrepresentable_fences_drop_their_allows(self) -> None:
+        self.assertNotIn(("git", "checkout", "-b"), self.decisions)
+        self.assertNotIn(("git", "worktree", "add"), self.decisions)
+        # The representable fences keep theirs.
+        self.assertEqual(self.decisions.get(("git", "worktree", "list")), "allow")
+        self.assertEqual(self.decisions.get(("sort",)), "allow")
+        self.assertEqual(self.decisions.get(("sort", "-o")), "prompt")
+
+    def test_deny_kept_and_wrapped(self) -> None:
+        target = "~/.agent-toolkit/scripts/work_tracker.py"
+        self.assertEqual(self.decisions.get(("python3", target)), "allow")
+        for prefix in (
+            ("python3", target, "prune"),
+            ("WORK_TRACKER_AGENT=1", "python3", target, "prune"),
+            ("env", "WORK_TRACKER_AGENT=1", "python3", target, "prune"),
+        ):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(self.decisions.get(prefix), "forbidden")
+
+    def test_unrepresentable_deny_raises(self) -> None:
+        rules = {
+            Tier.ALLOW: (
+                "python3 ~/.agent-toolkit/scripts/work_tracker.py *",
+            ),
+            Tier.ASK: (),
+            Tier.DENY: ("python3 ~/.agent-toolkit/scripts/work_tracker.py -* -*x",),
+        }
+        with self.assertRaises(gp.GenerationError):
+            gp.codex_rules_for(rules)
+
+    def test_wrapped_fence_equal_to_the_allow_tail_forbids_the_allow(self) -> None:
+        # Synthetic overlap: the whole fence is the allow's own tail, so every
+        # command the allow grants is the gated one — the allow must not
+        # survive as an allow.
+        rules = {
+            Tier.ALLOW: ("env runner x *",),
+            Tier.ASK: (),
+            Tier.DENY: ("runner x *",),
+        }
+        pairs = gp.codex_rules_for(rules)
+        same = [d for t, d in pairs if t == ("env", "runner", "x")]
+        self.assertEqual(same, ["forbidden"])  # emitted once, at the fence
+        self.assertNotIn("allow", [d for _t, d in pairs])
+
+    def test_wildcard_leading_fence_token_drops_the_allow(self) -> None:
+        # A fence whose token starts with a wildcard can land anywhere, so it
+        # overlaps the allow and the allow must not survive.
+        rules = {
+            Tier.ALLOW: ("runner read x *",),
+            Tier.ASK: ("runner * --force*",),
+            Tier.DENY: (),
+        }
+        self.assertEqual(gp.codex_rules_for(rules), [])
+
+    def test_unrepresentable_fence_shadows_a_wrapped_allow(self) -> None:
+        # The same fence behind a wrapper: `env runner read --force` would be
+        # granted by the allow, so the allow goes too (a prompt, not an allow).
+        rules = {
+            Tier.ALLOW: ("env runner read *",),
+            Tier.ASK: ("runner * --force*",),
+            Tier.DENY: (),
+        }
+        self.assertEqual(gp.codex_rules_for(rules), [])
+
+    def test_fence_ending_inside_the_allow_drops_its_tail(self) -> None:
+        # A representable gate that starts and ends inside a longer allow
+        # prefix: forbid the prefix that ends where the gate ends.
+        rules = {
+            Tier.ALLOW: ("env runner write secret now *",),
+            Tier.ASK: (),
+            Tier.DENY: ("runner write secret *",),
+        }
+        pairs = dict(gp.codex_rules_for(rules))
+        self.assertEqual(
+            pairs.get(("env", "runner", "write", "secret")), "forbidden"
+        )
+        self.assertEqual(
+            gp.codex_verdict(
+                list(gp.codex_rules_for(rules)), "env runner write secret now"
+            ),
+            "deny",
+        )
+
+    def test_dir_token_fence_shadows_a_literal_allow(self) -> None:
+        # `<dir>` stands for one arbitrary argument, so a literal allow under
+        # it overlaps, and the fence has no Codex spelling: drop the allow.
+        rules = {
+            Tier.ALLOW: ("git -C repo status *",),
+            Tier.ASK: ("git -C <dir> commit*",),
+            Tier.DENY: (),
+        }
+        self.assertEqual(gp.codex_rules_for(rules), [])
+
+    def test_representable_fence_keeps_a_wrapped_allow(self) -> None:
+        # A representable fence is emitted, and so is its wrapped form: the
+        # allow survives for everything else, the gate wins for its subset.
+        rules = {
+            Tier.ALLOW: ("env runner read *",),
+            Tier.ASK: (),
+            Tier.DENY: ("runner read secret *",),
+        }
+        pairs = gp.codex_rules_for(rules)
+        decisions = {
+            tokens: [d for t, d in pairs if t == tokens]
+            for tokens in dict(pairs)
+        }
+        self.assertEqual(decisions[("env", "runner", "read")], ["allow"])
+        self.assertEqual(decisions[("runner", "read", "secret")], ["forbidden"])
+        self.assertEqual(
+            decisions[("env", "runner", "read", "secret")], ["forbidden"]
+        )
+
+    def test_output_shape_is_one_rule_per_line(self) -> None:
+        seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
+        rules = [line for line in seed.splitlines() if line.startswith("prefix_rule(")]
+        self.assertEqual(len(rules), 73)
+        for line in rules:
+            self.assertRegex(
+                line,
+                r'^prefix_rule\(pattern=\[.+, decision="(allow|prompt|forbidden)"\)$',
+            )
+        for section in ("# allow", "# prompt", "# forbidden"):
+            self.assertIn(section, seed)
+
+    def test_home_expansion_survives_a_delimiter_inside_a_literal(self) -> None:
+        # A pattern whose path contains the field separator must still parse:
+        # the split takes the last ", decision=", never one inside the literal.
+        seed = (
+            'prefix_rule(pattern=["runner", "~/a, decision=b"], '
+            'decision="allow")\n'
+        )
+        expanded = gp.expand_codex_paths(seed, Path("/home/u"))
+        expected = (
+            'prefix_rule(pattern=["runner", "'
+            + "/home/u/a, decision=b"
+            + '"], '
+            + 'decision="allow")\n'
+        )
+        self.assertEqual(expanded, expected)
+
+    def test_home_expansion_rewrites_only_rule_literals(self) -> None:
+        seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
+        home = Path('/tmp/home with "quotes" and \\ backslash')
+        expanded = gp.expand_codex_paths(seed, home)
+        self.assertIn('# Generated by agent-scripts/gen_permissions.py', expanded)
+        self.assertIn("the seeding machine's home substituted", expanded)
+        self.assertNotIn("'" + str(home) + "'", expanded)
+        expanded_rules = [line for line in expanded.splitlines() if line.startswith("prefix_rule(")]
+        self.assertEqual(len(expanded_rules), 73)
+        for line in expanded_rules:
+            self.assertNotIn("~/.", line)
+            # Each pattern list must still parse as Python/Starlark literals.
+            literal = line[len("prefix_rule(pattern=") : line.index(", decision=")]
+            tokens = ast.literal_eval(literal)
+            self.assertIsInstance(tokens, list)
+            self.assertTrue(all(isinstance(token, str) for token in tokens))
+        self.assertIn(json.dumps(str(home))[1:-1], expanded)
+
+
+def _pairs_from_seed_text(text: str) -> list[tuple[tuple[str, ...], str]]:
+    """Parse a rendered rules file back into (prefix, decision) pairs."""
+    pairs: list[tuple[tuple[str, ...], str]] = []
+    for line in text.splitlines():
+        if not line.startswith("prefix_rule(pattern="):
+            continue
+        literal = line[len("prefix_rule(pattern=") : line.index(", decision=")]
+        decision = line.rsplit('decision="', 1)[1][:-2]
+        pairs.append((tuple(json.loads(literal)), decision))
+    return pairs
+
+
+class CodexVerdictTests(unittest.TestCase):
+    """Emitted policy vs. the matrix, through the argv-prefix model.
+
+    ``self.pairs`` comes from the *committed seed text*, so a change to a token
+    or a decision in what actually ships is caught here, not only in the
+    renderer's in-memory pairs.
+    """
+
+    def setUp(self) -> None:
+        seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
+        self.pairs = _pairs_from_seed_text(seed)
+        self.claude = _compiled_json("claude/settings.json")["permissions"]
+
+    def test_every_allow_prefix_is_allowed(self) -> None:
+        for tokens, decision in self.pairs:
+            if decision != "allow":
+                continue
+            with self.subTest(tokens=tokens):
+                self.assertEqual(gp.codex_verdict(self.pairs, " ".join(tokens)), "allow")
+
+    def test_every_fence_fires(self) -> None:
+        expected = {"prompt": "ask", "forbidden": "deny"}
+        for tokens, decision in self.pairs:
+            if decision == "allow":
+                continue
+            with self.subTest(tokens=tokens):
+                verdict = gp.codex_verdict(self.pairs, " ".join(tokens) + " x")
+                self.assertEqual(verdict, expected[decision])
+
+    def test_dangerous_corpus_commands_are_not_allowed(self) -> None:
+        home = "/home/u"
+        raw = [
+            "git branch -D x",
+            "git worktree add -B topic ../wt",
+            "git checkout -b foo -f",
+            "git -C r reset",
+            "sort -o out in",
+            "git difftool -y -x sh",
+            "python3 ~/.agent-toolkit/scripts/work_tracker.py prune",
+            "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py prune",
+            "env WORK_TRACKER_AGENT=1 python3 "
+            "~/.agent-toolkit/scripts/work_tracker.py prune",
+        ]
+        for command in raw:
+            with self.subTest(command=command):
+                self.assertNotEqual(gp.claude_verdict(self.claude, command), "allow")
+                self.assertNotEqual(gp.codex_verdict(self.pairs, command), "allow")
+        # Same check on the shapes the live copy actually carries: the tracked
+        # seed is passed through the same transform the installer applies.
+        seed_text = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
+        expanded = _pairs_from_seed_text(gp.expand_codex_paths(seed_text, Path(home)))
+        for command in (
+            f"python3 {home}/.agent-toolkit/scripts/work_tracker.py prune",
+            f"python3 {home}/.agent-toolkit/scripts/work_tracker.py show 1",
+        ):
+            with self.subTest(command=command):
+                verdict = gp.codex_verdict(expanded, command)
+                expected = "deny" if command.endswith("prune") else "allow"
+                self.assertEqual(verdict, expected)
+
+
 class CliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = _scratch_root()
@@ -206,6 +495,10 @@ class CliTests(unittest.TestCase):
                 original = path.read_text(encoding="utf-8")
                 if rel.endswith(".ts"):
                     stale = original.replace('"pwd",', '"pwdx",', 1)
+                elif rel.endswith(".rules"):
+                    stale = original.replace(
+                        'pattern=["git", "status"]', 'pattern=["git", "statusx"]', 1
+                    )
                 else:
                     stale = original.replace('"ask"', '"allow"', 1).replace(
                         "git commit*", "git commitx*", 1
@@ -277,7 +570,38 @@ class CliTests(unittest.TestCase):
         code, out, _ = _run(["--stdout", "--repo-root", str(self.root)])
         self.assertEqual(code, 0)
         self.assertIn("claude/settings.json", out)
+        self.assertIn("codex/rules/agent-toolkit.rules", out)
         self.assertEqual(settings.read_text(encoding="utf-8"), "{}\n")
+
+    def test_check_flags_a_crlf_only_change(self) -> None:
+        path = self.root / gp.CODEX_SEED
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        code, _, err = _run(["--check", "--repo-root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertIn("codex/rules/agent-toolkit.rules", err)
+
+    def test_rewrite_repairs_a_crlf_seed(self) -> None:
+        path = self.root / gp.CODEX_SEED
+        path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(_run(["--repo-root", str(self.root)])[0], 0)
+        self.assertEqual(_run(["--check", "--repo-root", str(self.root)])[0], 0)
+        self.assertNotIn(b"\r\n", path.read_bytes())
+
+    def test_check_flags_a_missing_codex_seed(self) -> None:
+        (self.root / gp.CODEX_SEED).unlink()
+        code, _, err = _run(["--check", "--repo-root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertIn("codex/rules/agent-toolkit.rules", err)
+
+    def test_rewrite_bootstraps_a_missing_codex_seed(self) -> None:
+        path = self.root / gp.CODEX_SEED
+        path.unlink()
+        self.assertEqual(_run(["--repo-root", str(self.root)])[0], 0)
+        self.assertEqual(
+            path.read_text(encoding="utf-8"),
+            (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8"),
+        )
+        self.assertEqual(_run(["--check", "--repo-root", str(self.root)])[0], 0)
 
 
 class AuditLiveTests(unittest.TestCase):
@@ -293,6 +617,11 @@ class AuditLiveTests(unittest.TestCase):
         self.opencode_live.write_text(outputs[REPO_ROOT / "opencode/opencode.jsonc"])
         self.local = self.home / ".claude" / "settings.local.json"
         self.local.write_text('{"permissions": {"allow": ["Bash(rm *)"]}}\n')
+        self.codex_live = self.home / ".codex" / "rules" / "agent-toolkit.rules"
+        self.codex_live.parent.mkdir(parents=True)
+        self.codex_live.write_text(
+            gp.expand_codex_paths(outputs[REPO_ROOT / gp.CODEX_SEED], self.home)
+        )
 
     def _audit(self) -> tuple[int, str]:
         out = io.StringIO()
@@ -385,11 +714,66 @@ class AuditLiveTests(unittest.TestCase):
     def test_audit_never_writes_and_ignores_settings_local(self) -> None:
         stamps = {
             p: (p.read_bytes(), p.stat().st_mtime_ns)
-            for p in (self.claude_live, self.opencode_live, self.local)
+            for p in (
+                self.claude_live,
+                self.opencode_live,
+                self.local,
+                self.codex_live,
+            )
         }
         self._audit()
         for path, stamp in stamps.items():
             self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), stamp)
+
+    def test_codex_missing_file_is_skipped(self) -> None:
+        self.codex_live.unlink()
+        code, out = self._audit()
+        self.assertEqual(code, 0, out)
+        self.assertIn("Codex", out)
+        self.assertIn("not present — skipped", out)
+
+    def test_codex_matching_file_reports_match(self) -> None:
+        code, out = self._audit()
+        self.assertEqual(code, 0, out)
+        self.assertIn("matches the seed (73 rules)", out)
+
+    def test_codex_stale_file_is_drift(self) -> None:
+        self.codex_live.write_text(
+            self.codex_live.read_text().replace(
+                'prefix_rule(pattern=["git", "status"], decision="allow")\n', ""
+            )
+        )
+        code, out = self._audit()
+        self.assertEqual(code, 1)
+        self.assertIn("72 live vs 73 seed rules", out)
+
+    def test_codex_symlinked_file_is_never_a_match(self) -> None:
+        # Codex ignores symlinked .rules files, so a link that reads back
+        # identically must not be reported as matching.
+        expanded = gp.expand_codex_paths(
+            (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8"), self.home
+        )
+        elsewhere = self.home / "agent-toolkit-copy.rules"
+        elsewhere.write_text(expanded, encoding="utf-8")
+        self.codex_live.unlink()
+        self.codex_live.symlink_to(elsewhere)
+        code, out = self._audit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("symlinked", out)
+
+    def test_codex_path_that_is_not_a_file_is_drift(self) -> None:
+        self.codex_live.unlink()
+        self.codex_live.mkdir()
+        code, out = self._audit()
+        self.assertEqual(code, 1, out)
+        self.assertIn("not a regular file", out)
+
+    def test_codex_unreadable_file_is_drift(self) -> None:
+        self.codex_live.unlink()
+        self.codex_live.write_bytes(b"\xff\xfe not utf-8")
+        code, out = self._audit()
+        self.assertEqual(code, 1)
+        self.assertIn("unreadable", out)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@ runs. It:
 - blocks every real `subprocess.Popen` (so `run`, `call` and
   `check_output` too),
 - blocks writes, deletes, renames and `mkdir` under the **real**
-  `~/.claude`, `~/.config`, `~/.local/state/agent-toolkit`, and
+  `~/.claude`, `~/.codex`, `~/.config`, `~/.local/state/agent-toolkit`, and
   `~/.agent-toolkit`,
 - scrubs harness-injected git config environment variables (`GIT_CONFIG_COUNT`,
   `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_PARAMETERS`) so
@@ -150,8 +150,8 @@ unittest-style file calls `test_bootstrap.run_unittest_main()` from its
   constants is imported — that is why the `import test_bootstrap` line
   sits at the top of the file, not in `__main__`).
 - Path mutation guards are active for both tiers: writes to `~/.claude`,
-  `~/.config`, `~/.local/state/agent-toolkit`, and `~/.agent-toolkit` are
-  blocked.
+  `~/.codex`, `~/.config`, `~/.local/state/agent-toolkit`, and
+  `~/.agent-toolkit` are blocked.
 
 ### Direct-run divergences from pytest
 

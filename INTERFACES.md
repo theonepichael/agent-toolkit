@@ -674,10 +674,10 @@ gen_permissions.py — compile the shared bash-permission matrix into every seed
 
 - Installed at: `~/.agent-toolkit/scripts/gen_permissions.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): Compile permission_matrix.py into the Claude, opencode and Pi seeds.
+- CLI (`argparse`): Compile permission_matrix.py into the Claude, opencode, Pi and Codex seeds.
   - `--check` — exit 1 if any target differs from compiled output
   - `--stdout` — print rendered targets and write nothing
-  - `--audit-live` — read-only: compare live Claude/opencode permission rules to the seeds
+  - `--audit-live` — read-only: compare live Claude/opencode/Codex rules to the seeds
   - `--home` — home directory whose live configs --audit-live reads (default: $HOME)
   - `--repo-root` — repository root directory (default: parent of agent-scripts/)
   - `--quiet/-q`
@@ -691,13 +691,19 @@ gen_permissions.py — compile the shared bash-permission matrix into every seed
   - `emit_opencode(rules: dict[Tier, tuple[str, ...]]) -> dict[str, str]` — opencode ``permission.bash``: last match wins, so allow < ask < deny.
   - `emit_pi_region(rules: dict[Tier, tuple[str, ...]]) -> str` — The text between (and including) the permission-gate.ts anchors.
   - `splice_region(text: str, region: str, *, where: str) -> str` — Replace the single anchored region in ``text`` with ``region``.
+  - `codex_tokens(pattern: str) -> list[str] | None` — Neutral pattern -> Codex argv prefix, or ``None`` when unrepresentable.
+  - `codex_rules_for(rules: dict[Tier, tuple[str, ...]]) -> list[tuple[tuple[str, ...], str]]` — Compile one target's neutral rules into Codex ``(prefix, decision)`` pairs.
+  - `emit_codex(pairs: list[tuple[tuple[str, ...], str]]) -> str` — The whole codex/rules/agent-toolkit.rules file.
+  - `expand_codex_paths(text: str, home: Path) -> str` — Rewrite the ``~/`` pattern literals in a rendered Codex seed for ``home``.
   - `compile_permissions(repo_root: Path) -> dict[Path, str]` — Render every target; raises GenerationError on an invalid matrix or target.
   - `scan_command(command: str) -> tuple[list[str], bool, bool]` — Quote-aware split into segments, as Pi's scanCommand does.
   - `claude_match(command: str, glob: str) -> bool` — Claude Code's documented Bash-rule glob (code.claude.com/docs/en/permissions).
   - `claude_verdict(perms: dict[str, object], command: str) -> str` — Rules-only Claude verdict: deny > ask > allow per segment, default ask.
   - `opencode_match(command: str, pattern: str) -> bool` — Transcription of opencode's ``Wildcard.match`` (binary 0.0.0-dev-202609250015).
   - `opencode_verdict(bash: dict[str, object], command: str) -> str` — opencode verdict: the last matching ``permission.bash`` entry, per segment.
-  - `audit_live(repo_root: Path, home: Path) -> tuple[int, list[str]]` — Compare live Claude/opencode permission rules to the generated seeds.
+  - `codex_verdict(pairs: list[tuple[tuple[str, ...], str]], command: str) -> str` — Codex verdict: the most restrictive matching argv prefix, per segment.
+  - `audit_live(repo_root: Path, home: Path) -> tuple[int, list[str]]` — Compare live Claude/opencode/Codex rules to the generated seeds.
+  - `audit_codex(home: Path, seed_text: str) -> tuple[bool, list[str]]` — Compare the live Codex rules file to the home-expanded seed.
 - Tested by: `test/test_gen_permissions.py`, `test/test_install.py`, `test/test_settings_seed_drift_check.py`
 
 ### `agent-scripts/gen_shell_completion.py`
@@ -2471,6 +2477,7 @@ are copy-once seeds for exactly that reason.
 | `pi/test/work-tracker-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/tsconfig.json` | not symlinked by `links.toml` |
 | `codex/CLAUDE_CODE_PARITY.md` | not symlinked by `links.toml` |
+| `codex/rules/agent-toolkit.rules` | not symlinked by `links.toml` |
 
 ---
 
@@ -2533,6 +2540,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `migrate_herdr_hook_ownership(ctx: Context) -> None` — Move already-installed machines to herdr-owned hook wiring, once.
   - `seed_agy_hooks(ctx: Context) -> tuple[str, str]` — Seed ~/.gemini/config/hooks.json (agy), if agy was selected.
   - `seed_pi_settings(ctx: Context) -> tuple[str, str]` — Seed ~/.pi/agent/settings.json, if Pi was selected.
+  - `sync_codex_rules(ctx: Context) -> bool` — Write ``~/.codex/rules/agent-toolkit.rules`` from the generated seed.
   - `seed_opencode_config(ctx: Context) -> tuple[str, str]` — Seed ~/.config/opencode/opencode.jsonc, if opencode was selected.
   - `merge_opencode_cli_config(ctx: Context) -> None` — Manage the agent-toolkit keybind inside the user's ``cli.json``.
   - `sync_codex_skills(ctx: Context) -> list[str]` — Copy each ``codex/skills/<name>/SKILL.md`` into ``~/.codex/skills/<name>/``.

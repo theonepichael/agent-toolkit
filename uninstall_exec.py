@@ -152,6 +152,8 @@ def _uninstall_owned_destinations(
         destinations.append(ctx.home / ".pi" / "agent" / "settings.json")
     if ctx.has_harness("agy"):
         destinations.append(ctx.home / ".gemini" / "config" / "hooks.json")
+    if ctx.has_harness("codex"):
+        destinations.append(ctx.home / ".codex" / "rules" / "agent-toolkit.rules")
     return destinations
 
 

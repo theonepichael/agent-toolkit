@@ -11,7 +11,9 @@ bash allow / ask / deny policy for every harness's global seed.
 - `opencode/opencode.jsonc`, in `permission.bash` only (`external_directory`
   is still hand-authored);
 - `pi/extensions/permission-gate.ts`, between the
-  `// <permission-matrix:begin>` and `// <permission-matrix:end>` anchors.
+  `// <permission-matrix:begin>` and `// <permission-matrix:end>` anchors;
+- `codex/rules/agent-toolkit.rules`, whole — the Codex seed, written on every
+  install as `~/.codex/rules/agent-toolkit.rules`.
 
 Before it existed, these lists were kept by hand and drifted apart. Claude
 had 3 allows where opencode had 86, and only Claude had the
@@ -44,9 +46,38 @@ had 3 allows where opencode had 86, and only Claude had the
     precedence.
   - opencode gets `"*": "ask"`, then allows, then asks, then denies, since
     the last match wins.
+  - Codex gets exact argv prefixes, since its pattern elements are literals
+    (or unions of literals) and the most restrictive of the matching rules
+    wins (`forbidden > prompt > allow`).
   - Pi gets string arrays in neutral syntax, compiled by `patternToRegExp`.
   - Ask and deny rules are emitted twice for the glob targets: bare and
     behind a leading `* `.
+- **Codex's translation is lossy in the safe direction.** `codex_tokens()`
+  returns `None` for a pattern Codex cannot spell — a `<dir>` token, a
+  wildcard inside a token, or a bare literal, whose prefix would grant
+  trailing arguments (`git branch` → `git branch -D x`, `env` → any command).
+  A `None` allow is dropped (Codex prompts), a `None` deny raises. A fence
+  (ask/deny) that shadows an allow keeps it only when the emitter can re-emit
+  the gate; an unrepresentable fence (`git checkout -b * -*f*`,
+  `git worktree add*-B*`, any `<dir>` gate — which can land on a literal
+  `git -C repo …` allow) drops the allow instead, including when it would
+  start at a wrapped allow's boundary. Neutral ask/deny rules match after any
+  whitespace, so every representable gate gets the rule for the alignment it
+  can gate: one that runs off the allow's end (`WORK_TRACKER_AGENT=1 python3 …
+  prune`) or one that ends inside it. Those wrapper rules are inert in
+  0.174.0 (a command with an assignment prefix is not split by Codex, so it
+  prompts before any rule applies); they are emitted so the argv-level policy
+  stays complete, and so a Codex that starts splitting assignments cannot open
+  the gap. A fence that only appears after a *repeated* command word
+  (`sort sort -o out`) has no spelling at all — the one residual.
+- **Codex's live copy differs from the tracked seed by one substitution.**
+  `expand_codex_paths()` rewrites each `"~/…"` literal to the seeding
+  machine's home, because a command containing shell expansion is not split
+  by Codex and can never match a rule (probed 0.174.0, alongside: every
+  `.rules` file in `~/.codex/rules/` loads, a symlinked one is silently
+  ignored, and TUI approvals append to `default.rules`). `--audit-live`
+  therefore compares against the expanded text, and reports a symlinked live
+  file as invalid drift rather than a match.
 - **CLI.**
   - Running it with no flags rewrites the targets, each by an atomic
     replace after a fresh read.
@@ -54,9 +85,12 @@ had 3 allows where opencode had 86, and only Claude had the
     the test suite.
   - `--stdout` prints the rendered targets and writes nothing.
   - `--audit-live` is a read-only seed-to-live comparison for
-    `~/.claude/settings.json` (or the work seed, by profile marker) and
-    `~/.config/opencode/opencode.jsonc`. It never touches
-    `settings.local.json`.
+    `~/.claude/settings.json` (or the work seed, by profile marker),
+    `~/.config/opencode/opencode.jsonc` and
+    `~/.codex/rules/agent-toolkit.rules`. It never touches
+    `settings.local.json`, and it never parses Codex's Starlark beyond
+    counting `prefix_rule(` calls: equality is the judgement, and an
+    unreadable or symlinked live file is drift.
   - Exit 2 means an invalid matrix or an unreadable target.
 - **Matchers.** `claude_verdict` and `opencode_verdict` model the
   documented and binary-verified matching. They back the shared corpus in
@@ -68,8 +102,16 @@ had 3 allows where opencode had 86, and only Claude had the
 
 ## Explicit non-goals
 
-- Codex's `.codex/rules/default.rules` and the repo-local
-  `.claude/settings.json` are not generated.
+- The repo-local `.claude/settings.json` is not generated. Codex's
+  `~/.codex/rules/default.rules` is not generated either — that file is
+  Codex's own, holding the approvals its TUI records; only
+  `agent-toolkit.rules` beside it is ours.
+- Neutral ask/deny rules that fire behind a wrapper Codex cannot see (`nice
+  -n 5 …`, `timeout 60 …`) and commands Codex refuses to split (an
+  assignment, `~`, a substitution, a redirection, a wildcard) fall back to a
+  prompt. A prefix model cannot express "matches later in this command", so
+  a fence that only appears after a duplicated command word
+  (`sort sort -o out`) is not enforced either.
 - `~/.claude/settings.local.json` is never read or written.
 - Live configs are not rewritten wholesale. `settings_seed_drift_check.py
   fix` adds seed rules to live (allows go right after opencode's catch-all;

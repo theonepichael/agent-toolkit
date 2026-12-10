@@ -3,8 +3,9 @@
 
 The single hand-edited source of allow / ask / deny policy for bash commands.
 ``gen_permissions.py`` compiles it into ``claude/settings.json``,
-``claude/settings.work.json``, ``opencode/opencode.jsonc`` (``permission.bash``)
-and the generated region of ``pi/extensions/permission-gate.ts``. Edit this
+``claude/settings.work.json``, ``opencode/opencode.jsonc`` (``permission.bash``),
+the generated region of ``pi/extensions/permission-gate.ts`` and
+``codex/rules/agent-toolkit.rules``. Edit this
 file, never those copies, then run ``python3 agent-scripts/gen_permissions.py``.
 
 Neutral pattern grammar (every emitter must reproduce it):
@@ -52,6 +53,7 @@ TARGETS: dict[str, str] = {
     "claude-work": "claude",
     "opencode": "opencode",
     "pi": "pi",
+    "codex": "codex",
 }
 
 # Targets whose rule syntax can express each grammar token literally. A target
@@ -260,10 +262,17 @@ _GLOB_DIR_REASON = (
     "spaces, so it cannot constrain <dir> to one argument: `git -C * log*` would "
     "allow `git -C r reset --hard logfile`."
 )
+_CODEX_DIR_REASON = (
+    "Codex matches a rule as an exact argv prefix and its pattern elements are "
+    "literals or unions of literals — there is no wildcard element, so <dir> "
+    "has no spelling at all; an unconstrained prefix would allow "
+    "`git -C r reset --hard logfile`."
+)
 
 _HERDR_QUEUE_RUNNER_REASON = (
     "herdr_queue_runner.py launches workers and types into other agents' panes; "
-    "only Claude Code, which runs the foreman, allows it without a prompt."
+    "only Claude Code runs the foreman, so opencode, Pi and Codex must prompt "
+    "for it."
 )
 
 EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
@@ -293,6 +302,12 @@ EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
     *(
         TokenException(t, DIR_TOKEN, _GLOB_DIR_REASON)
         for t in ("claude", "claude-work", "opencode")
+    ),
+    TokenException("codex", DIR_TOKEN, _CODEX_DIR_REASON),
+    PatternException(
+        "codex",
+        f"python3 {_SCRIPTS}/herdr_queue_runner.py *",
+        _HERDR_QUEUE_RUNNER_REASON,
     ),
 )
 

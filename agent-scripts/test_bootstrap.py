@@ -62,6 +62,7 @@ REAL_HOME = Path(os.path.expanduser("~")).resolve()
 
 GUARDED_HOME_SUBDIRS: list[Path] = [
     REAL_HOME / ".claude",
+    REAL_HOME / ".codex",
     REAL_HOME / ".config",
     REAL_HOME / ".local" / "state" / "agent-toolkit",
     REAL_HOME / ".agent-toolkit",
