@@ -686,12 +686,29 @@ def _resolve_cli_roots() -> Mapping[str, Path | None] | None:
 
 
 def _report_skips(skipped: list[SkippedRecord], *, verbose: bool) -> None:
-    """Print skip diagnostics to stderr, but only under --verbose."""
+    """Name unopenable stores on stderr always; decode skips only with -v.
 
-    if not verbose:
-        return
+    Every kind other than "decode" is a store-level failure and gets one line
+    per (harness, path), even under --quiet: an unreadable store must never
+    look like an empty one. Per-record decode diagnostics stay verbose-only.
+    """
+
+    stores: dict[tuple[str, Path], list[str]] = {}
     for s in skipped:
-        print(f"skipped {s.harness} {s.path}: {s.reason}", file=sys.stderr)
+        if s.kind == "decode":
+            if verbose:
+                print(f"skipped {s.harness} {s.path}: {s.reason}", file=sys.stderr)
+            continue
+        reasons = stores.setdefault((s.harness, s.path), [])
+        safe_reason = s.reason.replace("\n", "\\n").replace("\r", "\\r")
+        if safe_reason not in reasons:
+            reasons.append(safe_reason)
+    for (harness, path), reasons in stores.items():
+        safe_path = str(path).replace("\n", "\\n").replace("\r", "\\r")
+        print(
+            f"unreadable {harness} store {safe_path}: {'; '.join(reasons)}",
+            file=sys.stderr,
+        )
 
 
 # ── Adapters ──────────────────────────────────────────────────────────────

@@ -1552,6 +1552,143 @@ class TestSessionQueryService(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(err.getvalue(), "")
 
+    @pytest.mark.regression(
+        "unreadable-store-default-cost",
+        "AssertionError: 'unreadable opencode store /tmp/tmp7qypdwuy/cost-unreadable.db' not found in ''",
+    )
+    def test_cost_cli_names_unreadable_store_without_verbose(self) -> None:
+        db_path = self.root / "cost-unreadable.db"
+        _opencode_db(db_path)
+        with _forced_ro_failure(db_path):
+            with mock.patch.object(
+                analyze_sessions,
+                "_resolve_cli_roots",
+                return_value={"opencode": db_path},
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = analyze_sessions.main(
+                        ["cost", "--harness", "opencode", "--json", "--by", "total"]
+                    )
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue()), [])
+        self.assertIn(f"unreadable opencode store {db_path}", err.getvalue())
+
+        with _forced_ro_failure(db_path):
+            with mock.patch.object(
+                analyze_sessions,
+                "_resolve_cli_roots",
+                return_value={"opencode": db_path},
+            ):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = analyze_sessions.main(
+                        [
+                            "cost",
+                            "--harness",
+                            "opencode",
+                            "--json",
+                            "--by",
+                            "total",
+                            "--quiet",
+                        ]
+                    )
+        self.assertEqual(rc, 0)
+        self.assertIn(f"unreadable opencode store {db_path}", err.getvalue())
+
+        empty_pi = self.root / "empty-pi"
+        empty_pi.mkdir()
+        with mock.patch.object(
+            analyze_sessions, "_resolve_cli_roots", return_value={"pi": empty_pi}
+        ):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = analyze_sessions.main(["cost", "--harness", "pi", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue()), [])
+        self.assertEqual(err.getvalue(), "")
+
+        empty_db = self.root / "cost-empty.db"
+        _opencode_db(empty_db)
+        with sqlite3.connect(empty_db) as conn:
+            conn.execute("DELETE FROM part")
+            conn.execute("DELETE FROM message")
+            conn.execute("DELETE FROM session")
+        for path in (self.root / "cost-missing.db", empty_db):
+            with mock.patch.object(
+                analyze_sessions,
+                "_resolve_cli_roots",
+                return_value={"opencode": path},
+            ):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = analyze_sessions.main(
+                        ["cost", "--harness", "opencode", "--json", "--by", "total"]
+                    )
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out.getvalue()), [])
+            self.assertEqual(err.getvalue(), "")
+
+    @pytest.mark.regression(
+        "unreadable-store-dedupe",
+        "AssertionError: 0 != 3",
+    )
+    def test_report_skips_dedupes_store_failures_and_keeps_decode_verbose(
+        self,
+    ) -> None:
+        store = self.root / "reporter.db"
+        weird_store = self.root / "line\nbreak.db"
+        skips = [
+            analyze_sessions.SkippedRecord(
+                path=store, harness="opencode", kind="db", reason="unreadable db: first"
+            ),
+            analyze_sessions.SkippedRecord(
+                path=store,
+                harness="opencode",
+                kind="db",
+                reason="unreadable db: second",
+            ),
+            analyze_sessions.SkippedRecord(
+                path=store, harness="opencode", kind="db", reason="unreadable db: first"
+            ),
+            analyze_sessions.SkippedRecord(
+                path=store,
+                harness="opencode",
+                kind="decode",
+                line_number=3,
+                reason="invalid JSON",
+            ),
+            analyze_sessions.SkippedRecord(
+                path=weird_store, harness="copilot", kind="io", reason="unreadable: x"
+            ),
+            analyze_sessions.SkippedRecord(
+                path=store, harness="pi", kind="future-kind", reason="new failure"
+            ),
+        ]
+        for verbose in (False, True):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                analyze_sessions._report_skips(skips, verbose=verbose)
+            lines = err.getvalue().splitlines()
+            store_lines = [line for line in lines if line.startswith("unreadable ")]
+            self.assertEqual(len(store_lines), 3)
+            opencode_line = next(
+                line for line in store_lines if line.startswith("unreadable opencode store ")
+            )
+            prefix = f"unreadable opencode store {store}: "
+            self.assertTrue(opencode_line.startswith(prefix))
+            reasons = opencode_line[len(prefix) :].split("; ")
+            self.assertEqual(reasons, ["unreadable db: first", "unreadable db: second"])
+            weird_line = next(
+                line for line in store_lines if line.startswith("unreadable copilot store ")
+            )
+            self.assertIn("line\\nbreak.db", weird_line)
+            self.assertTrue(
+                any(line.startswith("unreadable pi store ") for line in store_lines)
+            )
+            decode_lines = [line for line in lines if line.startswith("skipped ")]
+            self.assertEqual(len(decode_lines), 1 if verbose else 0)
+
 
 class TestCliRootResolution(unittest.TestCase):
     def test_resolve_cli_roots_defaults_none(self) -> None:
@@ -2614,6 +2751,68 @@ class TestMilestonesOutput(unittest.TestCase):
         rows = json.loads(buf.getvalue())
         self.assertEqual(rows[0]["harness"], "codex")
         self.assertEqual(rows[0]["status"], "unsupported")
+
+
+    @pytest.mark.regression(
+        "unreadable-store-default-milestones",
+        "AssertionError: 'unreadable opencode store /tmp/tmpk9znrmlx/milestones-unreadable.db' not found in ''",
+    )
+    def test_milestones_json_names_unreadable_store_without_verbose(self) -> None:
+        db_path = self.root / "milestones-unreadable.db"
+        _opencode_db(db_path)
+        buf, err = io.StringIO(), io.StringIO()
+        with _forced_ro_failure(db_path):
+            with contextlib.redirect_stderr(err):
+                rc = analyze_sessions.cmd_milestones(
+                    self._args(harness="opencode"),
+                    roots={"opencode": db_path},
+                    file=buf,
+                )
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue()), [])
+        self.assertIn(f"unreadable opencode store {db_path}", err.getvalue())
+
+        corrupt = self.root / "milestones-corrupt.db"
+        corrupt.write_bytes(b"not a sqlite database")
+        buf, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = analyze_sessions.cmd_milestones(
+                self._args(harness="opencode"),
+                roots={"opencode": corrupt},
+                file=buf,
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue()), [])
+        self.assertIn(f"unreadable opencode store {corrupt}", err.getvalue())
+
+        buf, err = io.StringIO(), io.StringIO()
+        with _forced_ro_failure(db_path):
+            with contextlib.redirect_stderr(err):
+                rc = analyze_sessions.cmd_milestones(
+                    self._args(harness="opencode", quiet=True),
+                    roots={"opencode": db_path},
+                    file=buf,
+                )
+        self.assertEqual(rc, 0)
+        self.assertIn(f"unreadable opencode store {db_path}", err.getvalue())
+
+        empty_db = self.root / "milestones-empty.db"
+        _opencode_db(empty_db)
+        with sqlite3.connect(empty_db) as conn:
+            conn.execute("DELETE FROM part")
+            conn.execute("DELETE FROM message")
+            conn.execute("DELETE FROM session")
+        for path in (self.root / "milestones-missing.db", empty_db):
+            buf, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = analyze_sessions.cmd_milestones(
+                    self._args(harness="opencode"),
+                    roots={"opencode": path},
+                    file=buf,
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue()), [])
+            self.assertEqual(err.getvalue(), "")
 
 
 class TestAgySessionCalls(unittest.TestCase):
