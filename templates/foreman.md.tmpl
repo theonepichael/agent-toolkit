@@ -49,10 +49,16 @@ call cap, send-back, approve and close — as a pi worker does (drill of
 - **Host-restart recovery is untested.** Whether herdr restores an agy pane
   and resumes its session is unknown. Treat an agy worker as lost after a
   restart: check its worktree and relaunch.
-- **Premature done state on turn end.** herdr reports an agy worker `done`
-  whenever a turn ends, including while a background command it started (pytest,
-  an adversarial_review review) is still running. Read the pane before treating a
-  `done` as a settle.
+- **A running background command outlasts the turn.** herdr reports an agy
+  worker `done`/`idle` whenever a turn ends, including while a background
+  command it started (pytest, an adversarial_review review) is still running.
+  `watch` reads the worker's own conversation database
+  (`~/.gemini/antigravity-cli/conversations/<id>.db`, `steps.status`) and holds
+  that `done`/`idle` back until the last running step finishes, so a timeout
+  (`124`) with the worker sitting at `idle`/`done` in `all` is **not** a
+  settle: keep waiting. When that database cannot be read or has an unrecognised shape, `watch` exits
+  `2` — inspect the session record or the pane and launch state instead of
+  treating the worker as finished.
 - **Permission prompts take send-keys, not answer.** `answer` drives only
   question-tool pickers, not agy's own "Run this command?" permission prompt.
   Approving one takes a single `herdr agent send-keys <pane> enter` with option 1
@@ -213,6 +219,18 @@ re-reports the same event. Exit 124 means timeout with nothing to report. The
 limitation to know: it reports current state only, so a transient block that
 resolved before a poll is not reported — for a settle you cannot afford to
 miss, lower `--poll-s`.
+
+Exit `2` is a refusal, not a settle: stderr names every agent whose record
+could not be read (an agy worker's conversation database, for example), and
+when a record was the cause the ordinary report still goes out with a `refused`
+mapping, so a peer that also needed attention in that poll is not dropped. (A
+`--strict` miss or a locked state file refuses before any poll, so that report
+is absent.) A refusal acknowledges nothing by
+itself, so whatever it reported is still pending and the next run re-reports it
+— subject to the same current-state-only caveat above, since a block that
+resolves between invocations is not reported. `--ack`/`--ack-cost` values you
+pass to that run are still saved. Fix or drop the named agent, then watch
+again.
 
 ### Copilot turn failures
 
@@ -524,7 +542,11 @@ FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untrack
 Read that line with `handoff`, never a bare pane read: when a worker's view is
 not at its latest output (herdr shows "Jump to latest message · Ctrl+End") the
 line is simply not in the pane snapshot, while the worker's own session record
-— pi's session log, or Copilot's per-session `events.jsonl` — still has it.
+— pi's session log, Copilot's per-session `events.jsonl`, or AgY's conversation
+transcript under `~/.gemini/antigravity-cli/brain/<conversation-id>/` — still
+has it. `handoff` resolves the worker's harness first and reads only that
+record, so a previous launch of a *different* harness on a reused pane cannot
+answer for this one.
 
 ```bash
 python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py handoff <agent> --expect-pane <pane>
@@ -532,11 +554,14 @@ python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py handoff <agent> --expect-pane 
 
 It prints `{"line": ..., "source": "session"|"pane"}` and exits 3 with
 `needs_manual` when neither the session nor the pane has the line — that is an
-escalation to the operator (step 7), never a guess at the commit. Before
+escalation to the operator (step 7), never a guess at the commit. Exit 2 is a
+refusal instead: an AgY transcript that cannot be read or has an unrecognised
+shape, so inspect that record rather than trusting the pane. Before
 landing, check the returned `slug=`, `branch=` and `commit=` against the item
 you dispatched, the diff you reviewed, and the worktree's current
 `git -C <worktree> rev-parse HEAD`: a send-back can leave an earlier, stale
-handoff line in the same session, and a launch whose ledger record was never
+handoff line in the same session, a prompt or tool-output echo can carry the
+template's placeholder line, and a launch whose ledger record was never
 written can be answered from the previous launch on that pane, so the last
 line is not automatically this landing's line.
 

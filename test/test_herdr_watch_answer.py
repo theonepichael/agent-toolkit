@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
@@ -46,16 +46,33 @@ def _edit_screen(name: str) -> str:
 
 
 class WatchFakeHerdr:
-    """Fake herdr for `watch`: scripted `agent list` responses, last one repeats."""
+    """Fake herdr for `watch`: scripted `agent list` responses, last one repeats.
 
-    def __init__(self, list_script: list[list[dict[str, object]]]) -> None:
+    ``on_poll`` runs before each ``agent list`` is answered, so a test can
+    change the state a poll observes (a database settling, say) and read
+    :attr:`polls` to prove the watcher kept polling.
+    """
+
+    def __init__(
+        self,
+        list_script: list[list[dict[str, object]]],
+        *,
+        on_poll: Callable[[int], None] | None = None,
+    ) -> None:
         self.list_script = list(list_script)
+        self.on_poll = on_poll
         self.last: list[dict[str, object]] = []
         self.calls: list[list[str]] = []
+
+    @property
+    def polls(self) -> int:
+        return len([c for c in self.calls if c[:2] == ["agent", "list"]])
 
     def __call__(self, argv: list[str]) -> dict[str, object]:
         self.calls.append(list(argv))
         if argv[0] == "agent" and argv[1] == "list":
+            if self.on_poll is not None:
+                self.on_poll(self.polls)
             if self.list_script:
                 self.last = self.list_script.pop(0)
             return {"result": {"agents": list(self.last)}}
@@ -1618,11 +1635,13 @@ class HandoffSubcommandFakeHerdr:
         session: object | None = None,
         status: str = "idle",
         pane_text: str = "",
+        agent: str | None = None,
     ) -> None:
         self.pane = pane
         self.session = session
         self.status = status
         self.pane_text = pane_text
+        self.agent = agent
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> dict[str, object]:
@@ -1632,6 +1651,8 @@ class HandoffSubcommandFakeHerdr:
                 "agent_status": self.status,
                 "pane_id": self.pane,
             }
+            if self.agent is not None:
+                agent["agent"] = self.agent
             if self.session is not None:
                 agent["agent_session"] = self.session
             return {"result": {"agent": agent}}
@@ -4250,6 +4271,29 @@ class LaunchLogBackfillWatchTests(WatchTests):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["worker_session"], "/sessions/pi-1.jsonl")
 
+    def test_backfill_records_nothing_when_the_first_field_is_blank(self) -> None:
+        self._seed_launch("w1:p1")
+        state = Path(tempfile.mkdtemp()) / "watch.json"
+        self.run_watch(
+            ["watch", "atk-x-worker", "--state", str(state), "--timeout-s", "1"],
+            WatchFakeHerdr(
+                [[
+                    self._agent_with_session(
+                        "w1:p1",
+                        {
+                            "agent": "agy",
+                            "source": "herdr:antigravity_cli",
+                            "value": "",
+                            "agent_session_path": "/previous/launch.db",
+                        },
+                    )
+                ]]
+            ),
+        )
+        # A blank first field is "absent", never a licence to record a later
+        # one -- that path can belong to a previous launch on this pane.
+        self.assertIsNone(self._records()[0]["worker_session"])
+
     @pytest.mark.regression(
         "watch-backfills-agy-worker-session-id",
         "AssertionError: None != 'conv-9'",
@@ -4309,6 +4353,780 @@ class LaunchLogBackfillWatchTests(WatchTests):
         )
         self.assertFalse(recorded)  # a different session is not yet recorded
         self.assertEqual(self._records()[0]["worker_session"], "old-session")
+
+
+# ── agy workers: handoff transcript and background-step watching ────────────
+
+
+def _agy_brain_logs(conv_id: str) -> Path:
+    return (
+        Path.home()
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / conv_id
+        / ".system_generated"
+        / "logs"
+    )
+
+
+def _agy_agent_session(conv_id: str) -> dict[str, object]:
+    return {"agent": "agy", "source": "herdr:antigravity_cli", "value": conv_id}
+
+
+class AgyHandoffTests(unittest.TestCase):
+    """`handoff` reads an agy worker's line from agy's own transcript.
+
+    Antigravity CLI records one JSONL line per step in
+    ``brain/<id>/.system_generated/logs/transcript_full.jsonl``. The pane is
+    still the fallback. The template line, a user prompt, tool output and
+    ``thinking`` text all carry the marker's shape, so the decoys are written
+    *after* the real line: a whole-file scan, or a scan that accepts every
+    record type, reports the placeholder instead of the handoff.
+    """
+
+    def setUp(self) -> None:
+        self.addCleanup(shutil.rmtree, Path.home() / ".gemini", True)
+        path = herdr_queue_runner.launch_log_file()
+        if path.exists():
+            path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        self.conv_id = uuid4().hex
+        self.logs = _agy_brain_logs(self.conv_id)
+        self.logs.mkdir(parents=True, exist_ok=True)
+
+    def transcript(self, *records: dict[str, object]) -> Path:
+        path = self.logs / "transcript_full.jsonl"
+        _write_session(path, *records)
+        return path
+
+    def append_ledger(
+        self,
+        *,
+        harness: str | None = None,
+        session: str | None = None,
+        pane: str = "w:p1",
+    ) -> None:
+        record: dict[str, object] = {
+            "pane": pane,
+            "agent": "atk-agy",
+            "worker_session": session,
+        }
+        if harness is not None:
+            record["worker_harness"] = harness
+        log = herdr_queue_runner.launch_log_file()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+
+    def run_handoff(
+        self, fake: Callable, pane: str = "w:p1"
+    ) -> tuple[int, str, str]:
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "handoff",
+                "atk-agy",
+                "--expect-pane",
+                pane,
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as e:
+                return int(e.code or 0), out.getvalue(), err.getvalue()
+            return 0, out.getvalue(), err.getvalue()
+
+    def live(self, pane_text: str = "") -> Callable:
+        return HandoffSubcommandFakeHerdr(
+            session=_agy_agent_session(self.conv_id), pane_text=pane_text
+        )
+
+    def assert_refused(self, fake: Callable, *tokens: str) -> None:
+        code, out, err = self.run_handoff(fake)
+        self.assertEqual(code, 2, f"expected a refusal: {out!r} {err!r}")
+        self.assertEqual(out, "")
+        self.assertIn("[herdr_queue_runner]", err)
+        for token in tokens:
+            self.assertIn(token, err)
+
+    @pytest.mark.regression(
+        "handoff-reads-an-agy-transcript",
+        "AssertionError: 3 != 0 :",
+    )
+    def test_reads_the_line_from_the_transcript_and_ignores_later_decoys(self) -> None:
+        self.transcript(
+            {
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": HANDOFF_TEMPLATE_LINE,
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "status": "DONE",
+                "content": f"Landing now.\n{HANDOFF_LINE}\n",
+            },
+            # Everything below carries the marker's shape and comes after the
+            # real line.
+            {"type": "GENERIC", "source": "MODEL", "content": HANDOFF_TEMPLATE_LINE},
+            {
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": HANDOFF_TEMPLATE_LINE,
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "thinking": HANDOFF_TEMPLATE_LINE,
+                "content": "no marker in this response",
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": None,
+                "tool_calls": [
+                    {"name": "run_command", "arguments": HANDOFF_TEMPLATE_LINE}
+                ],
+            },
+            {
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": HANDOFF_TEMPLATE_LINE,
+            },
+            {
+                "type": "CHECKPOINT",
+                "source": "SYSTEM",
+                "content": HANDOFF_TEMPLATE_LINE,
+            },
+            {
+                "type": "ERROR_MESSAGE",
+                "source": "MODEL",
+                "content": HANDOFF_TEMPLATE_LINE,
+            },
+        )
+        code, out, err = self.run_handoff(
+            self.live("Jump to latest message · Ctrl+End")
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_reads_the_fallback_transcript_file(self) -> None:
+        # Some conversations have only `transcript.jsonl`; the line must still
+        # be found there rather than in the pane.
+        self.logs.joinpath("transcript.jsonl").write_text(
+            json.dumps(
+                {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertFalse((self.logs / "transcript_full.jsonl").exists())
+        code, out, err = self.run_handoff(self.live(""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_falls_back_to_the_pane_when_the_transcript_has_no_line(self) -> None:
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "nothing here"}
+        )
+        pane_line = _handoff_line(slug="atk-fallback", commit="def456")
+        code, out, err = self.run_handoff(self.live(pane_line))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": pane_line, "source": "pane"})
+        # Positive control through the new path: the same fixture answers from
+        # the session once the transcript carries the line.
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+        )
+        code, out, err = self.run_handoff(self.live(pane_line))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_needs_manual_only_when_neither_source_has_the_line(self) -> None:
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "nothing here"}
+        )
+        code, out, _ = self.run_handoff(self.live(""))
+        self.assertEqual(code, 3)
+        reason = json.loads(out)["reason"]
+        # A record exists, so this is "a record with no line", not "no record
+        # at all" -- the distinction the agy reader adds.
+        self.assertIn("session record", reason)
+        self.assertNotIn("no worker session record", reason)
+
+    def test_reads_an_agy_ledger_row_when_live_metadata_names_no_harness(self) -> None:
+        self.append_ledger(harness="agy", session=self.conv_id)
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+        )
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(session=None, pane_text="")
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    @pytest.mark.regression(
+        "handoff-ignores-an-older-launch-on-a-reused-pane",
+        "AssertionError: 3 != 0 :",
+    )
+    def test_a_reused_pane_never_answers_with_the_previous_pi_session(self) -> None:
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pi_session = tmp / "pi.jsonl"
+        _write_session(
+            pi_session,
+            _message(
+                "assistant",
+                _text_block(_handoff_line(slug="atk-old", commit="111111")),
+            ),
+        )
+        self.append_ledger(harness="pi", session=str(pi_session))
+        self.append_ledger(harness="agy", session=self.conv_id)  # this launch
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+        )
+        code, out, err = self.run_handoff(self.live(""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_a_live_codex_worker_never_reads_the_older_agy_record(self) -> None:
+        self.append_ledger(harness="agy", session=self.conv_id)
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+        )
+        codex = {"agent": "codex", "kind": "session", "value": "a-codex-rollout"}
+        code, out, _ = self.run_handoff(
+            HandoffSubcommandFakeHerdr(session=codex, pane_text="")
+        )
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "needs_manual")
+        self.assertIn("no worker session record", payload["reason"])
+        # Positive control: the same ledger row and transcript answer when the
+        # live metadata names agy.
+        code, out, err = self.run_handoff(self.live(""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    def test_refuses_an_unterminated_trailing_record(self) -> None:
+        (self.logs / "transcript_full.jsonl").write_text(
+            json.dumps(
+                {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
+            ),
+            encoding="utf-8",
+        )
+        self.assert_refused(self.live(""), "newline", "atk-agy")
+
+    def test_refuses_an_unrecognised_record_type(self) -> None:
+        self.transcript({"type": "MYSTERY", "content": HANDOFF_LINE})
+        self.assert_refused(self.live(""), "MYSTERY", "atk-agy")
+
+    def test_a_truncated_newer_response_is_not_read_as_an_older_handoff(self) -> None:
+        older = _handoff_line(slug="atk-older", commit="111111")
+        newer = _handoff_line(slug="atk-newer", commit="222222")
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": older},
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "",
+                "truncated_fields": ["content"],
+            },
+        )
+        # A truncated response may have cut off a newer handoff line, so the
+        # older one must not be returned as final.
+        self.assert_refused(self.live(""), "truncated", "atk-agy")
+        # Positive control: a later complete response supersedes it.
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": older},
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "MODEL",
+                "content": "",
+                "truncated_fields": ["content"],
+            },
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": newer},
+        )
+        code, out, err = self.run_handoff(self.live(""))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": newer, "source": "session"})
+
+    def test_refuses_a_non_string_content(self) -> None:
+        self.transcript(
+            {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": {"a": 1}}
+        )
+        self.assert_refused(self.live(""), "content", "atk-agy")
+
+    def test_refuses_an_unfamiliar_planner_source(self) -> None:
+        self.transcript(
+            {
+                "type": "PLANNER_RESPONSE",
+                "source": "ASSISTANT",
+                "content": HANDOFF_LINE,
+            }
+        )
+        self.assert_refused(self.live(""), "ASSISTANT", "atk-agy")
+
+    def test_refuses_a_transcript_that_is_not_a_regular_file(self) -> None:
+        (self.logs / "transcript_full.jsonl").mkdir()
+        self.assert_refused(self.live(""), "regular file", "atk-agy")
+
+    def test_refuses_a_dangling_transcript_symlink(self) -> None:
+        (self.logs / "transcript_full.jsonl").symlink_to(self.logs / "missing.jsonl")
+        self.assert_refused(self.live(""), "symlink", "atk-agy")
+
+    def test_refuses_a_pathologically_nested_line(self) -> None:
+        (self.logs / "transcript_full.jsonl").write_text(
+            "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8"
+        )
+        self.assert_refused(self.live(""), "atk-agy")
+
+    def test_refuses_an_over_long_integer_literal(self) -> None:
+        (self.logs / "transcript_full.jsonl").write_text(
+            "1" * 5_000 + "\n", encoding="utf-8"
+        )
+        self.assert_refused(self.live(""), "atk-agy")
+
+    def test_refuses_an_unrecognised_agent_session_shape(self) -> None:
+        live = HandoffSubcommandFakeHerdr(
+            session={
+                "agent": "agy",
+                "source": "herdr:antigravity_cli",
+                "conversation_id": self.conv_id,
+            },
+            pane_text="",
+        )
+        self.assert_refused(live, "agent_session", "atk-agy")
+
+    def test_refuses_a_lookup_error_that_is_not_a_missing_file(self) -> None:
+        # ENOTDIR: the transcript's parent is a regular file, so the record tree
+        # itself is broken -- not "not written yet".
+        shutil.rmtree(self.logs.parent)
+        (self.logs.parent).write_text("not a directory", encoding="utf-8")
+        self.assert_refused(self.live(""), "cannot look up transcript", "atk-agy")
+
+    def test_refuses_a_relative_session_path(self) -> None:
+        live = HandoffSubcommandFakeHerdr(
+            session={
+                "agent": "agy",
+                "source": "herdr:antigravity_cli",
+                "agent_session_path": "old.jsonl",
+            },
+            pane_text="",
+        )
+        self.assert_refused(live, "agent_session", "atk-agy")
+
+    @pytest.mark.regression(
+        "handoff-live-agy-never-reads-the-previous-launch",
+        "AssertionError: 0 != 3 :",
+    )
+    def test_a_live_agy_worker_without_a_session_reads_no_older_launch(self) -> None:
+        # The pane's newest ledger row is an earlier *pi* launch whose session
+        # still carries a handoff line; live metadata says agy and publishes no
+        # session. The old row must not answer.
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        pi_session = tmp / "pi.jsonl"
+        _write_session(
+            pi_session,
+            _message(
+                "assistant",
+                _text_block(_handoff_line(slug="atk-old", commit="111111")),
+            ),
+        )
+        self.append_ledger(harness="pi", session=str(pi_session))
+        code, out, _ = self.run_handoff(HandoffSubcommandFakeHerdr(agent="agy", pane_text=""))
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["result"], "needs_manual")
+        self.assertIn("no worker session record", payload["reason"])
+        # Positive control: the pane is the fallback that actually answers.
+        pane_line = _handoff_line(slug="atk-pane", commit="fff999")
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(agent="agy", pane_text=pane_line)
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out), {"line": pane_line, "source": "pane"})
+
+    def test_expect_pane_mismatch_outranks_a_corrupt_transcript(self) -> None:
+        (self.logs / "transcript_full.jsonl").write_text("not json\n", encoding="utf-8")
+        code, out, _ = self.run_handoff(self.live(""), pane="w:p9")
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["result"], "needs_manual")
+        # Positive control: on the right pane the same corrupt transcript is a
+        # refusal, so the pane check cannot be what answers.
+        self.assert_refused(self.live(""), "transcript", "atk-agy")
+
+
+class AgyHarnessResolutionTests(unittest.TestCase):
+    """One resolver decides which harness a watched agent is."""
+
+    def test_live_metadata_wins_over_the_ledger(self) -> None:
+        live = {"agent": "pi", "agent_session": _pi_session(Path("/tmp/pi.jsonl"))}
+        record = {"worker_harness": "agy", "worker_session": "conv-9"}
+        self.assertEqual(herdr_queue_runner._worker_harness(live, record), "pi")
+
+    def test_nested_metadata_outranks_a_top_level_label(self) -> None:
+        live = {"agent": "pi", "agent_session": _agy_agent_session("conv-1")}
+        self.assertEqual(
+            herdr_queue_runner._worker_harness(live, None), "agy"
+        )
+
+    def test_an_identified_other_harness_is_not_none(self) -> None:
+        live = {
+            "agent": "codex",
+            "agent_session": {"agent": "codex", "kind": "session", "value": "r"},
+        }
+        self.assertEqual(
+            herdr_queue_runner._worker_harness(live, {"worker_harness": "agy"}), "codex"
+        )
+
+    def test_the_ledger_decides_only_without_live_metadata(self) -> None:
+        record = {"worker_harness": "agy", "worker_session": "conv-9"}
+        self.assertEqual(
+            herdr_queue_runner._worker_harness({"agent_status": "done"}, record), "agy"
+        )
+        self.assertIsNone(
+            herdr_queue_runner._worker_harness({"agent_status": "done"}, {})
+        )
+
+    def test_agy_session_ident_shapes(self) -> None:
+        ident = herdr_queue_runner._agy_session_ident
+        self.assertEqual(ident("conv-9"), ("conv-9", True))
+        self.assertEqual(ident(""), (None, True))
+        self.assertEqual(ident(None), (None, True))
+        self.assertEqual(
+            ident(_agy_agent_session("conv-9")), ("conv-9", True)
+        )
+        self.assertEqual(
+            ident({"agent": "agy", "source": "herdr:antigravity_cli"}),
+            (None, False),
+        )
+        self.assertEqual(
+            ident({"agent": "agy", "source": "herdr:antigravity_cli", "value": 7}),
+            (None, False),
+        )
+        # The first present field decides: a blank one is "absent", not a
+        # licence to read a later field that may name an older launch.
+        self.assertEqual(
+            ident(
+                {
+                    "agent": "agy",
+                    "source": "herdr:antigravity_cli",
+                    "value": "",
+                    "agent_session_path": "/tmp/old.jsonl",
+                }
+            ),
+            (None, True),
+        )
+
+
+class WatchAgyBackgroundTaskTests(unittest.TestCase):
+    """`watch` holds a `done`/`idle` back while an agy step is still running."""
+
+    def setUp(self) -> None:
+        self.addCleanup(shutil.rmtree, Path.home() / ".gemini", True)
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.state_path = self.tmp / "watch.json"
+        path = herdr_queue_runner.launch_log_file()
+        if path.exists():
+            path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
+    def db(self, statuses: list[int], name: str = "w1") -> Path:
+        """A conversation database; an empty list leaves the table out."""
+        path = self.tmp / f"{name}.db"
+        con = sqlite3.connect(path)
+        if statuses:
+            con.execute(
+                "CREATE TABLE IF NOT EXISTS steps "
+                "(idx integer primary key, step_type integer, status integer)"
+            )
+            con.execute("DELETE FROM steps")
+            for idx, status in enumerate(statuses, 1):
+                con.execute(
+                    "INSERT INTO steps (idx, step_type, status) VALUES (?, 132, ?)",
+                    (idx, status),
+                )
+        else:
+            con.execute(
+                "CREATE TABLE gen_metadata (idx integer primary key, data blob)"
+            )
+        con.commit()
+        con.close()
+        return path
+
+    def write_statuses(self, path: Path, statuses: list[int]) -> None:
+        con = sqlite3.connect(path)
+        con.execute("DELETE FROM steps")
+        for idx, status in enumerate(statuses, 1):
+            con.execute(
+                "INSERT INTO steps (idx, step_type, status) VALUES (?, 132, ?)",
+                (idx, status),
+            )
+        con.commit()
+        con.close()
+
+    def run_watch_with(
+        self, argv: list[str], fake: WatchFakeHerdr
+    ) -> tuple[int, dict[str, object], str]:
+        """Drive `watch` with a prebuilt fake, so a test can inspect its polls."""
+        ticks = iter(range(1_000))
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner.time, "monotonic", lambda: float(next(ticks))
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "watch",
+                *argv,
+                "--state",
+                str(self.state_path),
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as e:
+                code = int(e.code or 0)
+        text = out.getvalue()
+        return code, (json.loads(text) if text.strip() else {}), err.getvalue()
+
+    def run_watch(
+        self,
+        argv: list[str],
+        script: list[list[dict[str, object]]],
+        on_poll: Callable[[int], None] | None = None,
+    ) -> tuple[int, dict[str, object], str]:
+        # The deadline is driven by a fake clock that advances once per poll, so
+        # a timeout costs no wall-clock time and the poll count is exact even on
+        # a loaded machine.
+        ticks = iter(range(1_000))
+        with (
+            mock.patch.object(
+                herdr_queue_runner, "herdr", WatchFakeHerdr(script, on_poll=on_poll)
+            ),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner.time, "monotonic", lambda: float(next(ticks))
+            ),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "watch",
+                *argv,
+                "--state",
+                str(self.state_path),
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as e:
+                code = int(e.code or 0)
+        text = out.getvalue()
+        return code, (json.loads(text) if text.strip() else {}), err.getvalue()
+
+    @pytest.mark.regression(
+        "watch-holds-back-done-while-an-agy-step-runs",
+        "AssertionError: 0 != 124 :",
+    )
+    def test_holds_back_done_while_a_step_is_running(self) -> None:
+        agents = [_agy_agent("atk-agy", "done", 5, self.db([2]))]
+        code, out, _ = self.run_watch(
+            ["atk-agy", "--timeout-s", "3", "--poll-s", "0"], [agents]
+        )
+        self.assertEqual(code, 124, out)
+        self.assertEqual(out["attention"], {})
+
+    def test_holds_back_idle_too(self) -> None:
+        agents = [_agy_agent("atk-agy", "idle", 6, self.db([2]))]
+        code, out, _ = self.run_watch(
+            ["atk-agy", "--timeout-s", "3", "--poll-s", "0", "--grace-s", "0"],
+            [agents],
+        )
+        self.assertEqual(code, 124, out)
+        self.assertEqual(out["attention"], {})
+        # Positive control: the same idle worker reports once its step settles.
+        settled = [_agy_agent("atk-agy", "idle", 6, self.db([3], name="settled"))]
+        code, out, err = self.run_watch(
+            ["atk-agy", "--timeout-s", "0", "--poll-s", "0", "--grace-s", "0"],
+            [settled],
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["attention"], {"atk-agy": {"status": "idle", "seq": 6}})
+
+    def test_reports_the_settle_at_the_same_seq_once_the_step_finishes(self) -> None:
+        db = self.db([2])
+        agents = [_agy_agent("atk-agy", "done", 5, db)]
+
+        def settle_from_the_second_poll(poll: int) -> None:
+            self.write_statuses(db, [2] if poll < 2 else [3])
+
+        seen = WatchFakeHerdr([agents] * 3, on_poll=settle_from_the_second_poll)
+        code, out, err = self.run_watch_with(
+            ["atk-agy", "--timeout-s", "3", "--poll-s", "0"], seen
+        )
+        self.assertEqual(code, 0, err)
+        # The same state_change_seq that was held back on the first poll is the
+        # one that reports: nothing was acked and the settle is sequence-stable.
+        self.assertEqual(out["attention"], {"atk-agy": {"status": "done", "seq": 5}})
+        # More than one poll: the first reported nothing, so a regression that
+        # reports on the first poll cannot satisfy this.
+        self.assertGreater(seen.polls, 1)
+
+    @pytest.mark.regression(
+        "watch-refuses-an-unreadable-agy-step-record",
+        "AssertionError: 0 != 2 :",
+    )
+    def test_refuses_an_unreadable_record_and_delivers_a_blocked_peer(self) -> None:
+        agents = [
+            _agy_agent("atk-agy", "done", 5, self.db([], name="no-steps")),
+            _agent("atk-peer", "blocked", 3),
+        ]
+        code, out, err = self.run_watch(
+            ["atk-agy", "atk-peer", "--timeout-s", "0"], [agents]
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("atk-agy", err)
+        self.assertIn("steps", err)
+        self.assertEqual(
+            out["attention"], {"atk-peer": {"status": "blocked", "seq": 3}}
+        )
+        self.assertIn("atk-agy", out["refused"])
+        # Nothing printed was acked: the peer reports again next time.
+        code, out, err = self.run_watch(
+            ["atk-agy", "atk-peer", "--timeout-s", "0"], [agents]
+        )
+        self.assertEqual(code, 2, err)
+        self.assertEqual(
+            out["attention"], {"atk-peer": {"status": "blocked", "seq": 3}}
+        )
+
+    @pytest.mark.regression(
+        "watch-refuses-an-unrecognised-step-status",
+        "AssertionError: 0 != 2 :",
+    )
+    def test_refuses_an_unrecognised_step_status(self) -> None:
+        agents = [_agy_agent("atk-agy", "done", 5, self.db([3, 42]))]
+        code, _, err = self.run_watch(["atk-agy", "--timeout-s", "0"], [agents])
+        self.assertEqual(code, 2, err)
+        self.assertIn("42", err)
+        self.assertIn("atk-agy", err)
+
+    @pytest.mark.regression(
+        "watch-ignores-an-older-launch-record",
+        "AssertionError: 0 != 2 :",
+    )
+    def test_a_live_agy_worker_reads_no_previous_launch_record(self) -> None:
+        # The pane's newest ledger row is an earlier agy launch whose step has
+        # settled; the live worker publishes no record at all.
+        log = herdr_queue_runner.launch_log_file()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            json.dumps(
+                {
+                    "pane": "w:p1",
+                    "worker_harness": "agy",
+                    "worker_session": str(self.db([3], name="old")),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        stale = _agent("atk-agy", "done", 5)
+        stale["agent"] = "agy"
+        stale["pane_id"] = "w:p1"
+        code, _, err = self.run_watch(["atk-agy", "--timeout-s", "0"], [[stale]])
+        self.assertEqual(code, 2, err)
+        self.assertIn("atk-agy", err)
+
+    def test_refuses_a_session_path_that_names_no_conversation(self) -> None:
+        # An unrelated transcript path must not be guessed into
+        # ``conversations/<stem>.db``: that database can belong to a different
+        # conversation and make a live worker look settled.
+        other = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, other, True)
+        conversations = Path.home() / ".gemini" / "antigravity-cli" / "conversations"
+        conversations.mkdir(parents=True, exist_ok=True)
+        settled = self.db([3], name="other")
+        settled.replace(conversations / "other.db")
+        transcript = other / "other.jsonl"
+        transcript.write_text("", encoding="utf-8")
+        rec = _agent("atk-agy", "done", 5)
+        rec["agent"] = "agy"
+        rec["agent_session"] = {
+            "agent": "agy",
+            "source": "herdr:antigravity_cli",
+            "agent_session_path": str(transcript),
+        }
+        code, _, err = self.run_watch(["atk-agy", "--timeout-s", "0"], [[rec]])
+        self.assertEqual(code, 2, err)
+        self.assertIn("atk-agy", err)
+
+    def test_refuses_an_impossible_session_path(self) -> None:
+        rec = _agent("atk-agy", "done", 5)
+        rec["agent"] = "agy"
+        rec["agent_session"] = {
+            "agent": "agy",
+            "source": "herdr:antigravity_cli",
+            "value": "/tmp/embedded\0nul.db",
+        }
+        code, _, err = self.run_watch(["atk-agy", "--timeout-s", "0"], [[rec]])
+        self.assertEqual(code, 2, err)
+        self.assertIn("atk-agy", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_a_blocked_agy_worker_is_never_suppressed(self) -> None:
+        db = self.db([2])
+        blocked = [_agy_agent("atk-agy", "blocked", 7, db)]
+        code, out, _ = self.run_watch(["atk-agy", "--timeout-s", "0"], [blocked])
+        self.assertEqual(code, 0)
+        self.assertEqual(out["attention"], {"atk-agy": {"status": "blocked", "seq": 7}})
+        # Positive control: the same database holds a `done` at that same seq.
+        done = [_agy_agent("atk-agy", "done", 7, db)]
+        code, out, _ = self.run_watch(["atk-agy", "--timeout-s", "0"], [done])
+        self.assertEqual(code, 124, out)
+        self.assertEqual(out["attention"], {})
+
+    def test_a_pi_worker_reads_no_agy_record_from_its_panes_ledger(self) -> None:
+        pi_session = self.tmp / "pi.jsonl"
+        _write_session(pi_session, _message("assistant", _text_block("working on it")))
+        log = herdr_queue_runner.launch_log_file()
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(
+            json.dumps(
+                {
+                    "pane": "w:p1",
+                    "worker_harness": "agy",
+                    "worker_session": str(self.db([2], name="old")),
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        pi_worker = _pi_agent("atk-pi", "done", 3, str(pi_session))
+        pi_worker["pane_id"] = "w:p1"
+        agy_peer = _agy_agent("atk-agy", "done", 4, self.db([], name="no-steps"))
+        code, out, err = self.run_watch(
+            ["atk-pi", "atk-agy", "--timeout-s", "0"], [[pi_worker, agy_peer]]
+        )
+        self.assertEqual(code, 2, err)
+        self.assertEqual(out["attention"], {"atk-pi": {"status": "done", "seq": 3}})
+        self.assertIn("atk-agy", out["refused"])
 
 
 if __name__ == "__main__":

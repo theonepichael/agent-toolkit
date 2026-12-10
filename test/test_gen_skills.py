@@ -1279,8 +1279,14 @@ class ForemanOperationalLessonsTests(unittest.TestCase):
             self.assertIn("pkill", text, path)
             # Data-egress limits in step 2
             self.assertIn("data-egress", text, path)
-            # Agy worker operational gaps in step 1
-            self.assertIn("Premature done state on turn end", text, path)
+            # Agy worker operational gaps in step 1: the settle rule comes
+            # from the worker's own step record, and the instruction an agent
+            # acts on is "not a settle: keep waiting". Asserted as one
+            # contiguous fragment so flipping its polarity ("is a settle") or
+            # negating it ("do not keep waiting") fails the check, not just
+            # deleting the whole lesson.
+            self.assertIn("steps.status", text, path)
+            self.assertIn("**not** a settle: keep waiting", text, path)
             self.assertIn("Permission prompts take send-keys", text, path)
         self.assertGreater(seen, 0)
 

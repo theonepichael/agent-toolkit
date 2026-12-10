@@ -1109,7 +1109,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--other` — select the free-text escape option
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds per wait for the Pi highlight/editor or Copilot cancellation and status (default 5) (default: 5.0)
-  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line (its pi session, or copilot's events.jsonl, else its pane)
+  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 2 when agy's transcript cannot be read
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
   - `close <agent> --expect-pane <EXPECT_PANE> [--force]` — close a finished worker's tab (its item closed: done or obe; the agent idle or done)
@@ -1152,6 +1152,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `parse_agent_names(listing: dict[str, object]) -> list[str]` — Agent names out of a `herdr agent list` envelope; [] on anything unexpected.
   - `parse_agent_status(listing: dict[str, object], name: str) -> str | None` — Agent status for ``name`` out of a `herdr agent list` envelope; None if absent.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
+  - `agy_brain_dir() -> Path` — Where the Antigravity CLI keeps one directory per conversation.
   - `worker_session_file(info: dict[str, str], pane: str) -> Path | None` — The worker's pi session file, from live agent metadata then the ledger.
   - `copilot_session_dir() -> Path` — Where Copilot's CLI keeps one directory per session.
   - `copilot_events_path(session_id: str | None) -> Path | None` — Copilot's event-log path for ``session_id``; else None.

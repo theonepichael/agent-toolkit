@@ -76,10 +76,15 @@ agent metadata only (never the launch ledger, whose newest row for a reused
 pane can name an older session).
 
 ``handoff`` answers "what did this worker hand off?" from the worker's own
-session record rather than the pane alone — pi's session JSONL, or Copilot's
-per-session ``events.jsonl`` for the session id the launch assigned — because
-a pane whose view is not at its latest output (herdr's "Jump to latest
-message") hides the ``FOREMAN-HANDOFF`` line entirely. ``answer`` uses the pi
+session record rather than the pane alone — pi's session JSONL, Copilot's
+per-session ``events.jsonl`` for the session id the launch assigned, or agy's
+conversation transcript under ``~/.gemini/antigravity-cli/brain/`` — because a
+pane whose view is not at its latest output (herdr's "Jump to latest message")
+hides the ``FOREMAN-HANDOFF`` line entirely. The worker's harness is resolved
+once, from live herdr metadata first and the launch ledger second, so a reused
+pane's older row never answers for the launch running in it now; an agy
+transcript that cannot be read or has an unrecognised shape is a refusal
+(exit 2), never a silent pane fallback. ``answer`` uses the pi
 log to tell an unanswered ``question`` call (exit 6, ``picker_not_in_view``)
 apart from a worker that is simply not showing a picker (exit 3). Both resolve
 the session from the live agent metadata first and the launch ledger second,
@@ -138,6 +143,8 @@ import math
 import os
 import re
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -350,10 +357,11 @@ def _worker_session_id(session: object, *, harness: str | None = None) -> str | 
         session.get("agent") == "agy"
         or session.get("source") == "herdr:antigravity_cli"
     ):
-        for key in ("value", "agent_session_id", "agent_session_path"):
-            val = session.get(key)
-            if isinstance(val, str) and val.strip():
-                return val
+        # Shared with `handoff`/`watch`: the first present field decides, and a
+        # malformed one records nothing. Falling through to a later field here
+        # would backfill a different launch's path into this pane's newest row.
+        ident, recognised = _agy_session_ident(session)
+        return ident if recognised else None
     if harness == "copilot" or (
         session.get("agent") == "copilot"
         or session.get("source") == "herdr:copilot_cli"
@@ -817,6 +825,70 @@ def _is_copilot_agent(raw: dict[str, object]) -> bool:
     return raw.get("agent") == "copilot" or raw.get("display_agent") == "copilot"
 
 
+AGY_SESSION_SOURCE = "herdr:antigravity_cli"
+"""herdr's ``agent_session.source`` label for an Antigravity CLI session."""
+
+COPILOT_SESSION_SOURCE = "herdr:copilot_cli"
+"""herdr's ``agent_session.source`` label for a Copilot CLI session."""
+
+
+def _session_harness_label(session: object) -> str | None:
+    """The harness a nested ``agent_session`` names, from its own fields.
+
+    The nested metadata is more specific than herdr's top-level ``agent`` /
+    ``display_agent`` label, so it wins when the two disagree.
+    """
+    if not isinstance(session, dict):
+        return None
+    agent = session.get("agent")
+    if isinstance(agent, str) and agent.strip():
+        return agent.strip()
+    source = session.get("source")
+    if source == AGY_SESSION_SOURCE:
+        return "agy"
+    if source == COPILOT_SESSION_SOURCE:
+        return "copilot"
+    return None
+
+
+def _live_worker_harness(raw: dict[str, object] | None) -> str | None:
+    """The harness live herdr metadata names for this agent; else None.
+
+    Any explicit label is returned, not only the harnesses ``handoff`` and
+    ``watch`` read records for: a live ``codex`` worker must never fall through
+    to the launch ledger and answer from a previous ``agy`` launch on its pane.
+    """
+    if raw is None:
+        return None
+    label = _session_harness_label(raw.get("agent_session"))
+    if label is not None:
+        return label
+    for key in ("agent", "display_agent"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _worker_harness(
+    live_agent: dict[str, object] | None, record: dict[str, object] | None
+) -> str | None:
+    """Which harness's session record may be read: live metadata, then the ledger.
+
+    Live metadata wins outright, so a reused pane's older ledger row cannot
+    answer for the worker running in it now.
+    """
+    live = _live_worker_harness(live_agent)
+    if live is not None:
+        return live
+    if record is None:
+        return None
+    harness = record.get("worker_harness")
+    if isinstance(harness, str) and harness.strip():
+        return harness.strip()
+    return None
+
+
 def _copilot_watch_session(raw: dict[str, object]) -> tuple[bool, str | None]:
     """Resolve a watched agent's Copilot session, ``answer``/``handoff`` style.
 
@@ -849,44 +921,181 @@ def _copilot_watch_session(raw: dict[str, object]) -> tuple[bool, str | None]:
     )
 
 
+AGY_LOG_DIRNAME = ".system_generated"
+"""The directory under a conversation's brain entry that holds its logs."""
+
+AGY_BRAIN_DIRNAME = "brain"
+"""The directory name antigravity-cli uses for its per-conversation entries."""
+
+AGY_SESSION_KEYS = ("value", "agent_session_id", "agent_session_path")
+"""``agent_session`` fields that may carry a conversation id or path, in order."""
+
+AGY_TRANSCRIPT_NAMES = ("transcript_full.jsonl", "transcript.jsonl")
+"""A conversation's transcript files, most complete first."""
+
+AGY_TRANSCRIPT_TYPES = frozenset(
+    {
+        "CHECKPOINT",
+        "ERROR_MESSAGE",
+        "GENERIC",
+        "PLANNER_RESPONSE",
+        "SYSTEM_MESSAGE",
+        "USER_INPUT",
+    }
+)
+"""Every record ``type`` antigravity-cli writes; anything else is schema drift."""
+
+AGY_PLANNER_SOURCES = frozenset({"MODEL"})
+"""``source`` values a PLANNER_RESPONSE may carry (every real one is ``MODEL``)."""
+
+AGY_STEP_RUNNING_STATUS = 2
+"""``steps.status`` for work in flight (a command the worker started)."""
+
+AGY_STEP_KNOWN_STATUSES = frozenset({2, 3, 4, 6, 7, 8})
+"""Every ``steps.status`` observed in real conversation databases."""
+
+AGY_SQLITE_BUSY_TIMEOUT_S = 2.0
+"""Bounded busy wait, so a concurrently written database cannot outlast a watch."""
+
+
+def agy_brain_dir() -> Path:
+    """Where the Antigravity CLI keeps one directory per conversation."""
+    return Path.home() / ".gemini" / "antigravity-cli" / AGY_BRAIN_DIRNAME
+
+
+def _valid_bare_session_id(raw: object) -> str | None:
+    """``raw`` as a bare conversation id; None for a path, a dot-name or blank."""
+    if not isinstance(raw, str):
+        return None
+    ident = raw.strip()
+    if (
+        not ident
+        or ident in (".", "..")
+        or "/" in ident
+        or "\\" in ident
+        or "\0" in ident
+    ):
+        return None
+    return ident
+
+
+def _agy_ident_value(value: str) -> tuple[str | None, bool]:
+    """``(ident, recognised)`` from one session field's string value.
+
+    An agy session handle is either a bare conversation id or an absolute path
+    to its transcript or database; anything else is schema drift, and reading
+    it as "no session yet" would silently answer from the pane or an old
+    launch.
+    """
+    ident = value.strip()
+    if not ident:
+        return None, True
+    if "\0" in ident:
+        return None, False
+    if Path(ident).suffix in (".db", ".jsonl") and not Path(ident).is_absolute():
+        return None, False
+    bare = _valid_bare_session_id(ident)
+    if bare is not None:
+        return bare, True
+    path = Path(ident)
+    if path.suffix not in (".db", ".jsonl") and AGY_BRAIN_DIRNAME not in path.parts:
+        return None, False
+    if not path.is_absolute() and _agy_conversation_id(ident) is None:
+        # A relative path is only usable when it names a conversation: every
+        # lookup is then built under ``agy_brain_dir()``, never from the
+        # caller's working directory.
+        return None, False
+    return ident, True
+
+
+def _agy_session_ident(raw: object) -> tuple[str | None, bool]:
+    """``(ident, recognised)`` from an agy ``agent_session`` or ledger session.
+
+    The first **present** field decides, so a blank or malformed field cannot
+    hand the lookup to a later one. ``recognised`` is False for a mapping that
+    carries none of the expected fields, or a field of the wrong type: a
+    renamed field is schema drift.
+    """
+    if isinstance(raw, dict):
+        for key in AGY_SESSION_KEYS:
+            if key not in raw:
+                continue
+            value = raw[key]
+            if not isinstance(value, str):
+                return None, False
+            return _agy_ident_value(value)
+        return None, False
+    if isinstance(raw, str):
+        return _agy_ident_value(raw)
+    return (None, True) if raw is None else (None, False)
+
+
+def _agy_conversation_id(ident: str) -> str | None:
+    """The conversation id a session ident names; None when it names none."""
+    bare = _valid_bare_session_id(ident)
+    if bare is not None:
+        return bare
+    parts = Path(ident).parts
+    idx: int | None = None
+    if AGY_LOG_DIRNAME in parts:
+        logs = parts.index(AGY_LOG_DIRNAME)
+        if logs >= 2 and parts[logs - 2] == AGY_BRAIN_DIRNAME:
+            idx = logs - 1
+    if idx is None:
+        brain = [i for i, part in enumerate(parts) if part == AGY_BRAIN_DIRNAME]
+        if brain and brain[-1] + 1 < len(parts):
+            idx = brain[-1] + 1
+    if idx is None:
+        # Only an explicit database names its conversation; a transcript path
+        # outside ``brain/<conv>/`` names none, so no id is guessed from it.
+        if Path(ident).suffix == ".db":
+            return _valid_bare_session_id(Path(ident).stem)
+        return None
+    return _valid_bare_session_id(parts[idx])
+
+
 def _agy_session_db(session: object) -> Path | None:
-    """Resolve an agy agent's conversation SQLite database from its agent_session; else None."""
-    if isinstance(session, str) and session:
-        p = Path(session)
-        if p.suffix == ".db":
-            return p
-        return analyze_sessions._agy_conversations_dir() / f"{session}.db"
+    """Resolve an agy agent's conversation SQLite database from its agent_session.
 
-    if not isinstance(session, dict):
+    Another harness's ``agent_session`` is never an agy database: the call-cap
+    reader hands this every watched agent's session, and a Copilot worker's
+    session id must not resolve to a database path under ``conversations/``.
+    """
+    if isinstance(session, dict) and not (
+        session.get("agent") == "agy" or session.get("source") == AGY_SESSION_SOURCE
+    ):
         return None
-
-    agent = session.get("agent")
-    source = session.get("source")
-    if agent != "agy" and source != "herdr:antigravity_cli":
+    ident, recognised = _agy_session_ident(session)
+    if not recognised or ident is None:
         return None
+    path = Path(ident)
+    if path.suffix == ".db":
+        return path
+    conv_id = _agy_conversation_id(ident)
+    if conv_id is None:
+        return None
+    return analyze_sessions._agy_conversations_dir() / f"{conv_id}.db"
 
-    val = session.get("value") or session.get("agent_session_id")
-    if isinstance(val, str) and val:
-        p = Path(val)
-        if p.suffix == ".db":
-            return p
-        return analyze_sessions._agy_conversations_dir() / f"{val}.db"
 
-    path_val = session.get("agent_session_path")
-    if isinstance(path_val, str) and path_val:
-        p = Path(path_val)
-        if p.suffix == ".db":
-            return p
-        if "brain" in p.parts:
-            try:
-                idx = p.parts.index("brain")
-                if idx + 1 < len(p.parts):
-                    conv_id = p.parts[idx + 1]
-                    return analyze_sessions._agy_conversations_dir() / f"{conv_id}.db"
-            except ValueError:
-                pass
+def _agy_watch_session(raw: dict[str, object]) -> tuple[bool, Path | None]:
+    """Resolve a watched agent's agy conversation database, ``watch`` style.
 
-    return None
+    Live metadata first. A live agy worker whose record cannot be resolved is
+    ``(True, None)``: its settle check fails closed rather than reading a
+    previous launch's ledger row.
+    """
+    pane = raw.get("pane_id")
+    record: dict[str, object] | None = None
+    if isinstance(pane, str) and pane.strip():
+        try:
+            record = _ledger_record(pane)
+        except agent_toolkit_paths.LayoutError:
+            record = None
+    if _worker_harness(raw, record) != "agy":
+        return False, None
+    if _live_worker_harness(raw) is not None:
+        return True, _agy_session_db(raw.get("agent_session"))
+    return True, _agy_session_db((record or {}).get("worker_session"))
 
 
 def _pi_session_path(session: object) -> str | None:
@@ -2120,6 +2329,77 @@ def _is_session_change(rec: dict[str, object], cur: dict[str, object]) -> bool:
     return bool(acked_seq and cur_seq < acked_seq)
 
 
+def _agy_has_running_step(db_path: Path | None, *, agent: str) -> bool:
+    """True while the worker's own conversation database has a running step.
+
+    agy writes one ``steps`` row per tool call; herdr's ``agent_status`` flips
+    to ``idle``/``done`` when the *turn* ends, even while a background command
+    the worker started is still running. Only the worker's own record answers
+    that, so an unreadable or unexpected one refuses instead of reading as
+    settled.
+    """
+    if db_path is None:
+        raise RefusedError(
+            f"agy worker {agent!r}: no agy session database to read its steps from"
+        )
+    if not db_path.is_absolute():
+        raise RefusedError(
+            f"agy worker {agent!r}: agy session database {db_path} is not an "
+            "absolute path"
+        )
+    try:
+        info = os.stat(db_path)
+    except (OSError, ValueError) as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: cannot read agy session database {db_path}: {exc}"
+        ) from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RefusedError(
+            f"agy worker {agent!r}: agy session database {db_path} is missing "
+            "or not a file"
+        )
+    try:
+        conn = sqlite3.connect(
+            f"{db_path.as_uri()}?mode=ro",
+            uri=True,
+            timeout=AGY_SQLITE_BUSY_TIMEOUT_S,
+        )
+    except sqlite3.Error as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: cannot open agy session database "
+            f"{db_path} read-only: {exc}"
+        ) from exc
+    try:
+        try:
+            table = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='steps'"
+            ).fetchone()
+            if table is None:
+                raise RefusedError(
+                    f"agy worker {agent!r}: agy session database {db_path} has "
+                    "an unrecognised schema: missing 'steps' table"
+                )
+            rows = conn.execute("SELECT status FROM steps").fetchall()
+        except sqlite3.Error as exc:
+            raise RefusedError(
+                f"agy worker {agent!r}: cannot read agy session database "
+                f"{db_path}: {exc}"
+            ) from exc
+    finally:
+        conn.close()
+    for (status,) in rows:
+        if (
+            not isinstance(status, int)
+            or isinstance(status, bool)
+            or status not in AGY_STEP_KNOWN_STATUSES
+        ):
+            raise RefusedError(
+                f"agy worker {agent!r}: agy session database {db_path} has an "
+                f"unrecognised step status {status!r}"
+            )
+    return any(status == AGY_STEP_RUNNING_STATUS for (status,) in rows)
+
+
 def _cmd_watch(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
     state_path = Path(args.state)
@@ -2266,6 +2546,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             }
 
             attention: dict[str, dict[str, object]] = {}
+            refusals: dict[str, str] = {}
             for name in sorted(present & targets):
                 rec = by_name[name]
                 agent = state["agents"][name]
@@ -2288,6 +2569,21 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                     now - agent["first_seen_at"] < grace and not agent["ever_working"]
                 ):
                     continue
+                if rec["status"] in ("done", "idle"):
+                    try:
+                        is_agy, db_path = _agy_watch_session(rec["raw_agent"])
+                        if is_agy and _agy_has_running_step(db_path, agent=name):
+                            # The turn ended but a command it started is still
+                            # running: hold the settle back. Nothing is acked,
+                            # so the same seq reports once the step settles.
+                            agent["ever_working"] = True
+                            continue
+                    except RefusedError as exc:
+                        # One unreadable agy record must not stop the rest of
+                        # the batch from being evaluated; every refusal is
+                        # reported together below.
+                        refusals[name] = str(exc)
+                        continue
                 attention[name] = {"status": rec["status"], "seq": rec["seq"]}
 
             for name in state["membership"]:
@@ -2368,6 +2664,16 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 capped_planning and report.get("planning", {}).get("alerts")
             )
 
+            if refusals:
+                # Save first: --ack/--ack-cost values the caller supplied are
+                # already applied, and nothing shown here is acked. The report
+                # goes out with it so a peer's pending attention still lands.
+                _save_watch_state(state_path, state)
+                print(json.dumps({**report, "refused": refusals}, indent=2))
+                raise RefusedError(
+                    "; ".join(refusals[name] for name in sorted(refusals))
+                )
+
             if (
                 attention
                 or gone
@@ -2390,7 +2696,12 @@ def _cmd_watch(args: argparse.Namespace) -> None:
 
 
 def cmd_watch(args: argparse.Namespace) -> None:
-    """Report the first watched agent that needs attention; exit 124 on timeout."""
+    """Report the first watched agent that needs attention; exit 124 on timeout.
+
+    An agy worker's ``done``/``idle`` is held back while its own conversation
+    database still has a running step; when that database cannot be read, the
+    report goes out with a ``refused`` map and the command exits 2.
+    """
     try:
         _cmd_watch(args)
     except RefusedError as exc:
@@ -2475,6 +2786,28 @@ def worker_session_file(info: dict[str, str], pane: str) -> Path | None:
     if live is not None:
         return live
     return _ledger_session_file(pane)
+
+
+def _handoff_pi_session_file(
+    info: dict[str, str], record: dict[str, object] | None
+) -> Path | None:
+    """The pi session file `handoff` may read: live metadata, else the newest row.
+
+    ``_ledger_session_file`` scans back past a newer row without a
+    ``worker_session``, which can reach an *earlier* launch on a reused pane.
+    `handoff` already has the newest row in hand, so it only ever uses that
+    one (and only when that row is not another harness's).
+    """
+    live = _readable_file(info.get("session_path") or "")
+    if live is not None:
+        return live
+    if record is None:
+        return None
+    harness = record.get("worker_harness")
+    if isinstance(harness, str) and harness.strip() not in ("", "pi"):
+        return None
+    session = record.get("worker_session")
+    return _readable_file(session if isinstance(session, str) else "")
 
 
 def copilot_session_dir() -> Path:
@@ -2990,6 +3323,182 @@ def _copilot_record_events_file(
     if expected_session is not None and session != expected_session:
         return None
     return copilot_events_file(session if isinstance(session, str) else None)
+
+
+def _agy_probe_path(path: Path, *, agent: str, label: str) -> bool:
+    """True when ``path`` is a readable regular file; False only when absent.
+
+    Everything else refuses: a lookup error, a dangling symlink and a
+    non-regular file all mean the record tree is broken, not that nothing has
+    been written yet. ``exists()``/``lexists()`` cannot tell those apart.
+    """
+    try:
+        info = os.stat(path)
+    except ValueError as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: {label} path {path!r} cannot be used: {exc}"
+        ) from exc
+    except FileNotFoundError:
+        try:
+            os.lstat(path)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise RefusedError(
+                f"agy worker {agent!r}: cannot look up {label} at {path}: {exc}"
+            ) from exc
+        raise RefusedError(
+            f"agy worker {agent!r}: {label} at {path} is a dangling symlink"
+        )
+    except OSError as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: cannot look up {label} at {path}: {exc}"
+        ) from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise RefusedError(
+            f"agy worker {agent!r}: {label} at {path} is not a regular file"
+        )
+    return True
+
+
+def _agy_handoff_transcript(
+    live_agent: dict[str, object] | None,
+    record: dict[str, object] | None,
+    *,
+    agent: str,
+) -> Path | None:
+    """The transcript an agy worker's handoff line may be in; else None.
+
+    A live agy worker's own ``agent_session`` decides; only when live metadata
+    names no harness at all does the launch ledger's newest row (and its
+    ``worker_harness``) decide. A live agy worker never falls back to the
+    ledger, whose newest row can be a previous launch on a reused pane.
+    """
+    live_session = (live_agent or {}).get("agent_session")
+    if _live_worker_harness(live_agent) is not None:
+        ident, recognised = _agy_session_ident(live_session)
+        if not recognised:
+            raise RefusedError(
+                f"agy worker {agent!r}: herdr's agent_session has an unrecognised shape"
+            )
+    else:
+        ident, recognised = _agy_session_ident((record or {}).get("worker_session"))
+        if not recognised:
+            raise RefusedError(
+                f"agy worker {agent!r}: the launch log's worker_session has an "
+                "unrecognised shape"
+            )
+    if ident is None:
+        return None
+
+    path = Path(ident)
+    if path.suffix == ".jsonl":
+        if path.name == AGY_TRANSCRIPT_NAMES[1]:
+            full = path.with_name(AGY_TRANSCRIPT_NAMES[0])
+            if _agy_probe_path(full, agent=agent, label="transcript"):
+                return full
+        if _agy_probe_path(path, agent=agent, label="transcript"):
+            return path
+        return None
+
+    conv_id = _agy_conversation_id(ident)
+    if conv_id is None:
+        raise RefusedError(
+            f"agy worker {agent!r}: session ident {ident!r} names no agy conversation"
+        )
+    log_dir = agy_brain_dir() / conv_id / AGY_LOG_DIRNAME / "logs"
+    for name in AGY_TRANSCRIPT_NAMES:
+        candidate = log_dir / name
+        if _agy_probe_path(candidate, agent=agent, label="transcript"):
+            return candidate
+    return None
+
+
+def _agy_handoff_line(path: Path, *, agent: str) -> str | None:
+    """The worker's last handoff line from its agy transcript; else None.
+
+    Only ``PLANNER_RESPONSE`` ``content`` is read. Tool output (``GENERIC``),
+    the worker's own prompt (``USER_INPUT``), thinking text and tool-call
+    arguments all carry the marker's shape -- on real transcripts the tool
+    output alone holds the template line 532 times -- so reading them would
+    report a placeholder instead of the handoff.
+    """
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: cannot read transcript {path}: {exc}"
+        ) from exc
+    if not data:
+        return None
+    if not data.endswith(b"\n"):
+        raise RefusedError(
+            f"agy worker {agent!r}: transcript {path} does not end with a "
+            "newline, so its newest record is incomplete"
+        )
+    try:
+        records = _jsonl_records(data, anchor=0, path=path, label="agy transcript")
+    except RefusedError as exc:
+        # The shared reader's message names the file, not the worker; every
+        # `handoff` refusal names the agent it was asked about.
+        raise RefusedError(f"agy worker {agent!r}: {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise RefusedError(
+            f"agy worker {agent!r}: transcript {path} has a line that cannot "
+            f"be decoded: {exc}"
+        ) from exc
+
+    found: str | None = None
+    truncated_after_found = False
+    for _, record in records:
+        kind = record.get("type")
+        if not isinstance(kind, str) or kind not in AGY_TRANSCRIPT_TYPES:
+            raise RefusedError(
+                f"agy worker {agent!r}: transcript {path} has an unrecognised "
+                f"record type {kind!r}"
+            )
+        source = record.get("source")
+        if source is not None and not isinstance(source, str):
+            raise RefusedError(
+                f"agy worker {agent!r}: transcript {path} has a non-string "
+                f"'source' in a {kind} record"
+            )
+        truncated = record.get("truncated_fields")
+        if truncated is not None and not (
+            isinstance(truncated, list)
+            and all(isinstance(field, str) for field in truncated)
+        ):
+            raise RefusedError(
+                f"agy worker {agent!r}: transcript {path} has malformed "
+                "'truncated_fields'"
+            )
+        if kind != "PLANNER_RESPONSE":
+            continue
+        content = record.get("content")
+        if content is not None and not isinstance(content, str):
+            raise RefusedError(
+                f"agy worker {agent!r}: transcript {path} has a non-string "
+                "'content' in a PLANNER_RESPONSE"
+            )
+        if source is not None and source not in AGY_PLANNER_SOURCES:
+            raise RefusedError(
+                f"agy worker {agent!r}: transcript {path} has an unrecognised "
+                f"PLANNER_RESPONSE source {source!r}"
+            )
+        if truncated is not None and "content" in truncated:
+            truncated_after_found = True
+            continue
+        if isinstance(content, str):
+            line = _last_handoff_line(content)
+            if line is not None:
+                found = line
+                truncated_after_found = False
+    if truncated_after_found:
+        raise RefusedError(
+            f"agy worker {agent!r}: transcript {path} has a PLANNER_RESPONSE "
+            "whose content was truncated after the last handoff line"
+        )
+    return found
 
 
 @dataclass(frozen=True)
@@ -3821,9 +4330,12 @@ def cmd_answer(args: argparse.Namespace) -> None:
 def cmd_handoff(args: argparse.Namespace) -> None:
     """Print a worker's last FOREMAN-HANDOFF line from its own session record.
 
-    pi reads its session log, Copilot reads its per-session ``events.jsonl``;
-    the visible pane is the fallback. Exit 0 with the line, 2 on a herdr-level
-    refusal, 3 with ``needs_manual`` when nothing carries one.
+    The worker's harness is resolved first (live herdr metadata, then the
+    launch ledger), and only that harness's record is read: pi's session log,
+    Copilot's per-session ``events.jsonl``, or agy's conversation transcript.
+    The visible pane is the fallback. Exit 0 with the line, 2 when the record
+    refuses to be read (agy's transcript is unreadable or unrecognised), 3 with
+    ``needs_manual`` when nothing carries one.
     """
     try:
         _run_handoff(args)
@@ -3838,7 +4350,8 @@ def _run_handoff(args: argparse.Namespace) -> None:
     agent = args.agent
     pane = args.expect_pane
 
-    info = parse_agent_get(herdr(build_agent_get_argv(agent)))
+    listing = herdr(build_agent_get_argv(agent))
+    info = parse_agent_get(listing)
     if info is None:
         raise RefusedError(f"agent get for {agent!r} returned no recognizable status")
     if info["pane"] != pane:
@@ -3846,21 +4359,48 @@ def _run_handoff(args: argparse.Namespace) -> None:
             3, "needs_manual", "none", f"pane is {info['pane']!r}, expected {pane!r}"
         )
 
-    session = worker_session_file(info, pane)
+    # Which record may be read is decided once, from live metadata first: a
+    # reused pane's older ledger row is a previous launch and must never answer.
+    live_agent = _agent_get_record(listing)
+    record = _ledger_record(pane)
+    live_session = (live_agent or {}).get("agent_session")
+    harness = _worker_harness(live_agent, record)
+
+    session: Path | None = None
+    events: Path | None = None
+    agy_transcript: Path | None = None
+    if harness == "pi":
+        session = _handoff_pi_session_file(info, record)
+    elif harness == "copilot":
+        # Copilot keeps its handoff in its own per-session event log, named by
+        # the session id the launch assigned. A copied live session id must
+        # match the launch record exactly, so an older Copilot launch on this
+        # pane cannot answer either.
+        events = _copilot_record_events_file(
+            record,
+            expected_session=_worker_session_id(live_session, harness="copilot"),
+        )
+    elif harness == "agy":
+        agy_transcript = _agy_handoff_transcript(live_agent, record, agent=agent)
+    elif harness is None:
+        # A pre-`worker_harness` ledger row: keep the historical order exactly.
+        session = worker_session_file(info, pane)
+        events = _copilot_record_events_file(record)
+
     if session is not None:
         line = _session_handoff_line(session)
         if line is not None:
             print(json.dumps({"line": line, "source": "session"}))
             return
 
-    # Copilot keeps its handoff in its own per-session event log, named by the
-    # session id the launch assigned. `worker_session_file` returns None for
-    # such a row (a bare id is not a pi session file), so this is the first
-    # place its transcript is looked for; one ledger read, newest row for the
-    # pane, so a reused pane cannot answer from an earlier Copilot launch.
-    events = _copilot_record_events_file(_ledger_record(pane))
     if events is not None:
         line = _copilot_handoff_line(events)
+        if line is not None:
+            print(json.dumps({"line": line, "source": "session"}))
+            return
+
+    if agy_transcript is not None:
+        line = _agy_handoff_line(agy_transcript, agent=agent)
         if line is not None:
             print(json.dumps({"line": line, "source": "session"}))
             return
@@ -3870,7 +4410,7 @@ def _run_handoff(args: argparse.Namespace) -> None:
         print(json.dumps({"line": line, "source": "pane"}))
         return
 
-    found = session is not None or events is not None
+    found = session is not None or events is not None or agy_transcript is not None
     reason = (
         "no handoff line in the worker's session record or its visible pane"
         if found
@@ -5382,8 +5922,10 @@ def main() -> None:
 
     handoff = sub.add_parser(
         "handoff",
-        help="print a worker's last FOREMAN-HANDOFF line (its pi session, or "
-        "copilot's events.jsonl, else its pane)",
+        help="print a worker's last FOREMAN-HANDOFF line from the record of "
+        "the harness it ran as (pi session, copilot events.jsonl, agy "
+        "transcript), else its pane; exit 2 when agy's transcript cannot be "
+        "read",
     )
     handoff.add_argument("agent", help="the worker's herdr agent name")
     handoff.add_argument(
