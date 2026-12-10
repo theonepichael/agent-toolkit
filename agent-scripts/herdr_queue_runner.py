@@ -2504,6 +2504,89 @@ def copilot_events_file(session_id: str | None) -> Path | None:
     return _readable_file(str(path)) if path is not None else None
 
 
+_COPILOT_EVENT_INVALID_UTF8 = "invalid-utf8"
+_COPILOT_EVENT_MALFORMED_JSON = "malformed-json"
+_COPILOT_EVENT_NON_OBJECT = "non-object"
+
+_COPILOT_EVENT_PROBLEM_MESSAGES = {
+    _COPILOT_EVENT_INVALID_UTF8: "events.jsonl contains invalid UTF-8",
+    _COPILOT_EVENT_MALFORMED_JSON: "events.jsonl contains malformed JSON",
+    _COPILOT_EVENT_NON_OBJECT: "events.jsonl record is not an object",
+}
+
+
+@dataclass(frozen=True)
+class _CopilotEvent:
+    """One complete events.jsonl line: its record, or what stopped it being one.
+
+    ``text`` is the decoded line exactly as read, trailing newline included --
+    :func:`_copilot_turn_identity` hashes it, so dropping the terminator would
+    change every persisted ack identity. ``problem`` is set exactly when
+    ``record`` is None, and ``cause`` carries the decode/parse exception for a
+    reader that chains its own error.
+    """
+
+    line_no: int
+    text: str
+    record: dict[str, object] | None
+    problem: str | None
+    cause: Exception | None = None
+
+
+class _CopilotEventLog:
+    """A Copilot event log opened for reading; iterates :class:`_CopilotEvent`.
+
+    Opening happens in ``__init__``, not on the first ``next()``: each reader
+    keeps its own open-time classification (missing vs. unreadable) exactly
+    where it was, and the handle closes on the way out of the ``with`` even when
+    a reader stops at its first decisive record.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self._handle = path.open("rb")
+
+    def __enter__(self) -> Iterator[_CopilotEvent]:
+        return self._records()
+
+    def __exit__(self, *exc: object) -> None:
+        self._handle.close()
+
+    def _records(self) -> Iterator[_CopilotEvent]:
+        for line_no, raw in enumerate(self._handle, 1):
+            if not raw.endswith(b"\n"):
+                # A live appender's unterminated tail is not a record yet, and
+                # this test runs before decode so a torn line names no problem.
+                continue
+            if not raw.strip():
+                # Bytes, not text: ``str.strip()`` would also swallow Unicode
+                # whitespace JSON rejects, hiding a malformed line.
+                continue
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                yield _CopilotEvent(line_no, "", None, _COPILOT_EVENT_INVALID_UTF8, exc)
+                continue
+            try:
+                value = json.loads(text)
+            except (ValueError, RecursionError) as exc:
+                # ``JSONDecodeError`` is a ``ValueError``; so is an over-limit
+                # integer literal, and nesting deep enough raises from the C
+                # scanner. One bad line is a named problem, never a crash.
+                yield _CopilotEvent(
+                    line_no, text, None, _COPILOT_EVENT_MALFORMED_JSON, exc
+                )
+                continue
+            if not isinstance(value, dict):
+                yield _CopilotEvent(line_no, text, None, _COPILOT_EVENT_NON_OBJECT)
+                continue
+            yield _CopilotEvent(line_no, text, value, None)
+
+
+def _open_copilot_events(path: Path) -> _CopilotEventLog:
+    """Open a Copilot event log; raises what ``Path.open`` raises."""
+    return _CopilotEventLog(path)
+
+
 @dataclass(frozen=True)
 class CopilotAIC:
     """Copilot AI-Credit spend read from one session event log."""
@@ -2532,32 +2615,17 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     problems: list[str] = []
     complete = True
     try:
-        handle = path.open("rb")
+        log = _open_copilot_events(path)
     except (OSError, ValueError):
         return CopilotAIC(None, False, True, ("unreadable",))
 
-    with handle:
+    with log as events:
         try:
-            for line_no, raw in enumerate(handle, 1):
-                if not raw.endswith(b"\n"):
-                    continue
-                if not raw.strip():
-                    continue
-                try:
-                    line = raw.decode("utf-8")
-                except UnicodeDecodeError:
+            for event in events:
+                record = event.record
+                if record is None:
                     complete = False
-                    problems.append(f"invalid-utf8@line:{line_no}")
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    complete = False
-                    problems.append(f"malformed-json@line:{line_no}")
-                    continue
-                if not isinstance(record, dict):
-                    complete = False
-                    problems.append(f"non-object@line:{line_no}")
+                    problems.append(f"{event.problem}@line:{event.line_no}")
                     continue
                 if record.get("type") != "session.usage_record":
                     continue
@@ -2568,15 +2636,15 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
                 )
                 if not isinstance(copilot_usage, dict):
                     complete = False
-                    problems.append(f"missing-usage@line:{line_no}")
+                    problems.append(f"missing-usage@line:{event.line_no}")
                     continue
                 if usage.get("aiCreditsStatus") != "complete":
                     complete = False
-                    problems.append(f"invalid-status@line:{line_no}")
+                    problems.append(f"invalid-status@line:{event.line_no}")
                 value = copilot_usage.get("totalNanoAiu")
                 if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                     complete = False
-                    problems.append(f"invalid-total@line:{line_no}")
+                    problems.append(f"invalid-total@line:{event.line_no}")
                     continue
                 total_nano += value
         except OSError:
@@ -2687,7 +2755,7 @@ def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
         return None
     candidate: CopilotTurnError | None = None
     try:
-        handle = path.open("rb")
+        log = _open_copilot_events(path)
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -2695,17 +2763,11 @@ def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
         # is a layout this code does not understand, not a missing log.
         return _copilot_unreadable_turn()
 
-    with handle:
+    with log as events:
         try:
-            for line_no, raw in enumerate(handle, 1):
-                if not raw.endswith(b"\n") or not raw.strip():
-                    continue
-                try:
-                    line = raw.decode("utf-8")
-                    record = json.loads(line)
-                except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
-                    continue
-                if not isinstance(record, dict):
+            for event in events:
+                record = event.record
+                if record is None:
                     continue
                 kind = record.get("type")
                 if not isinstance(kind, str):
@@ -2716,7 +2778,9 @@ def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
                     candidate = None
                     continue
                 if kind.startswith(COPILOT_TURN_ERROR_EVENT):
-                    candidate = _copilot_turn_error_record(record, line_no, line)
+                    candidate = _copilot_turn_error_record(
+                        record, event.line_no, event.text
+                    )
         except OSError:
             return _copilot_unreadable_turn()
     return candidate
@@ -2810,25 +2874,18 @@ def copilot_first_write(session_id: str | None) -> CopilotFirstWrite:
 
     start: datetime | None = None
     try:
-        handle = path.open("rb")
+        log = _open_copilot_events(path)
     except (FileNotFoundError, NotADirectoryError):
         return _copilot_unmeasured("missing", unreadable=True)
     except (OSError, ValueError):
         return _copilot_unmeasured("unreadable", unreadable=True)
 
-    with handle:
+    with log as events:
         try:
-            for line_no, raw in enumerate(handle, 1):
-                if not raw.endswith(b"\n") or not raw.strip():
-                    continue
-                try:
-                    record = json.loads(raw.decode("utf-8"))
-                except UnicodeDecodeError:
-                    return _copilot_unmeasured(f"invalid-utf8@line:{line_no}")
-                except json.JSONDecodeError:
-                    return _copilot_unmeasured(f"malformed-json@line:{line_no}")
-                if not isinstance(record, dict):
-                    return _copilot_unmeasured(f"non-object@line:{line_no}")
+            for event in events:
+                record = event.record
+                if record is None:
+                    return _copilot_unmeasured(f"{event.problem}@line:{event.line_no}")
                 data = record.get("data")
                 fields = data if isinstance(data, dict) else {}
                 kind = record.get("type")
@@ -2887,21 +2944,16 @@ def _copilot_handoff_line(path: Path) -> str | None:
     ``assistant.message`` records only: a ``user.message`` (the worker's own
     prompt, which carries a real-looking line), tool-call arguments, session
     records and thinking text all carry the marker's shape and must never be
-    read as a handoff. Malformed/non-object records are ignored; an I/O failure
+    read as a handoff. A line the shared reader cannot turn into an object
+    (invalid UTF-8, malformed JSON, non-object) is ignored; an I/O failure
     returns None rather than an earlier, complete-looking line.
     """
     found: str | None = None
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for raw in handle:
-                stripped = raw.strip()
-                if not stripped:
-                    continue
-                try:
-                    record = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict):
+        with _open_copilot_events(path) as events:
+            for event in events:
+                record = event.record
+                if record is None:
                     continue
                 if record.get("type") != "assistant.message":
                     continue
@@ -2974,25 +3026,23 @@ def _copilot_tool_call_id(
 def _copilot_ask_user_records(
     path: Path,
 ) -> tuple[dict[str, _CopilotAskUserCall], set[str]]:
+    """Every open/completed ``ask_user`` call in one event log.
+
+    A line the shared reader cannot turn into a JSON object raises
+    :class:`_CopilotEventError` here instead of being skipped (as
+    :func:`copilot_turn_error` and :func:`_copilot_handoff_line` do) or named as
+    a problem in a fail-closed result (as :func:`copilot_session_aic` and
+    :func:`copilot_first_write` do), because guessing past it would cancel the
+    wrong question. An I/O failure propagates to the caller.
+    """
     open_questions: dict[str, _CopilotAskUserCall] = {}
     completions: set[str] = set()
-    with path.open("rb") as handle:
-        for raw in handle:
-            stripped_bytes = raw.strip()
-            if not stripped_bytes:
-                continue
-            try:
-                stripped = stripped_bytes.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise _CopilotEventError("events.jsonl contains invalid UTF-8") from exc
-            try:
-                record = json.loads(stripped)
-            except json.JSONDecodeError as exc:
-                raise _CopilotEventError(
-                    "events.jsonl contains malformed JSON"
-                ) from exc
-            if not isinstance(record, dict):
-                raise _CopilotEventError("events.jsonl record is not an object")
+    with _open_copilot_events(path) as events:
+        for event in events:
+            record = event.record
+            if record is None:
+                message = _COPILOT_EVENT_PROBLEM_MESSAGES[event.problem]
+                raise _CopilotEventError(message) from event.cause
             data = record.get("data")
             data = data if isinstance(data, dict) else {}
             event_type = record.get("type")

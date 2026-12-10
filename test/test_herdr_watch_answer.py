@@ -1050,6 +1050,74 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(fake.prompts(), [])
         self.assertIn(["pane", "send-keys", "w:p1", "enter"], fake.sent_keys())
 
+    @staticmethod
+    def _ask_user_start(call_id: str, message: str) -> str:
+        return json.dumps(
+            {
+                "type": "tool.execution_start",
+                "toolCallId": call_id,
+                "toolName": "ask_user",
+                "arguments": {
+                    "message": message,
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {"answer": {"type": "string"}},
+                    },
+                },
+            }
+        )
+
+    @pytest.mark.regression(
+        "copilot-ask-user-unterminated-tail",
+        "AssertionError: 'ask_new' != 'ask_old'",
+    )
+    def test_ask_user_ignores_an_unterminated_tail_record(self) -> None:
+        older = self._ask_user_start("ask_old", "Older question?")
+        newer = self._ask_user_start("ask_new", "Newer question?")
+        # A live appender's unterminated tail is not a record yet.
+        self.events_path.write_text(older + "\n" + newer, encoding="utf-8")
+        question = herdr_queue_runner._open_copilot_ask_user(self.events_path)
+        self.assertIsNotNone(question)
+        assert question is not None
+        self.assertEqual(question.call_id, "ask_old")
+
+    @pytest.mark.regression(
+        "copilot-ask-user-unterminated-completion",
+        "AssertionError: True is not false",
+    )
+    def test_ask_user_ignores_an_unterminated_tail_completion(self) -> None:
+        start = self._ask_user_start("ask_old", "Older question?")
+        completion = json.dumps(
+            {"type": "tool.execution_complete", "toolCallId": "ask_old"}
+        )
+        self.events_path.write_text(start + "\n" + completion, encoding="utf-8")
+        self.assertFalse(
+            herdr_queue_runner._copilot_completion(self.events_path, "ask_old")
+        )
+
+    @pytest.mark.regression(
+        "copilot-ask-user-non-json-padding",
+        "AssertionError: _CopilotEventError not raised",
+    )
+    def test_ask_user_rejects_a_line_padded_with_non_json_whitespace(self) -> None:
+        body = self._ask_user_start("ask_old", "Older question?").encode()
+        self.events_path.write_bytes(b"\x0b" + body + b"\n")
+        with self.assertRaises(herdr_queue_runner._CopilotEventError):
+            herdr_queue_runner._open_copilot_ask_user(self.events_path)
+
+    @pytest.mark.regression(
+        "copilot-ask-user-deeply-nested-record",
+        "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
+    )
+    def test_ask_user_reports_a_deeply_nested_record_as_malformed(self) -> None:
+        self.events_path.write_text(
+            "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8"
+        )
+        with self.assertRaises(herdr_queue_runner._CopilotEventError) as caught:
+            herdr_queue_runner._open_copilot_ask_user(self.events_path)
+        self.assertIn("malformed JSON", str(caught.exception))
+        self.assertIsInstance(caught.exception.__cause__, RecursionError)
+
 
 class AnswerPickerNotInViewTests(unittest.TestCase):
     """`answer` tells an in-session pending question apart from "no picker".
@@ -1758,21 +1826,9 @@ class CopilotHandoffTests(unittest.TestCase):
         self.addCleanup(lambda: path.unlink(missing_ok=True))
 
     def events_file(self, *records: dict[str, object]) -> Path:
-        # The real location Copilot writes, resolved independently of the
-        # module's own helper so a wrong helper path cannot make this pass.
-        path = (
-            Path.home()
-            / ".copilot"
-            / "session-state"
-            / COPILOT_SESSION_ID
-            / "events.jsonl"
+        return self.raw_events(
+            ("\n".join(json.dumps(r) for r in records) + "\n").encode()
         )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
-        )
-        self.addCleanup(lambda: path.unlink(missing_ok=True))
-        return path
 
     def append_ledger(
         self,
@@ -1797,6 +1853,20 @@ class CopilotHandoffTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
+
+    def raw_events(self, body: bytes) -> Path:
+        """Write an exact events.jsonl body (no framing added)."""
+        path = (
+            Path.home()
+            / ".copilot"
+            / "session-state"
+            / COPILOT_SESSION_ID
+            / "events.jsonl"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        return path
 
     def run_handoff(self, fake: Callable) -> tuple[int, str, str]:
         with (
@@ -1928,6 +1998,106 @@ class CopilotHandoffTests(unittest.TestCase):
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+
+    @pytest.mark.regression(
+        "copilot-handoff-unterminated-tail",
+        "AssertionError: 'commit=bbb222' != 'commit=aaa111'",
+    )
+    def test_handoff_ignores_an_unterminated_tail_record(self) -> None:
+        older = _handoff_line(commit="aaa111")
+        newer = _handoff_line(commit="bbb222")
+        self.raw_events(
+            (
+                json.dumps({"type": "assistant.message", "data": {"content": older}})
+                + "\n"
+                # A live appender's unterminated tail is not a record yet.
+                + json.dumps({"type": "assistant.message", "data": {"content": newer}})
+            ).encode()
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=_handoff_line(commit="pane333"))
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["source"], "session")
+        # The newer line is still being written, so the complete one answers.
+        self.assertEqual(payload["line"].split()[3], "commit=aaa111")
+
+    @pytest.mark.regression(
+        "copilot-handoff-invalid-utf8-record",
+        "AssertionError: 'session' != 'pane'",
+    )
+    def test_handoff_skips_a_record_with_invalid_utf8(self) -> None:
+        self.raw_events(
+            b'{"type":"assistant.message","data":{"content":"'
+            + HANDOFF_LINE.encode()
+            + b' \xff\xfe"}}\n'
+        )
+        pane_line = _handoff_line(commit="pane444")
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=pane_line)
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["source"], "pane")
+        self.assertEqual(payload["line"], pane_line)
+
+    @pytest.mark.regression(
+        "copilot-handoff-bare-cr-framing",
+        "AssertionError: 'session' != 'pane'",
+    )
+    def test_handoff_does_not_split_records_on_a_bare_cr(self) -> None:
+        self.raw_events(
+            (
+                json.dumps({"type": "assistant.message", "data": {"content": HANDOFF_LINE}})
+                + "\r"
+                + json.dumps({"type": "session.start", "data": {}})
+                + "\n"
+            ).encode()
+        )
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=HANDOFF_LINE)
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["source"], "pane")
+        self.assertEqual(payload["line"], HANDOFF_LINE)
+
+    @pytest.mark.regression(
+        "copilot-handoff-non-json-padding",
+        "AssertionError: 'session' != 'pane'",
+    )
+    def test_handoff_skips_a_line_padded_with_non_json_whitespace(self) -> None:
+        record = json.dumps(
+            {"type": "assistant.message", "data": {"content": HANDOFF_LINE}}
+        )
+        self.raw_events(("\x0b" + record + "\n").encode())
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=HANDOFF_LINE)
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["source"], "pane")
+        self.assertEqual(payload["line"], HANDOFF_LINE)
+
+    @pytest.mark.regression(
+        "copilot-handoff-deeply-nested-record",
+        "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
+    )
+    def test_handoff_falls_back_to_the_pane_on_a_deeply_nested_record(self) -> None:
+        self.raw_events(("[" * 100_000 + "]" * 100_000 + "\n").encode())
+        self.append_ledger()
+        code, out, err = self.run_handoff(
+            HandoffSubcommandFakeHerdr(pane_text=HANDOFF_LINE)
+        )
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["source"], "pane")
+        self.assertEqual(payload["line"], HANDOFF_LINE)
 
 
 class CopilotEventsFileTests(unittest.TestCase):
@@ -2555,6 +2725,28 @@ class WatchCostTests(unittest.TestCase):
             measured.problems,
             ("invalid-utf8@line:3", "malformed-json@line:2"),
         )
+
+    @pytest.mark.regression(
+        "copilot-aic-deeply-nested-record",
+        "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
+    )
+    def test_copilot_aic_reader_names_a_deeply_nested_record(self) -> None:
+        # Line 1 is padded with a Unicode space JSON does not allow, so it stays
+        # a malformed-json problem rather than becoming a blank line; line 2 is
+        # blank and must still be counted, putting the nested record on line 3.
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174009",
+            "\u00a0\n" + "\n" + "[" * 100_000 + "]" * 100_000 + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertEqual(
+            measured.problems,
+            ("malformed-json@line:1", "malformed-json@line:3"),
+        )
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
 
     def test_copilot_aic_reader_reports_missing_and_usage_less_logs(self) -> None:
         missing = herdr_queue_runner.copilot_session_aic(
@@ -3424,6 +3616,37 @@ class WatchCopilotTurnErrorTests(unittest.TestCase):
         entry = out["errors"]["atk-w1"]
         self.assertEqual(entry["message"], "You have exceeded your monthly quota")
         self.assertNotIn("problems", entry)
+
+    @pytest.mark.regression(
+        "copilot-turn-error-overflow-integer",
+        "ValueError: Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit",
+    )
+    def test_turn_error_skips_an_overflowing_integer_record(self) -> None:
+        # A literal integer beyond CPython's digit limit raises a plain
+        # ValueError from ``json.loads``, not a JSONDecodeError. The error
+        # before it stays the answer, and its ack identity is the persisted
+        # value: it hashes line 2's text **including** its trailing newline.
+        error = json.dumps(
+            {
+                "type": "session.error",
+                "timestamp": "2026-12-09T00:00:00Z",
+                "data": {"message": "boom", "errorType": "apiError"},
+            }
+        )
+        overflow = '{"type": "session.usage_record", "data": {"n": ' + "9" * 5000 + "}}"
+        previous_limit = sys.get_int_max_str_digits()
+        sys.set_int_max_str_digits(4300)
+        self.addCleanup(sys.set_int_max_str_digits, previous_limit)
+        session = self.events_body(
+            _copilot_user() + "\n" + error + "\n" + overflow + "\n"
+        )
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.message, "boom")
+        self.assertEqual(result.identity, "50d183ded5ef94df")
 
     def test_session_path_as_a_regular_file_is_unreadable(self) -> None:
         path = Path.home() / ".copilot" / "session-state" / self.session_id

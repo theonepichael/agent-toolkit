@@ -1110,6 +1110,21 @@ class TestCopilotFirstWrite(unittest.TestCase):
             herdr_queue_runner.copilot_first_write(session_id).problems, ("no-start",)
         )
 
+    @pytest.mark.regression(
+        "copilot-first-write-deeply-nested-record",
+        "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
+    )
+    def test_copilot_first_write_names_a_deeply_nested_record(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174105"
+        self._raw_events(session_id, "[" * 100_000 + "]" * 100_000 + "\n")
+
+        measured = herdr_queue_runner.copilot_first_write(session_id)
+
+        self.assertIsNone(measured.minutes)
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
+        self.assertEqual(measured.problems, ("malformed-json@line:1",))
+
     def _raw_events(self, session_id: str, text: str) -> None:
         events = (
             Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
