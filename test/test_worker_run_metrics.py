@@ -654,20 +654,20 @@ class TestWorkerRunMetrics(unittest.TestCase):
 
     # ── analyze_sessions supporting change ────────────────────────────────
 
-    def test_strict_read_only_never_creates_db(self) -> None:
+    def test_agy_reader_never_creates_db(self) -> None:
         db = self.sandbox / ".gemini" / "antigravity-cli" / "conversations" / "nope.db"
         self.assertFalse(db.exists())
-        result = analyze_sessions.read_agy_session_calls(db, strict_read_only=True)
+        result = analyze_sessions.read_agy_session_calls(db)
         self.assertTrue(result.unreadable)
         self.assertIsNone(result.calls)
         self.assertFalse(db.exists())  # never created
 
-    def test_strict_read_only_no_write_on_corrupt_db(self) -> None:
+    def test_agy_reader_no_write_on_corrupt_db(self) -> None:
         db = self.sandbox / ".gemini" / "antigravity-cli" / "conversations" / "corrupt.db"
         db.parent.mkdir(parents=True, exist_ok=True)
         db.write_bytes(b"not a sqlite database")
         before = db.read_bytes()
-        result = analyze_sessions.read_agy_session_calls(db, strict_read_only=True)
+        result = analyze_sessions.read_agy_session_calls(db)
         self.assertTrue(result.unreadable)
         self.assertEqual(db.read_bytes(), before)  # unchanged, no fallback write
 

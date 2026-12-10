@@ -1047,20 +1047,13 @@ def extract_agy_request_id(data: bytes) -> tuple[str | None, str | None]:
     return req_id, None
 
 
-def read_agy_session_calls(
-    db_path: Path, *, strict_read_only: bool = False
-) -> AgyCalls:
+def read_agy_session_calls(db_path: Path) -> AgyCalls:
     """Count distinct request IDs in one AgY conversation SQLite database.
 
     Never raises. Returns complete=False and unreadable=True if the database
     cannot be opened. Returns complete=False if any row cannot be counted or if
-    no metadata rows exist yet.
-
-    ``strict_read_only`` (default False) never falls back to a read-write
-    connection when the ``mode=ro`` open fails; it returns an unreadable result
-    instead. A read-only report must pass it so it can never create or modify
-    the database. The default preserves the historical fallback for callers
-    that predate the parameter.
+    no metadata rows exist yet. Opens the store only with ``mode=ro``: a failed
+    read-only open is reported unreadable, never retried read-write.
     """
     if not db_path.exists():
         return AgyCalls(
@@ -1073,22 +1066,12 @@ def read_agy_session_calls(
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     except sqlite3.Error as exc:
-        if strict_read_only:
-            return AgyCalls(
-                calls=None,
-                complete=False,
-                unreadable=True,
-                problems=(f"cannot open database read-only: {exc}",),
-            )
-        try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error as exc:
-            return AgyCalls(
-                calls=None,
-                complete=False,
-                unreadable=True,
-                problems=(f"cannot open database: {exc}",),
-            )
+        return AgyCalls(
+            calls=None,
+            complete=False,
+            unreadable=True,
+            problems=(f"cannot open database read-only: {exc}",),
+        )
 
     try:
         cur = conn.cursor()
@@ -1154,7 +1137,7 @@ def read_agy_session_calls(
 
 def agy_session_calls(path: Path) -> AgyCalls:
     """Total distinct request IDs of one AgY conversation SQLite database; never raises."""
-    return read_agy_session_calls(path, strict_read_only=True)
+    return read_agy_session_calls(path)
 
 
 def load_claude_records(
@@ -1258,20 +1241,17 @@ def load_opencode_records(
 
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error as exc:
-            skipped.append(
-                SkippedRecord(
-                    path=db_path,
-                    harness="opencode",
-                    kind="db",
-                    line_number=None,
-                    reason=f"corrupt db: {exc}",
-                )
+    except sqlite3.Error as exc:
+        skipped.append(
+            SkippedRecord(
+                path=db_path,
+                harness="opencode",
+                kind="db",
+                line_number=None,
+                reason=f"unreadable db: {exc}",
             )
-            return records, skipped
+        )
+        return records, skipped
 
     try:
         cursor = conn.cursor()
@@ -1402,20 +1382,17 @@ def load_copilot_records(
 
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
-    except sqlite3.Error:
-        try:
-            conn = sqlite3.connect(str(db_path))
-        except sqlite3.Error as exc:
-            skipped.append(
-                SkippedRecord(
-                    path=db_path,
-                    harness="copilot",
-                    kind="db",
-                    line_number=None,
-                    reason=f"corrupt db: {exc}",
-                )
+    except sqlite3.Error as exc:
+        skipped.append(
+            SkippedRecord(
+                path=db_path,
+                harness="copilot",
+                kind="db",
+                line_number=None,
+                reason=f"unreadable db: {exc}",
             )
-            return records, skipped
+        )
+        return records, skipped
 
     try:
         cursor = conn.cursor()
@@ -2134,16 +2111,13 @@ def load_launch_slugs(
 
 
 def _open_sqlite_ro(db_path: Path) -> sqlite3.Connection | None:
-    """Open a sqlite store read-only, falling back to a plain open; else None."""
+    """Open a sqlite store with mode=ro; return None if it is unopenable."""
     if not db_path.exists():
         return None
     try:
         return sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     except sqlite3.Error:
-        try:
-            return sqlite3.connect(str(db_path))
-        except sqlite3.Error:
-            return None
+        return None
 
 
 # ── milestones (time and spend to the first file write) ──────────────────
@@ -2494,6 +2468,15 @@ def _milestone_rows_opencode(
     skipped: list[SkippedRecord] = []
     conn = _open_sqlite_ro(base_dir)
     if conn is None:
+        if base_dir.exists():
+            skipped.append(
+                SkippedRecord(
+                    path=base_dir,
+                    harness="opencode",
+                    kind="db",
+                    reason="unreadable db: read-only open failed",
+                )
+            )
         return rows, skipped
     try:
         cur = conn.cursor()

@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
@@ -21,6 +22,58 @@ import test_bootstrap  # noqa: E402
 
 import analyze_sessions  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
+
+
+@contextlib.contextmanager
+def _forced_ro_failure(db_path: Path) -> Iterator[list[tuple[str, bool]]]:
+    """Fail only this fixture's mode=ro open; record every connect attempt."""
+    attempts: list[tuple[str, bool]] = []
+    real_connect = sqlite3.connect
+    ro_uri = f"file:{db_path}?mode=ro"
+
+    def fail_ro(
+        target: str | Path, *args: object, **kwargs: object
+    ) -> sqlite3.Connection:
+        uri = kwargs.get("uri") is True
+        attempts.append((str(target), uri))
+        if uri and str(target) == ro_uri:
+            raise sqlite3.OperationalError("simulated ro open failure")
+        return real_connect(target, *args, **kwargs)
+
+    with mock.patch.object(analyze_sessions.sqlite3, "connect", fail_ro):
+        yield attempts
+
+
+def _opencode_db(path: Path, prompt: str = "go") -> None:
+    con = sqlite3.connect(str(path))
+    cur = con.cursor()
+    cur.execute("CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, time_created INTEGER, time_updated INTEGER)")
+    cur.execute("CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+    cur.execute("CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT)")
+    cur.execute("INSERT INTO session VALUES ('o1', NULL, '/repo', 1, 1)")
+    cur.execute("INSERT INTO message VALUES ('m1', 'o1', 1, ?)", (json.dumps({"role": "user"}),))
+    cur.execute("INSERT INTO part VALUES ('p1', 'm1', 'o1', 1, ?)",
+                (json.dumps({"type": "text", "text": prompt}),))
+    cur.execute("INSERT INTO message VALUES ('m2', 'o1', 2, ?)",
+                (json.dumps({"role": "assistant", "modelID": "m", "cost": 0.01,
+                             "tokens": {"input": 10, "output": 5}}),))
+    cur.execute("INSERT INTO part VALUES ('p2', 'm2', 'o1', 2, ?)",
+                (json.dumps({"type": "tool", "tool": "edit",
+                             "state": {"input": {"filePath": "/repo/x.py"}}}),))
+    con.commit()
+    con.close()
+
+
+def _copilot_db(path: Path) -> None:
+    con = sqlite3.connect(str(path))
+    cur = con.cursor()
+    cur.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, branch TEXT, created_at TEXT, updated_at TEXT)")
+    cur.execute("CREATE TABLE turns (id INTEGER PRIMARY KEY, session_id TEXT, turn_index INTEGER, user_message TEXT, assistant_response TEXT, timestamp TEXT)")
+    cur.execute("CREATE TABLE assistant_usage_events (id INTEGER PRIMARY KEY, session_id TEXT, turn_index INTEGER, model TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER)")
+    cur.execute("INSERT INTO sessions VALUES ('cp1', '/repo', 'r', 'main', '2026-11-03 12:00:00', '2026-11-03 12:05:00')")
+    cur.execute("INSERT INTO turns VALUES (1, 'cp1', 1, 'hello', 'ok', '2026-11-03 12:00:05')")
+    con.commit()
+    con.close()
 
 
 class TestAnalyzeSessionsAdapters(unittest.TestCase):
@@ -300,6 +353,42 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
         # 1M * 2.50 + 0.1M * 10.0 + 0.5M * 1.25 = 2.50 + 1.00 + 0.625 = 4.125
         self.assertAlmostEqual(a_rec.cost_usd or 0, 4.125)
         self.assertEqual(a_rec.cost_origin, "derived")
+
+    @pytest.mark.regression(
+        "opencode-loader-no-rw-fallback",
+        "AssertionError: 2 != 1 : no rw fallback",
+    )
+    def test_opencode_loader_failed_ro_open_is_skipped(self) -> None:
+        db_path = self.root / "opencode-ro.db"
+        _opencode_db(db_path)
+        with _forced_ro_failure(db_path) as attempts:
+            records, skipped = analyze_sessions.load_opencode_records(db_path)
+        self.assertEqual(len(attempts), 1, "no rw fallback")
+        self.assertEqual(attempts, [(f"file:{db_path}?mode=ro", True)])
+        self.assertEqual(records, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(
+            (skipped[0].harness, skipped[0].kind, skipped[0].path),
+            ("opencode", "db", db_path),
+        )
+
+    @pytest.mark.regression(
+        "copilot-loader-no-rw-fallback",
+        "AssertionError: 2 != 1 : no rw fallback",
+    )
+    def test_copilot_loader_failed_ro_open_is_skipped(self) -> None:
+        db_path = self.root / "copilot-ro.db"
+        _copilot_db(db_path)
+        with _forced_ro_failure(db_path) as attempts:
+            records, skipped = analyze_sessions.load_copilot_records(db_path)
+        self.assertEqual(len(attempts), 1, "no rw fallback")
+        self.assertEqual(attempts, [(f"file:{db_path}?mode=ro", True)])
+        self.assertEqual(records, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(
+            (skipped[0].harness, skipped[0].kind, skipped[0].path),
+            ("copilot", "db", db_path),
+        )
 
     def test_agy_adapter(self) -> None:
         brain_dir = (
@@ -1897,6 +1986,19 @@ class TestLoadLaunchSlugs(unittest.TestCase):
         got = analyze_sessions.load_launch_slugs({"pi": self.root / "pi"})
         self.assertEqual(got, {})
 
+    @pytest.mark.regression(
+        "attribution-no-rw-fallback",
+        "AssertionError: 2 != 1 : no rw fallback",
+    )
+    def test_opencode_attribution_failed_ro_open_contributes_nothing(self) -> None:
+        db_path = self.root / "attribution-ro.db"
+        _opencode_db(db_path, "/backlog-item --auto atk-foo")
+        with _forced_ro_failure(db_path) as attempts:
+            got = analyze_sessions.load_launch_slugs({"opencode": db_path})
+        self.assertEqual(len(attempts), 1, "no rw fallback")
+        self.assertEqual(attempts, [(f"file:{db_path}?mode=ro", True)])
+        self.assertEqual(got, {})
+
     def test_claude_opencode_copilot_agy_codex_attribution(self) -> None:
         # claude: expansion with the typed invocation line appended
         cd = self.root / "claude" / "proj"
@@ -2397,6 +2499,31 @@ class TestMilestonesClaudeAndOpencode(unittest.TestCase):
         )
         self.assertEqual(rows[0].model, "unknown")
 
+    @pytest.mark.regression(
+        "milestone-no-rw-fallback",
+        "AssertionError: 2 != 1 : no rw fallback",
+    )
+    def test_opencode_milestone_failed_ro_open_is_skipped(self) -> None:
+        db_path = self.root / "milestone-ro.db"
+        _opencode_db(db_path)
+        with _forced_ro_failure(db_path) as attempts:
+            rows, skipped = analyze_sessions.session_milestones(
+                "opencode", db_path, repo="/repo"
+            )
+        self.assertEqual(len(attempts), 1, "no rw fallback")
+        self.assertEqual(attempts, [(f"file:{db_path}?mode=ro", True)])
+        missing = self.root / "absent-opencode.db"
+        rows_missing, skipped_missing = analyze_sessions.session_milestones(
+            "opencode", missing, repo="/repo"
+        )
+        self.assertEqual((rows_missing, skipped_missing), ([], []))
+        self.assertEqual(rows, [])
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(
+            (skipped[0].harness, skipped[0].kind, skipped[0].path),
+            ("opencode", "db", db_path),
+        )
+
     def test_opencode_tool_part_edit_counts(self) -> None:
         db_path = self.root / "opencode.db"
         conn = sqlite3.connect(str(db_path))
@@ -2633,6 +2760,28 @@ class TestAgySessionCalls(unittest.TestCase):
         self.assertTrue(calls.unreadable)
 
     @pytest.mark.regression(
+        "agy-reader-no-rw-fallback",
+        "AssertionError: 2 != 1 : no rw fallback",
+    )
+    def test_read_agy_session_calls_failed_ro_open_no_rw_fallback(self) -> None:
+        db_path = self.root / "direct-ro.db"
+        con = sqlite3.connect(db_path)
+        con.execute(
+            "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)"
+        )
+        con.execute(
+            "INSERT INTO gen_metadata (idx, data) VALUES (?, ?)",
+            (1, self._make_req_proto("req-ro")),
+        )
+        con.commit()
+        con.close()
+        with _forced_ro_failure(db_path) as attempts:
+            calls = analyze_sessions.read_agy_session_calls(db_path)
+        self.assertEqual(len(attempts), 1, "no rw fallback")
+        self.assertEqual(attempts, [(f"file:{db_path}?mode=ro", True)])
+        self.assertEqual((calls.unreadable, calls.calls), (True, None))
+
+    @pytest.mark.regression(
         "agy-wrapper-failed-ro-open-is-unreadable",
         "AssertionError: 2 != 1 : no second connection after ro open fails",
     )
@@ -2649,19 +2798,7 @@ class TestAgySessionCalls(unittest.TestCase):
         con.commit()
         con.close()
         ro_uri = f"file:{db_path}?mode=ro"
-        real_connect = sqlite3.connect
-        attempts: list[tuple[str, bool]] = []
-
-        def fail_ro(
-            target: str | Path, *args: object, **kwargs: object
-        ) -> sqlite3.Connection:
-            uri = kwargs.get("uri") is True
-            attempts.append((str(target), uri))
-            if str(target) == ro_uri and uri:
-                raise sqlite3.OperationalError("simulated read-only open failure")
-            return real_connect(target, *args, **kwargs)
-
-        with mock.patch.object(analyze_sessions.sqlite3, "connect", fail_ro):
+        with _forced_ro_failure(db_path) as attempts:
             calls = analyze_sessions.agy_session_calls(db_path)
 
         self.assertEqual(

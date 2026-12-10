@@ -317,7 +317,7 @@ analyze_sessions.py — multi-harness session analysis tool.
   - `pi_session_cost(path: Path) -> PiCost` — Total pi-estimated cost of one session file; never raises.
   - `pi_cost_since(since: datetime, base_dir: Path | None = None) -> PiCost` — Total pi-estimated cost of every pi session since ``since``; never raises.
   - `extract_agy_request_id(data: bytes) -> tuple[str | None, str | None]` — Extract candidate request ID from gen_metadata protobuf data at path 1/4/11.
-  - `read_agy_session_calls(db_path: Path, *, strict_read_only: bool = False) -> AgyCalls` — Count distinct request IDs in one AgY conversation SQLite database.
+  - `read_agy_session_calls(db_path: Path) -> AgyCalls` — Count distinct request IDs in one AgY conversation SQLite database.
   - `agy_session_calls(path: Path) -> AgyCalls` — Total distinct request IDs of one AgY conversation SQLite database; never raises.
   - `load_claude_records(base_dir: Path | None = None, since_dt: datetime | None = None, until_dt: datetime | None = None) -> tuple[list[SessionRecord], list[SkippedRecord]]`
   - `load_opencode_records(db_path: Path | None = None, since_dt: datetime | None = None, until_dt: datetime | None = None, cwd_filter: str | None = None, session_filter: str | None = None) -> tuple[list[SessionRecord], list[SkippedRecord]]`

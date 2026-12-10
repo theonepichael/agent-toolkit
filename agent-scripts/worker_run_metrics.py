@@ -383,9 +383,7 @@ def _copilot_session_info(session_id: str) -> SessionInfo:
 
 def _agy_session_info(db_path: str) -> SessionInfo:
     """Measure one agy conversation's distinct model calls, read-only."""
-    measured = analyze_sessions.read_agy_session_calls(
-        Path(db_path), strict_read_only=True
-    )
+    measured = analyze_sessions.read_agy_session_calls(Path(db_path))
     readable = not measured.unreadable
     calls = measured.calls if measured.complete else None
     return SessionInfo(
