@@ -67,13 +67,20 @@ message (``errors`` is added to the report only when something is there). A
 failed turn is never reported as a plain ``done`` -- herdr's pane status says
 done/idle after the provider call failed, which is exactly the miss. An
 ``errors`` entry with ``"message": null`` and a ``problems`` list means the
-log could not be read (``unreadable``, ``unparseable-error@line:N``): that is
-reported fail-closed instead of counting as no error, and the pane status is
-left alone. ``--ack-error`` takes the entry's printed ``ack`` token; it
-silences that error and the acked turn's own ``done``/``idle`` status, while a
-later user turn clears the error by itself. The session id comes from live
-agent metadata only (never the launch ledger, whose newest row for a reused
-pane can name an older session).
+log could not be read or classified (``unreadable``,
+``unparseable-error@line:N``, ``unrecognised-error@line:N``): that is reported
+fail-closed instead of counting as no error, and the pane status is left alone.
+``--ack-error`` takes the entry's printed ``ack`` token; it silences a confirmed
+error and that turn's own ``done``/``idle`` status, while a later user turn
+clears the error by itself. A reading problem is not acked as a confirmed
+failure. The session id comes from live agent metadata only (never the launch
+ledger, whose newest row for a reused pane can name an older session).
+
+AIC caps likewise fail closed when Copilot's event vocabulary drifts: an
+active session with a renamed usage record reports ``unmeasured`` with
+``unrecognised-usage@line:N`` in ``problems``, and one with assistant activity
+but no usage record yet is ``incomplete`` with ``no-usage-record@line:N``.
+An empty or prompt-only log stays a real zero.
 
 ``handoff`` answers "what did this worker hand off?" from the worker's own
 session record rather than the pane alone — pi's session JSONL, Copilot's
@@ -1807,9 +1814,12 @@ def _measure_aic(
         for name, session in sorted(agents.items()):
             measured = unmeasured if session is None else measured_by_session[session]
             reason = _aic_condition(measured, args.aic_cap_agent)
+            # A drifted log has no value to ack; keep the recognised floor for
+            # over_cap, but say "unmeasured" the same way the aggregate does.
+            reported_aic = None if reason == "unmeasured" else measured.aic
             agent_out[name] = {
                 "session": session,
-                "aic": measured.aic,
+                "aic": reported_aic,
                 "complete": measured.complete,
                 "unreadable": measured.unreadable,
                 "problems": _truncate_problems(measured.problems),
@@ -1817,7 +1827,7 @@ def _measure_aic(
             if reason is not None:
                 snapshots[f"agent:{name}"] = {
                     "reason": reason,
-                    "aic": measured.aic,
+                    "aic": reported_aic,
                     "session_hash": _session_hash(session),
                     "problems_hash": _problems_hash(measured.problems),
                 }
@@ -1878,7 +1888,9 @@ def _aic_condition(measured: CopilotAIC, cap: float) -> str | None:
     """``over_cap`` first, then an unobservable measurement, then incompleteness."""
     if measured.aic is not None and measured.aic >= cap:
         return "over_cap"
-    if measured.unreadable:
+    if measured.aic is None or measured.unreadable:
+        # A missing/unreadable log and a drifted log are both unmeasured; only
+        # the first is ``unreadable`` (a file-level fact).
         return "unmeasured"
     if not measured.complete:
         return "incomplete"
@@ -2930,6 +2942,24 @@ class CopilotAIC:
     problems: tuple[str, ...]
 
 
+def _copilot_usage_shaped(record: dict[str, object]) -> bool:
+    """Whether a record carries Copilot's usage accounting payload."""
+    data = record.get("data")
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict):
+        return False
+    return isinstance(usage.get("copilotUsage"), dict) or isinstance(
+        usage.get("aiCreditsStatus"), str
+    )
+
+
+def _copilot_is_assistant_activity(kind: object) -> bool:
+    """Whether an event type proves the assistant has taken a turn."""
+    return isinstance(kind, str) and (
+        kind.startswith("assistant.") or kind == "tool.execution_start"
+    )
+
+
 def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     """Sum one Copilot session's native AI Credits from its event log.
 
@@ -2938,7 +2968,13 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     Any terminated line that cannot be decoded, parsed, or read as a usage
     record marks the result incomplete and names itself in ``problems``; a
     single bad line never raises out of here. Missing and unreadable logs are
-    ``unreadable`` with ``aic=None``, never a measured zero.
+    ``unreadable`` with ``aic=None``, never a measured zero. A record whose type
+    left the usage family but whose payload is usage-shaped is named as
+    ``unrecognised-usage`` and makes the spend unmeasurable (``None`` unless a
+    recognised floor is still available for an over-cap alert); an active
+    session with no recognised usage record yet is ``incomplete`` unless it is
+    waiting on an open ``ask_user``. ``unreadable`` stays reserved for file-level
+    failures so readability decisions elsewhere need no problem-token parser.
     """
     path = copilot_events_file(session_id)
     if path is None:
@@ -2947,6 +2983,10 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     total_nano = 0
     problems: list[str] = []
     complete = True
+    recognised_usage = False
+    unrecognised_usage = False
+    activity_line: int | None = None
+    open_questions: set[str] = set()
     try:
         log = _open_copilot_events(path)
     except (OSError, ValueError):
@@ -2960,31 +3000,60 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
                     complete = False
                     problems.append(f"{event.problem}@line:{event.line_no}")
                     continue
-                if record.get("type") != "session.usage_record":
+                kind = record.get("type")
+                question = _copilot_ask_user_state(record)
+                if question is not None:
+                    call_id, is_open = question
+                    if is_open:
+                        open_questions.add(call_id)
+                    else:
+                        open_questions.discard(call_id)
+                if kind == "session.usage_record":
+                    recognised_usage = True
+                    data = record.get("data")
+                    usage = data.get("usage") if isinstance(data, dict) else None
+                    copilot_usage = (
+                        usage.get("copilotUsage") if isinstance(usage, dict) else None
+                    )
+                    if not isinstance(copilot_usage, dict):
+                        complete = False
+                        problems.append(f"missing-usage@line:{event.line_no}")
+                        continue
+                    if usage.get("aiCreditsStatus") != "complete":
+                        complete = False
+                        problems.append(f"invalid-status@line:{event.line_no}")
+                    value = copilot_usage.get("totalNanoAiu")
+                    if (
+                        isinstance(value, bool)
+                        or not isinstance(value, int)
+                        or value < 0
+                    ):
+                        complete = False
+                        problems.append(f"invalid-total@line:{event.line_no}")
+                        continue
+                    total_nano += value
                     continue
-                data = record.get("data")
-                usage = data.get("usage") if isinstance(data, dict) else None
-                copilot_usage = (
-                    usage.get("copilotUsage") if isinstance(usage, dict) else None
-                )
-                if not isinstance(copilot_usage, dict):
+                if activity_line is None and _copilot_is_assistant_activity(kind):
+                    activity_line = event.line_no
+                if _copilot_usage_shaped(record):
+                    unrecognised_usage = True
                     complete = False
-                    problems.append(f"missing-usage@line:{event.line_no}")
-                    continue
-                if usage.get("aiCreditsStatus") != "complete":
-                    complete = False
-                    problems.append(f"invalid-status@line:{event.line_no}")
-                value = copilot_usage.get("totalNanoAiu")
-                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                    complete = False
-                    problems.append(f"invalid-total@line:{event.line_no}")
-                    continue
-                total_nano += value
+                    problems.append(f"unrecognised-usage@line:{event.line_no}")
         except OSError:
             return CopilotAIC(None, False, True, ("unreadable",))
 
+    if (
+        not recognised_usage
+        and not unrecognised_usage
+        and activity_line is not None
+        and not open_questions
+    ):
+        complete = False
+        problems.append(f"no-usage-record@line:{activity_line}")
     return CopilotAIC(
-        total_nano / 1_000_000_000,
+        None
+        if unrecognised_usage and not recognised_usage
+        else total_nano / 1_000_000_000,
         complete,
         False,
         tuple(sorted(set(problems))),
@@ -3064,6 +3133,18 @@ def _copilot_turn_error_record(
     )
 
 
+def _copilot_unrecognised_error(line_no: int, line: str) -> CopilotTurnError:
+    """An error-shaped record this module cannot classify: a reading problem."""
+    return CopilotTurnError(
+        None,
+        None,
+        None,
+        _copilot_turn_identity(line_no, line),
+        (f"unrecognised-error@line:{line_no}",),
+        False,
+    )
+
+
 def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
     """The session log's current failed turn; None when it names none.
 
@@ -3073,15 +3154,21 @@ def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
     :func:`copilot_session_aic` uses on the same file.
 
     The current failure is the last ``session.error``-shaped record with no
-    ``user.message`` (or renamed ``user.message.*``) record after it: a new user
+    ``user.message`` (or renamed ``user.message*``) record after it: a new user
     turn means the operator already moved past the failure. Nothing else clears
     it -- an error is a turn's last word in every real log observed.
 
     Fail-closed on the payload, not on the type: a ``session.error*`` record whose
     payload is not ``{"data": {"message": <non-blank string>}}`` is a named
     problem (``confirmed=False``), and an unreadable log is a problem too. A
-    record this module cannot classify at all (malformed JSON, non-object, an
-    unknown type) is skipped, as :func:`_copilot_handoff_line` skips it.
+    record this module cannot classify at all (malformed JSON, non-object) is
+    skipped, as :func:`_copilot_handoff_line` skips it. An unrecognised type
+    whose data carries both a non-blank ``message`` and a non-blank
+    ``errorType`` is different: it is a named ``unrecognised-error`` reading
+    problem, never a silent no-failure result. Ordinary ``session.info`` and
+    ``session.warning`` records carry ``infoType``/``warningType`` instead, so
+    they stay non-errors. The most recent error or error-shaped record in the
+    current turn wins.
     """
     path = copilot_events_path(session_id)
     if path is None:
@@ -3105,15 +3192,30 @@ def copilot_turn_error(session_id: str | None) -> CopilotTurnError | None:
                 kind = record.get("type")
                 if not isinstance(kind, str):
                     continue
-                if kind == COPILOT_TURN_BOUNDARY_EVENT or kind.startswith(
-                    f"{COPILOT_TURN_BOUNDARY_EVENT}."
-                ):
+                # ``user.message*``: dot and underscore suffixes both name a
+                # new turn written by a renamed Copilot event vocabulary.
+                if kind.startswith(COPILOT_TURN_BOUNDARY_EVENT):
                     candidate = None
                     continue
                 if kind.startswith(COPILOT_TURN_ERROR_EVENT):
                     candidate = _copilot_turn_error_record(
                         record, event.line_no, event.text
                     )
+                else:
+                    data = record.get("data")
+                    if not isinstance(data, dict):
+                        continue
+                    message = data.get("message")
+                    error_type = data.get("errorType")
+                    if (
+                        isinstance(message, str)
+                        and message.strip()
+                        and isinstance(error_type, str)
+                        and error_type.strip()
+                    ):
+                        candidate = _copilot_unrecognised_error(
+                            event.line_no, event.text
+                        )
         except OSError:
             return _copilot_unreadable_turn()
     return candidate
@@ -3530,6 +3632,32 @@ def _copilot_tool_call_id(
 ) -> str | None:
     call_id = _copilot_event_field(record, data, "toolCallId")
     return call_id if isinstance(call_id, str) and call_id else None
+
+
+def _copilot_ask_user_state(
+    record: dict[str, object],
+) -> tuple[str | None, bool] | None:
+    """An ``ask_user`` call's id and whether this record opens it, else None.
+
+    Reuses the same call-id reader as the question answerer, so a renamed call
+    id cannot make the spend reader and the picker disagree about whether a
+    question is still open.
+    """
+    kind = record.get("type")
+    if kind not in ("tool.execution_start", "tool.execution_complete"):
+        return None
+    data = record.get("data")
+    fields = data if isinstance(data, dict) else {}
+    if kind == "tool.execution_start":
+        name = _copilot_event_field(record, fields, "toolName")
+        if not (isinstance(name, str) and name.strip().lower() == "ask_user"):
+            return None
+    call_id = _copilot_tool_call_id(record, fields)
+    if call_id is None:
+        # The question reader rejects an id-less start as malformed; treating
+        # it as an open question here would call that activity measured spend.
+        return None
+    return call_id, kind == "tool.execution_start"
 
 
 def _copilot_ask_user_records(

@@ -2465,10 +2465,14 @@ def _copilot_agent(
     return rec
 
 
-def _usage_record(total_nano: object, status: str = "complete") -> str:
+def _usage_record(
+    total_nano: object,
+    status: str = "complete",
+    kind: str = "session.usage_record",
+) -> str:
     return json.dumps(
         {
-            "type": "session.usage_record",
+            "type": kind,
             "data": {
                 "usage": {
                     "aiCreditsStatus": status,
@@ -2477,6 +2481,12 @@ def _usage_record(total_nano: object, status: str = "complete") -> str:
             },
         }
     )
+
+
+def _renamed_usage_record(
+    total_nano: object, kind: str = "session.usage_record_v2"
+) -> str:
+    return _usage_record(total_nano, kind=kind)
 
 
 def _assistant(cost: object, ts: str = "2026-10-15T12:00:00Z") -> str:
@@ -2810,6 +2820,265 @@ class WatchCostTests(unittest.TestCase):
                 "invalid-total@line:4",
                 "missing-usage@line:1",
             ),
+        )
+
+    @pytest.mark.regression(
+        "copilot-aic-renamed-usage-reads-as-zero", "AssertionError: 0.0 is not None"
+    )
+    def test_copilot_aic_renamed_usage_event_is_unmeasured(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174011",
+            json.dumps({"type": "session.start", "data": {}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n"
+            + _renamed_usage_record(5_000_000_000)
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertIsNone(measured.aic)
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
+        self.assertEqual(measured.problems, ("unrecognised-usage@line:3",))
+
+        # Positive controls: an empty log and a prompt-only log are real zeros.
+        empty = self.copilot_session("123e4567-e89b-12d3-a456-426614174012", "")
+        prompt = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174013",
+            json.dumps({"type": "user.message", "data": {"content": "go"}}) + "\n",
+        )
+        for control in (empty, prompt):
+            zero = herdr_queue_runner.copilot_session_aic(control)
+            self.assertEqual(
+                (zero.aic, zero.complete, zero.unreadable, zero.problems),
+                (0.0, True, False, ()),
+            )
+
+    @pytest.mark.regression(
+        "copilot-aic-later-rename-masked-by-floor",
+        "AssertionError: True is not false",
+    )
+    def test_copilot_aic_later_renamed_usage_invalidates_recognised_floor(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174014",
+            _usage_record(4_000_000_000)
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n"
+            + _renamed_usage_record(1_000_000_000)
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertEqual(measured.aic, 4.0)
+        self.assertFalse(measured.complete)
+        self.assertFalse(measured.unreadable)
+        self.assertEqual(measured.problems, ("unrecognised-usage@line:3",))
+
+        # Control: recognised usage alone is still measured and complete.
+        recognised = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174022",
+            _usage_record(4_000_000_000) + "\n",
+        )
+        only = herdr_queue_runner.copilot_session_aic(recognised)
+        self.assertEqual(
+            (only.aic, only.complete, only.unreadable, only.problems),
+            (4.0, True, False, ()),
+        )
+
+    @pytest.mark.regression(
+        "copilot-aic-activity-without-usage-is-complete",
+        "AssertionError: Tuples differ: (0.0, True, False) != (0.0, False, False)",
+    )
+    def test_copilot_aic_active_pre_spend_log_is_incomplete_not_zero(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174015",
+            json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {"toolName": "bash", "arguments": {"command": "pwd"}},
+                }
+            )
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertEqual(
+            (measured.aic, measured.complete, measured.unreadable),
+            (0.0, False, False),
+        )
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        # An open question is waiting on the operator, not missing spend, even
+        # when assistant activity was written before the ask_user tool call.
+        open_question = (
+            json.dumps({"type": "assistant.message", "data": {"content": "ask"}})
+            + "\n"
+            + (COPILOT_EVENTS_DIR / "ask-user-open-text.jsonl").read_text()
+        )
+        waiting = herdr_queue_runner.copilot_session_aic(
+            self.copilot_session(
+                "123e4567-e89b-12d3-a456-426614174016", open_question
+            )
+        )
+        self.assertEqual(
+            (waiting.aic, waiting.complete, waiting.unreadable, waiting.problems),
+            (0.0, True, False, ()),
+        )
+
+        # The transient state clears once this same session's usage lands.
+        (
+            Path.home()
+            / ".copilot"
+            / "session-state"
+            / session_id
+            / "events.jsonl"
+        ).write_text(
+            json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {"toolName": "bash", "arguments": {"command": "pwd"}},
+                }
+            )
+            + "\n"
+            + _usage_record(1_000_000_000)
+            + "\n"
+        )
+        settled = herdr_queue_runner.copilot_session_aic(session_id)
+        self.assertEqual(
+            (settled.aic, settled.complete, settled.unreadable),
+            (1.0, True, False),
+        )
+
+    @pytest.mark.regression(
+        "copilot-aic-cap-silent-after-rename", "AssertionError: 124 != 0"
+    )
+    def test_aic_cap_alerts_unmeasured_for_renamed_usage_event(self) -> None:
+        # A recognised floor below the cap must not leak into an unmeasured
+        # report or its ack token once a later usage event has been renamed.
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174017",
+            _usage_record(4_000_000_000)
+            + "\n"
+            + json.dumps({"type": "assistant.message", "data": {"content": "working"}})
+            + "\n"
+            + _renamed_usage_record(1_000_000_000)
+            + "\n",
+        )
+        agents = [_copilot_agent("atk-w1", "working", 3, session_id)]
+
+        code, out, _ = self.run_watch(["atk-w1", "--aic-cap-agent", "5"], agents)
+
+        self.assertEqual(code, 0)
+        alert = out["aic"]["alerts"]["agent:atk-w1"]
+        self.assertEqual(alert["reason"], "incomplete")
+        self.assertEqual(out["aic"]["agents"]["atk-w1"]["aic"], 4.0)
+
+        # Control: the same recognised floor with no drift is measured and
+        # below the cap, so it stays quiet.
+        recognised = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174020",
+            _usage_record(4_000_000_000) + "\n",
+        )
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "5"],
+            [_copilot_agent("atk-w1", "working", 3, recognised)],
+        )
+        self.assertEqual(code, 124)
+        self.assertEqual(out["aic"]["alerts"], {})
+
+        # With no recognised floor there is no value to report or ack.
+        no_floor = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174025",
+            json.dumps({"type": "assistant.message", "data": {"content": "working"}})
+            + "\n"
+            + _renamed_usage_record(5_000_000_000)
+            + "\n",
+        )
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "5"],
+            [_copilot_agent("atk-w1", "working", 3, no_floor)],
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out["aic"]["alerts"]["agent:atk-w1"]["reason"], "unmeasured")
+        self.assertIsNone(out["aic"]["agents"]["atk-w1"]["aic"])
+
+        # Drift cannot hide a recognised floor that is already over the cap:
+        # over_cap keeps its floor even though the log is also unmeasured.
+        over = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174023",
+            _usage_record(6_000_000_000)
+            + "\n"
+            + json.dumps({"type": "assistant.message", "data": {"content": "working"}})
+            + "\n"
+            + _renamed_usage_record(1_000_000_000)
+            + "\n",
+        )
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "5"],
+            [_copilot_agent("atk-w1", "working", 3, over)],
+        )
+        self.assertEqual(code, 0)
+        alert = out["aic"]["alerts"]["agent:atk-w1"]
+        self.assertEqual(alert["reason"], "over_cap")
+        self.assertEqual(alert["aic"], 6.0)
+        self.assertEqual(out["aic"]["agents"]["atk-w1"]["aic"], 6.0)
+
+    @pytest.mark.regression(
+        "copilot-aic-idless-ask-user-reads-as-waiting",
+        "AssertionError: True is not false",
+    )
+    def test_copilot_aic_idless_ask_user_start_is_not_a_waiting_question(self) -> None:
+        session_id = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174021",
+            json.dumps({"type": "assistant.message", "data": {"content": "ask"}})
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "data": {
+                        "toolName": "ask_user",
+                        "arguments": {"message": "Approve?"},
+                    },
+                }
+            )
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(session_id)
+
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        # Control: a question with a usable call id is genuinely open.
+        valid = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174024",
+            json.dumps({"type": "assistant.message", "data": {"content": "ask"}})
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "tool.execution_start",
+                    "toolCallId": "ask_1",
+                    "data": {
+                        "toolName": "ask_user",
+                        "arguments": {"message": "Approve?"},
+                    },
+                }
+            )
+            + "\n",
+        )
+        waiting = herdr_queue_runner.copilot_session_aic(valid)
+        self.assertEqual(
+            (waiting.aic, waiting.complete, waiting.unreadable, waiting.problems),
+            (0.0, True, False, ()),
         )
 
     def test_aic_watched_cap_fails_closed_for_an_unresolved_session(self) -> None:
@@ -3683,6 +3952,212 @@ class WatchCopilotTurnErrorTests(unittest.TestCase):
         self.assertEqual(sorted(out.get("errors", {})), ["atk-w1"])
         self.assertEqual(out["errors"]["atk-w1"]["problems"], ["unreadable"])
         self.assertEqual(out["attention"], {})
+
+    @pytest.mark.regression(
+        "copilot-turn-error-renamed-type-is-no-failure",
+        "AssertionError: unexpectedly None",
+    )
+    def test_turn_error_renamed_error_type_is_a_reading_problem(
+        self,
+    ) -> None:
+        session = self.events(
+            _copilot_user(),
+            json.dumps(
+                {
+                    "type": "session.failure",
+                    "data": {
+                        "message": "quota exhausted",
+                        "errorType": "quota",
+                    },
+                }
+            ),
+        )
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertFalse(result.confirmed)
+        self.assertIsNone(result.message)
+        self.assertEqual(result.problems, ("unrecognised-error@line:2",))
+
+        # Positive controls: empty and prompt-only logs still say no failure.
+        empty = self.events(session=f"{self.session_id}-empty")
+        prompt = self.events(_copilot_user(), session=f"{self.session_id}-prompt")
+        self.assertIsNone(herdr_queue_runner.copilot_turn_error(empty))
+        self.assertIsNone(herdr_queue_runner.copilot_turn_error(prompt))
+
+    @pytest.mark.regression(
+        "copilot-turn-error-later-rename-inherits-ack",
+        "AssertionError: Tuples differ: () != ('unrecognised-error@line:3',)",
+    )
+    def test_turn_error_later_suspect_is_not_silenced_by_earlier_confirmed(
+        self,
+    ) -> None:
+        confirmed = _copilot_event_log(_copilot_user(), _copilot_error())
+        before = herdr_queue_runner.copilot_turn_error(
+            self.events_body(confirmed, session=f"{self.session_id}-before")
+        )
+        session = self.events_body(
+            confirmed
+            + json.dumps(
+                {
+                    "type": "session.failure",
+                    "data": {
+                        "message": "quota exhausted",
+                        "errorType": "quota",
+                    },
+                }
+            )
+            + "\n"
+        )
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.problems, ("unrecognised-error@line:3",))
+        self.assertIsNotNone(before)
+        assert before is not None
+        self.assertNotEqual(result.identity, before.identity)
+
+        # The reverse order still reports the confirmed provider failure.
+        reverse = self.events_body(
+            json.dumps(
+                {
+                    "type": "session.failure",
+                    "data": {"message": "old", "errorType": "quota"},
+                }
+            )
+            + "\n"
+            + confirmed,
+            session=f"{self.session_id}-reverse",
+        )
+        confirmed_result = herdr_queue_runner.copilot_turn_error(reverse)
+        self.assertIsNotNone(confirmed_result)
+        assert confirmed_result is not None
+        self.assertTrue(confirmed_result.confirmed)
+        self.assertEqual(confirmed_result.message, "You have exceeded your monthly quota")
+
+    @pytest.mark.regression(
+        "copilot-error-ack-hides-later-renamed-error",
+        "AssertionError: 124 != 0",
+    )
+    def test_ack_of_confirmed_error_does_not_hide_a_later_renamed_error(self) -> None:
+        session = self.events(_copilot_user(), _copilot_error())
+        agents = [_copilot_agent("atk-w1", "done", 5, session)]
+        _, out, _ = self.run_watch(agents)
+        token = out["errors"]["atk-w1"]["ack"]
+
+        self.events_body(
+            _copilot_event_log(_copilot_user(), _copilot_error())
+            + json.dumps(
+                {
+                    "type": "session.failure",
+                    "data": {
+                        "message": "quota exhausted",
+                        "errorType": "quota",
+                    },
+                }
+            )
+            + "\n"
+        )
+
+        code, out, _ = self.run_watch(agents, "--ack-error", token)
+
+        self.assertEqual(code, 0)
+        entry = out["errors"]["atk-w1"]
+        self.assertEqual(entry["problems"], ["unrecognised-error@line:3"])
+        self.assertIsNone(entry["message"])
+
+    @pytest.mark.regression(
+        "copilot-turn-error-renamed-start-failure-missed",
+        "AssertionError: unexpectedly None",
+    )
+    def test_turn_error_renamed_start_failure_is_a_reading_problem(self) -> None:
+        session = self.events(
+            _copilot_user(),
+            json.dumps(
+                {
+                    "type": "session.startup_failure",
+                    "data": {
+                        "message": "quota exhausted",
+                        "errorType": "quota",
+                    },
+                }
+            ),
+        )
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertEqual(result.problems, ("unrecognised-error@line:2",))
+
+        # Control: a recognised error is still a confirmed failure.
+        confirmed = herdr_queue_runner.copilot_turn_error(
+            self.events(_copilot_user(), _copilot_error(), session=f"{self.session_id}-ok")
+        )
+        self.assertIsNotNone(confirmed)
+        assert confirmed is not None
+        self.assertTrue(confirmed.confirmed)
+
+    @pytest.mark.regression(
+        "copilot-turn-error-renamed-boundary-keeps-old-error",
+        "AssertionError: CopilotTurnError(message='You have exceeded your monthly quota', error_type='quota', at='2026-12-08T16:37:42.315Z', identity='658d65c35b84007a', problems=(), confirmed=True) is not None",
+    )
+    def test_turn_error_renamed_user_boundary_clears_a_failure(self) -> None:
+        session = self.events(_copilot_error(), _copilot_user(kind="user.message_v2"))
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNone(result)
+
+        # Control: an error after that renamed boundary is still reported.
+        later = herdr_queue_runner.copilot_turn_error(
+            self.events(
+                _copilot_user(kind="user.message_v2"),
+                _copilot_error(),
+                session=f"{self.session_id}-later",
+            )
+        )
+        self.assertIsNotNone(later)
+        assert later is not None
+        self.assertTrue(later.confirmed)
+
+    @pytest.mark.regression(
+        "copilot-turn-error-info-warning-read-as-failure",
+        "AssertionError: False is not true",
+    )
+    def test_turn_error_session_info_and_warning_are_not_failures(self) -> None:
+        # Real Copilot logs carry these shapes; a confirmed error before them
+        # must stay the answer instead of being replaced by a false alarm.
+        session = self.events(
+            _copilot_user(),
+            _copilot_error(),
+            json.dumps(
+                {
+                    "type": "session.info",
+                    "data": {"infoType": "notice", "message": "worker started"},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "session.warning",
+                    "data": {
+                        "message": "retrying",
+                        "warningType": "network",
+                    },
+                }
+            ),
+        )
+
+        result = herdr_queue_runner.copilot_turn_error(session)
+
+        self.assertIsNotNone(result)
+        assert result is not None
+        self.assertTrue(result.confirmed)
+        self.assertEqual(result.message, "You have exceeded your monthly quota")
 
     def test_corrupt_error_ack_in_state_is_refused(self) -> None:
         session = self.events(_copilot_user(), _copilot_error())

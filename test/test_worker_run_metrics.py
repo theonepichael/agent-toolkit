@@ -955,6 +955,89 @@ class TestWorkerRunMetrics(unittest.TestCase):
         )
 
 
+    @pytest.mark.regression(
+        "copilot-aic-drift-drops-valid-first-write",
+        "AssertionError: True is not false",
+    )
+    def test_copilot_drift_keeps_first_write_readability(self) -> None:
+        session_id = "123e4567-e89b-12d3-a456-426614174019"
+        events = (
+            Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        )
+        events.parent.mkdir(parents=True)
+        events.write_text(
+            "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "type": "session.start",
+                            "data": {"startTime": "2026-01-01T00:00:00Z"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "tool.execution_start",
+                            "timestamp": "2026-01-01T00:05:00Z",
+                            "data": {
+                                "toolName": "edit",
+                                "arguments": {"path": "/tmp/file"},
+                            },
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "assistant.message",
+                            "data": {"content": "working"},
+                        }
+                    ),
+                    json.dumps(
+                        {
+                            "type": "session.usage_record_v2",
+                            "data": {
+                                "usage": {
+                                    "aiCreditsStatus": "complete",
+                                    "copilotUsage": {"totalNanoAiu": 500000000},
+                                }
+                            },
+                        }
+                    ),
+                ]
+            )
+            + "\n"
+        )
+
+        info = worker_run_metrics._copilot_session_info(session_id)
+
+        self.assertTrue(info.readable)
+        self.assertTrue(info.first_write_complete)
+        self.assertIsNone(info.total_spend)
+        self.assertFalse(info.total_spend_complete)
+        self.assertAlmostEqual(info.minutes_to_first_write, 5.0)
+
+        # Control: a recognised usage record in the same shape stays complete.
+        control_id = "123e4567-e89b-12d3-a456-426614174020"
+        control_events = (
+            Path.home() / ".copilot" / "session-state" / control_id / "events.jsonl"
+        )
+        control_events.parent.mkdir(parents=True)
+        control_events.write_text(
+            json.dumps(
+                {
+                    "type": "session.usage_record",
+                    "data": {
+                        "usage": {
+                            "aiCreditsStatus": "complete",
+                            "copilotUsage": {"totalNanoAiu": 500000000},
+                        }
+                    },
+                }
+            )
+            + "\n"
+        )
+        control = worker_run_metrics._copilot_session_info(control_id)
+        self.assertTrue(control.total_spend_complete)
+
+
 class TestCopilotFirstWrite(unittest.TestCase):
     """Copilot workers' time to first write, read from events.jsonl."""
 
