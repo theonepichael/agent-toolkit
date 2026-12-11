@@ -1337,6 +1337,16 @@ class HerdrEmptyStdoutTests(unittest.TestCase):
 
 class HandoffTests(unittest.TestCase):
     def setUp(self) -> None:
+        # These launches are about the handoff record, not the worker gate:
+        # stand in for the item lookup (the sandboxed store is empty) and
+        # the gate itself.
+        for target, kwargs in (
+            ("resolve_backlog_item", {"side_effect": lambda slug, *_a, **_k: {"id": slug}}),
+            ("worker_safety", {"return_value": (True, None)}),
+        ):
+            patcher = mock.patch.object(herdr_queue_runner, target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         path = herdr_queue_runner.launch_log_file()
         if path.exists():
             path.unlink()

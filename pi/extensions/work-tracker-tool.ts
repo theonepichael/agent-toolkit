@@ -109,7 +109,7 @@ interface ActionFields {
 const ACTION_FIELDS: Record<Action, ActionFields> = {
   render: { allowed: [], required: [] },
   list: { allowed: ["status", "raw"], required: [] },
-  ready: { allowed: ["prefix"], required: [] },
+  ready: { allowed: ["prefix", "repo"], required: [] },
   show: { allowed: ["slug"], required: ["slug"] },
   add: { allowed: ["patch"], required: ["patch"] },
   update: { allowed: ["slug", "patch"], required: ["slug", "patch"] },
@@ -312,7 +312,11 @@ export function buildArgv(action: Action, params: WorkTrackerParams): string[] {
     case "render":
       return ["render"];
     case "ready":
-      return ["ready", ...(params.prefix ? ["--prefix", params.prefix] : [])];
+      return [
+        "ready",
+        ...(params.prefix ? ["--prefix", params.prefix] : []),
+        ...(params.repo ? ["--repo", params.repo] : []),
+      ];
     case "list":
       return [
         "list",
@@ -547,7 +551,8 @@ export default function (pi: ExtensionAPI) {
       raw: Type.Optional(Type.Boolean({ description: "list: machine-readable TSV output." })),
       prefix: Type.Optional(
         Type.String({
-          description: 'ready: only items whose slug starts with this, e.g. "meta-".',
+          description:
+            'ready: only items whose slug starts with this, e.g. "fix-". A naming filter only.',
         }),
       ),
       apply: Type.Optional(
@@ -596,7 +601,8 @@ export default function (pi: ExtensionAPI) {
         Type.String({
           description:
             "slug_check/worktree/integration_merge: path to git repository (when not " +
-            "resolving from backlog item). slug_check normalizes it to the worktree root.",
+            "resolving from backlog item). slug_check normalizes it to the worktree root. " +
+            "ready: a repository name instead; only items whose related_files resolve to it.",
         }),
       ),
       branch: Type.Optional(

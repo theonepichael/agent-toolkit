@@ -60,6 +60,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import NoReturn, TextIO, cast
@@ -75,9 +76,7 @@ import work_tracker_storage
 import work_tracker_types
 from work_tracker_mutation import (
     BACKLOG_MUTABLE_FIELDS,
-    KNOWN_PROJECT_PREFIXES,
     PENDING_MUTABLE_FIELDS,
-    REPO_PREFIXES,
     UNSET,
     AcceptanceSetRequest,
     BacklogMutationError,
@@ -110,10 +109,8 @@ from work_tracker_mutation import (
     contract_touch,
     done_item,
     effective_blockers,
-    is_worker_safe,
     obe_item,
     pass_gate,
-    prefix_of,
     reject_item,
     remove_item,
     rename_item,
@@ -133,9 +130,6 @@ from work_tracker_mutation import (
     update_pending_item,
     validate_slug,
     verifier_check,
-)
-from work_tracker_mutation import (
-    HARNESS_REPO as HARNESS_REPO,
 )
 from work_tracker_mutation import (
     BacklogTransaction as BacklogTransaction,
@@ -775,16 +769,6 @@ def _ellipsize(text: str, limit: int) -> str:
     return work_tracker_formatting.ellipsize(text, limit)
 
 
-def _project_prefix(slug: str) -> str:
-    """Extract canonical project prefix from a backlog item slug.
-
-    Matches against :data:`KNOWN_PROJECT_PREFIXES` first (longest match),
-    falling back to the first hyphen-separated segment if a hyphen exists,
-    or the empty string for un-prefixed slugs.
-    """
-    return work_tracker_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
-
-
 def _project_divider(
     project: str,
     count: int,
@@ -796,11 +780,12 @@ def _project_divider(
     return _colorize(line, _COLORS["dim"], color) if color else line
 
 
-def _serial_repo_name_for_path(path: str) -> str | None:
-    """Canonical repository name for one serial-runner related path.
+def _repo_name_for_path(path: str) -> str | None:
+    """Canonical repository name for one ``related_files`` path.
 
-    Unlike :func:`_repo_name_for_path`, this is an eligibility boundary rather
-    than a best-effort reminder. It resolves symlinks (including the final
+    The worker-eligibility boundary (:func:`item_target_repo`), so it is
+    strict: the name is the main checkout's directory (via
+    ``--git-common-dir``, so a worktree path names its repo). It resolves symlinks (including the final
     component), accepts future leaves by walking to their nearest existing
     ancestor, verifies containment in the discovered worktree, and fails
     closed whenever Git cannot provide both roots unambiguously.
@@ -810,7 +795,7 @@ def _serial_repo_name_for_path(path: str) -> str | None:
         return None
     try:
         canonical = candidate.resolve(strict=False)
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return None
 
     start: Path | None = None
@@ -842,6 +827,12 @@ def _serial_repo_name_for_path(path: str) -> str | None:
         canonical.relative_to(worktree_root)
     except (OSError, RuntimeError, ValueError):
         return None
+    # Only a `.git` directory inside the main checkout names the repo by its
+    # parent. A separate git dir (`--separate-git-dir`) or a bare repo's
+    # parent is wherever the git data lives, so its name would let a listed
+    # checkout past worker_unsafe_repos under another name.
+    if common_dir.name != ".git":
+        return None
     return common_dir.parent.name or None
 
 
@@ -856,8 +847,97 @@ def _is_serial_context_artifact(path: str) -> bool:
     return True
 
 
-def serial_safety(item: BacklogItem) -> tuple[bool, str | None]:
-    """Whether one READY item is safe for isolated serial delegation."""
+class BacklogConfigError(RuntimeError):
+    """The backlog config file exists but cannot be trusted."""
+
+
+@dataclass(frozen=True)
+class BacklogConfig:
+    """User settings for backlog routing, from ``<work-items>/config.json``."""
+
+    worker_unsafe_repos: frozenset[str] = frozenset()
+    """Repos a concurrent worker never takes items for (e.g. the harness's
+    own repo, or a day-job repo with its own policy)."""
+
+
+def backlog_config_path() -> Path:
+    """Where :func:`load_backlog_config` reads from."""
+    return agent_toolkit_paths.path_for("work-items") / "config.json"
+
+
+def load_backlog_config(path: Path | None = None) -> BacklogConfig:
+    """Read the backlog config; a missing file means no settings.
+
+    A file that exists but is unreadable or malformed raises
+    :class:`BacklogConfigError` rather than reading as empty: an empty
+    ``worker_unsafe_repos`` makes every resolvable repo worker-safe, so a
+    typo here must never fail open.
+    """
+    path = path if path is not None else backlog_config_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return BacklogConfig()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BacklogConfigError(f"cannot read {path}: {exc}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise BacklogConfigError(f"{path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise BacklogConfigError(f"{path} must hold a JSON object")
+    repos = data.get("worker_unsafe_repos", [])
+    if not isinstance(repos, list) or not all(
+        isinstance(repo, str) and repo for repo in repos
+    ):
+        raise BacklogConfigError(
+            f"{path}: worker_unsafe_repos must be a list of non-empty repo names"
+        )
+    return BacklogConfig(worker_unsafe_repos=frozenset(repos))
+
+
+def item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]:
+    """The one repository an item's ``related_files`` resolve to.
+
+    Returns ``(repo, None)``, or ``(None, reason)`` whenever the answer is not
+    a single certain repo. Planning artifacts under the decisions domain are
+    skipped; every other path must be absolute and resolve through git.
+    """
+    related = item.get("related_files")
+    if not isinstance(related, list) or not related:
+        return None, "related_files must name at least one repository path"
+
+    repositories: set[str] = set()
+    for entry in related:
+        if not isinstance(entry, dict):
+            return None, "related_files contains a malformed entry"
+        path = entry.get("path")
+        if not isinstance(path, str) or not path or not Path(path).is_absolute():
+            return None, "related_files paths must be non-empty absolute strings"
+        if _is_serial_context_artifact(path):
+            continue
+        repo = _repo_name_for_path(path)
+        if repo is None:
+            return None, f"cannot resolve related_files path to one repository: {path}"
+        repositories.add(repo)
+
+    if not repositories:
+        return None, "related_files must name at least one target repository path"
+    if len(repositories) != 1:
+        return None, "related_files resolve to multiple repositories"
+    return next(iter(repositories)), None
+
+
+def worker_safety(
+    item: Mapping[str, object], *, config: BacklogConfig | None = None
+) -> tuple[bool, str | None]:
+    """Whether a worker may take this item, and why not when it may not.
+
+    Safe iff the item has not opted out (``no_worker``), its
+    ``related_files`` resolve to exactly one repository, and that repository
+    is not listed in the config's ``worker_unsafe_repos``. The slug is never
+    consulted. Anything uncertain is unsafe.
+    """
     if item.get("no_worker"):
         reason = item.get("no_worker_reason")
         return False, (
@@ -865,136 +945,16 @@ def serial_safety(item: BacklogItem) -> tuple[bool, str | None]:
             if isinstance(reason, str) and reason.strip()
             else "item opted out of worker delegation"
         )
-    slug = str(item.get("id", ""))
-    prefix = prefix_of(slug)
-    repo_for_prefix = {value: key for key, value in REPO_PREFIXES.items()}
-    expected_repo = repo_for_prefix.get(prefix)
-    if expected_repo is None:
-        return False, f"unknown prefix '{prefix}-' has no configured repository"
-
-    related = item.get("related_files")
-    if not isinstance(related, list) or not related:
-        return False, "related_files must name at least one repository path"
-
-    repositories: set[str] = set()
-    for entry in related:
-        if not isinstance(entry, dict):
-            return False, "related_files contains a malformed entry"
-        path = entry.get("path")
-        if not isinstance(path, str) or not path or not Path(path).is_absolute():
-            return False, "related_files paths must be non-empty absolute strings"
-        if _is_serial_context_artifact(path):
-            continue
-        repo = _serial_repo_name_for_path(path)
-        if repo is None:
-            return False, f"cannot resolve related_files path to one repository: {path}"
-        repositories.add(repo)
-
-    if not repositories:
-        return False, "related_files must name at least one target repository path"
-    if len(repositories) != 1:
-        return False, "related_files resolve to multiple repositories"
-    actual_repo = next(iter(repositories))
-    if actual_repo != expected_repo:
-        return (
-            False,
-            f"prefix '{prefix}-' maps to {expected_repo}, but related_files resolve to {actual_repo}",
+    repo, reason = item_target_repo(item)
+    if repo is None:
+        return False, reason
+    settings = config if config is not None else load_backlog_config()
+    if repo in settings.worker_unsafe_repos:
+        return False, (
+            f"{repo} is listed in worker_unsafe_repos ({backlog_config_path()}), "
+            "so no worker takes its items"
         )
     return True, None
-
-
-def _repo_name_for_path(path: str) -> str | None:
-    """Resolve a file path to the directory name of the git repo containing it.
-
-    Uses ``--git-common-dir`` rather than ``--show-toplevel`` on purpose. Inside
-    a worktree, ``--show-toplevel`` returns the *worktree* root, whose basename
-    is ``<repo>-<slug>`` and matches nothing in :data:`REPO_PREFIXES`; since
-    every item is worked in a worktree per the repo's Git policy, that would
-    fail on essentially every add. ``--git-common-dir`` returns the main repo's
-    ``.git``, whose parent is the real repo (verified live 2026-09-03).
-
-    Returns ``None`` whenever the answer is not certain -- no such directory,
-    git missing or failing, empty output. Callers treat ``None`` as "say
-    nothing", never as a finding.
-    """
-    start: Path | None = None
-    candidate = Path(path)
-    if candidate.is_dir():
-        start = candidate
-    else:
-        for ancestor in candidate.parents:
-            if ancestor.is_dir():
-                start = ancestor
-                break
-    if start is None:
-        return None
-    result = cli_common.run_git(
-        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        cwd=start,
-        timeout=5,
-    )
-    if result is None or result.returncode != 0:
-        return None
-    common = result.stdout.strip()
-    if not common:
-        return None
-    return Path(common).parent.name or None
-
-
-def _prefix_check_reminder(
-    item: BacklogItem,
-    *,
-    cmd: str,
-    err: TextIO | None = None,
-) -> None:
-    """Warn when an item's prefix disagrees with the repo its files live in.
-
-    Advisory only: it never blocks the add and never changes an exit code. It
-    speaks only when certain -- exactly one repo resolved, that repo mapped,
-    and the prefix genuinely different. Silence is the default, so a printed
-    line is always a positive finding.
-
-    Deliberately takes no ``quiet`` parameter, unlike
-    :func:`_blocker_check_reminder` and :func:`_out_of_scope_check_reminder`
-    beside it. Agents always pass ``WORK_TRACKER_AGENT=1``, and an agent is the
-    only caller that ever adds an item, so a reminder silenced by quiet mode
-    would be invisible to its entire audience. It does reach the agent:
-    ``pi/extensions/work-tracker-tool.ts`` folds stderr into the tool result on
-    success and throws only on a nonzero exit.
-    """
-    stream = err if err is not None else sys.stderr
-    slug = str(item.get("id", ""))
-    if not slug:
-        return
-
-    names: set[str] = set()
-    for entry in item.get("related_files", []):
-        if not isinstance(entry, Mapping):
-            continue
-        raw = str(entry.get("path", "")).strip()
-        if not raw:
-            continue
-        resolved = _repo_name_for_path(raw)
-        if resolved:
-            names.add(resolved)
-    if len(names) != 1:
-        return
-
-    repo = names.pop()
-    expected = REPO_PREFIXES.get(repo)
-    if expected is None or slug.startswith(f"{expected}-"):
-        return
-
-    # Longest-first: `iron-lb-x` must report `iron-lb-`, not the `iron-` that a
-    # split on the first dash would produce.
-    actual = prefix_of(slug)
-    print(
-        f"[{cmd}] {slug} carries the prefix '{actual}-', but its related_files "
-        f"are in {repo}, whose prefix is '{expected}-'. A prefix names the "
-        f"target repo so worker eligibility can be decided from it. Rename with: "
-        f"work_tracker.py rename {slug} {expected}-<rest-of-slug>",
-        file=stream,
-    )
 
 
 def _blocker_check_reminder(
@@ -1587,12 +1547,12 @@ def render(
         project_counts: dict[str, int] = {}
         if group_by_project:
             for item in section_items:
-                p = _project_prefix(item["id"])
+                p = work_tracker_formatting.slug_group(item["id"])
                 project_counts[p] = project_counts.get(p, 0) + 1
 
         for item in section_items:
             if group_by_project:
-                proj = _project_prefix(item["id"])
+                proj = work_tracker_formatting.slug_group(item["id"])
                 if proj != current_project:
                     current_project = proj
                     if proj:
@@ -2990,27 +2950,25 @@ def cmd_ready(args: argparse.Namespace) -> None:
     _in_progress, ready, _blocked, _in_review, _done = _render_order(items)
     if args.prefix:
         ready = [item for item in ready if item["id"].startswith(args.prefix)]
+    if args.repo:
+        ready = [item for item in ready if item_target_repo(item)[0] == args.repo]
     # Stamped here rather than derived by each consumer: a second copy of the
-    # prefix scheme elsewhere would drift the moment REPO_PREFIXES changed. Every item
-    # carries it, because the consumer fails closed on a missing field.
+    # safety rule elsewhere would drift. Every item carries it, because the
+    # consumer fails closed on a missing field.
+    config = load_backlog_config()
     stamped: list[dict[str, object]] = []
     for item in ready:
-        serial_safe, serial_reason = serial_safety(item)
-        no_worker = bool(item.get("no_worker"))
+        safe, reason = worker_safety(item, config=config)
         record: dict[str, object] = {
             **item,
-            "worker_safe": is_worker_safe(prefix_of(str(item["id"]))) and not no_worker,
-            "serial_safe": serial_safe,
+            "worker_safe": safe,
+            # Deprecated: the serial runner is gone and its rule merged into
+            # worker_safe. Kept equal for one release, then removed.
+            "serial_safe": safe,
         }
-        if serial_reason is not None:
-            record["serial_safety_reason"] = serial_reason
-        if no_worker:
-            reason = item.get("no_worker_reason")
-            record["worker_safety_reason"] = (
-                str(reason)
-                if isinstance(reason, str) and reason.strip()
-                else "item opted out of worker delegation"
-            )
+        if reason is not None:
+            record["worker_safety_reason"] = reason
+            record["serial_safety_reason"] = reason
         stamped.append(record)
     print(json.dumps(stamped, indent=2))
 
@@ -3439,7 +3397,6 @@ def cmd_add(args: argparse.Namespace) -> None:
         list(res.items), res.slug, cmd="add", quiet=getattr(args, "quiet", False)
     )
     _out_of_scope_check_reminder("add", quiet=getattr(args, "quiet", False))
-    _prefix_check_reminder(dict(res.item), cmd="add")
 
 
 def cmd_update(args: argparse.Namespace) -> None:
@@ -5193,7 +5150,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--prefix",
         default=None,
-        help="only items whose slug starts with this (e.g. meta-)",
+        help="only items whose slug starts with this; a naming filter only, "
+        "with no bearing on worker safety",
+    )
+    p.add_argument(
+        "--repo",
+        default=None,
+        help="only items whose related_files resolve to this repository "
+        "(its main checkout directory name)",
     )
 
     p = sub.add_parser(
@@ -5854,6 +5818,9 @@ def main() -> None:
         except migration_lock.MigrationLockBusy as exc:
             print(f"[{args.cmd}] {exc}", file=sys.stderr)
             sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+        except BacklogConfigError as exc:
+            print(f"[{args.cmd}] {exc}", file=sys.stderr)
+            sys.exit(1)
 
 
 def _dispatch_command(

@@ -51,13 +51,6 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         'home / "dotfiles" / "claude"',  # the composed-target literal itself
         "dotfiles/scripts/install-with-agent-",  # recompose-exemption comment
     ),
-    # ── work_tracker repo-name mapping (prefix map pins "dotfiles": "meta") ──
-    "agent-scripts/work_tracker_mutation.py": (
-        'HARNESS_REPO = "dotfiles"',  # the mapping constant itself
-        '"dotfiles": "meta"',  # the prefix-map row
-        "name dotfiles goes by",  # docstring explaining the meta- prefix
-        "name dotfiles work",  # docstring: which prefixes mean that repo
-    ),
     # ── notify.py Windows icon cache lives under the origin repo's AppData dir ──
     "agent-scripts/notify.py": (
         '"dotfiles" / "icons"',  # pathlib literal

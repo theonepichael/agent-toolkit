@@ -55,7 +55,8 @@ command (see item 5).
 The toolkit now ships `claude/CORE_INSTRUCTIONS.md` — the shareable workflow
 content only, symlinked directly to every harness with no generation step
 of its own. Personal policy and machine-specific content (the repo-prefix
-table's concrete values, cross-machine sync, the personal-project git
+table's concrete values (since release-10 the toolkit has no prefix table at
+all: routing comes from `related_files`, see `docs/backlog-items.md`), cross-machine sync, the personal-project git
 bundling preference, the watchcommit auto-commit guard) moved to dotfiles'
 own `claude/personal-overlay.md`, composed with `CORE_INSTRUCTIONS.md` by a
 new `claude/scripts/gen_core_instructions.py` into the

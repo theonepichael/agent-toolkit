@@ -7,7 +7,7 @@ formatting functions deterministic and independently reusable.
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -79,11 +79,13 @@ def ellipsize(text: str, limit: int) -> str:
     return text[: max(limit - 1, 1)] + "…"
 
 
-def project_prefix(slug: str, known_prefixes: Sequence[str]) -> str:
-    """Extract a canonical project prefix, with a generic slug fallback."""
-    for prefix in known_prefixes:
-        if slug == prefix or slug.startswith(f"{prefix}-"):
-            return prefix
+def slug_group(slug: str) -> str:
+    """The dashboard group for a slug: its first hyphen-separated word.
+
+    Display only, derived from the stored slug so render order (which numeric
+    item references resolve against) never depends on the filesystem. Carries
+    no meaning beyond clustering; a slug with no hyphen has no group.
+    """
     if "-" in slug:
         return slug.split("-", 1)[0]
     return ""

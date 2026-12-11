@@ -13,13 +13,14 @@ doing this by hand:
   on a permission dialog while herdr still reports it as ``working``.
 * ``--model`` reaches pi only after a bare ``--``. Handed to ``herdr agent
   start`` directly it is an unknown flag to herdr itself.
-* An item whose prefix names the harness repo never goes to a worker, because a
-  worker cannot safely edit the code it is running.
+* An item no worker may take is refused: one that opted out (``no_worker``),
+  whose ``related_files`` do not resolve to exactly one repository, or whose
+  repository is listed in the backlog config's ``worker_unsafe_repos`` (the
+  harness's own repo, for one: a worker cannot safely edit the code it is
+  running).
 
-That last one is a prefix lookup rather than a per-item classifier: a
-backlog prefix names the repo an item targets, so the safety fact travels in
-the slug. The worker-safe check (``is_worker_safe``) derives from
-``work_tracker`` rather than repeating it, so the two cannot drift.
+That check is ``work_tracker``'s ``worker_safety``, imported rather than
+repeated, so the two cannot drift. The slug is never consulted.
 
 Known limitation this script cannot detect or route around: when the
 calling session is a Claude Code session running in Auto Mode, every
@@ -157,7 +158,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from datetime import time as dt_time
@@ -181,13 +182,7 @@ import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
-from work_tracker import (  # noqa: E402
-    HARNESS_REPO,
-    REPO_PREFIXES,
-    is_worker_safe,
-    prefix_of,
-)
-from work_tracker_impl import serial_safety  # noqa: E402
+from work_tracker_impl import BacklogConfigError, worker_safety  # noqa: E402
 from work_tracker_types import TERMINAL_STATUSES  # noqa: E402
 from worktree import (  # noqa: E402
     WorktreeError,
@@ -444,9 +439,8 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
         return False
 
 
-# `prefix_of` and `is_worker_safe` are imported, never redefined. The whole
-# point of the prefix scheme is one source of truth for "may a worker take
-# this?"; a second copy here would be the drift this design exists to avoid.
+# `worker_safety` is imported, never redefined: one source of truth for "may a
+# worker take this?"; a second copy here would drift.
 
 WORK_TRACKER = Path(__file__).parent / "work_tracker.py"
 PROMPT_RECEIPT_TIMEOUT_S = 8.0
@@ -517,35 +511,25 @@ def require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None:
         )
 
 
-def check_launchable(*, slug: str | None = None, prefix: str | None = None) -> None:
-    """Refuse a launch that targets the harness's own repo.
-
-    Accepts either form the caller might use -- a single item or a whole
-    prefix -- so neither route can slip past.
-    """
-    target = prefix if prefix is not None else prefix_of(slug or "")
-    if slug is not None:
-        item = resolve_backlog_item(slug)
-        if item is not None and item.get("no_worker"):
-            reason = item.get("no_worker_reason")
-            detail = (
-                str(reason)
-                if isinstance(reason, str) and reason.strip()
-                else "item opted out of worker delegation"
-            )
-            raise RefusedError(
-                f"'{slug}' opts out of worker delegation (no_worker): {detail}. "
-                "Work it in a normal session instead."
-            )
-    if not is_worker_safe(target):
-        known = ", ".join(f"{p}-" for p in sorted(REPO_PREFIXES.values()))
+def _require_worker_safe(item: Mapping[str, object], slug: str) -> None:
+    """Raise :class:`RefusedError` unless a worker may take ``item``."""
+    try:
+        safe, reason = worker_safety(item)
+    except BacklogConfigError as exc:
+        raise RefusedError(str(exc)) from exc
+    if not safe:
         raise RefusedError(
-            f"'{target}-' is not a worker-safe prefix. Either it names the "
-            f"harness repo ({HARNESS_REPO}), so a worker would be editing the "
-            "code it is running, or it is unrecognised -- unknown prefixes are "
-            f"refused rather than assumed safe. Known prefixes: {known}. Work "
-            "these in a normal session instead."
+            f"'{slug}' is not safe for a worker: {reason}. Work it in a normal "
+            "session instead."
         )
+
+
+def check_launchable(*, slug: str) -> None:
+    """Refuse a launch for an item no worker may take, or no item at all."""
+    item = resolve_backlog_item(slug)
+    if item is None:
+        raise RefusedError(f"no backlog item matches {slug!r}")
+    _require_worker_safe(item, slug)
 
 
 def canonical_prefix(prefix: str) -> str:
@@ -4761,9 +4745,7 @@ def prepare_worker_worktree(slug: str) -> str:
     item = resolve_backlog_item(slug)
     if item is None:
         raise RefusedError(f"no backlog item matches {slug!r}")
-    safe, reason = serial_safety(item)
-    if not safe:
-        raise RefusedError(f"item {slug!r} is not safe for delegation: {reason}")
+    _require_worker_safe(item, slug)
     try:
         config = resolve_worktree_config(slug)
     except WorktreeError as exc:

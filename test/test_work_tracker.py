@@ -5425,210 +5425,118 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual(args.concept_slug, "skip-thing")
         self.assertEqual(args.reason_file, "/tmp/r.txt")
 
-    def _add(self, slug, paths, quiet=False):
-        payload = {
-            "id": slug,
-            "summary": "x",
-            "related_files": [{"path": p, "note": "n"} for p in paths],
-        }
-        err = io.StringIO()
-        with patch("sys.stderr", err):
-            work_tracker.cmd_add(_args(json=json.dumps(payload), quiet=quiet))
-        return err.getvalue()
-
-    def test_p1_reminder_fires_on_mismatched_prefix(self):
-        with patch.object(
-            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
-        ):
-            err = self._add("meta-some-toolkit-thing", ["/w/agent-toolkit/README.md"])
-        self.assertIn("meta-some-toolkit-thing", err)
-        self.assertIn("agent-toolkit", err)
-        self.assertIn("atk-", err)
-
-    def test_p2_silent_when_prefix_matches(self):
-        with patch.object(
-            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
-        ):
-            err = self._add("atk-some-toolkit-thing", ["/w/agent-toolkit/README.md"])
-        self.assertNotIn(_PREFIX_MARKER, err)
-
-    def test_p3_silent_for_multi_segment_prefix_that_matches(self):
-        # `iron-lb-` must not be read as the prefix `iron-`; a naive
-        # split("-")[0] would report a false mismatch on every iron-lb item.
-        with patch.object(
-            work_tracker, "_repo_name_for_path", return_value="iron-logbook"
-        ):
-            err = self._add("iron-lb-wearable-card", ["/w/iron-logbook/app/page.tsx"])
-        self.assertNotIn(_PREFIX_MARKER, err)
-
-    def test_p4_silent_without_related_files(self):
-        err = self._add("meta-no-files", [])
-        self.assertNotIn(_PREFIX_MARKER, err)
-
-    def test_p5_silent_when_paths_span_two_repos(self):
-        names = iter(["agent-toolkit", "dotfiles"])
-        with patch.object(
-            work_tracker, "_repo_name_for_path", side_effect=lambda _p: next(names)
-        ):
-            err = self._add(
-                "meta-cross-repo", ["/w/agent-toolkit/x", "/home/u/dotfiles/y"]
-            )
-        self.assertNotIn(_PREFIX_MARKER, err)
-
-    def test_p6_silent_when_repo_is_unmapped(self):
-        with patch.object(
-            work_tracker, "_repo_name_for_path", return_value="some-other-repo"
-        ):
-            err = self._add("meta-unmapped", ["/w/some-other-repo/x"])
-        self.assertNotIn(_PREFIX_MARKER, err)
-
-    def test_p7_quiet_does_not_suppress_it(self):
-        # Deliberately unlike _blocker_check_reminder and
-        # _out_of_scope_check_reminder. Every agent passes WORK_TRACKER_AGENT=1,
-        # and an agent is the only caller that ever adds an item, so a reminder
-        # silenced by quiet would be invisible to its entire audience.
-        with (
-            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
-            patch.object(
-                work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
-            ),
-        ):
-            err = self._add(
-                "meta-quiet-probe", ["/w/agent-toolkit/README.md"], quiet=True
-            )
-        self.assertIn("atk-", err)
-
-    def test_p8_reminder_does_not_block_the_add(self):
-        with patch.object(
-            work_tracker, "_repo_name_for_path", return_value="agent-toolkit"
-        ):
-            self._add("meta-still-added", ["/w/agent-toolkit/README.md"])
-        slugs = [i["id"] for i in self.read_items()]
-        self.assertIn("meta-still-added", slugs)
-
-    def test_p9_repo_name_resolves_via_git_common_dir(self):
-        # --show-toplevel returns the WORKTREE root, whose basename misses the
-        # map; --git-common-dir returns <main-repo>/.git, whose parent is the
-        # real repo. Verified live 2026-09-03 from inside a worktree.
-        fake = MagicMock(returncode=0, stdout="/home/u/dotfiles/.git\n")
-        with patch.object(cli_common, "run_git", return_value=fake) as run:
-            name = work_tracker._repo_name_for_path(
-                "/home/u/dotfiles-some-slug/claude/x.py"
-            )
-        self.assertEqual("dotfiles", name)
-        argv = run.call_args.args[0]
-        self.assertIn("--git-common-dir", argv)
-        self.assertNotIn("--show-toplevel", argv)
-        # Routed through the shared runner. The cwd is the nearest existing
-        # ancestor of the path (walked on the host filesystem), so assert that
-        # relationship rather than a machine-specific directory name.
-        cwd = run.call_args.kwargs["cwd"]
-        self.assertTrue(cwd.is_dir())
-        self.assertIn(
-            cwd, list(Path("/home/u/dotfiles-some-slug/claude/x.py").parents)
-        )
-
-    def test_p10_repo_name_is_none_when_git_fails(self):
-        fake = MagicMock(returncode=128, stdout="")
-        with patch.object(cli_common, "run_git", return_value=fake) as run:
-            self.assertIsNone(work_tracker._repo_name_for_path("/not/a/repo/x.py"))
-        run.assert_called_once()
-
-    def test_ws1_prefix_of_prefers_the_longest_known_prefix(self):
-        self.assertEqual(work_tracker.prefix_of("iron-lb-wearable-card"), "iron-lb")
-        self.assertEqual(work_tracker.prefix_of("atk-sample-prefix"), "atk")
-
-    def test_ws2_project_prefixes_are_worker_safe(self):
-        self.assertTrue(work_tracker.is_worker_safe("atk"))
-        self.assertTrue(work_tracker.is_worker_safe("iron-lb"))
-
-    def test_ws2_mvc2_prefix_maps_to_its_repo_and_is_worker_safe(self):
-        self.assertEqual(work_tracker.REPO_PREFIXES["mvc2-cloud"], "mvc2")
-        self.assertEqual(work_tracker.prefix_of("mvc2-m1-image-inventory"), "mvc2")
-        self.assertTrue(work_tracker.is_worker_safe("mvc2"))
-
-    def test_ws3_the_harness_prefix_is_not_worker_safe(self):
-        harness = work_tracker.REPO_PREFIXES[work_tracker.HARNESS_REPO]
-        self.assertFalse(work_tracker.is_worker_safe(harness))
-
-    def test_ws4_unknown_prefixes_are_unsafe_not_safe(self):
-        # A whitelist, deliberately. `pi-` and `dotfiles-` are real prefixes in
-        # the store, both dotfiles work, and an unsafe-only-if-meta rule classed
-        # them as swarmable. `work-` has its own policy and must never swarm.
-        for prefix in ("pi", "dotfiles", "work", "brand-new-project"):
-            self.assertFalse(
-                work_tracker.is_worker_safe(prefix), f"{prefix}- should not be swarmable"
-            )
-
-    def test_ws5_ready_reports_worker_safe_per_item(self):
-        self.write_items(
-            [
-                make_item("atk-a"),
-                make_item("meta-b"),
-                make_item("iron-lb-c"),
-            ]
-        )
+    def _ready_with_repos(self, items, repo_by_path, unsafe=()):
+        """Run ``ready`` with git resolution faked and the config file set."""
+        self.write_items(items)
+        config = work_tracker.backlog_config_path()
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(json.dumps({"worker_unsafe_repos": list(unsafe)}))
+        self.addCleanup(config.unlink, missing_ok=True)
         out = io.StringIO()
-        with patch("sys.stdout", out):
+        with (
+            patch.object(
+                work_tracker,
+                "_repo_name_for_path",
+                side_effect=lambda path: repo_by_path.get(path),
+            ),
+            patch("sys.stdout", out),
+        ):
             work_tracker.cmd_ready(_args(prefix=None))
-        by_id = {i["id"]: i for i in json.loads(out.getvalue())}
+        return {item["id"]: item for item in json.loads(out.getvalue())}
+
+    @staticmethod
+    def _targeting(slug, *paths):
+        item = make_item(slug)
+        item["related_files"] = [{"path": p, "note": "n"} for p in paths]
+        return item
+
+    def test_ws5_ready_reports_worker_safe_per_item_from_its_repo(self):
+        by_id = self._ready_with_repos(
+            [
+                self._targeting("atk-a", "/repos/agent-toolkit/a.py"),
+                self._targeting("meta-b", "/repos/dotfiles/b.py"),
+                self._targeting("iron-lb-c", "/repos/iron-logbook/c.py"),
+            ],
+            {
+                "/repos/agent-toolkit/a.py": "agent-toolkit",
+                "/repos/dotfiles/b.py": "dotfiles",
+                "/repos/iron-logbook/c.py": "iron-logbook",
+            },
+            unsafe=("dotfiles",),
+        )
         self.assertIs(by_id["atk-a"]["worker_safe"], True)
         self.assertIs(by_id["meta-b"]["worker_safe"], False)
+        self.assertIn("worker_unsafe_repos", by_id["meta-b"]["worker_safety_reason"])
         self.assertIs(by_id["iron-lb-c"]["worker_safe"], True)
 
     def test_ws6_ready_reports_worker_safe_on_every_item(self):
-        # swarm-tool.ts fails closed on a missing field, so an item without it
-        # would be refused rather than skipped -- silently halving a wave.
-        self.write_items([make_item("atk-a"), make_item("meta-b")])
-        out = io.StringIO()
-        with patch("sys.stdout", out):
-            work_tracker.cmd_ready(_args(prefix=None))
-        for item in json.loads(out.getvalue()):
+        # The foreman fails closed on a missing field, so an item without it
+        # would be refused rather than skipped.
+        by_id = self._ready_with_repos(
+            [make_item("atk-a"), make_item("meta-b")], {}
+        )
+        self.assertEqual(set(by_id), {"atk-a", "meta-b"})
+        for item in by_id.values():
             self.assertIn("worker_safe", item, item["id"])
+            self.assertIs(item["worker_safe"], False, item["id"])
 
-    def test_ws7_ready_reports_serial_safe_without_weakening_worker_safe(self):
-        atk = make_item("atk-a")
-        atk["related_files"] = [{"path": "/repos/agent-toolkit/a.py", "note": "a"}]
-        meta = make_item("meta-b")
-        meta["related_files"] = [{"path": "/repos/dotfiles/b.py", "note": "b"}]
-        mixed = make_item("meta-mixed")
-        mixed["related_files"] = [
-            {"path": "/repos/dotfiles/c.py", "note": "c"},
-            {"path": "/repos/agent-toolkit/d.py", "note": "d"},
-        ]
-        pathless = make_item("atk-pathless")
-        unknown = make_item("work-nope")
-        unknown["related_files"] = [{"path": "/repos/work/x.py", "note": "x"}]
-        self.write_items([atk, meta, mixed, pathless, unknown])
-
-        repo_by_path = {
-            "/repos/agent-toolkit/a.py": "agent-toolkit",
-            "/repos/dotfiles/b.py": "dotfiles",
-            "/repos/dotfiles/c.py": "dotfiles",
-            "/repos/agent-toolkit/d.py": "agent-toolkit",
-            "/repos/work/x.py": "work",
-        }
-        with patch.object(
-            work_tracker,
-            "_serial_repo_name_for_path",
-            side_effect=lambda path: repo_by_path.get(path),
-        ):
-            out = io.StringIO()
-            with patch("sys.stdout", out):
-                work_tracker.cmd_ready(_args(prefix=None))
-        by_id = {item["id"]: item for item in json.loads(out.getvalue())}
-
+    def test_ws7_ready_keeps_serial_safe_equal_to_worker_safe(self):
+        # serial_safe is deprecated: the serial runner's rule merged into
+        # worker_safe, so a listed repo is unsafe for both.
+        by_id = self._ready_with_repos(
+            [
+                self._targeting("atk-a", "/repos/agent-toolkit/a.py"),
+                self._targeting("meta-b", "/repos/dotfiles/b.py"),
+                self._targeting(
+                    "meta-mixed", "/repos/dotfiles/c.py", "/repos/agent-toolkit/d.py"
+                ),
+                make_item("atk-pathless"),
+                self._targeting("work-nope", "/repos/work/x.py"),
+            ],
+            {
+                "/repos/agent-toolkit/a.py": "agent-toolkit",
+                "/repos/dotfiles/b.py": "dotfiles",
+                "/repos/dotfiles/c.py": "dotfiles",
+                "/repos/agent-toolkit/d.py": "agent-toolkit",
+                "/repos/work/x.py": "work",
+            },
+            unsafe=("dotfiles",),
+        )
+        for record in by_id.values():
+            self.assertIs(record["serial_safe"], record["worker_safe"], record["id"])
+            self.assertEqual(
+                record.get("serial_safety_reason"),
+                record.get("worker_safety_reason"),
+                record["id"],
+            )
         self.assertIs(by_id["atk-a"]["worker_safe"], True)
-        self.assertIs(by_id["atk-a"]["serial_safe"], True)
-        self.assertNotIn("serial_safety_reason", by_id["atk-a"])
+        self.assertNotIn("worker_safety_reason", by_id["atk-a"])
         self.assertIs(by_id["meta-b"]["worker_safe"], False)
-        self.assertIs(by_id["meta-b"]["serial_safe"], True)
-        self.assertIs(by_id["meta-mixed"]["serial_safe"], False)
-        self.assertIn("multiple repositories", by_id["meta-mixed"]["serial_safety_reason"])
-        self.assertIs(by_id["atk-pathless"]["serial_safe"], False)
-        self.assertIn("related_files", by_id["atk-pathless"]["serial_safety_reason"])
-        self.assertIs(by_id["work-nope"]["serial_safe"], False)
-        self.assertIn("unknown prefix", by_id["work-nope"]["serial_safety_reason"])
+        self.assertIn("multiple repositories", by_id["meta-mixed"]["worker_safety_reason"])
+        self.assertIn("related_files", by_id["atk-pathless"]["worker_safety_reason"])
+        # A prefix no table knows is no longer a reason: its repo decides.
+        self.assertIs(by_id["work-nope"]["worker_safe"], True)
+
+    def test_ws7b_ready_repo_filter_uses_the_derived_repo(self):
+        self.write_items(
+            [
+                self._targeting("one-a", "/repos/agent-toolkit/a.py"),
+                self._targeting("two-b", "/repos/iron-logbook/b.py"),
+            ]
+        )
+        repos = {
+            "/repos/agent-toolkit/a.py": "agent-toolkit",
+            "/repos/iron-logbook/b.py": "iron-logbook",
+        }
+        out = io.StringIO()
+        with (
+            patch.object(
+                work_tracker, "_repo_name_for_path", side_effect=repos.get
+            ),
+            patch("sys.stdout", out),
+        ):
+            work_tracker.cmd_ready(_args(prefix=None, repo="iron-logbook"))
+        self.assertEqual([i["id"] for i in json.loads(out.getvalue())], ["two-b"])
 
     def test_ws8_serial_path_resolution_uses_file_parent_and_absolute_git_paths(self):
         with tempfile.TemporaryDirectory() as td:
@@ -5647,7 +5555,7 @@ class BacklogTestCase(BacklogFixture):
                 cli_common, "run_git", return_value=run
             ) as run_mock:
                 self.assertEqual(
-                    work_tracker._serial_repo_name_for_path(str(target)),
+                    work_tracker._repo_name_for_path(str(target)),
                     "repo",
                 )
             argv = run_mock.call_args.args[0]
@@ -5667,12 +5575,12 @@ class BacklogTestCase(BacklogFixture):
         ]
         with patch.object(
             work_tracker,
-            "_serial_repo_name_for_path",
+            "_repo_name_for_path",
             side_effect=lambda path: (
                 "agent-toolkit" if path == "/repos/agent-toolkit/a.py" else None
             ),
         ):
-            self.assertEqual(work_tracker.serial_safety(item), (True, None))
+            self.assertEqual(work_tracker.worker_safety(item, config=work_tracker.BacklogConfig()), (True, None))
 
         artifacts_only = make_item("atk-artifacts-only")
         artifacts_only["related_files"] = [
@@ -5681,7 +5589,7 @@ class BacklogTestCase(BacklogFixture):
                 "note": "durable plan",
             }
         ]
-        safe, reason = work_tracker.serial_safety(artifacts_only)
+        safe, reason = work_tracker.worker_safety(artifacts_only, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("target repository", reason or "")
 
@@ -5830,25 +5738,23 @@ class BacklogTestCase(BacklogFixture):
 
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
-                    work_tracker._serial_repo_name_for_path(
+                    work_tracker._repo_name_for_path(
                         str(worktree / "future" / "new.py")
                     ),
                     "repo",
                 )
                 self.assertIsNone(
-                    work_tracker._serial_repo_name_for_path(str(escaped / "new.py"))
+                    work_tracker._repo_name_for_path(str(escaped / "new.py"))
                 )
 
     def test_ws11_ready_reports_no_worker_opt_out_fail_closed(self):
-        opted = make_item("atk-opted")
+        opted = self._targeting("atk-opted", "/repos/agent-toolkit/a.py")
         opted["no_worker"] = True
         opted["no_worker_reason"] = "cross-repo"
-        normal = make_item("atk-normal")
-        self.write_items([opted, normal])
-        out = io.StringIO()
-        with patch("sys.stdout", out):
-            work_tracker.cmd_ready(_args(prefix=None))
-        by_id = {i["id"]: i for i in json.loads(out.getvalue())}
+        normal = self._targeting("atk-normal", "/repos/agent-toolkit/a.py")
+        by_id = self._ready_with_repos(
+            [opted, normal], {"/repos/agent-toolkit/a.py": "agent-toolkit"}
+        )
         self.assertIs(by_id["atk-opted"]["worker_safe"], False)
         self.assertIs(by_id["atk-opted"]["serial_safe"], False)
         self.assertIn("cross-repo", by_id["atk-opted"]["worker_safety_reason"])
@@ -5872,7 +5778,7 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("atk-opted")
         item["no_worker"] = True
         item["no_worker_reason"] = "cross-repo"
-        safe, reason = work_tracker.serial_safety(item)
+        safe, reason = work_tracker.worker_safety(item, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("cross-repo", reason or "")
 
@@ -5901,7 +5807,7 @@ class BacklogTestCase(BacklogFixture):
         # the "target repository path" branch instead.
         item = make_item("atk-empty")
         item["related_files"] = []
-        safe, reason = work_tracker.serial_safety(item)
+        safe, reason = work_tracker.worker_safety(item, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("at least one repository path", reason or "")
 
@@ -5911,7 +5817,7 @@ class BacklogTestCase(BacklogFixture):
         # boolconst False->True mutant flips `safe`).
         item = make_item("atk-malformed")
         item["related_files"] = ["not-a-dict"]
-        safe, reason = work_tracker.serial_safety(item)
+        safe, reason = work_tracker.worker_safety(item, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("malformed entry", reason or "")
 
@@ -5920,7 +5826,7 @@ class BacklogTestCase(BacklogFixture):
         # through to the "cannot resolve" branch instead.
         item = make_item("atk-rel")
         item["related_files"] = [{"path": "relative/path.py", "note": "n"}]
-        safe, reason = work_tracker.serial_safety(item)
+        safe, reason = work_tracker.worker_safety(item, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("non-empty absolute", reason or "")
 
@@ -5929,23 +5835,11 @@ class BacklogTestCase(BacklogFixture):
         item = make_item("atk-unresolved")
         item["related_files"] = [{"path": "/unresolved/abs/path.py", "note": "n"}]
         with patch.object(
-            work_tracker, "_serial_repo_name_for_path", return_value=None
+            work_tracker, "_repo_name_for_path", return_value=None
         ):
-            safe, reason = work_tracker.serial_safety(item)
+            safe, reason = work_tracker.worker_safety(item, config=work_tracker.BacklogConfig())
         self.assertIs(safe, False)
         self.assertIn("cannot resolve", reason or "")
-
-    def test_ws20_serial_safety_prefix_repo_mismatch(self):
-        # atk- maps to agent-toolkit; a related file resolving to a different
-        # repo is refused with the mismatch reason.
-        item = make_item("atk-mismatch")
-        item["related_files"] = [{"path": "/repos/dotfiles/x.py", "note": "n"}]
-        with patch.object(
-            work_tracker, "_serial_repo_name_for_path", return_value="dotfiles"
-        ):
-            safe, reason = work_tracker.serial_safety(item)
-        self.assertIs(safe, False)
-        self.assertIn("maps to", reason or "")
 
     def test_ws21_serial_repo_name_rejects_missing_worktree_root(self):
         # Git naming a worktree root that does not exist is "cannot provide
@@ -5964,7 +5858,7 @@ class BacklogTestCase(BacklogFixture):
             )
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertIsNone(
-                    work_tracker._serial_repo_name_for_path(str(target))
+                    work_tracker._repo_name_for_path(str(target))
                 )
 
     def test_ws22_serial_repo_name_tolerates_missing_common_dir(self):
@@ -5984,26 +5878,161 @@ class BacklogTestCase(BacklogFixture):
             )
             with patch.object(cli_common, "run_git", return_value=run):
                 self.assertEqual(
-                    work_tracker._serial_repo_name_for_path(str(target)),
+                    work_tracker._repo_name_for_path(str(target)),
                     "repo",
                 )
 
-    def test_ws24_both_repo_name_probes_treat_unrunnable_git_as_unknown(self):
-        # run_git answers None when git cannot be started or times out; both
-        # probes must read that as "not certain" rather than dereferencing it.
+    def test_ws24_repo_name_probe_treats_unrunnable_git_as_unknown(self):
+        # run_git answers None when git cannot be started or times out; the
+        # probe must read that as "not certain" rather than dereferencing it.
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "repo"
             root.mkdir()
             target = root / "a.py"
             target.write_text("x")
             with patch.object(cli_common, "run_git", return_value=None) as run:
-                self.assertIsNone(work_tracker._serial_repo_name_for_path(str(target)))
                 self.assertIsNone(work_tracker._repo_name_for_path(str(target)))
-            self.assertEqual(run.call_count, 2)
+            run.assert_called_once()
+
+
+class PrefixFreeWorkerSafetyTests(unittest.TestCase):
+    """Target repo and worker safety come from related_files plus config.
+
+    The slug's prefix carries no meaning: the same rule must hold whatever
+    the item is called.
+    """
+
+    REPO_BY_PATH = {
+        "/repos/agent-toolkit/a.py": "agent-toolkit",
+        "/repos/agent-toolkit/b.py": "agent-toolkit",
+        "/repos/dotfiles/c.py": "dotfiles",
+    }
+
+    def _resolving(self):
+        return patch.object(
+            work_tracker,
+            "_repo_name_for_path",
+            side_effect=lambda path: self.REPO_BY_PATH.get(path),
+        )
+
+    @staticmethod
+    def _item(slug: str, *paths: str) -> dict:
+        item = make_item(slug)
+        item["related_files"] = [{"path": p, "note": "n"} for p in paths]
+        return item
+
+    def _config(self, *unsafe: str):
+        return work_tracker.BacklogConfig(worker_unsafe_repos=frozenset(unsafe))
+
+    def test_target_repo_is_the_one_repo_related_files_resolve_to(self):
+        item = self._item(
+            "anything-at-all", "/repos/agent-toolkit/a.py", "/repos/agent-toolkit/b.py"
+        )
+        with self._resolving():
+            self.assertEqual(work_tracker.item_target_repo(item), ("agent-toolkit", None))
+
+    def test_target_repo_fails_closed_on_multiple_unresolvable_or_none(self):
+        cases = {
+            "multiple repositories": self._item(
+                "x-multi", "/repos/agent-toolkit/a.py", "/repos/dotfiles/c.py"
+            ),
+            "cannot resolve": self._item("x-unres", "/nowhere/z.py"),
+            "related_files": self._item("x-none"),
+            "absolute": self._item("x-rel", "relative/path.py"),
+        }
+        with self._resolving():
+            for expected, item in cases.items():
+                repo, reason = work_tracker.item_target_repo(item)
+                self.assertIsNone(repo, item["id"])
+                self.assertIn(expected, reason or "", item["id"])
+
+    def test_prefix_does_not_decide_safety(self):
+        # A slug that looks like harness work but targets agent-toolkit is
+        # safe; one that looks like toolkit work but targets a listed repo is not.
+        harmless = self._item("meta-looks-like-harness", "/repos/agent-toolkit/a.py")
+        harness = self._item("atk-looks-like-toolkit", "/repos/dotfiles/c.py")
+        config = self._config("dotfiles")
+        with self._resolving():
+            self.assertEqual(
+                work_tracker.worker_safety(harmless, config=config), (True, None)
+            )
+            safe, reason = work_tracker.worker_safety(harness, config=config)
+        self.assertIs(safe, False)
+        self.assertIn("worker_unsafe_repos", reason or "")
+        self.assertIn("dotfiles", reason or "")
+
+    def test_a_repo_off_the_list_is_safe(self):
+        item = self._item("x-harness", "/repos/dotfiles/c.py")
+        with self._resolving():
+            self.assertEqual(
+                work_tracker.worker_safety(item, config=self._config()), (True, None)
+            )
+
+    def test_no_worker_is_unsafe(self):
+        item = self._item("x-opted", "/repos/agent-toolkit/a.py")
+        item["no_worker"] = True
+        item["no_worker_reason"] = "needs a human"
+        with self._resolving():
+            self.assertEqual(
+                work_tracker.worker_safety(item, config=self._config()),
+                (False, "needs a human"),
+            )
+
+    def test_unresolvable_item_is_unsafe(self):
+        item = self._item("x-unres", "/nowhere/z.py")
+        with self._resolving():
+            safe, _ = work_tracker.worker_safety(item, config=self._config())
+        self.assertIs(safe, False)
+
+    def test_reads_the_config_file_when_none_is_passed(self):
+        item = self._item("x-harness", "/repos/dotfiles/c.py")
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text('{"worker_unsafe_repos": ["dotfiles"]}')
+            with (
+                self._resolving(),
+                patch.object(work_tracker, "backlog_config_path", return_value=path),
+            ):
+                safe, _ = work_tracker.worker_safety(item)
+        self.assertIs(safe, False)
+
+    def test_config_missing_file_is_empty(self):
+        with tempfile.TemporaryDirectory() as td:
+            config = work_tracker.load_backlog_config(Path(td) / "config.json")
+        self.assertEqual(config.worker_unsafe_repos, frozenset())
+
+    def test_config_reads_worker_unsafe_repos(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text('{"worker_unsafe_repos": ["dotfiles", "work-repo"]}')
+            config = work_tracker.load_backlog_config(path)
+        self.assertEqual(config.worker_unsafe_repos, frozenset({"dotfiles", "work-repo"}))
+
+    def test_config_that_is_not_utf8_is_an_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_bytes(b'{"worker_unsafe_repos": ["\xff"]}')
+            with self.assertRaises(work_tracker.BacklogConfigError):
+                work_tracker.load_backlog_config(path)
+
+    def test_config_malformed_is_an_error_never_empty(self):
+        bad = (
+            "{not json",
+            "[]",
+            '{"worker_unsafe_repos": "dotfiles"}',
+            '{"worker_unsafe_repos": ["dotfiles", 3]}',
+            '{"worker_unsafe_repos": [""]}',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            for text in bad:
+                path.write_text(text)
+                with self.assertRaises(work_tracker.BacklogConfigError, msg=text):
+                    work_tracker.load_backlog_config(path)
 
 
 class SerialRepoNameRealGitTests(unittest.TestCase):
-    """`_serial_repo_name_for_path` against a real `git` subprocess.
+    """`_repo_name_for_path` against a real `git` subprocess.
 
     Lives outside BacklogFixture, which mocks ``subprocess.Popen`` for every
     test; these need the real subprocess to observe that git output is
@@ -6025,9 +6054,32 @@ class SerialRepoNameRealGitTests(unittest.TestCase):
             target = repo / "a.py"
             target.write_text("x")
             self.assertEqual(
-                work_tracker._serial_repo_name_for_path(str(target)),
+                work_tracker._repo_name_for_path(str(target)),
                 "repo",
             )
+
+    @pytest.mark.allow_real_subprocess  # `git init` / `rev-parse` in a temp dir
+    def test_separate_git_dir_is_unresolved_not_named_after_the_git_dir(self) -> None:
+        # With --separate-git-dir the common dir's parent is wherever the git
+        # data lives, not the checkout, so its name would let a listed
+        # checkout through worker_unsafe_repos under another name.
+        with tempfile.TemporaryDirectory() as td:
+            checkout = Path(td) / "listed-checkout"
+            (Path(td) / "store").mkdir()
+            subprocess.run(
+                [
+                    "git", "init", "-q", "--separate-git-dir",
+                    str(Path(td) / "store" / "listed.git"), str(checkout),
+                ],
+                check=True,
+                capture_output=True,
+            )
+            target = checkout / "a.py"
+            target.write_text("x")
+            self.assertIsNone(work_tracker._repo_name_for_path(str(target)))
+
+    def test_a_path_with_a_nul_byte_is_unresolved_not_an_error(self) -> None:
+        self.assertIsNone(work_tracker._repo_name_for_path("/repos/bad\x00name.py"))
 
 
 # Every env var _detect_harness consults, in its documented resolution order.
@@ -6377,14 +6429,6 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
         rendered = out.getvalue()
         self.assertIn("[pi]", rendered)
 
-    def test_project_prefix_extraction(self) -> None:
-        self.assertEqual(work_tracker._project_prefix("iron-lb-wearable-ui"), "iron-lb")
-        self.assertEqual(work_tracker._project_prefix("ajhp-search-jobs"), "ajhp")
-        self.assertEqual(work_tracker._project_prefix("meta-standup-sync"), "meta")
-        self.assertEqual(work_tracker._project_prefix("work-report"), "work")
-        self.assertEqual(work_tracker._project_prefix("custom-project-slug"), "custom")
-        self.assertEqual(work_tracker._project_prefix("unprefixed"), "")
-
     def test_project_divider_format(self) -> None:
         div_single = work_tracker._project_divider("iron-lb", 1, width=76, color=False)
         self.assertTrue(div_single.startswith("│  ─── iron-lb (1 item) ───"))
@@ -6468,7 +6512,7 @@ class ClaimMarkerAndWorktreeGuardTestCase(BacklogFixture):
 
         # In READY: iron-lb-blocker (#1) -> meta-tooling (#2)
         # In BLOCKED: iron-lb-ui (#3) blocked by #1
-        self.assertIn("─── iron-lb (1 item) ───", rendered)
+        self.assertIn("─── iron (1 item) ───", rendered)
         self.assertIn("─── meta (1 item) ───", rendered)
         self.assertIn("blocked by: #1 iron-lb-blocker (Core schema)", rendered)
 
@@ -7221,6 +7265,7 @@ class _args:
     status = None  # default; argparse sets --status (default None) for `list`
     raw = False  # default; argparse sets --raw (default False) for `list`
     prefix = None  # default; argparse sets --prefix (default None) for `ready`
+    repo = None  # default; argparse sets --repo (default None) for `ready`
     apply = False  # default; argparse sets --apply (default False) for backfill-gate
     force = False  # default; argparse sets --force (required) for `prune`
     allow_main = False

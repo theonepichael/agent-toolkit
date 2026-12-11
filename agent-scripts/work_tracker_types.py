@@ -163,7 +163,7 @@ class BacklogItem(TypedDict):
     of the review/approve/done committed-work guard. ``no_worker`` is absent
     unless an item opts out of worker delegation (``launch --slug``); when
     ``true``, ``ready`` stamps
-    both ``worker_safe`` and ``serial_safe`` false regardless of prefix.
+    both ``worker_safe`` and ``serial_safe`` false whatever its repo.
     ``no_worker_reason`` is an optional human-readable explanation surfaced
     in refusal messages, only meaningful while ``no_worker`` is truthy.
     ``resource_tags`` is absent unless the item declares exclusive resource

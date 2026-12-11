@@ -287,12 +287,39 @@ def make_fake_herdr(
     return fake, argvs
 
 
+def start_launch_gate_stubs(case: unittest.TestCase) -> None:
+    """Stand in for the item lookup and worker gate in launch tests about
+    something else. An unpatched lookup finds no item in the sandboxed store,
+    which the gate now refuses. ``no_worker`` items still go through the real
+    gate (it decides them before touching git); tests of the gate itself
+    patch these explicitly, which overrides the stubs.
+    """
+    real = herdr_queue_runner.worker_safety
+
+    def gate(item: dict[str, object], **_kwargs: object) -> tuple[bool, str | None]:
+        if item.get("no_worker"):
+            return real(item)
+        return True, None
+
+    for target, side_effect in (
+        ("resolve_backlog_item", lambda slug, *_a, **_k: {"id": slug}),
+        ("worker_safety", gate),
+    ):
+        patcher = mock.patch.object(herdr_queue_runner, target, side_effect=side_effect)
+        patcher.start()
+        case.addCleanup(patcher.stop)
+
+
 def run_launch(fake: Callable[[list[str]], dict[str, object]]) -> int:
     """Run ``launch --slug atk-example`` with herdr faked; return exit code."""
     with (
         mock.patch.object(herdr_queue_runner, "herdr", fake),
         mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
         mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        mock.patch.object(
+            herdr_queue_runner, "resolve_backlog_item", return_value={"id": "atk-example"}
+        ),
+        mock.patch.object(herdr_queue_runner, "worker_safety", return_value=(True, None)),
     ):
         argv = ["launch", "--slug", "atk-example", "--cwd", "/tmp"]
         sys.argv = ["herdr_queue_runner.py", *argv]
@@ -572,6 +599,60 @@ class HerdrSubprocessTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "")
 
 
+class LaunchGateTests(unittest.TestCase):
+    """``check_launchable`` with the real ``worker_safety``: only git and the
+    config file are faked. The slug never decides the outcome."""
+
+    def setUp(self) -> None:
+        import work_tracker_impl
+
+        self.impl = work_tracker_impl
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.config = self.tmp / "config.json"
+        self.config.write_text('{"worker_unsafe_repos": ["harness-repo"]}')
+        for target, kwargs in (
+            ("backlog_config_path", {"return_value": self.config}),
+            (
+                "_repo_name_for_path",
+                {"side_effect": lambda path: path.split("/")[2] if path.startswith("/r/") else None},
+            ),
+        ):
+            patcher = mock.patch.object(work_tracker_impl, target, **kwargs)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _launchable(self, item: dict[str, object] | None) -> None:
+        with mock.patch.object(herdr_queue_runner, "resolve_backlog_item", return_value=item):
+            herdr_queue_runner.check_launchable(slug="any-name")
+
+    @staticmethod
+    def _item(*paths: str) -> dict[str, object]:
+        return {"id": "any-name", "related_files": [{"path": p} for p in paths]}
+
+    def test_an_item_in_a_listed_repo_is_refused_whatever_its_slug(self) -> None:
+        with self.assertRaisesRegex(herdr_queue_runner.RefusedError, "worker_unsafe_repos"):
+            self._launchable(self._item("/r/harness-repo/x.py"))
+
+    def test_an_item_in_one_unlisted_repo_is_launchable(self) -> None:
+        self._launchable(self._item("/r/agent-toolkit/x.py", "/r/agent-toolkit/y.py"))
+
+    def test_multi_repo_unresolvable_and_unknown_items_are_refused(self) -> None:
+        for item, pattern in (
+            (self._item("/r/agent-toolkit/x.py", "/r/iron-logbook/y.py"), "multiple"),
+            (self._item("/elsewhere/x.py"), "cannot resolve"),
+            (None, "no backlog item"),
+        ):
+            with self.subTest(pattern=pattern):
+                with self.assertRaisesRegex(herdr_queue_runner.RefusedError, pattern):
+                    self._launchable(item)
+
+    def test_a_malformed_config_refuses_instead_of_reading_as_empty(self) -> None:
+        self.config.write_text('{"worker_unsafe_repos": "harness-repo"}')
+        with self.assertRaisesRegex(herdr_queue_runner.RefusedError, "worker_unsafe_repos"):
+            self._launchable(self._item("/r/agent-toolkit/x.py"))
+
+
 class AgentStartRetryTests(unittest.TestCase):
     """The bounded fresh-tab retry for a ``timeout``-coded ``agent start``.
 
@@ -581,6 +662,9 @@ class AgentStartRetryTests(unittest.TestCase):
     parseable code at all) must behave exactly as before this feature
     existed.
     """
+
+    def setUp(self) -> None:
+        start_launch_gate_stubs(self)
 
     def test_timeout_retried_then_succeeds(self) -> None:
         fake, argvs = make_fake_herdr(
@@ -707,6 +791,7 @@ def agy_history_file() -> Path:
 class DelegateTests(unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
+        start_launch_gate_stubs(self)
         self.reset_agy_fixtures()
         self.mock_agy_usage()
 
@@ -848,6 +933,7 @@ class PromptContractTests(unittest.TestCase):
 @mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
 class LaunchTests(DelegateTests):
     def setUp(self) -> None:
+        start_launch_gate_stubs(self)
         # No super() call: this class replaces the parent's herdr fake, so it
         # repeats the parent's fixture setup explicitly rather than inheriting it.
         self.reset_agy_fixtures()
@@ -2125,6 +2211,7 @@ class LaunchLogTests(DelegateTests):
     """The launch ledger: one well-formed record per completed launch."""
 
     def setUp(self) -> None:
+        start_launch_gate_stubs(self)
         self.fake = FakeHerdr()
         patcher = mock.patch.object(herdr_queue_runner, "herdr", self.fake)
         patcher.start()
@@ -2698,7 +2785,7 @@ class NewWorkerKindTests(DelegateTests):
                 herdr_queue_runner, "resolve_backlog_item", return_value={"id": "iron-lb-example"}
             ),
             mock.patch.object(
-                herdr_queue_runner, "serial_safety", return_value=(False, "multiple repos")
+                herdr_queue_runner, "worker_safety", return_value=(False, "multiple repos")
             ),
             mock.patch.object(herdr_queue_runner.subprocess, "run") as run,
         ):
@@ -2717,7 +2804,7 @@ class NewWorkerKindTests(DelegateTests):
             mock.patch.object(
                 herdr_queue_runner, "resolve_backlog_item", return_value={"id": "iron-lb-example"}
             ),
-            mock.patch.object(herdr_queue_runner, "serial_safety", return_value=(True, None)),
+            mock.patch.object(herdr_queue_runner, "worker_safety", return_value=(True, None)),
             mock.patch.object(herdr_queue_runner, "resolve_worktree_config", return_value=config),
             mock.patch.object(herdr_queue_runner.subprocess, "run", return_value=result) as run,
         ):
@@ -2737,7 +2824,7 @@ class NewWorkerKindTests(DelegateTests):
             mock.patch.object(
                 herdr_queue_runner, "resolve_backlog_item", return_value={"id": "iron-lb-example"}
             ),
-            mock.patch.object(herdr_queue_runner, "serial_safety", return_value=(True, None)),
+            mock.patch.object(herdr_queue_runner, "worker_safety", return_value=(True, None)),
             mock.patch.object(herdr_queue_runner, "resolve_worktree_config", return_value=config),
             mock.patch.object(herdr_queue_runner.subprocess, "run", return_value=mismatched),
         ):

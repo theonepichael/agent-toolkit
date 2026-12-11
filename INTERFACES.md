@@ -1130,7 +1130,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1145,7 +1145,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `launch_log_file() -> Path` — The launch ledger: one JSONL record per completed launch.
   - `is_inside_git_repo(path: Path) -> bool` — Check whether a path is inside any git repository.
   - `require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None` — Refuse unless this process is inside a herdr-managed pane.
-  - `check_launchable(*, slug: str | None = None, prefix: str | None = None) -> None` — Refuse a launch that targets the harness's own repo.
+  - `check_launchable(*, slug: str) -> None` — Refuse a launch for an item no worker may take, or no item at all.
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
   - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.
@@ -1789,8 +1789,9 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `list [--status <STATUS>] [--raw]` — grouped backlog table (--raw for tab-separated output)
     - `--status` — only show items with this status (choices computed at runtime)
     - `--raw` — machine-readable TSV (id\tstatus\tsummary) instead of the table
-  - `ready [--prefix <PREFIX>]` — print the READY bucket as JSON (open, unblocked, full records)
-    - `--prefix` — only items whose slug starts with this (e.g. meta-)
+  - `ready [--prefix <PREFIX>] [--repo <REPO>]` — print the READY bucket as JSON (open, unblocked, full records)
+    - `--prefix` — only items whose slug starts with this; a naming filter only, with no bearing on worker safety
+    - `--repo` — only items whose related_files resolve to this repository (its main checkout directory name)
   - `show <slug|N>` — print full JSON for an item
   - `validate` — read-only store validation: load, parse, schema-check every store, render the dashboard without the claim sweep, list grill sessions, validate ticket batches, and resolve related_files paths -- no writes, no migration scope
   - `add '{"id": "my-slug", "summary": "...", "priority": "high"}'` — append a new item (id required in JSON)
@@ -1899,6 +1900,10 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
 - Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
 - Explicit exit codes: `1`, `2`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Exceptions:
+  - `class BacklogConfigError(RuntimeError)` — The backlog config file exists but cannot be trusted.
+- Public classes:
+  - `class BacklogConfig` — User settings for backlog routing, from ``<work-items>/config.json``.
 - Public functions:
   - `format_compact_confirmation(cmd: str, slug: str, status: str, rev: int, ref: str | int | None = None, detail: str = '') -> str` — Format a single-line structured confirmation for mutating commands under compact mode.
   - `machine_id() -> str` — Return this machine's stable short id, creating it on first use.
@@ -1913,7 +1918,10 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `out_of_scope_lock() -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's read-modify-write cycle.
   - `load_rev() -> int` — Read the current revision counter.
   - `bump_rev() -> int` — Increment and persist the revision counter.
-  - `serial_safety(item: BacklogItem) -> tuple[bool, str | None]` — Whether one READY item is safe for isolated serial delegation.
+  - `backlog_config_path() -> Path` — Where :func:`load_backlog_config` reads from.
+  - `load_backlog_config(path: Path | None = None) -> BacklogConfig` — Read the backlog config; a missing file means no settings.
+  - `item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]` — The one repository an item's ``related_files`` resolve to.
+  - `worker_safety(item: Mapping[str, object], *, config: BacklogConfig | None = None) -> tuple[bool, str | None]` — Whether a worker may take this item, and why not when it may not.
   - `render(items: list[BacklogItem] | None = None, pending_items: list[PendingItem] | None = None, *, out: TextIO | None = None, err: TextIO | None = None, rev: int | None = None, dispatch: bool = False) -> None` — Render the full dashboard: pending items, then the five backlog sections.
   - `append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None` — Append one event to the journal, best-effort.
   - `load_runs(item: str | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`work_tracker_storage.runs_file`, optionally for one item.
@@ -1946,7 +1954,7 @@ Pure text-formatting helpers shared by the backlog dashboard and recap.
   - `section_top(title: str, width: int) -> str` — Render a section's top border with an embedded title.
   - `section_bottom(width: int) -> str` — Render a section's bottom border.
   - `ellipsize(text: str, limit: int) -> str` — Truncate ``text`` to ``limit`` display chars with a trailing ``…``.
-  - `project_prefix(slug: str, known_prefixes: Sequence[str]) -> str` — Extract a canonical project prefix, with a generic slug fallback.
+  - `slug_group(slug: str) -> str` — The dashboard group for a slug: its first hyphen-separated word.
   - `project_divider(project: str, count: int, width: int) -> str` — Render an uncolored divider row for a project group.
   - `format_age(seconds: float) -> str` — Render an age in seconds as a short marker: ``45m`` or ``3h``.
   - `render_changelog(entries: list[dict[str, object]], parse_timestamp: Callable[[object], datetime | None], max_lines: int = 60) -> str` — Pre-render non-completion journal entries into dense, per-item prompt facts.
@@ -1997,8 +2005,6 @@ Typed mutation service and transaction manager for work_tracker (Candidate 12).
   - `build_index(items: list[BacklogItem]) -> BacklogIndex` — Build a slug -> item lookup for ``items``.
   - `effective_blockers(item: BacklogItem, index: BacklogIndex) -> list[str]` — Return ``item``'s ``blocked_by`` slugs whose referent isn't terminal.
   - `detect_cycle(start: str, new_dep: str, index: BacklogIndex) -> bool` — Check whether adding ``new_dep`` as a blocker of ``start`` would cycle.
-  - `prefix_of(slug: str) -> str` — The slug's prefix, preferring the longest known one.
-  - `is_worker_safe(prefix: str) -> bool` — Whether a worker may be handed items under this prefix.
   - `resolve_id(arg: str, items: list[BacklogItem], pending_items: list[PendingItem]) -> tuple[str, str]` — Resolve a display number or slug to a ``(kind, slug)`` pair.
   - `require_kind(cmd: str, arg: str, kind: str, expected: str) -> None` — Raise ValidationError if ``kind`` doesn't match ``expected``.
   - `enforce_rev_guard(cmd: str, id_arg: str, if_rev_arg: int | None, current_rev: int, items: list[BacklogItem], pending_items: list[PendingItem]) -> None` — Refuse a numeric-id mutation that lacks a fresh --if-rev.

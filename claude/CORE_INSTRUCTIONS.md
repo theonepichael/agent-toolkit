@@ -200,31 +200,20 @@ turns that the outcome genuinely needs synthesis.
 When the user says "add this as a backlog item" or a variation of it, run:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py add '{"id": "<prefix-slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py add '{"id": "<slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
 ```
 
-The `id` field is **required**. Use a kebab-case slug whose prefix names the
-**repo the work targets** — not the mood of the work. Define your own
-prefix table, one entry per repo you track backlog items for, kept 1:1
-(each repo gets exactly one prefix, each prefix maps to exactly one repo)
-— e.g. a repo named `my-app` might use `myapp-`. This applies to whichever
-repo you're currently working in, including this toolkit itself: if you're
-tracking agent-toolkit's own backlog with `work_tracker.py`, pick a prefix
-for it too, the same as any other repo — don't assume one is already
-defined for you.
+The `id` field is **required**: a unique kebab-case slug. Any prefix you
+give it is your own naming habit; beyond grouping the dashboard by a slug's
+first word, no code reads meaning into it.
 
-Why the repo and not the topic: whether an item may go to a worker is
-decided from its prefix (`work_tracker.py ready` reports `worker_safe`, and
-`herdr_queue_runner.py launch` refuses an unsafe one), and queues are scoped
-by it (`ready --prefix`). So the prefix is load-bearing for safety. An item
-touching two repos at once is not made safe by any single prefix — pick one
-repo's prefix as the deliberate catch-all for cross-repo work in your own
-table, and never hand those items to a worker.
-
-`add` prints a reminder when a new item's prefix disagrees with the repo its
-`related_files` live in. It never blocks the add, and — unlike the other
-reminders there — it is **not** silenced by `WORK_TRACKER_AGENT=1`, since an agent
-is the only caller that ever adds an item.
+Which repo an item targets comes from its `related_files` (absolute paths,
+resolved through git), and so does whether a worker may take it: only an
+item whose paths all resolve to one repo, not opted out with `no_worker`,
+and not in a repo listed in `worker_unsafe_repos` in
+`~/.agent-toolkit/data/backlog/config.json`. So put the files the work
+touches in `related_files`. The full rules are in agent-toolkit's
+`docs/backlog-items.md`.
 
 Infer all fields from the current conversation.
 Only include files actually relevant to picking up the work later.
@@ -306,7 +295,7 @@ none get dropped silently. (This closes the gap between noticing something and a
 it — it can't make you notice something you never put into words in the first place.)
 
 Protocol: draft the full add JSON yourself, then offer it as one line with
-your verdict — ``Add to backlog? `<prefix>-<slug>` — <summary>. Verdict: <add |
+your verdict — ``Add to backlog? `<slug>` — <summary>. Verdict: <add |
 out of scope | drop> — <reason>`` — and run the add only on confirmation. Build
 the verdict from four checks: **recurring or one-off** (has it actually
 happened, how often, and is it still happening? check dates, not all-time

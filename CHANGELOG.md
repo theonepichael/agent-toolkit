@@ -66,6 +66,27 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
   Codex rules file a leaked test write there would now be real damage, so it
   is guarded like the rest.
 
+- **Backlog routing no longer reads slug prefixes.** An item's target repo
+  now comes from its `related_files` (resolved through git), and a worker
+  may take it only when those resolve to exactly one repo that is not listed
+  in `worker_unsafe_repos` in `<toolkit-root>/data/backlog/config.json`, and
+  the item has not opted out with `no_worker`. The hardcoded prefix tables
+  (`REPO_PREFIXES`, `WORKER_SAFE_PREFIXES`, `KNOWN_PROJECT_PREFIXES`,
+  `HARNESS_REPO`), `prefix_of`/`is_worker_safe` and `add`'s prefix-mismatch
+  reminder are gone. `ready --repo <name>` filters by the derived repo;
+  `ready --prefix` stays as a plain slug filter. `ready`'s `serial_safe` field
+  now always equals `worker_safe` and is deprecated. The dashboard clusters
+  items by the slug's first word (so `iron-lb-*` shows under `iron`), which
+  keeps item numbering independent of the filesystem. Rules:
+  `docs/backlog-items.md`.
+
+  **Before installing, on every machine:** list each repo a worker must
+  never edit in `worker_unsafe_repos` — the repo holding your harness configuration, and on
+  a fork every work repo. Items used to be refused by prefix (`meta-`,
+  `work-`, any unknown prefix); now a single-repo item in any unlisted repo
+  is worker-safe. A malformed config file refuses launches rather than
+  reading as empty.
+
 ## release-9 — 2026-12-10
 
 - **Clean-break rename 6 (`dev_status` → `work_tracker`):** the backlog tool's

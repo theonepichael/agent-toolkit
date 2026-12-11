@@ -130,13 +130,16 @@ the operator:
 Eligibility comes from `work_tracker.py`, never from this skill's guesswork:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py ready --prefix <prefix>
+python3 ~/.agent-toolkit/scripts/work_tracker.py ready
 ```
 
+Add `--repo <repo>` to list only the items targeting one repository.
+
 Only `worker_safe: true` items are eligible, because `launch --slug`
-enforces a worker-safe prefix (`check_launchable`). An item that is not
-worker-safe (a `no_worker` item, or a prefix the operator's table marks
-unsafe) is worked in a normal interactive session, never by a worker.
+refuses any other (`check_launchable`). An item that is not worker-safe (a
+`no_worker` item, one whose `related_files` do not resolve to a single repo,
+or one in a repo listed in `worker_unsafe_repos`; see `docs/backlog-items.md`)
+is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash

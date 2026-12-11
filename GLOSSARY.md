@@ -87,13 +87,12 @@ Three distinct steps carry this name:
 
 Almost always a plain string-prefix reference in code comments and
 docstrings (`argv0.removeprefix`, line-prefix rendering, "prefix onto the
-error message"). The one domain-specific sense is the **backlog item
-prefix**: the kebab-case string at the front of a backlog id (`atk-`,
-`iron-lb-`, `meta-`, ...) that maps 1:1 to a repo, per the prefix table in
-`claude/CORE_INSTRUCTIONS.md`, and gates which items a worker may be
-launched on. When
-this file or any other doc says "prefix" without qualification, check which
-sense is meant — don't assume the domain one.
+error message"). A **backlog slug prefix** (`atk-`, `meta-`) is a user's
+naming habit only: no code maps it to a repo or decides worker safety from
+it. An item's **target repo** comes from its `related_files`; see
+`docs/backlog-items.md`. `ready --prefix` (slug starts-with) and
+`watch --prefix` (agent-name slug head) are naming filters with no safety
+meaning; the dashboard groups by a slug's first word for display only.
 
 ## `seed` / `seed content` vs. `composed instructions`
 

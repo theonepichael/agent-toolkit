@@ -145,50 +145,6 @@ SLUG_MAX = 40
 DEFAULT_CLAIM_TTL_SECONDS = 7200
 DONE_MAX_ITEMS = 5
 _PRIORITY_RANK = {"high": 0, "normal": 1, "low": 2}
-KNOWN_PROJECT_PREFIXES = ("iron-lb", "ajhp", "meta", "work")
-
-HARNESS_REPO = "dotfiles"
-"""The repo holding the harness itself.
-
-Named rather than assumed so anything needing "is this the harness?" -- a
-launcher deciding whether an item is safe for a worker, say -- derives it from
-one place instead of hardcoding the prefix a second time.
-"""
-
-REPO_PREFIXES: dict[str, str] = {
-    "iron-logbook": "iron-lb",
-    "agent-toolkit": "atk",
-    "dotfiles": "meta",
-    "ai-job-hunter-pro": "ajhp",
-    "mvc2-cloud": "mvc2",
-}
-"""Repo directory name -> the slug prefix items targeting it should carry.
-
-A prefix names the repo an item targets, so a queue scoped by prefix has an
-unambiguous signal for which items a worker may safely take: ``atk-`` work is
-ordinary code, while ``meta-`` work edits the harness the worker is itself
-running. ``meta-`` is the established name dotfiles goes by rather than a
-literal directory name -- the safety property needs the mapping to be
-one-to-one, which it is, not the label to be literal.
-
-Keyed on the repo's directory name, never an absolute path: this script also
-ships in agent-toolkit, where a hardcoded ``/home/<user>/...`` would be exactly
-the undocumented machine-dependent coupling that install contract removed.
-"""
-
-WORKER_SAFE_PREFIXES: frozenset[str] = frozenset(
-    prefix for repo, prefix in REPO_PREFIXES.items() if repo != HARNESS_REPO
-)
-"""Prefixes a worker may be given items under.
-
-A whitelist, not a blacklist. An unknown prefix is unsafe: `pi-` and
-`dotfiles-` are both real prefixes in the store and both name dotfiles work, so
-an "unsafe only if `meta-`" rule classed the harness's own backlog as
-worker-safe. `work-` has its own policy and must never reach a worker either.
-Defaulting unknown to unsafe makes a new project explicitly opt in by being
-added to :data:`REPO_PREFIXES`, which is one edit in one place.
-"""
-
 _HASHED_CONTENT_FIELDS = ("summary", "context", "next_steps", "related_files")
 _SHELL_BASENAMES = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
 _HARNESS_BASENAMES = set(harness_spec.HARNESS_BASENAMES)
@@ -568,24 +524,6 @@ def detect_cycle(start: str, new_dep: str, index: BacklogIndex) -> bool:
     return False
 
 
-def prefix_of(slug: str) -> str:
-    """The slug's prefix, preferring the longest known one."""
-    for known in sorted(REPO_PREFIXES.values(), key=len, reverse=True):
-        if slug.startswith(f"{known}-"):
-            return known
-    return slug.split("-")[0]
-
-
-def is_worker_safe(prefix: str) -> bool:
-    """Whether a worker may be handed items under this prefix."""
-    return prefix in WORKER_SAFE_PREFIXES
-
-
-def _project_prefix(slug: str) -> str:
-    """Extract canonical project prefix from a backlog item slug."""
-    return work_tracker_formatting.project_prefix(slug, KNOWN_PROJECT_PREFIXES)
-
-
 def _normalize_done_stamp(raw: object) -> datetime | None:
     """Normalize a non-empty ISO completion stamp to an aware UTC datetime."""
     if not isinstance(raw, str) or not raw.strip():
@@ -642,13 +580,17 @@ def _render_order(items: list[BacklogItem]) -> RenderOrder:
         key=lambda i: i.get("created", ""),
     )
     ready = sorted(ready, key=_priority_rank)
-    ready = sorted(ready, key=lambda i: _project_prefix(i.get("id", "")))
+    ready = sorted(
+        ready, key=lambda i: work_tracker_formatting.slug_group(i.get("id", ""))
+    )
     blocked = sorted(
         [i for i in open_items if effective_blockers(i, index)],
         key=lambda i: (len(effective_blockers(i, index)), i.get("updated", "")),
     )
     blocked = sorted(blocked, key=_priority_rank)
-    blocked = sorted(blocked, key=lambda i: _project_prefix(i.get("id", "")))
+    blocked = sorted(
+        blocked, key=lambda i: work_tracker_formatting.slug_group(i.get("id", ""))
+    )
     in_review = sorted(
         [i for i in items if i.get("status") == "in-review"],
         key=lambda i: i.get("updated", ""),

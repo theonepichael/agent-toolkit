@@ -42,17 +42,12 @@ class SectionRenderingTestCase(unittest.TestCase):
     def test_ellipsize_limit_of_one_keeps_one_char(self):
         self.assertEqual(fmt.ellipsize("hello", 1), "h…")
 
-    def test_project_prefix_exact_match(self):
-        self.assertEqual(fmt.project_prefix("atk", ["atk", "pi"]), "atk")
+    def test_slug_group_is_the_first_hyphen_word(self):
+        self.assertEqual(fmt.slug_group("atk-123"), "atk")
+        self.assertEqual(fmt.slug_group("iron-lb-9"), "iron")
 
-    def test_project_prefix_dash_suffixed_match(self):
-        self.assertEqual(fmt.project_prefix("atk-123", ["atk", "pi"]), "atk")
-
-    def test_project_prefix_unknown_but_hyphenated_falls_back_to_generic_split(self):
-        self.assertEqual(fmt.project_prefix("meta-9", ["atk", "pi"]), "meta")
-
-    def test_project_prefix_unknown_and_unhyphenated_is_empty(self):
-        self.assertEqual(fmt.project_prefix("standalone", ["atk", "pi"]), "")
+    def test_slug_group_of_an_unhyphenated_slug_is_empty(self):
+        self.assertEqual(fmt.slug_group("standalone"), "")
 
     def test_project_divider_singular_item(self):
         line = fmt.project_divider("atk", 1, 30)
