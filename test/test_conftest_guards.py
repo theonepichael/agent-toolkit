@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 import conftest
+import test_bootstrap
 
 _REAL_HOME = conftest._REAL_HOME
 
@@ -158,3 +159,84 @@ def test_sandbox_scrubs_retired_env_names(tmp_path):
         check=True,
     )
     assert result.stdout.splitlines() == ["[]", "kept"]
+
+
+def test_codex_config_guard_accepts_an_unchanged_config() -> None:
+    conftest.assert_codex_config_unchanged(b"# same\n", b"# same\n")
+
+
+@pytest.mark.regression(
+    "live-codex-trust-entry-in-real-config",
+    "AssertionError: a live Codex run changed the user's real ~/.codex/config.toml",
+)
+def test_codex_config_guard_detects_a_planted_write() -> None:
+    before = b"# real codex config\n"
+    after = before + b'[projects."/tmp/pytest"]\ntrust_level = "trusted"\n'
+    with pytest.raises(AssertionError, match=r"real ~/.codex/config\.toml"):
+        conftest.assert_codex_config_unchanged(before, after)
+
+
+@pytest.mark.allow_real_subprocess  # runs a fake codex script, never a real binary
+@pytest.mark.regression(
+    "live-codex-launch-uses-shadow-home",
+    "AssertionError: a live Codex run changed the user's real ~/.codex/config.toml",
+)
+def test_codex_sandbox_redirects_a_launch_and_guards_real_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A codex launch under the sandbox writes only to its shadow home.
+
+    The fake binary mimics codex's trust-entry write: it appends to
+    ``$CODEX_HOME/config.toml``, or to ``$HOME/.codex/config.toml`` when
+    ``CODEX_HOME`` is absent -- the pre-fix path. Both homes here are under
+    ``tmp_path``, so the red run cannot touch the real user's config.
+    """
+    fake_home = tmp_path / "real-home"
+    (fake_home / ".codex").mkdir(parents=True)
+    real_config = fake_home / ".codex" / "config.toml"
+    real_config.write_bytes(b"# real codex config\n")
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setattr(test_bootstrap, "REAL_HOME", fake_home)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "codex"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'home="${CODEX_HOME:-$HOME/.codex}"\n'
+        'printf \'[projects."/tmp/pytest-fake"]\\ntrust_level = "trusted"\\n\' >> "$home/config.toml"\n'
+    )
+    fake.chmod(0o700)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+
+    shadow = tmp_path / "codex-home"
+    with conftest.codex_sandbox(tmp_path) as env:
+        child_env = dict(env, HOME=str(fake_home))
+        subprocess.run(
+            ["codex"], env=child_env, capture_output=True, text=True, check=True
+        )
+
+    # Positive control: the fake really wrote a trust entry into the shadow
+    # home. Checked after teardown so the red run fails on the real-config
+    # guard, not on a missing positive control.
+    assert 'trust_level = "trusted"' in (shadow / "config.toml").read_text()
+    assert real_config.read_bytes() == b"# real codex config\n"
+
+
+def test_codex_sandbox_honours_ambient_codex_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom CODEX_HOME supplies both the guarded config and the auth link."""
+    custom = tmp_path / "custom-codex-home"
+    custom.mkdir()
+    (custom / "config.toml").write_text("# custom config\n")
+    auth = custom / "auth.json"
+    auth.write_text("{}")
+    monkeypatch.setenv("CODEX_HOME", str(custom))
+
+    with conftest.codex_sandbox(tmp_path) as env:
+        shadow = Path(env["CODEX_HOME"])
+        assert shadow.parent == tmp_path
+        assert (shadow / "auth.json").is_symlink()
+        assert (shadow / "auth.json").resolve() == auth.resolve()
+    assert (custom / "config.toml").read_text() == "# custom config\n"

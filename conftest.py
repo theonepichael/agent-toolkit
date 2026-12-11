@@ -8,7 +8,10 @@ constants), then per-test guard activation honoring the
 ``allow_real_subprocess`` / ``allow_production_paths`` markers.
 """
 
+import contextlib
+import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent
@@ -23,6 +26,53 @@ test_bootstrap.bootstrap()
 _REAL_HOME = test_bootstrap.REAL_HOME
 
 import pytest  # noqa: E402
+
+
+def _real_codex_home() -> Path:
+    """The user's real codex home, independent of any in-test override."""
+    ambient = os.environ.get("CODEX_HOME")
+    if ambient:
+        return Path(ambient).expanduser().resolve()
+    return (test_bootstrap.REAL_HOME / ".codex").resolve()
+
+
+def assert_codex_config_unchanged(before: bytes | None, after: bytes | None) -> None:
+    """Fail when a live run changed the user's real codex config bytes."""
+    assert before == after, (
+        "a live Codex run changed the user's real ~/.codex/config.toml"
+    )
+
+
+@contextlib.contextmanager
+def codex_sandbox(tmp_path: Path) -> Iterator[dict[str, str]]:
+    """Yield a child env whose CODEX_HOME is a shadow dir under ``tmp_path``.
+
+    Only the real ``auth.json`` is linked into the shadow home: a copy would
+    strand a rotated refresh token. The real config is read for the before
+    and after comparison but never edited, copied or pruned.
+    """
+    real_home = _real_codex_home()
+    real_config = real_home / "config.toml"
+    before = real_config.read_bytes() if real_config.exists() else None
+    home = tmp_path / "codex-home"
+    home.mkdir(mode=0o700)
+    real_auth = real_home / "auth.json"
+    if real_auth.exists():
+        (home / "auth.json").symlink_to(real_auth.resolve())
+    env = dict(os.environ)
+    env["CODEX_HOME"] = str(home)
+    try:
+        yield env
+    finally:
+        after = real_config.read_bytes() if real_config.exists() else None
+        assert_codex_config_unchanged(before, after)
+
+
+@pytest.fixture
+def sandbox_codex_home(tmp_path: Path) -> Iterator[dict[str, str]]:
+    """The per-test codex env, for tests that launch a real codex process."""
+    with codex_sandbox(tmp_path) as env:
+        yield env
 
 
 @pytest.fixture(autouse=True)

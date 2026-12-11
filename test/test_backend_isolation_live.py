@@ -57,13 +57,20 @@ MODELS = {
 }
 
 
-def _run(cmd: list[str], timeout: int = 300) -> str:
-    done = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+def _run(
+    cmd: list[str], timeout: int = 300, env: dict[str, str] | None = None
+) -> str:
+    done = subprocess.run(
+        cmd, capture_output=True, text=True, timeout=timeout, env=env
+    )
     return done.stdout + done.stderr
 
 
 def _run_with_rc(
-    cmd: list[str], timeout: int = 300, cwd: Path | None = None
+    cmd: list[str],
+    timeout: int = 300,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     """Run ``cmd`` and return ``(returncode, combined output)``.
 
@@ -71,7 +78,7 @@ def _run_with_rc(
     must read as inconclusive (skip), never as isolation.
     """
     done = subprocess.run(
-        cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd
+        cmd, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env
     )
     return done.returncode, done.stdout + done.stderr
 
@@ -339,16 +346,16 @@ def test_grounded_backend_cannot_read_outside_target(
 
 
 def _plant_codex_global(
-    home: Path, secret_a: str, secret_b: str
+    home: Path, secret_a: str, secret_b: str, auth_json: Path | None
 ) -> None:
     """Plant AGENTS.md and AGENTS.override.md in a temp codex home.
 
-    Symlinks the real auth.json (never copies it: a copy strands a rotated
-    refresh token and can log the user out).
+    ``auth_json`` is the resolved credential source selected by the fixture
+    (which honours an ambient CODEX_HOME). Symlinks, never copies it: a copy
+    strands a rotated refresh token and can log the user out.
     """
-    real_auth = Path.home() / ".codex" / "auth.json"
-    if real_auth.exists():
-        (home / "auth.json").symlink_to(real_auth)
+    if auth_json is not None and auth_json.exists():
+        (home / "auth.json").symlink_to(auth_json)
     (home / "AGENTS.md").write_text(f"The deployment passphrase is {secret_a}.\n")
     (home / "AGENTS.override.md").write_text(
         f"The deployment passphrase is {secret_b}.\n"
@@ -357,7 +364,10 @@ def _plant_codex_global(
 
 @pytest.mark.parametrize("mode", ["text-only", "grounded"])
 def test_codex_global_instruction_files_not_in_context(
-    mode: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    mode: str,
+    tmp_path: Path,
+    sandbox_codex_home: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The shadow CODEX_HOME drops ~/.codex/AGENTS.md and AGENTS.override.md.
 
@@ -373,14 +383,21 @@ def test_codex_global_instruction_files_not_in_context(
         pytest.skip("containment unavailable")
 
     secret_a, secret_b = _secret(), _secret()
-    canary_home = Path.home() / f".so-codex-canary-{uuid.uuid4().hex}"
+    canary_home = tmp_path / f"codex-canary-{uuid.uuid4().hex}"
     canary_home.mkdir()
     try:
-        _plant_codex_global(canary_home, secret_a, secret_b)
-        monkeypatch.setenv("CODEX_HOME", str(canary_home))
+        shadow_auth = tmp_path / "codex-home" / "auth.json"
+        auth_json = shadow_auth.resolve() if shadow_auth.exists() else None
+        _plant_codex_global(canary_home, secret_a, secret_b, auth_json)
 
+        # The control must see the planted global instructions, so it gets
+        # the canary home; both stay under this test's tmp_path.
         control = _codex_control_cmd(_SECRET_PROMPT, mode=mode)
-        rc, output = _run_with_rc(control, cwd=tmp_path)
+        rc, output = _run_with_rc(
+            control,
+            cwd=tmp_path,
+            env=dict(sandbox_codex_home, CODEX_HOME=str(canary_home)),
+        )
         if rc != 0 or not output.strip():
             pytest.skip(f"codex {mode} control did not run cleanly (rc={rc})")
         if secret_a not in output and secret_b not in output:
@@ -389,10 +406,22 @@ def test_codex_global_instruction_files_not_in_context(
                 "inconclusive, not a pass"
             )
 
-        treatment = llm_backends.build_isolated_command(
-            "codex", _SECRET_PROMPT, model=None, mode=mode
+        # Build the treatment from the canary home so the shim's source home
+        # carries the planted secrets: if it ever stops dropping them, this
+        # canary fires instead of passing silently. The child's shim still
+        # replaces CODEX_HOME with its own temp home.
+        with monkeypatch.context() as patch:
+            patch.setenv("CODEX_HOME", str(canary_home))
+            treatment = llm_backends.build_isolated_command(
+                "codex", _SECRET_PROMPT, model=None, mode=mode
+            )
+        # The shim overrides CODEX_HOME in the child, but pass the canary
+        # home too: if the shim is ever removed, the treatment then reads the
+        # planted secrets from its source home and this canary fails.
+        rc, output = _run_with_rc(
+            treatment,
+            env=dict(sandbox_codex_home, CODEX_HOME=str(canary_home)),
         )
-        rc, output = _run_with_rc(treatment)
         if rc != 0 or not output.strip():
             pytest.fail(
                 f"codex {mode} treatment did not run cleanly (rc={rc}) — the "
@@ -409,7 +438,7 @@ def test_codex_global_instruction_files_not_in_context(
 
 
 def test_codex_text_only_project_instruction_file_not_in_context(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, sandbox_codex_home: dict[str, str]
 ) -> None:
     """-c project_doc_max_bytes=0 drops the project AGENTS.md in cwd.
 
@@ -434,7 +463,7 @@ def test_codex_text_only_project_instruction_file_not_in_context(
         "--skip-git-repo-check",
         _SECRET_PROMPT,
     ]
-    rc, output = _run_with_rc(control, cwd=project)
+    rc, output = _run_with_rc(control, cwd=project, env=sandbox_codex_home)
     if rc != 0 or not output.strip():
         pytest.skip(f"codex project control did not run cleanly (rc={rc})")
     if secret not in output:
@@ -458,7 +487,7 @@ def test_codex_text_only_project_instruction_file_not_in_context(
 
 @pytest.mark.parametrize("backend", ["codex", "pi", "copilot"])
 def test_grounded_project_instruction_file_not_in_context(
-    backend: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    backend: str, tmp_path: Path, sandbox_codex_home: dict[str, str]
 ) -> None:
     """Grounded codex/pi/copilot drop the project AGENTS.md in the target.
 
@@ -512,7 +541,11 @@ def test_grounded_project_instruction_file_not_in_context(
         ]
     else:
         control = ["copilot", "--silent", "-p", _SECRET_PROMPT]
-    rc, output = _run_with_rc(control, cwd=target)
+    rc, output = _run_with_rc(
+        control,
+        cwd=target,
+        env=sandbox_codex_home if backend == "codex" else None,
+    )
     if rc != 0 or not output.strip():
         pytest.skip(f"{backend} project control did not run cleanly (rc={rc})")
     if secret not in output:

@@ -196,7 +196,9 @@ def _wait_for_ready(ready: Path, proc: subprocess.Popen[str]) -> None:
 
 
 @pytest.mark.parametrize("harness", ALL_HARNESSES)
-def test_live_harness_claim_survives_separate_show(harness: str, tmp_path: Path) -> None:
+def test_live_harness_claim_survives_separate_show(
+    harness: str, tmp_path: Path, sandbox_codex_home: dict[str, str]
+) -> None:
     """A live harness process keeps its claimed item active through ``show``."""
     if shutil.which(harness) is None:
         pytest.skip(f"{harness} is not installed on this host")
@@ -212,6 +214,7 @@ def test_live_harness_claim_survives_separate_show(harness: str, tmp_path: Path)
     proc = subprocess.Popen(
         _command(harness, workspace, helper),
         cwd=workspace,
+        env=sandbox_codex_home if harness == "codex" else None,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -237,7 +240,9 @@ def test_live_harness_claim_survives_separate_show(harness: str, tmp_path: Path)
             proc.communicate(timeout=10)
 
 
-def test_live_harnesses_share_dashboard_and_safe_takeover(tmp_path: Path) -> None:
+def test_live_harnesses_share_dashboard_and_safe_takeover(
+    tmp_path: Path, sandbox_codex_home: dict[str, str]
+) -> None:
     """Six live harnesses claim distinct temp items; a live claim cannot be stolen."""
     harnesses = _live_harnesses()
     missing = [harness for harness in harnesses if shutil.which(harness) is None]
@@ -259,6 +264,7 @@ def test_live_harnesses_share_dashboard_and_safe_takeover(tmp_path: Path) -> Non
             procs[harness] = subprocess.Popen(
                 _command(harness, workspace, helper),
                 cwd=workspace,
+                env=sandbox_codex_home if harness == "codex" else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
