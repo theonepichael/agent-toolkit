@@ -2378,6 +2378,7 @@ are copy-once seeds for exactly that reason.
 | `claude/icons/opencode.png` | not symlinked by `links.toml` |
 | `claude/icons/pi.png` | not symlinked by `links.toml` |
 | `claude/output-styles/ConciseSTE.md` | `~/.claude/output-styles/ConciseSTE.md` (claude) |
+| `claude/output-styles/PlainEngineer.md` | `~/.claude/output-styles/PlainEngineer.md` (claude) |
 | `claude/settings.json` | not symlinked by `links.toml` |
 | `claude/settings.work.json` | not symlinked by `links.toml` |
 | `copilot/AGENTS.md` | not symlinked by `links.toml` |

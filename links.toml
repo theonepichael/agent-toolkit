@@ -126,6 +126,11 @@ dest = "~/.claude/output-styles/ConciseSTE.md"
 harness = "claude"
 
 [[link]]
+src = "claude/output-styles/PlainEngineer.md"
+dest = "~/.claude/output-styles/PlainEngineer.md"
+harness = "claude"
+
+[[link]]
 src = "claude/CORE_INSTRUCTIONS.md"
 dest = "~/.copilot/copilot-instructions.md"
 harness = "copilot"
