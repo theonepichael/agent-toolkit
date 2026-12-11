@@ -14,6 +14,25 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
 
 ## release-10 — unreleased
 
+- **A personal instructions overlay, composed by the installer.** Put your own
+  rules in `~/.agent-toolkit/personal-instructions.md` (under
+  `$AGENT_TOOLKIT_HOME` when set) and `install.py` writes
+  `~/.agent-toolkit/generated/CORE_INSTRUCTIONS.md` — core, a do-not-edit
+  marker, your file — and links all five global instructions files to it.
+  With no overlay nothing changes. Each run recomposes; `--check-links` and
+  the SessionStart link check report a copy that no longer matches as
+  `stale-composed`, and an unreadable overlay fails the run and leaves the
+  instruction links as they were. Rollback and uninstall remove the composed copy and
+  never your file.
+
+  The installer no longer defers anything to a downstream overlay repo: the
+  `AGENT_TOOLKIT_INSTALL_WRAPPER` marker is gone, and a direct run on a
+  machine that also has a personal overlay checkout now links the
+  instruction files and sets the global git hooks path itself. **Before
+  upgrading such a machine, copy the overlay to
+  `~/.agent-toolkit/personal-instructions.md`**, or the next direct run links
+  the bare core and drops your personal rules.
+
 - **Codex's permission rules are compiled from the one matrix.**
   `gen_permissions.py` now renders `codex/rules/agent-toolkit.rules` from
   `permission_matrix.py`, beside the Claude, opencode and Pi seeds, and

@@ -230,7 +230,11 @@ usage: ./install.sh --harness=<claude,copilot,opencode,agy,pi,codex>[,...]|all [
               session-start code needing it would fail with
               ModuleNotFoundError — naming the importers and the absolute-path
               fix command; link_drift_check prints these messages on every
-              run, even under --quiet.
+              run, even under --quiet. stale-composed reports a composed
+              instructions file (written when
+              <toolkit-root>/personal-instructions.md exists) that no longer
+              matches CORE_INSTRUCTIONS.md plus that overlay — a core or
+              overlay edit since the last install.
               No other flag may be combined with --check-links.
               Exits 0 when nothing is wrong, 1 when any bucket finding is
               non-empty, 2 if links.toml itself cannot be read.
@@ -1173,53 +1177,6 @@ def _vscode_wsl_user_dir() -> Path | None:
     return win_user_dir / "AppData" / "Roaming" / "Code" / "User"
 
 
-# The links.toml src whose 5 destinations (~/.claude/CLAUDE.md and its
-# codex/copilot/gemini/pi equivalents) dotfiles recomposes with a personal
-# overlay on any machine that has both repos checked out. Single source of
-# truth lives in link_inspect (do_check_links' audit needs the same fact to
-# stay in sync with this write-side guard — see link_inspect.py's docstring
-# on the constant for the 2026-09-09 false-positive this prevents).
-_PERSONAL_OVERLAY_SRC_REL = link_inspect.PERSONAL_OVERLAY_SRC_REL
-
-
-def _overlay_owner_unwrapped(ctx: Context) -> bool:
-    """True when this run is outside the wrapper on a personal-overlay machine.
-
-    On such a machine the personal-overlay installer owns the settings both
-    installers write: the composed ``CORE_INSTRUCTIONS.md`` destinations and
-    the global git hooks path. Its wrapper,
-    dotfiles/scripts/install-with-agent-toolkit.sh, sets
-    ``AGENT_TOOLKIT_INSTALL_WRAPPER=1`` and reasserts them right after this
-    installer; a direct, unwrapped run has nothing to reassert them, so it
-    leaves them alone. Checks ``ctx.home`` rather than ``Path.home()`` so
-    tests never touch the real machine.
-    """
-    if os.environ.get("AGENT_TOOLKIT_INSTALL_WRAPPER") == "1":
-        return False
-    return (ctx.home / "dotfiles").is_dir()
-
-
-def _personal_overlay_unwrapped(ctx: Context, rel: str) -> bool:
-    """True if installing ``rel`` here would clobber dotfiles' composed file.
-
-    Guards exactly the ``CORE_INSTRUCTIONS.md`` destinations against a
-    direct, unwrapped agent-toolkit install silently overwriting dotfiles'
-    composed ``global-instructions.md`` (``CORE_INSTRUCTIONS.md`` +
-    ``personal-overlay.md``) on a machine that has both repos checked out.
-    ``dotfiles/scripts/install-with-agent-toolkit.sh`` sets
-    ``AGENT_TOOLKIT_INSTALL_WRAPPER=1`` before invoking this installer, then
-    re-runs dotfiles' own installer right after to reassert the composed
-    file — see that script's own comment for the incident this fixes
-    (2026-09-07: a swarm worker's direct, unwrapped `install.py` run dropped
-    the user's personal-policy content from every harness on this machine).
-
-    Every other shared destination is unaffected by this check — agent-
-    toolkit keeps claiming those directly and unconditionally. See
-    :func:`_overlay_owner_unwrapped` for the shared predicate.
-    """
-    return rel == _PERSONAL_OVERLAY_SRC_REL and _overlay_owner_unwrapped(ctx)
-
-
 def install_symlinks(
     ctx: Context, links: Sequence[tuple[Path, Path, str, bool]]
 ) -> None:
@@ -1230,29 +1187,25 @@ def install_symlinks(
     triples by the time this runs. The WSL VS Code case isn't handled here
     even though it's a symlink candidate everywhere else: see
     ``seed_vscode_settings``.
+
+    An instruction row retargeted between the bare core and the composed file
+    (an overlay added or removed since the last run) is recorded again:
+    :func:`symlink` records only links it creates, and rollback leaves a link
+    alone once its target differs from the recorded one, which would strand
+    it dangling at the composed file rollback has just removed.
     """
     _header("==> Symlinking repo files...", quiet=ctx.opts.quiet)
 
-    # Deferring to the overlay owner is expected, not a failure, so it is a
-    # note and never a skip: a skip would make every unwrapped run exit 1 and hide a
-    # real one. links.toml lists some of these destinations twice.
-    deferred: set[Path] = set()
     for src, dest, rel, applicable in links:
         if not applicable:
             continue
-        if _personal_overlay_unwrapped(ctx, rel):
-            if dest not in deferred:
-                deferred.add(dest)
-                cli_common.qprint(
-                    PALETTE.dim(
-                        f"  note: left {dest} to the personal-overlay "
-                        "installer -- run "
-                        "dotfiles/scripts/install-with-agent-toolkit.sh to link it"
-                    ),
-                    quiet=ctx.opts.quiet,
-                )
-            continue
-        symlink(ctx, src, dest)
+        retarget = (
+            rel == link_inspect.PERSONAL_OVERLAY_SRC_REL
+            and dest.is_symlink()
+            and os.readlink(dest) != str(src)
+        )
+        if symlink(ctx, src, dest) and retarget and not ctx.opts.dry_run:
+            ctx.manifest.record_symlink(dest, src)
 
 
 # ── copy-once seeds and drift detection ───────────────────────────────────────
@@ -1606,6 +1559,72 @@ def sync_codex_rules(ctx: Context) -> bool:
         return False
     ctx.manifest.record_copy(dest)
     cli_common.qprint(PALETTE.ok(f"  synced {ctx.display(dest)}"), quiet=ctx.opts.quiet)
+    return True
+
+
+def compose_personal_instructions(
+    ctx: Context, links: Sequence[tuple[Path, Path, str, bool]]
+) -> bool:
+    """Write the composed instructions file when a personal overlay exists.
+
+    ``<toolkit-root>/personal-instructions.md`` is the user's own layer on
+    top of ``claude/CORE_INSTRUCTIONS.md``; every harness loads exactly one
+    global instructions file, so the two are joined into
+    ``<toolkit-root>/generated/CORE_INSTRUCTIONS.md``, which the instruction
+    destinations then link (``link_inspect.instructions_source``). Rewritten
+    whenever it differs, like ``sync_codex_rules``; the overlay itself is
+    only ever read. Must run before :func:`install_symlinks`, and only
+    composes when an applicable row in ``links`` links the instructions, so
+    no run writes a file nothing links.
+
+    Returns:
+        Whether the instruction destinations may be linked this run.
+        ``False`` only when an overlay exists but could not be composed
+        (reported as a skipped step, so the run exits 1): the caller then
+        leaves those links as they are rather than repoint them at a file
+        that was not written or silently fall back to the bare core.
+    """
+    try:
+        overlay = link_inspect.personal_instructions_path(ctx.home)
+        dest = link_inspect.composed_instructions_path(ctx.home)
+    except ValueError as exc:
+        ctx.reporter.skip("personal instructions", str(exc))
+        return False
+    rel = link_inspect.PERSONAL_OVERLAY_SRC_REL
+    if not os.path.lexists(overlay) or not any(
+        applicable and row_rel == rel for _src, _dest, row_rel, applicable in links
+    ):
+        return True
+    core = ctx.repo_root / link_inspect.PERSONAL_OVERLAY_SRC_REL
+    try:
+        want = link_inspect.compose_instructions(
+            core.read_text(encoding="utf-8"), overlay.read_text(encoding="utf-8")
+        ).encode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        ctx.reporter.skip("personal instructions", f"could not read input: {exc}")
+        return False
+    try:
+        current = dest.read_bytes() if dest.is_file() else None
+    except OSError:
+        current = None
+    if current == want:
+        return True
+    if ctx.opts.dry_run:
+        _preview(
+            f"would compose {ctx.display(dest)} ← {ctx.display(core)} + "
+            f"{ctx.display(overlay)}",
+            quiet=ctx.opts.quiet,
+        )
+        return True
+    try:
+        cli_common.atomic_write_bytes(dest, want, mode=0o644, follow_symlinks=False)
+    except OSError:
+        ctx.reporter.skip("personal instructions", "write failed")
+        return False
+    ctx.manifest.record_copy(dest)
+    cli_common.qprint(
+        PALETTE.ok(f"  composed {ctx.display(dest)}"), quiet=ctx.opts.quiet
+    )
     return True
 
 
@@ -2007,10 +2026,6 @@ def capture_git_hooks_path_baseline(ctx: Context) -> None:
     """
     if ctx.opts.dry_run or ctx.opts.profile == "work" or ctx.uninstall_baseline is None:
         return
-    # Nothing is written on a deferred run (see install_global_git_hooks_path),
-    # so there is no pre-install value to record either.
-    if _overlay_owner_unwrapped(ctx):
-        return
     stamp = datetime.now().astimezone().isoformat(timespec="seconds")
     layer = {
         uninstall_state.gitconfig_key(
@@ -2032,19 +2047,6 @@ def install_global_git_hooks_path(ctx: Context) -> None:
     directly) keeps running regardless of whether this global install ran.
     """
     if ctx.opts.profile == "work":
-        return
-    # Unwrapped on a personal-overlay machine, the global hooks path belongs
-    # to the overlay installer; writing it here would leave it repointed
-    # until the next wrapped run (see _overlay_owner_unwrapped).
-    if _overlay_owner_unwrapped(ctx):
-        cli_common.qprint(
-            PALETTE.dim(
-                f"  note: left global {GLOBAL_GIT_HOOKS_PATH_KEY} to the "
-                "personal-overlay installer -- run "
-                "dotfiles/scripts/install-with-agent-toolkit.sh to manage it"
-            ),
-            quiet=ctx.opts.quiet,
-        )
         return
     target = _managed_git_hooks_path(ctx)
     if ctx.opts.dry_run:
@@ -2092,6 +2094,9 @@ def _uninstall_deps() -> uninstall_exec.Deps:
         header=_header,
         managed_git_hooks_path=_managed_git_hooks_path,
         vscode_wsl_user_dir=_vscode_wsl_user_dir,
+        composed_instructions_path=link_inspect.composed_instructions_path,
+        personal_instructions_path=link_inspect.personal_instructions_path,
+        instructions_src_rel=link_inspect.PERSONAL_OVERLAY_SRC_REL,
         palette=PALETTE,
         managed_services=MANAGED_SERVICES,
         GLOBAL_GIT_HOOKS_PATH_KEY=GLOBAL_GIT_HOOKS_PATH_KEY,
@@ -2099,15 +2104,8 @@ def _uninstall_deps() -> uninstall_exec.Deps:
 
 
 def capture_uninstall_baseline(ctx: Context, specs: Sequence[LinkSpec]) -> None:
-    """Thin shim — implementation in uninstall_exec.
-
-    Rows this run defers (:func:`_personal_overlay_unwrapped`) are dropped
-    first: recording an "absent" baseline for a destination another
-    installer links later would make ``--uninstall`` treat that link as
-    owned and remove it.
-    """
-    kept = [spec for spec in specs if not _personal_overlay_unwrapped(ctx, spec.src)]
-    uninstall_exec.capture_uninstall_baseline(_uninstall_deps(), ctx, kept)
+    """Thin shim — implementation in uninstall_exec."""
+    uninstall_exec.capture_uninstall_baseline(_uninstall_deps(), ctx, specs)
 
 
 def build_preflight_report(
@@ -3142,7 +3140,11 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
             f"==> Installing with profile: {ctx.opts.profile}", quiet=ctx.opts.quiet
         )
 
-    install_symlinks(ctx, links)
+    if compose_personal_instructions(ctx, links):
+        install_symlinks(ctx, links)
+    else:
+        rel = link_inspect.PERSONAL_OVERLAY_SRC_REL
+        install_symlinks(ctx, [link for link in links if link[2] != rel])
     migrate_herdr_hook_ownership(ctx)
     _cleanup_orphaned_links(ctx, links)
     run_data_transforms(ctx)

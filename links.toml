@@ -9,12 +9,11 @@ dest = "~/.agent-tools.zsh"
 
 # ── Claude Code wiring ───────────────────────────────────────────────────
 
-# All 4 entries below (and the copilot/agy/pi ones further down) source
-# CORE_INSTRUCTIONS.md, not global-instructions.md -- the origin repo's own
-# links.toml sources global-instructions.md instead (the composed
-# core+personal file). This is intentional, permanent divergence, not
-# something to revert: agent-toolkit never had global-instructions.md at
-# all after this split.
+# Every CORE_INSTRUCTIONS.md row (this one and the copilot/agy/pi/codex ones
+# further down) links the bare core, unless a personal overlay exists at
+# <toolkit-root>/personal-instructions.md: install.py then links these
+# destinations to <toolkit-root>/generated/CORE_INSTRUCTIONS.md, core plus
+# overlay, instead (link_inspect.instructions_source).
 [[link]]
 src = "claude/CORE_INSTRUCTIONS.md"
 dest = "~/.claude/CLAUDE.md"

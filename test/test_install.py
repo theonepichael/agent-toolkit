@@ -602,96 +602,165 @@ def test_symlink_directory_source(home):
     assert not (src / "nvim").exists()
 
 
-def test_install_symlinks_skips_core_instructions_when_dotfiles_present_unwrapped(
-    home, monkeypatch, capsys
+CORE_REL = "claude/CORE_INSTRUCTIONS.md"
+INSTRUCTION_DESTS = (
+    ".claude/CLAUDE.md",
+    ".codex/AGENTS.md",
+    ".copilot/copilot-instructions.md",
+    ".gemini/GEMINI.md",
+    ".pi/agent/AGENTS.md",
+)
+# Every harness that links CORE_INSTRUCTIONS.md (opencode reads Claude's).
+INSTRUCTION_HARNESSES = ("claude", "codex", "copilot", "agy", "pi")
+
+
+def _overlay(home, text="## Personal Policy\n\nmine\n"):
+    path = home / ".agent-toolkit" / "personal-instructions.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _composed(home):
+    return home / ".agent-toolkit" / "generated" / "CORE_INSTRUCTIONS.md"
+
+
+def test_run_install_links_core_beside_a_personal_checkout_and_no_overlay(
+    home, links, offline_install, monkeypatch
 ):
-    """The 2026-09-07 incident: a direct, unwrapped run must not clobber
-    dotfiles' composed global-instructions.md on a machine that has both
-    repos checked out."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
+    """The 2026-09-07 guard is gone: a direct run on a machine that also has
+    a personal checkout links the instruction destinations itself, with no wrapper
+    marker, and with no overlay they link the repo's core as before."""
     (home / "dotfiles").mkdir()
-    ctx = make_ctx(home)
-    src = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
+    ctx = make_ctx(home, harnesses=("claude",))
+
+    assert install.run_install(ctx, links) == 0
+
+    assert (home / ".claude" / "CLAUDE.md").readlink() == REPO_ROOT / CORE_REL
+    assert not _composed(home).exists()
+
+
+def test_run_install_composes_overlay_into_every_instruction_destination(
+    home, links, offline_install
+):
+    overlay = _overlay(home)
+    ctx = make_ctx(home, harnesses=INSTRUCTION_HARNESSES)
+
+    assert install.run_install(ctx, links) == 0
+
+    composed = _composed(home).read_text()
+    core = (REPO_ROOT / CORE_REL).read_text().rstrip("\n")
+    assert composed.startswith(core + "\n\n<!-- Composed by agent-toolkit")
+    assert composed.endswith("\n\n## Personal Policy\n\nmine\n")
+    for rel in INSTRUCTION_DESTS:
+        assert (home / rel).readlink() == _composed(home), rel
+    assert overlay.read_text() == "## Personal Policy\n\nmine\n"
+
+
+def test_rerun_recomposes_an_edited_overlay_and_relinks_core_once_removed(
+    home, links, offline_install
+):
+    overlay = _overlay(home, "first\n")
     dest = home / ".claude" / "CLAUDE.md"
-    links = [(src, dest, "claude/CORE_INSTRUCTIONS.md", True)]
+    install.run_install(make_ctx(home), links)
+    assert _composed(home).read_text().endswith("\n\nfirst\n")
 
-    install.install_symlinks(ctx, links)
+    overlay.write_text("second\n")
+    assert install.run_install(make_ctx(home), links) == 0
+    assert _composed(home).read_text().endswith("\n\nsecond\n")
 
-    assert not dest.exists()
-    # Deferring to the overlay owner is expected, not a failure: no skip, so
-    # a clean unwrapped run exits 0 and exit 1 still means something failed.
-    assert not ctx.reporter.skipped
-    out = capsys.readouterr().out
-    assert "install-with-agent-toolkit.sh" in out
-    assert str(dest) in out
+    overlay.unlink()
+    assert install.run_install(make_ctx(home), links) == 0
+    assert dest.readlink() == REPO_ROOT / CORE_REL
 
 
-def test_install_symlinks_notes_each_deferred_destination_once(
-    home, monkeypatch, capsys
+def test_unreadable_overlay_fails_the_run_and_leaves_the_links_alone(
+    home, links, offline_install
 ):
-    """links.toml declares some overlay rows twice; one note per destination."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home)
-    src = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
-    dest = home / ".pi" / "agent" / "AGENTS.md"
-    row = (src, dest, "claude/CORE_INSTRUCTIONS.md", True)
-
-    install.install_symlinks(ctx, [row, row])
-
-    assert capsys.readouterr().out.count(str(dest)) == 1
-
-
-def test_install_symlinks_claims_core_instructions_via_wrapper_marker(
-    home, monkeypatch
-):
-    """install-with-agent-toolkit.sh sets the marker before invoking this
-    installer -- that run must claim the destination normally."""
-    monkeypatch.setenv("AGENT_TOOLKIT_INSTALL_WRAPPER", "1")
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home)
-    src = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
+    """An overlay entry that cannot be read is a failure, never "no overlay",
+    and never a reason to repoint working instructions at a file that was
+    not written."""
+    install.run_install(make_ctx(home), links)
     dest = home / ".claude" / "CLAUDE.md"
-    links = [(src, dest, "claude/CORE_INSTRUCTIONS.md", True)]
+    assert dest.readlink() == REPO_ROOT / CORE_REL
+    (home / ".agent-toolkit" / "personal-instructions.md").mkdir(parents=True)
+    ctx = make_ctx(home)
 
-    install.install_symlinks(ctx, links)
+    assert install.run_install(ctx, links) == 1
 
-    assert dest.is_symlink()
-    assert not ctx.reporter.skipped
+    assert any("personal instructions" in step for step in ctx.reporter.skipped)
+    assert dest.readlink() == REPO_ROOT / CORE_REL
 
 
-def test_install_symlinks_claims_core_instructions_when_dotfiles_absent(
-    home, monkeypatch
+def test_rollback_after_adding_an_overlay_later_removes_every_link(
+    home, links, offline_install
 ):
-    """A coworker machine with no dotfiles checkout has nothing to defer
-    to -- agent-toolkit's own CORE_INSTRUCTIONS.md is correct there."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    assert not (home / "dotfiles").exists()
-    ctx = make_ctx(home)
-    src = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
+    """Installed bare first, overlay added, reinstalled: the retarget to the
+    composed file must be on record, or rollback deletes the composed file
+    and leaves the link dangling at it."""
+    install.run_install(make_ctx(home), links)
+    _overlay(home)
+    install.run_install(make_ctx(home), links)
     dest = home / ".claude" / "CLAUDE.md"
-    links = [(src, dest, "claude/CORE_INSTRUCTIONS.md", True)]
+    assert dest.readlink() == _composed(home)
 
-    install.install_symlinks(ctx, links)
+    assert install.do_rollback(make_ctx(home)) == 0
 
-    assert dest.is_symlink()
-    assert not ctx.reporter.skipped
+    assert not dest.is_symlink()
+    assert not _composed(home).exists()
 
 
-def test_install_symlinks_unaffected_for_other_destinations(home, monkeypatch):
-    """Every other shared destination is claimed directly and
-    unconditionally, even with dotfiles present and unwrapped."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home)
-    src = REPO_ROOT / "shell" / "agent-tools.zsh"
-    dest = home / ".agent-tools.zsh"
-    links = [(src, dest, "shell/agent-tools.zsh", True)]
+def test_overlay_and_composed_file_follow_agent_toolkit_home(
+    home, tmp_path, links, offline_install, monkeypatch
+):
+    root = tmp_path / "toolkit"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(root))
+    (root).mkdir()
+    (root / "personal-instructions.md").write_text("mine\n")
 
-    install.install_symlinks(ctx, links)
+    assert install.run_install(make_ctx(home), links) == 0
 
-    assert dest.is_symlink()
-    assert not ctx.reporter.skipped
+    composed = root / "generated" / "CORE_INSTRUCTIONS.md"
+    assert composed.read_text().endswith("\n\nmine\n")
+    assert (home / ".claude" / "CLAUDE.md").readlink() == composed
+
+
+def test_no_compose_when_no_selected_harness_links_the_instructions(
+    home, links, offline_install
+):
+    """opencode reads Claude's file and has no instruction row of its own: a
+    file nothing links is never written, so uninstall never has to find it."""
+    _overlay(home)
+
+    install.run_install(make_ctx(home, harnesses=("opencode",)), links)
+
+    assert not _composed(home).exists()
+
+
+def test_dry_run_previews_the_compose_and_writes_nothing(
+    home, links, offline_install, capsys
+):
+    _overlay(home)
+
+    install.run_install(make_ctx(home, dry_run=True), links)
+
+    assert "would compose" in capsys.readouterr().out
+    assert not _composed(home).exists()
+
+
+@pytest.mark.parametrize("wipe", [False, True])
+def test_rollback_removes_composed_file_and_never_the_overlay(
+    home, links, offline_install, wipe
+):
+    overlay = _overlay(home)
+    install.run_install(make_ctx(home), links)
+    assert _composed(home).is_file()
+
+    assert install.do_rollback(make_ctx(home, wipe=wipe)) == 0
+
+    assert not _composed(home).exists()
+    assert not (home / ".claude" / "CLAUDE.md").exists()
+    assert overlay.read_text() == "## Personal Policy\n\nmine\n"
 
 
 def _record_git(monkeypatch, current=None):
@@ -708,95 +777,13 @@ def _record_git(monkeypatch, current=None):
     return calls
 
 
-def _writes(calls):
-    return [c for c in calls if "--get" not in c]
-
-
 HOOKS_KEY = uninstall_state.gitconfig_key(install.GLOBAL_GIT_HOOKS_PATH_KEY)
 
 
-def test_hooks_path_left_alone_when_dotfiles_present_unwrapped(
-    home, monkeypatch, capsys
-):
-    """An unwrapped run must not repoint the overlay owner's global hooks path."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
+def test_hooks_path_set_beside_a_personal_checkout(home, monkeypatch):
+    """agent-toolkit owns the global hooks path whatever else is checked out."""
     (home / "dotfiles").mkdir()
     calls = _record_git(monkeypatch, current="/elsewhere/githooks-global")
-    ctx = make_ctx(home)
-    ctx.uninstall_baseline = uninstall_state.Baseline()
-
-    install.capture_git_hooks_path_baseline(ctx)
-    install.install_global_git_hooks_path(ctx)
-
-    assert _writes(calls) == []
-    assert ctx.uninstall_baseline.value_for(HOOKS_KEY) is None
-    assert not ctx.reporter.skipped
-    assert "install-with-agent-toolkit.sh" in capsys.readouterr().out
-
-
-def test_hooks_path_note_hidden_by_quiet(home, monkeypatch, capsys):
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    calls = _record_git(monkeypatch)
-    ctx = make_ctx(home)
-    ctx = replace(ctx, opts=replace(ctx.opts, quiet=True))
-
-    install.install_global_git_hooks_path(ctx)
-
-    assert _writes(calls) == []
-    assert capsys.readouterr().out == ""
-
-
-def test_overlay_note_hidden_by_quiet(home, monkeypatch, capsys):
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home)
-    ctx = replace(ctx, opts=replace(ctx.opts, quiet=True))
-    src = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
-    dest = home / ".claude" / "CLAUDE.md"
-
-    install.install_symlinks(ctx, [(src, dest, "claude/CORE_INSTRUCTIONS.md", True)])
-
-    assert not dest.exists()
-    assert str(dest) not in capsys.readouterr().out
-
-
-def test_hooks_path_work_profile_prints_no_deferral_note(home, monkeypatch, capsys):
-    """Work never manages the global hooks path, so there is nothing to defer."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    calls = _record_git(monkeypatch)
-    ctx = make_ctx(home, profile="work")
-
-    install.install_global_git_hooks_path(ctx)
-
-    assert calls == []
-    assert "install-with-agent-toolkit.sh" not in capsys.readouterr().out
-
-
-def test_hooks_path_dry_run_previews_nothing_when_deferred(home, monkeypatch, capsys):
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    _record_git(monkeypatch)
-    ctx = make_ctx(home, dry_run=True)
-
-    install.install_global_git_hooks_path(ctx)
-
-    out = capsys.readouterr().out
-    assert "would set global git" not in out
-    assert "install-with-agent-toolkit.sh" in out
-
-
-@pytest.mark.parametrize("setup", ["wrapped", "no_checkout", "checkout_is_a_file"])
-def test_hooks_path_still_set_when_not_deferring(home, monkeypatch, setup):
-    if setup == "wrapped":
-        monkeypatch.setenv("AGENT_TOOLKIT_INSTALL_WRAPPER", "1")
-        (home / "dotfiles").mkdir()
-    else:
-        monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-        if setup == "checkout_is_a_file":
-            (home / "dotfiles").write_text("")
-    calls = _record_git(monkeypatch)
     ctx = make_ctx(home)
     ctx.uninstall_baseline = uninstall_state.Baseline()
 
@@ -809,97 +796,32 @@ def test_hooks_path_still_set_when_not_deferring(home, monkeypatch, setup):
     assert ctx.uninstall_baseline.value_for(HOOKS_KEY) is not None
 
 
-def test_hooks_path_baseline_order_across_deferred_and_wrapped_runs(
-    home, monkeypatch
-):
-    """Deferred then wrapped: the wrapped run captures. Wrapped then
-    deferred: the earlier record survives."""
-    (home / "dotfiles").mkdir()
-    _record_git(monkeypatch)
-    ctx = make_ctx(home)
-    ctx.uninstall_baseline = uninstall_state.Baseline()
+def test_hooks_path_work_profile_touches_nothing(home, monkeypatch):
+    """Work never manages the global hooks path."""
+    calls = _record_git(monkeypatch)
+    ctx = make_ctx(home, profile="work")
 
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    install.capture_git_hooks_path_baseline(ctx)
-    assert ctx.uninstall_baseline.value_for(HOOKS_KEY) is None
+    install.install_global_git_hooks_path(ctx)
 
-    monkeypatch.setenv("AGENT_TOOLKIT_INSTALL_WRAPPER", "1")
-    install.capture_git_hooks_path_baseline(ctx)
-    recorded = ctx.uninstall_baseline.value_for(HOOKS_KEY)
-    assert recorded is not None
-
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    install.capture_git_hooks_path_baseline(ctx)
-    assert ctx.uninstall_baseline.value_for(HOOKS_KEY) == recorded
+    assert calls == []
 
 
-def test_uninstall_baseline_omits_deferred_overlay_destinations(
+def test_uninstall_baseline_records_instruction_destinations_and_composed_file(
     home, links, monkeypatch
 ):
-    """Recording an "absent" baseline for a destination the overlay owner
-    links later would make --uninstall treat that link as owned and delete
-    it."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
+    """Every instruction destination is ours to restore, a personal
+    checkout present or not, and so is the composed file; the overlay never is."""
     (home / "dotfiles").mkdir()
+    overlay = _overlay(home)
     ctx = make_ctx(home, harnesses=install.VALID_HARNESSES)
 
     install.capture_uninstall_baseline(ctx, links)
 
     baseline = uninstall_state.load_baseline(ctx.state_dir)
-    for overlay in (
-        home / ".claude" / "CLAUDE.md",
-        home / ".codex" / "AGENTS.md",
-        home / ".copilot" / "copilot-instructions.md",
-        home / ".gemini" / "GEMINI.md",
-        home / ".pi" / "agent" / "AGENTS.md",
-    ):
-        assert baseline.value_for(uninstall_state.symlink_key(overlay)) is None
-        assert baseline.value_for(uninstall_state.file_key(overlay)) is None
-    other = home / ".claude" / "settings.json"
-    assert baseline.value_for(uninstall_state.file_key(other)) is not None
-
-
-def test_uninstall_baseline_keeps_overlay_destinations_when_wrapped(
-    home, links, monkeypatch
-):
-    monkeypatch.setenv("AGENT_TOOLKIT_INSTALL_WRAPPER", "1")
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home, harnesses=("claude",))
-
-    install.capture_uninstall_baseline(ctx, links)
-
-    baseline = uninstall_state.load_baseline(ctx.state_dir)
-    overlay = home / ".claude" / "CLAUDE.md"
-    assert baseline.value_for(uninstall_state.symlink_key(overlay)) is not None
-
-
-def test_full_unwrapped_run_on_overlay_machine_exits_0(home, links, monkeypatch):
-    """No offline_install: the real hooks functions run, under the autouse
-    subprocess block, and must not reach git at all."""
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home, harnesses=("claude",))
-
-    assert install.run_install(ctx, links) == 0
-
-    assert not (home / ".claude" / "CLAUDE.md").exists()
-    baseline = uninstall_state.load_baseline(ctx.state_dir)
-    assert baseline is None or baseline.value_for(HOOKS_KEY) is None
-
-
-def test_full_unwrapped_run_with_a_real_skip_exits_1(home, links, monkeypatch):
-    monkeypatch.delenv("AGENT_TOOLKIT_INSTALL_WRAPPER", raising=False)
-    (home / "dotfiles").mkdir()
-    ctx = make_ctx(home, harnesses=("claude",))
-    real_seed = install.seed_claude_settings
-
-    def failing_seed(ctx):
-        ctx.reporter.skip("claude settings seed", "forced for the test")
-        return real_seed(ctx)
-
-    monkeypatch.setattr(install, "seed_claude_settings", failing_seed)
-
-    assert install.run_install(ctx, links) == 1
+    for rel in INSTRUCTION_DESTS:
+        assert baseline.value_for(uninstall_state.file_key(home / rel)) is not None
+    assert baseline.value_for(uninstall_state.file_key(_composed(home))) is not None
+    assert baseline.value_for(uninstall_state.file_key(overlay)) is None
 
 
 def test_symlink_repoints_directory_symlink_without_nesting(home, tmp_path):
@@ -3822,6 +3744,23 @@ def test_do_uninstall_yes_bypasses_prompt_entirely(
     assert not any(home.iterdir())
 
 
+def test_do_uninstall_removes_composed_instructions_and_names_the_kept_overlay(
+    home, links, offline_install, monkeypatch, capsys
+):
+    overlay = _overlay(home)
+    install.run_install(make_ctx(home, harnesses=("claude",)), links)
+    assert _composed(home).is_file()
+
+    monkeypatch.setattr(sys, "stdin", _FakeStdin(False))
+    code = install.do_uninstall(make_ctx(home, yes=True))
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert not _composed(home).exists()
+    assert overlay.read_text() == "## Personal Policy\n\nmine\n"
+    assert f"{overlay} left in place" in out
+
+
 def test_do_uninstall_correct_token_proceeds_past_confirmation(
     home, links, offline_install, monkeypatch, capsys
 ):
@@ -4778,6 +4717,81 @@ def test_check_links_still_flags_broken_personal_overlay_link(home, tmp_path, ca
     dest = home / ".claude" / "CLAUDE.md"
     dest.parent.mkdir(parents=True)
     dest.symlink_to(home / "somewhere-else.md")
+    capsys.readouterr()
+
+    code = install.do_check_links(ctx)
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "wrong-target (1)" in out
+
+
+def _wire_composed(home, repo, core_text):
+    """Overlay present, composed from ``core_text``, CLAUDE.md linked to it."""
+    overlay = _overlay(home, "mine\n")
+    composed = _composed(home)
+    composed.parent.mkdir(parents=True)
+    composed.write_text(
+        link_inspect.compose_instructions(core_text, overlay.read_text())
+    )
+    dest = home / ".claude" / "CLAUDE.md"
+    dest.parent.mkdir(parents=True)
+    dest.symlink_to(composed)
+    return composed
+
+
+def test_check_links_clean_with_current_composed_instructions(home, tmp_path, capsys):
+    repo = make_personal_overlay_repo(tmp_path)
+    _wire_composed(home, repo, "core\n")
+    ctx = check_links_ctx(home, repo, harnesses=("claude",))
+    capsys.readouterr()
+
+    assert install.do_check_links(ctx) == 0
+
+
+def test_check_links_flags_composed_instructions_older_than_core(
+    home, tmp_path, capsys
+):
+    """A core edit merged without a reinstall: the link is right, the content
+    is not, and only the content comparison can tell."""
+    repo = make_personal_overlay_repo(tmp_path)
+    _wire_composed(home, repo, "an older core\n")
+    ctx = check_links_ctx(home, repo, harnesses=("claude",))
+    capsys.readouterr()
+
+    code = install.do_check_links(ctx)
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "stale-composed (1)" in out
+    assert "wrong-target" not in out
+
+
+def test_check_links_and_install_agree_a_crlf_copy_is_not_current(
+    home, tmp_path, capsys
+):
+    """Install compares bytes, so the audit must too: a copy install would
+    rewrite is not reported clean."""
+    repo = make_personal_overlay_repo(tmp_path)
+    composed = _wire_composed(home, repo, "core\n")
+    composed.write_bytes(composed.read_bytes().replace(b"\n", b"\r\n"))
+    ctx = check_links_ctx(home, repo, harnesses=("claude",))
+    capsys.readouterr()
+
+    assert install.do_check_links(ctx) == 1
+    assert "stale-composed (1)" in capsys.readouterr().out
+
+
+def test_check_links_flags_core_linked_while_an_overlay_exists(
+    home, tmp_path, capsys
+):
+    """Bare core linked with an overlay on disk drops the personal layer."""
+    repo = make_personal_overlay_repo(tmp_path)
+    _overlay(home, "mine\n")
+    dest = home / ".claude" / "CLAUDE.md"
+    dest.parent.mkdir(parents=True)
+    dest.symlink_to(repo / "claude" / "CORE_INSTRUCTIONS.md")
+    ctx = check_links_ctx(home, repo, harnesses=("claude",))
     capsys.readouterr()
 
     code = install.do_check_links(ctx)

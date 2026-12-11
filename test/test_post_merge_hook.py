@@ -28,7 +28,7 @@ pytestmark = pytest.mark.allow_real_subprocess  # real git merge drives the
 # hook; every invocation runs in a tmp_path repo with a stub installer.
 
 STUB_INSTALL = """#!/usr/bin/env bash
-printf '%s|%s\\n' "$*" "${AGENT_TOOLKIT_INSTALL_WRAPPER-unset}" >>"$STUB_LOG"
+printf '%s\\n' "$*" >>"$STUB_LOG"
 echo "stub installer output"
 exit "${STUB_EXIT:-0}"
 """
@@ -56,7 +56,6 @@ class Fixture:
         self.root = tmp_path / "repo"
         self.log = tmp_path / "stub.log"
         self.env = {**os.environ, "STUB_LOG": str(self.log)}
-        self.env.pop("AGENT_TOOLKIT_INSTALL_WRAPPER", None)
         hooks = tmp_path / "hooks"
         hooks.mkdir()
         shutil.copy2(HOOK, hooks / "post-merge")
@@ -141,22 +140,11 @@ def test_links_change_runs_installer_once(fx: Fixture) -> None:
 
     out = fx.merge()
 
-    assert fx.runs() == ["--harness=all|unset"]
+    assert fx.runs() == ["--harness=all"]
     assert "ran install.sh --harness=all" in out
     log = fx.root / ".git" / "post-merge-install.log"
     assert "stub installer output" in log.read_text()
     assert str(log) in out
-
-
-def test_wrapper_marker_never_reaches_the_installer(fx: Fixture) -> None:
-    """The marker would let the installer overwrite the personal overlay."""
-    fx.opt_in()
-    fx.env["AGENT_TOOLKIT_INSTALL_WRAPPER"] = "1"
-    fx.branch_with({"links.toml": "# rows\n# new row\n"})
-
-    fx.merge()
-
-    assert fx.runs() == ["--harness=all|unset"]
 
 
 def test_merge_commit_and_subdirectory_still_trigger(fx: Fixture) -> None:
@@ -165,7 +153,7 @@ def test_merge_commit_and_subdirectory_still_trigger(fx: Fixture) -> None:
 
     fx.merge("--no-ff", "-m", "merge", cwd=fx.root / "pi")
 
-    assert fx.runs() == ["--harness=all|unset"]
+    assert fx.runs() == ["--harness=all"]
 
 
 @pytest.mark.parametrize(
@@ -195,7 +183,7 @@ def test_trigger_paths(fx: Fixture, changes: dict[str, str | None], triggers: bo
 
     out = fx.merge()
 
-    assert (fx.runs() == ["--harness=all|unset"]) is triggers
+    assert (fx.runs() == ["--harness=all"]) is triggers
     assert ("install.sh" in out) is triggers
     if not triggers:
         fx.assert_hook_live()
@@ -211,7 +199,7 @@ def test_rename_under_a_dir_link_root_triggers(fx: Fixture) -> None:
 
     fx.merge()
 
-    assert fx.runs() == ["--harness=all|unset"]
+    assert fx.runs() == ["--harness=all"]
 
 
 def test_hook_exits_0_when_the_installer_fails(fx: Fixture, tmp_path: Path) -> None:
@@ -248,7 +236,7 @@ def test_runs_without_a_timeout_command(fx: Fixture, tmp_path: Path) -> None:
 
     out = fx.merge()
 
-    assert fx.runs() == ["--harness=all|unset"]
+    assert fx.runs() == ["--harness=all"]
     assert "ran install.sh --harness=all" in out
 
 
@@ -337,7 +325,7 @@ def test_cdpath_does_not_redirect_git_dir_resolution(fx: Fixture, tmp_path: Path
 
     fx.merge()
 
-    assert fx.runs() == ["--harness=all|unset"]
+    assert fx.runs() == ["--harness=all"]
 
 
 # ── silent: the hook must not act ───────────────────────────────────────────

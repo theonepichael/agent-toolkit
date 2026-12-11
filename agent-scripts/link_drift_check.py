@@ -171,7 +171,8 @@ def _fingerprint(
 ) -> str | None:
     """Compute a cryptographic hash representing the state everything the
     audit's findings depend on: the repo-side files in _FINGERPRINT_FILES,
-    the history manifest, each ``dir=true`` row's source root, the live
+    the composed-instructions inputs (core, the personal overlay and the
+    composed file), the history manifest, each ``dir=true`` row's source root, the live
     managed symlink destinations, and the directory listing of each
     declared ``[[managed_dir]]``.
 
@@ -194,6 +195,22 @@ def _fingerprint(
         if not _file_records(repo, rel, records):
             return None
     managed_dirs = managed_dirs or []
+    # The composed-instructions staleness check reads these three by content,
+    # and none of them is a link target or a fingerprinted repo file.
+    try:
+        instruction_inputs = [
+            repo / link_inspect.PERSONAL_OVERLAY_SRC_REL,
+            link_inspect.personal_instructions_path(home),
+            link_inspect.composed_instructions_path(home),
+        ]
+    except ValueError:
+        return None
+    for path in instruction_inputs:
+        try:
+            st = path.stat()
+            records.append([str(path), st.st_mtime_ns, st.st_size])
+        except OSError:
+            records.append([str(path), "missing"])
     try:
         st = manifest.stat()
         records.extend([str(manifest), st.st_mtime_ns, st.st_size])

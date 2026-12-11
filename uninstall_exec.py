@@ -106,6 +106,9 @@ class Deps:
     header: Callable[..., None]
     managed_git_hooks_path: Callable[[UninstallContext], str]
     vscode_wsl_user_dir: Callable[[], Path | None]
+    composed_instructions_path: Callable[[Path], Path]
+    personal_instructions_path: Callable[[Path], Path]
+    instructions_src_rel: str
     palette: object
     managed_services: list[ManagedServiceLike]
     GLOBAL_GIT_HOOKS_PATH_KEY: str
@@ -141,9 +144,16 @@ def _uninstall_owned_destinations(
     :func:`capture_uninstall_baseline`'s blob-writing rule.
     """
     destinations: list[Path] = []
+    links_instructions = False
     for spec in specs:
         if deps.link_applies(spec, ctx):
             destinations.append(deps.expand_dest(spec.dest, ctx.home))
+            links_instructions |= spec.src == deps.instructions_src_rel
+    if links_instructions:
+        # The composed file install writes for those rows when the user keeps
+        # a personal overlay. The overlay itself is the user's, never listed.
+        with contextlib.suppress(ValueError):
+            destinations.append(deps.composed_instructions_path(ctx.home))
     if ctx.has_harness("claude"):
         destinations.append(ctx.home / ".claude" / "settings.json")
     if ctx.has_harness("opencode"):
@@ -1269,6 +1279,17 @@ def execute_uninstall(
     return ledger
 
 
+def _note_kept_overlay(deps: Deps, ctx: UninstallContext) -> None:
+    """Say the user's personal instructions overlay survived, if there is one.
+
+    It is the user's own file, never installer state, so uninstall leaves it.
+    """
+    with contextlib.suppress(ValueError):
+        overlay = deps.personal_instructions_path(ctx.home)
+        if overlay.exists():
+            print(f"  {overlay} left in place — your personal instructions")
+
+
 def _finalize_uninstall_state(deps: Deps, ctx: UninstallContext) -> None:
     """After a fully successful uninstall: release the lock and delete state.
 
@@ -1473,6 +1494,7 @@ def do_uninstall(deps: Deps, ctx: UninstallContext) -> int:
                     "Uninstall complete — no installer footprint remains."
                 )
             )
+            _note_kept_overlay(deps, ctx)
             return 0
 
         # Preflight explains why something was never *attempted*; these are

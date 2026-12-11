@@ -203,7 +203,7 @@ Single source of truth for toolkit data paths.
   - `class Resolver` — Resolve toolkit data paths with per-process caching.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
-  - `toolkit_root() -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
+  - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
 - Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
@@ -1225,7 +1225,7 @@ link_inspect.py — link inspection, path classification, drift finding, and the
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `WSL_DISTRO_NAME`
-- Depends on: `harness_spec.py`
+- Depends on: `agent_toolkit_paths.py`, `harness_spec.py`
 - Public classes:
   - `class LinkSpec` — One row of ``links.toml``: a repo file and where it gets linked.
   - `class ManagedDirSpec` — One row of ``links.toml``: a directory this repo owns exclusively.
@@ -1256,7 +1256,12 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `collect_link_findings(*, repo_root: Path, home: Path, harnesses: Iterable[str], is_mac: bool, is_linux: bool, is_wsl: bool, profile: str, manifest_file: Path, report_uninstalled: bool = True, force_uninstalled: bool = False, specs: Sequence[LinkSpec] | None = None, managed_dirs: Sequence[ManagedDirSpec] | None = None) -> LinkAuditResult` — Run the full read-only link audit and return typed findings.
   - `render_findings(findings: Iterable[LinkFinding], format_path: Callable[[Path], str], *, repo_root: Path | None = None) -> dict[str, list[str]]` — Render typed findings into the audit's bucket-of-messages shape.
   - `audit_links(*, repo_root: Path, home: Path, harnesses: Iterable[str], is_mac: bool, is_linux: bool, is_wsl: bool, profile: str, manifest_file: Path, format_path: Callable[[Path], str], report_uninstalled: bool = True, force_uninstalled: bool = False, specs: Sequence[LinkSpec] | None = None, managed_dirs: Sequence[ManagedDirSpec] | None = None) -> tuple[dict[str, list[str]], dict[Path, int], int]` — Run the full read-only link audit and return its findings as plain data.
-  - `personal_overlay_composed_target(home: Path) -> Path` — The file dotfiles actually composes and symlinks ``PERSONAL_OVERLAY_SRC_REL``'s destinations to, on a machine with both repos checked out.
+  - `personal_instructions_path(home: Path) -> Path` — The user-authored overlay: ``<toolkit-root>/personal-instructions.md``.
+  - `composed_instructions_path(home: Path) -> Path` — Where install writes core + overlay: ``<toolkit-root>/generated/``.
+  - `compose_instructions(core_text: str, overlay_text: str) -> str` — Core, the do-not-edit marker, then the overlay, each unmodified.
+  - `instructions_source(repo_root: Path, home: Path) -> Path` — What the instruction destinations link: the composed file when an overlay exists (any entry at its path, so a non-file there fails loudly at compose time instead of silently linking bare core), else the core.
+  - `personal_overlay_composed_target(home: Path) -> Path` — The file dotfiles actually composes and links ``PERSONAL_OVERLAY_SRC_REL``'s destinations to while it still provisions them on a machine with both repos checked out; the audit accepts it as correct until then.
+  - `check_composed_instructions(links: Iterable[tuple[Path, Path, str, bool]], *, repo_root: Path, home: Path) -> list[LinkFinding]` — Flag a composed instructions file that no longer matches core + overlay.
   - `scan_importers(import_dir: Path, module_name: str) -> list[str]` — Return the installed modules in ``import_dir`` that import ``module_name``.
   - `check_applicable_links(links: Sequence[tuple[Path, Path, str, bool]], *, repo_root: Path, manifest_entries: Iterable[dict[str, object]] = (), report_uninstalled: bool = False, home: Path | None = None, specs: Sequence[LinkSpec] | None = None, force_uninstalled: bool = False) -> tuple[list[LinkFinding], dict[Path, int]]` — Report inconsistencies on destinations in scope for this machine.
   - `find_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[Path]` — Return manifest-recorded symlink destinations no current entry produces.
@@ -2513,7 +2518,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `--report-uninstalled`
   - `--no-report-uninstalled`
   - `-h/--help`
-- Environment: `AGENT_TOOLKIT_INSTALL_WRAPPER`, `LOGNAME`, `PATH`, `USER`
+- Environment: `LOGNAME`, `PATH`, `USER`
 - Filesystem constants:
   - `GLOBAL_GIT_HOOKS_PATH_KEY = 'core.hooksPath'`
 - Explicit exit codes: `0`, `2`
@@ -2541,6 +2546,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `seed_agy_hooks(ctx: Context) -> tuple[str, str]` — Seed ~/.gemini/config/hooks.json (agy), if agy was selected.
   - `seed_pi_settings(ctx: Context) -> tuple[str, str]` — Seed ~/.pi/agent/settings.json, if Pi was selected.
   - `sync_codex_rules(ctx: Context) -> bool` — Write ``~/.codex/rules/agent-toolkit.rules`` from the generated seed.
+  - `compose_personal_instructions(ctx: Context, links: Sequence[tuple[Path, Path, str, bool]]) -> bool` — Write the composed instructions file when a personal overlay exists.
   - `seed_opencode_config(ctx: Context) -> tuple[str, str]` — Seed ~/.config/opencode/opencode.jsonc, if opencode was selected.
   - `merge_opencode_cli_config(ctx: Context) -> None` — Manage the agent-toolkit keybind inside the user's ``cli.json``.
   - `sync_codex_skills(ctx: Context) -> list[str]` — Copy each ``codex/skills/<name>/SKILL.md`` into ``~/.codex/skills/<name>/``.

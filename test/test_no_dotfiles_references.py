@@ -45,18 +45,8 @@ EXCLUDED = {"MIGRATION.md", SELF}
 
 # file -> allowed substrings, each with the functional reason it stays.
 ALLOWLIST: dict[str, tuple[str, ...]] = {
-    # ── compose-guard: detects the real ~/dotfiles checkout convention ──
-    "install.py": (
-        "dotfiles recomposes",  # comment naming what the guard protects
-        "dotfiles' composed",  # docstring: the file the origin repo composes
-        "overwriting dotfiles'",  # docstring continuation of the same
-        "dotfiles/scripts/install-with-agent-toolkit.sh",  # the wrapper run instruction
-        "dotfiles' own installer",  # docstring: what the wrapper re-runs
-        '(ctx.home / "dotfiles")',  # the checkout-detection literal itself
-    ),
     "agent-scripts/link_inspect.py": (
         "the dotfiles repo checkout it",  # is_repo_checkout contract docstring
-        "dotfiles recomposes",  # PERSONAL_OVERLAY_SRC_REL comment
         "The file dotfiles actually composes",  # composed-target docstring
         'home / "dotfiles" / "claude"',  # the composed-target literal itself
         "dotfiles/scripts/install-with-agent-",  # recompose-exemption comment
@@ -92,11 +82,6 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         'assert "dotfiles" not in str(ctx.manifest.path)',  # state-dir scoping
         "~/.local/state/dotfiles",  # the origin repo's real state dir (collision bug)
         '/ "state" / "dotfiles"',  # same, as a pathlib literal
-        "_when_dotfiles_present_unwrapped",  # compose-guard test name
-        "_when_dotfiles_absent",  # compose-guard test name
-        "dotfiles' composed global-instructions.md",  # compose-guard docstring
-        "no dotfiles checkout",  # compose-guard docstring
-        "dotfiles present and unwrapped",  # compose-guard docstring
         "_exempts_dotfiles_composed_personal_overlay",  # compose-guard test name
         "dotfiles legitimately recomposes",  # compose-guard docstring
         "dotfiles present or not",  # compose-guard docstring

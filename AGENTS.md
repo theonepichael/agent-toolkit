@@ -3,10 +3,14 @@
 Project-specific pointers for agents working *in* this repo. Not to be
 confused with `claude/CORE_INSTRUCTIONS.md`: that file is the shareable
 global, cross-project workflow instructions — authored directly here, like
-any other doc in this repo, and symlinked out unmodified to
+any other doc in this repo, and symlinked out to
 `~/.claude/CLAUDE.md`, `~/.copilot/copilot-instructions.md`,
 `~/.gemini/GEMINI.md`, `~/.pi/agent/AGENTS.md`, `~/.codex/AGENTS.md` (see
 `links.toml`), and read directly by opencode as its own global fallback.
+Unmodified, unless the machine has a personal overlay
+(`~/.agent-toolkit/personal-instructions.md`, or under `$AGENT_TOOLKIT_HOME`):
+then `install.py` links those destinations to a composed copy, core followed
+by the overlay.
 General workflow conventions (backlog via `work_tracker.py`, git
 worktree-first policy, verification standards, etc.) are already loaded from
 there — this file doesn't repeat them, only points at what's specific to

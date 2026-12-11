@@ -345,6 +345,28 @@ class CacheTests(unittest.TestCase):
         second = self.fx.check()
         self.assertIn("unmanaged (1)", second)
 
+    def test_core_edit_after_compose_invalidates_the_cache(self) -> None:
+        """The composed-instructions check reads core and the overlay by
+        content; neither is a link target, so without fingerprinting them a
+        cached clean result would replay after core changed."""
+        self.fx.write_links(
+            '[[link]]\nsrc = "claude/CORE_INSTRUCTIONS.md"\n'
+            'dest = "~/.claude/CLAUDE.md"\n'
+        )
+        core = self.fx.source("claude/CORE_INSTRUCTIONS.md", "core\n")
+        overlay = self.fx.expand("~/.agent-toolkit/personal-instructions.md")
+        overlay.parent.mkdir(parents=True)
+        overlay.write_text("mine\n")
+        composed = li.composed_instructions_path(self.fx.home)
+        composed.parent.mkdir(parents=True)
+        composed.write_text(li.compose_instructions("core\n", "mine\n"))
+        self.fx.link_to("~/.claude/CLAUDE.md", composed)
+        self.assertEqual(self.fx.check(), "")
+
+        core.write_text("core, edited since the last install\n")
+
+        self.assertIn("stale-composed (1)", self.fx.check())
+
     def test_pre_schema2_cache_is_treated_as_a_miss(self) -> None:
         """A cache written by the old stdout-parsing hook must never be
         misread as findings data."""

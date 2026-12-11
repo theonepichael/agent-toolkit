@@ -232,10 +232,12 @@ def path_for(domain: str) -> Path:
     return DEFAULT_RESOLVER.path_for(domain)
 
 
-def toolkit_root() -> Path:
+def toolkit_root(home: Path | None = None) -> Path:
     """Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
 
-    Reads no pointer, so a malformed one cannot break a lookup of an install
-    location. Raises :class:`LayoutError` for a relative override.
+    ``home`` defaults to ``Path.home()``; the installer passes its own so a
+    sandboxed run resolves under that home. Reads no pointer, so a malformed
+    one cannot break a lookup of an install location. Raises
+    :class:`LayoutError` for a relative override.
     """
-    return Resolver()._toolkit_root(Path.home())
+    return Resolver()._toolkit_root(Path.home() if home is None else home)

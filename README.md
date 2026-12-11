@@ -73,15 +73,28 @@ one summary line. It skips the
 run, and only reminds, while those paths have uncommitted changes.
 
 `install.sh` also points git's *global* `core.hooksPath` at
-`githooks-global/pre-commit` (personal profile only; on a machine that
-also carries a personal-overlay checkout, only when run through that
-checkout's wrapper, which owns the setting there), which runs the same
+`githooks-global/pre-commit` (personal profile only), which runs the same
 no-commit-on-main guard plus a `work_tracker.py slug-check` scan: any staged
 added line containing a backlog-store slug refuses the commit, so a direct
 `git commit` made outside `land` is still checked. The hook never prompts,
 and fails closed on a missing or unreadable backlog store. Its bypass is
 git's own `git commit --no-verify`, which skips these checks entirely — use
 it only when you know the commit is clean.
+
+### Personal instructions
+
+Every harness loads one global instructions file, linked from
+`claude/CORE_INSTRUCTIONS.md`. To add your own rules on top, write them to
+`~/.agent-toolkit/personal-instructions.md` (under `$AGENT_TOOLKIT_HOME` when
+that is set) and re-run `./install.sh`. The installer then writes
+`~/.agent-toolkit/generated/CORE_INSTRUCTIONS.md` — the core, a do-not-edit
+marker, then your file — and links every harness's instructions file to it.
+It only reads your file; rollback and uninstall remove the composed copy and
+never touch yours. Delete your file and re-run to go back to the bare core.
+
+The composed copy is a snapshot: after a core or overlay edit, re-run the
+installer. Until then `--check-links` reports it as `stale-composed`, and the
+SessionStart link check prints the same.
 
 To commit an intentional SessionStart hook-group drop without disabling the rest of the hook:
 

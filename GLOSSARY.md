@@ -102,19 +102,17 @@ Sound related, aren't:
 - **Seed / seed content** — settings.json (or similar config) content that
   gets installed or retained at install time. See `seed_hook_subset_guard.py`
   and README's "Seed Rewrite Guard".
-- **Composed instructions** — a global instructions file that a downstream
-  repo builds by layering its own personal-policy overlay on top of
-  `CORE_INSTRUCTIONS.md` (e.g. a global-instructions.md built from
-  `CORE_INSTRUCTIONS.md` plus a personal-overlay.md) and links to the harnesses
-  itself. This repo never composes anything: it links `CORE_INSTRUCTIONS.md`
-  out unmodified (AGENTS.md's opening paragraph), and `install.py` only
-  skips linking over a composed file when that downstream checkout is
-  present (`_personal_overlay_unwrapped`; see also the comment above `links.toml`'s
-  Claude Code entries).
+- **Composed instructions** — the global instructions file `install.py`
+  writes to `<toolkit-root>/generated/CORE_INSTRUCTIONS.md` when the user
+  keeps a personal overlay at `<toolkit-root>/personal-instructions.md`:
+  `CORE_INSTRUCTIONS.md`, a do-not-edit marker, then the overlay. Every
+  `CORE_INSTRUCTIONS.md` destination links it instead of the bare core. It is
+  rewritten on each install, never edited by hand; the overlay is the user's
+  and only ever read.
 
-Seeding is about a harness's *config* (settings.json and the like) and
-happens in this repo's installer; composing is about *instructions* and
-happens in a downstream repo. Neither implies the other.
+Seeding is about a harness's *config* (settings.json and the like), copied
+once and then left to drift; composing is about *instructions*, and the
+composed file is regenerated every run. Neither implies the other.
 
 ## workflow / adapter / invocation
 
