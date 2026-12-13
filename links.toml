@@ -151,6 +151,12 @@ harness = "pi"
 src = "claude/icons"
 dest = "~/.agent-toolkit/icons"
 
+# The work_tracker lifecycle mechanics the shared instructions point at, kept
+# out of the always-loaded file so an agent reads them only when it needs them.
+[[link]]
+src = "docs/work-tracker-lifecycle.md"
+dest = "~/.agent-toolkit/docs/work-tracker-lifecycle.md"
+
 [[link]]
 src = "agent-scripts/agent_toolkit_paths.py"
 dest = "~/.agent-toolkit/scripts/agent_toolkit_paths.py"
