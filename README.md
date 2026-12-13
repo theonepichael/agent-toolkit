@@ -297,10 +297,11 @@ here, these skills are copied into place by `install.py`'s
 `sync_codex_skills()` on every install run rather than symlinked — Codex's
 skill scanner doesn't follow symlinks for USER-scope discovery, confirmed
 the same way. One caveat: Codex caps the combined instruction chain at
-`project_doc_max_bytes` (32 KiB default), and the shared instructions file is
-~27 KB of that budget, leaving ~5 KB headroom for a repo's own AGENTS.md
-chain — raise `project_doc_max_bytes` in `~/.codex/config.toml` if a
-heavy-AGENTS.md repo truncates. `~/.codex/config.toml` itself (auth, model,
+`project_doc_max_bytes` (32 KiB default). The shared instructions file is held
+to 30,000 bytes of that budget by `test/test_core_instructions_size.py`; a
+personal overlay and a repo's own AGENTS.md chain spend the rest, which is why
+Codex warns (and truncates) in a repo with a heavy AGENTS.md — raise
+`project_doc_max_bytes` in `~/.codex/config.toml` (65536 covers this repo). `~/.codex/config.toml` itself (auth, model,
 trust) is never provisioned or managed.
 
 Codex's bash permission rules are compiled too: `gen_permissions.py` renders

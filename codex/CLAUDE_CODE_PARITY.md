@@ -21,9 +21,11 @@ state the options, give a recommendation, wait for a plain-text reply.
   fallback names only via the `project_doc_fallback_filenames` config
   (unset here).
 - Cap: combined chain limited by `project_doc_max_bytes` (32 KiB default).
-  The shared `claude/CORE_INSTRUCTIONS.md` is ~27 KB of that budget —
-  documented in README.md's codex row, user-side mitigation is raising
-  `project_doc_max_bytes` in `~/.codex/config.toml`.
+  The shared `claude/CORE_INSTRUCTIONS.md` is held to 30,000 bytes of that
+  budget by `test/test_core_instructions_size.py`; a personal overlay and a
+  repo's own `AGENTS.md` chain spend the rest. Documented in README.md's
+  codex row; the user-side mitigation is raising `project_doc_max_bytes` in
+  `~/.codex/config.toml`.
 
 ## 3. Skills
 
