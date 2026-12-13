@@ -161,6 +161,9 @@ the existing doc instead of repeating this pass — check for it first.
 
 ### Gate classification
 
+Read `~/.agent-toolkit/docs/work-tracker-lifecycle.md` before the first `gate-set`: it holds the gate and acceptance
+mechanics.
+
 **Acceptance-bearing items are always gated.** If `show` has an
 `acceptance` record (contract criteria set before any work), the gate is
 the acceptance criteria plus your additional criteria, never fewer — this

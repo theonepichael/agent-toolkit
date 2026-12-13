@@ -164,7 +164,9 @@ not valid with pi, agy, or codex.
   result returns, never the slug itself — watching the untruncated slug
   matches no live agent and `watch` has no target to report on.
 
-- **Set acceptance before launch** — before `launch --handoff`, set the
+- **Set acceptance before launch** — read `~/.agent-toolkit/docs/work-tracker-lifecycle.md` once per
+  session first (acceptance, gate and verifier mechanics). Before
+  `launch --handoff`, set the
   item's contract acceptance:
   `python3 ~/.agent-toolkit/scripts/work_tracker.py acceptance-set <slug> '{"criteria": [{"text": "...", "refs": [{"repo": "<main checkout root>", "path": "<repo-relative path>", "clause": "<clause>"}]}], "independent_verifier": true}' --if-rev <rev>`
   — criteria drawn from the repo's written contract (AGENTS.md/README/

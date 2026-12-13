@@ -136,6 +136,8 @@ orphaned directory directly (`rm -rf <worktree-path>`) and retry
 ## 3. Close
 No slug? Stop here — there is no backlog item to close.
 
+Read `~/.agent-toolkit/docs/work-tracker-lifecycle.md` first: the review cycle, gate and acceptance mechanics live there.
+
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
 `done` on an in-review item. The lifecycle order is commit → local merge →
 review → approve → done: all three refuse with a typed error while the

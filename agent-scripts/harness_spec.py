@@ -30,6 +30,7 @@ _EXACT_VERSION_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 TOOLKIT_PATH_TOKENS: dict[str, str] = {
     "TOOLKIT_SCRIPTS": f"{TOOLKIT_DISPLAY_ROOT}/scripts",
     "TOOLKIT_DATA": f"{TOOLKIT_DISPLAY_ROOT}/data",
+    "TOOLKIT_DOCS": f"{TOOLKIT_DISPLAY_ROOT}/docs",
 }
 
 # What a Copilot copy of review-diff / adversarial-review says where the shared
