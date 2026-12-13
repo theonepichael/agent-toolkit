@@ -780,11 +780,11 @@ def _project_divider(
     return _colorize(line, _COLORS["dim"], color) if color else line
 
 
-def _repo_name_for_path(path: str) -> str | None:
-    """Canonical repository name for one ``related_files`` path.
+def _main_checkout_root_for_path(path: str) -> Path | None:
+    """Main checkout root for one ``related_files`` path.
 
     The worker-eligibility boundary (:func:`item_target_repo`), so it is
-    strict: the name is the main checkout's directory (via
+    strict: the root is the main checkout's directory (via
     ``--git-common-dir``, so a worktree path names its repo). It resolves symlinks (including the final
     component), accepts future leaves by walking to their nearest existing
     ancestor, verifies containment in the discovered worktree, and fails
@@ -833,7 +833,26 @@ def _repo_name_for_path(path: str) -> str | None:
     # checkout past worker_unsafe_repos under another name.
     if common_dir.name != ".git":
         return None
-    return common_dir.parent.name or None
+    return common_dir.parent
+
+
+def _repo_name_for_path(path: str) -> str | None:
+    """Canonical repository name for one ``related_files`` path.
+
+    The name of :func:`_main_checkout_root_for_path`'s root, or ``None`` when
+    there is no root or it has no name (the filesystem root).
+    """
+    root = named_repo_root_for_path(path)
+    return root.name if root is not None else None
+
+
+def named_repo_root_for_path(path: str) -> Path | None:
+    """:func:`_main_checkout_root_for_path`, refusing a root that has no name.
+
+    Root-based callers refuse exactly what name-based ones do.
+    """
+    root = _main_checkout_root_for_path(path)
+    return root if root is not None and root.name else None
 
 
 def _is_serial_context_artifact(path: str) -> bool:
@@ -896,18 +915,20 @@ def load_backlog_config(path: Path | None = None) -> BacklogConfig:
     return BacklogConfig(worker_unsafe_repos=frozenset(repos))
 
 
-def item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]:
-    """The one repository an item's ``related_files`` resolve to.
+def _item_single_target[T](
+    item: Mapping[str, object], resolve: Callable[[str], T | None]
+) -> tuple[T | None, str | None]:
+    """The one value ``resolve`` maps every target ``related_files`` path to.
 
-    Returns ``(repo, None)``, or ``(None, reason)`` whenever the answer is not
-    a single certain repo. Planning artifacts under the decisions domain are
-    skipped; every other path must be absolute and resolve through git.
+    Returns ``(value, None)``, or ``(None, reason)`` whenever the answer is not
+    a single certain value. Planning artifacts under the decisions domain are
+    skipped; every other path must be absolute and resolve.
     """
     related = item.get("related_files")
     if not isinstance(related, list) or not related:
         return None, "related_files must name at least one repository path"
 
-    repositories: set[str] = set()
+    repositories: set[T] = set()
     for entry in related:
         if not isinstance(entry, dict):
             return None, "related_files contains a malformed entry"
@@ -916,7 +937,7 @@ def item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None
             return None, "related_files paths must be non-empty absolute strings"
         if _is_serial_context_artifact(path):
             continue
-        repo = _repo_name_for_path(path)
+        repo = resolve(path)
         if repo is None:
             return None, f"cannot resolve related_files path to one repository: {path}"
         repositories.add(repo)
@@ -926,6 +947,25 @@ def item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None
     if len(repositories) != 1:
         return None, "related_files resolve to multiple repositories"
     return next(iter(repositories)), None
+
+
+def item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]:
+    """The one repository name an item's ``related_files`` resolve to.
+
+    Returns ``(repo, None)``, or ``(None, reason)`` whenever the answer is not
+    a single certain repo. Two checkouts that share a directory name count as
+    one repo here; :func:`item_target_root` tells them apart.
+    """
+    return _item_single_target(item, _repo_name_for_path)
+
+
+def item_target_root(item: Mapping[str, object]) -> tuple[Path | None, str | None]:
+    """The one main checkout root an item's ``related_files`` resolve to.
+
+    Same rules and reasons as :func:`item_target_repo`, but keyed by the
+    root's path, so same-named checkouts at different paths stay distinct.
+    """
+    return _item_single_target(item, named_repo_root_for_path)
 
 
 def worker_safety(
@@ -2942,16 +2982,28 @@ def cmd_ready(args: argparse.Namespace) -> None:
     Pure — same contract as :func:`cmd_render`, no writes, safe to call on a
     loop while workers are running. A snapshot read: it needs no machine id.
     """
+    rev, ready = ready_records()
+    print(f"# rev={rev}", file=sys.stderr)
+    if args.prefix:
+        ready = [item for item in ready if str(item["id"]).startswith(args.prefix)]
+    if args.repo:
+        ready = [item for item in ready if item_target_repo(item)[0] == args.repo]
+    print(json.dumps(ready, indent=2))
+
+
+def ready_records() -> tuple[int, list[dict[str, object]]]:
+    """The store's rev and its READY bucket, each record stamped with its
+    worker safety.
+
+    The computation behind ``ready``, shared in-process with the foreman's
+    ``next`` so neither re-derives the READY walk or the safety rule. Pure:
+    no writes and no dead-claim sweep.
+    """
     with backlog_lock(require_identity=False):
         items = load_items()
         rev = load_rev()
-    print(f"# rev={rev}", file=sys.stderr)
 
     _in_progress, ready, _blocked, _in_review, _done = _render_order(items)
-    if args.prefix:
-        ready = [item for item in ready if item["id"].startswith(args.prefix)]
-    if args.repo:
-        ready = [item for item in ready if item_target_repo(item)[0] == args.repo]
     # Stamped here rather than derived by each consumer: a second copy of the
     # safety rule elsewhere would drift. Every item carries it, because the
     # consumer fails closed on a missing field.
@@ -2970,7 +3022,7 @@ def cmd_ready(args: argparse.Namespace) -> None:
             record["worker_safety_reason"] = reason
             record["serial_safety_reason"] = reason
         stamped.append(record)
-    print(json.dumps(stamped, indent=2))
+    return rev, stamped
 
 
 def cmd_list(args: argparse.Namespace) -> None:

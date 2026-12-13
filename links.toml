@@ -225,6 +225,14 @@ src = "agent-scripts/herdr_picker.py"
 dest = "~/.agent-toolkit/scripts/herdr_picker.py"
 
 [[link]]
+src = "agent-scripts/foreman_authority.py"
+dest = "~/.agent-toolkit/scripts/foreman_authority.py"
+
+[[link]]
+src = "agent-scripts/foreman_queue.py"
+dest = "~/.agent-toolkit/scripts/foreman_queue.py"
+
+[[link]]
 src = "agent-scripts/agy_workspace_trust.py"
 dest = "~/.agent-toolkit/scripts/agy_workspace_trust.py"
 

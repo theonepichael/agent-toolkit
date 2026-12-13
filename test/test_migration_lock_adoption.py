@@ -629,3 +629,38 @@ def test_work_tracker_mutation_writes_inside_the_migration_scope(tmp_path, monke
     )
     assert depths and all(depth >= 1 for depth in depths)
     assert_all_released()
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_enforce_foreman_authority_and_queue_writes_exit_75(
+    exclusive_holder, monkeypatch, home, capsys
+):
+    # foreman_authority (grant) and foreman_queue (park ledger) are writers:
+    # through the runner's CLI, each refuses with 75 and writes nothing.
+    import foreman_authority
+    import foreman_queue
+    import herdr_queue_runner
+
+    root = home / "repo"
+    monkeypatch.setattr(foreman_authority, "named_repo_root_for_path", lambda path: root)
+    runner = ["herdr_queue_runner.py"]
+    for argv, written in (
+        (
+            ["authority", "grant", "--run", "r", "--repo", str(root),
+             "--actions", "merge", "--expires", "2099-01-01T00:00:00+00:00",
+             "--cost-cap-total", "5"],
+            foreman_authority.record_path("r"),
+        ),
+        (
+            ["park", "--run", "r", "--slug", "s", "--reason", "x"],
+            foreman_queue.ledger_path("r"),
+        ),
+    ):
+        monkeypatch.setattr(sys, "argv", [*runner, *argv])
+        with pytest.raises(SystemExit) as ctx:
+            herdr_queue_runner.main()
+        assert ctx.value.code == 75, argv
+        assert not written.exists()
+        err = capsys.readouterr().err
+        assert str(migration_lock.lock_path()) in err
+        assert "Traceback" not in err

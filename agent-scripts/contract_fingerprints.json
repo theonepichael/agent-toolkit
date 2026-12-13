@@ -316,6 +316,20 @@
     "subcommand probe: verify agent readiness and prompt receipt in a scratch tab",
     "subcommand watch: report the first of N agents that needs attention"
   ],
+  "notify.py": [
+    "arg (top-level) --codex-payload: \u2014 explicit Codex JSON event payload from agent-turn-complete hook",
+    "arg (top-level) --harness/-H: \u2014 originating harness name (e.g. Claude, Pi, AGY, OpenCode, Copilot, Codex)",
+    "arg (top-level) --icon/-i: \u2014 custom icon path or name",
+    "arg (top-level) --message/-m: \u2014 notification body text (overrides positional message)",
+    "arg (top-level) --quiet/-q: ",
+    "arg (top-level) --title/-t: \u2014 notification title (default: 'Agent Notification') (default: Agent Notification)",
+    "arg (top-level) --type: \u2014 notification event type (default: completed) (choices: completed, waiting_for_input, error; default: completed)",
+    "arg (top-level) --urgency/-u: \u2014 urgency level (default: normal) (choices: low, normal, critical; default: normal)",
+    "arg (top-level) --verbose/-v: ",
+    "arg (top-level) positional_message: \u2014 notification body text (or raw Codex JSON payload) (nargs: ?)",
+    "exit codes: ",
+    "module docstring: Cross-platform agent notification dispatcher."
+  ],
   "standup.py": [
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --verbose/-v: ",

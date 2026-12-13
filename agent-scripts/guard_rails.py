@@ -266,6 +266,13 @@ _SUDO_RE = re.compile(r"\bsudo\b", re.IGNORECASE)
 # a line-separated second ``rm -rf`` is not swallowed behind the first line's
 # ``--`` filename marker (whatever follows a newline belongs to a new command).
 _DANGEROUS_RM_RE = re.compile(r"\brm\s+([^;&|`$()\n]+)", re.IGNORECASE)
+# The unattended foreman's grant (``herdr_queue_runner.py authority grant`` /
+# ``revoke``) is the operator's to give; the Claude seeds deny it too. Friction
+# against an accidental self-grant, not a boundary: like every bash-text check
+# here, an interpreter or a redirect gets past it.
+_AUTHORITY_GRANT_RE = re.compile(
+    r"\bherdr_queue_runner(?:\.py)?\s+authority\s+(?:grant|revoke)\b"
+)
 
 
 def _is_dangerous_rm(command: str) -> bool:
@@ -1727,7 +1734,8 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
 
 def evaluate_bash_destructive(command: str) -> Verdict:
     """Deny ``sudo`` and ``rm -rf`` for agy's and Copilot's shell tools,
-    mirroring pi's guard-rails.ts. Scoped to the harnesses with no layer
+    mirroring pi's guard-rails.ts, and the operator-only foreman authority
+    grant/revoke. Scoped to the harnesses with no layer
     between the hook and the shell that can ask -- so pi's TypeScript confirm
     and Claude Code's native permission flow are untouched. Fails open
     (allow) on anything it does not recognise, same posture as every other
@@ -1743,6 +1751,12 @@ def evaluate_bash_destructive(command: str) -> Verdict:
             "deny",
             "rm -rf blocked: no human is watching this session to confirm it",
             rule="rm-rf",
+        )
+    if _AUTHORITY_GRANT_RE.search(command):
+        return Verdict(
+            "deny",
+            "authority grant/revoke is the operator's: run it from a plain shell",
+            rule="foreman-authority-grant",
         )
     return Verdict("allow")
 

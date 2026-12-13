@@ -95,7 +95,13 @@ class CompileTests(unittest.TestCase):
             )
             self.assertEqual(len(perms["allow"]), 76)
             self.assertEqual(len(perms["ask"]), 18)
-            self.assertEqual(len(perms["deny"]), 4)
+            self.assertEqual(len(perms["deny"]), 8)
+            for verb in ("grant", "revoke"):
+                self.assertIn(
+                    "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
+                    f"authority {verb}*)",
+                    perms["deny"],
+                )
             self.assertIn("Bash(git commit*)", perms["ask"])
             self.assertIn("Bash(git -C * commit*)", perms["ask"])
             self.assertIn("Bash(git difftool*)", perms["ask"])
@@ -112,7 +118,7 @@ class CompileTests(unittest.TestCase):
         self.assertEqual(verdicts, sorted(verdicts, key=["allow", "ask", "deny"].index))
         self.assertEqual(verdicts.count("allow"), 75)
         self.assertEqual(verdicts.count("ask"), 18)
-        self.assertEqual(verdicts.count("deny"), 4)
+        self.assertEqual(verdicts.count("deny"), 8)
         self.assertEqual(bash["git commit*"], "ask")
         self.assertEqual(bash["git -C * commit*"], "ask")
         self.assertEqual(bash["git difftool*"], "ask")
@@ -238,7 +244,7 @@ class CodexEmitterTests(unittest.TestCase):
             decision: sum(1 for _, d in self.pairs if d == decision)
             for decision in gp.CODEX_PRECEDENCE
         }
-        self.assertEqual(counts, {"allow": 64, "prompt": 3, "forbidden": 6})
+        self.assertEqual(counts, {"allow": 64, "prompt": 3, "forbidden": 8})
 
     def test_no_dir_dir_token_or_bare_prefix(self) -> None:
         for tokens, _decision in self.pairs:
@@ -362,7 +368,7 @@ class CodexEmitterTests(unittest.TestCase):
     def test_output_shape_is_one_rule_per_line(self) -> None:
         seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
         rules = [line for line in seed.splitlines() if line.startswith("prefix_rule(")]
-        self.assertEqual(len(rules), 73)
+        self.assertEqual(len(rules), 75)
         for line in rules:
             self.assertRegex(
                 line,
@@ -395,7 +401,7 @@ class CodexEmitterTests(unittest.TestCase):
         self.assertIn("the seeding machine's home substituted", expanded)
         self.assertNotIn("'" + str(home) + "'", expanded)
         expanded_rules = [line for line in expanded.splitlines() if line.startswith("prefix_rule(")]
-        self.assertEqual(len(expanded_rules), 73)
+        self.assertEqual(len(expanded_rules), 75)
         for line in expanded_rules:
             self.assertNotIn("~/.", line)
             # Each pattern list must still parse as Python/Starlark literals.
@@ -735,7 +741,7 @@ class AuditLiveTests(unittest.TestCase):
     def test_codex_matching_file_reports_match(self) -> None:
         code, out = self._audit()
         self.assertEqual(code, 0, out)
-        self.assertIn("matches the seed (73 rules)", out)
+        self.assertIn("matches the seed (75 rules)", out)
 
     def test_codex_stale_file_is_drift(self) -> None:
         self.codex_live.write_text(
@@ -745,7 +751,7 @@ class AuditLiveTests(unittest.TestCase):
         )
         code, out = self._audit()
         self.assertEqual(code, 1)
-        self.assertIn("72 live vs 73 seed rules", out)
+        self.assertIn("74 live vs 75 seed rules", out)
 
     def test_codex_symlinked_file_is_never_a_match(self) -> None:
         # Codex ignores symlinked .rules files, so a link that reads back

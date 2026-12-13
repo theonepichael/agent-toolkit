@@ -879,7 +879,18 @@ class SmokeTests(DelegateTests):
         self.assertIsNotNone(choices)
         self.assertEqual(
             set(choices.group(1).split(",")),
-            {"launch", "watch", "answer", "handoff", "close", "probe"},
+            {
+                "launch",
+                "watch",
+                "answer",
+                "handoff",
+                "close",
+                "probe",
+                "authority",
+                "next",
+                "park",
+                "unpark",
+            },
         )
 
     def test_bad_usage_exits_two(self) -> None:

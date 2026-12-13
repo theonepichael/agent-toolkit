@@ -114,6 +114,16 @@ with ``prepare_worker_worktree`` and start the tab there, so they refuse
 ``--cwd``. A ``copilot`` worker is also told that exact path in its prompt, so
 it never rebuilds one from the slug.
 
+An unattended foreman run uses four more subcommands, whose rules live in
+sibling modules. ``authority grant|check|show|revoke`` (``foreman_authority``)
+manages the operator's written grant: one run, one repository's main checkout
+root, the landing actions delegated, an expiry and a cost cap. ``check``
+refuses (exit 1) unless the record is intact, mode 0600, at least 30 minutes
+from expiry, the item targets that root, and every named action is granted.
+``next`` (``foreman_queue``) prints the READY, worker-safe items of a root that
+conflict with nothing running, picked, or parked; ``park``/``unpark`` keep the
+run's park ledger. A write the migration lock refuses exits 75.
+
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
                              [--reasoning-effort <level>]
@@ -138,6 +148,17 @@ Usage:
     herdr_queue_runner.py handoff <agent> --expect-pane <pane>
     herdr_queue_runner.py probe --kind {pi,copilot,agy,codex} [--model <model>]
                             [--cwd <cwd>]
+    herdr_queue_runner.py authority grant --run <run> --repo <path>
+                            --actions <action>[,<action>...] --expires <iso>
+                            --cost-cap-total <usd>
+    herdr_queue_runner.py authority check --run <run> --slug <slug>
+                            --action <action>...
+    herdr_queue_runner.py authority show --run <run>
+    herdr_queue_runner.py authority revoke --run <run>
+    herdr_queue_runner.py next --run <run> --repo <path> [--running <slug>...]
+                            [--max <n>]
+    herdr_queue_runner.py park --run <run> --slug <slug> --reason <text>
+    herdr_queue_runner.py unpark --run <run> --slug <slug>
 """
 
 from __future__ import annotations
@@ -178,6 +199,8 @@ import agent_toolkit_paths  # noqa: E402
 import agy_workspace_trust  # noqa: E402
 import analyze_sessions  # noqa: E402
 import cli_common  # noqa: E402
+import foreman_authority  # noqa: E402
+import foreman_queue  # noqa: E402
 import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
@@ -214,7 +237,7 @@ COPILOT_DEFAULT_REASONING_EFFORT = "high"
 
 def _foreman_capture_dir() -> Path:
     """The directory holding workers' digest capture files."""
-    return agent_toolkit_paths.path_for("work-items").parent / "foreman"
+    return foreman_authority.foreman_dir()
 
 
 def foreman_capture_file(slug: str) -> Path:
@@ -5818,6 +5841,140 @@ def cmd_probe(args: argparse.Namespace) -> None:
                     )
 
 
+def _foreman_call[Result](call: Callable[[], Result]) -> Result:
+    """Run a foreman_authority/foreman_queue call, refusals as RefusedError."""
+    try:
+        return call()
+    except (foreman_authority.AuthorityError, foreman_queue.QueueError) as exc:
+        raise RefusedError(str(exc)) from exc
+
+
+def cmd_authority_grant(args: argparse.Namespace) -> None:
+    """Write the operator's grant for an unattended run; print it."""
+    actions = [part.strip() for part in args.actions.split(",") if part.strip()]
+    record = _foreman_call(
+        lambda: foreman_authority.grant(
+            args.run,
+            args.repo,
+            actions,
+            args.expires,
+            cost_cap_total=args.cost_cap_total,
+        )
+    )
+    print(json.dumps(record, indent=2))
+
+
+def cmd_authority_check(args: argparse.Namespace) -> None:
+    """Exit 0 only when the run's grant covers every action for the item."""
+    _foreman_call(lambda: foreman_authority.check(args.run, args.slug, args.action))
+
+
+def cmd_authority_show(args: argparse.Namespace) -> None:
+    """Print the run's grant as JSON, expired or not."""
+    print(json.dumps(_foreman_call(lambda: foreman_authority.load(args.run)), indent=2))
+
+
+def cmd_authority_revoke(args: argparse.Namespace) -> None:
+    """Delete the run's grant."""
+    path = _foreman_call(lambda: foreman_authority.revoke(args.run))
+    print(json.dumps({"revoked": str(path)}))
+
+
+def cmd_next(args: argparse.Namespace) -> None:
+    """Print the run's next picks, deferred, skipped and parked items."""
+    result = _foreman_call(
+        lambda: foreman_queue.next_items(
+            args.run, args.repo, args.running, limit=args.max
+        )
+    )
+    print(json.dumps(result, indent=2))
+
+
+def cmd_park(args: argparse.Namespace) -> None:
+    """Record an item as parked in the run's ledger."""
+    _foreman_call(lambda: foreman_queue.park(args.run, args.slug, args.reason))
+
+
+def cmd_unpark(args: argparse.Namespace) -> None:
+    """Release a parked item so ``next`` may pick it again."""
+    _foreman_call(lambda: foreman_queue.unpark(args.run, args.slug))
+
+
+def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
+    """The unattended-run subcommands: authority, next, park, unpark."""
+    authority = sub.add_parser(
+        "authority", help="the operator's grant for an unattended foreman run"
+    )
+    verbs = authority.add_subparsers(dest="verb", required=True)
+    grant = verbs.add_parser(
+        "grant", help="operator only: write the run's grant (agents are denied)"
+    )
+    grant.add_argument("--run", required=True, help="the run's name")
+    grant.add_argument(
+        "--repo", required=True, help="any path in the repository the run covers"
+    )
+    grant.add_argument(
+        "--actions",
+        required=True,
+        help=f"comma-separated, from: {','.join(foreman_authority.ACTIONS)}",
+    )
+    grant.add_argument(
+        "--expires", required=True, help="ISO timestamp; no offset means local time"
+    )
+    grant.add_argument(
+        "--cost-cap-total",
+        type=float,
+        required=True,
+        help="the run's pi spend cap (USD), for watch --cost-cap-total",
+    )
+    grant.set_defaults(func=cmd_authority_grant)
+    check = verbs.add_parser(
+        "check", help="exit 0 only when the grant covers every action for the item"
+    )
+    check.add_argument("--run", required=True)
+    check.add_argument("--slug", required=True)
+    check.add_argument(
+        "--action",
+        required=True,
+        nargs="+",
+        choices=foreman_authority.ACTIONS,
+        help="every action the next step needs",
+    )
+    check.set_defaults(func=cmd_authority_check)
+    show = verbs.add_parser("show", help="print the run's grant as JSON")
+    show.add_argument("--run", required=True)
+    show.set_defaults(func=cmd_authority_show)
+    revoke = verbs.add_parser(
+        "revoke", help="operator only: delete the run's grant (agents are denied)"
+    )
+    revoke.add_argument("--run", required=True)
+    revoke.set_defaults(func=cmd_authority_revoke)
+
+    pick = sub.add_parser(
+        "next", help="the run's next non-conflicting READY items for one repository"
+    )
+    pick.add_argument("--run", required=True, help="the run whose park ledger applies")
+    pick.add_argument("--repo", required=True, help="any path in the repository")
+    pick.add_argument(
+        "--running",
+        nargs="*",
+        default=[],
+        help="slugs whose workers are running or parked in this run",
+    )
+    pick.add_argument("--max", type=int, default=1, help="picks to return")
+    pick.set_defaults(func=cmd_next)
+
+    park = sub.add_parser("park", help="record an item as parked in the run")
+    park.add_argument("--run", required=True)
+    park.add_argument("--slug", required=True)
+    park.add_argument("--reason", required=True)
+    park.set_defaults(func=cmd_park)
+    unpark = sub.add_parser("unpark", help="release a parked item")
+    unpark.add_argument("--run", required=True)
+    unpark.add_argument("--slug", required=True)
+    unpark.set_defaults(func=cmd_unpark)
+
+
 def main() -> None:
     """Parse arguments and dispatch."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -6078,6 +6235,8 @@ def main() -> None:
     probe.add_argument("--cwd", help="scratch tab working directory")
     probe.set_defaults(func=cmd_probe)
 
+    _add_foreman_parsers(sub)
+
     args = parser.parse_args()
     if args.command == "launch":
         if args.kind in ("agy", "codex", "copilot") and args.cwd is not None:
@@ -6102,6 +6261,9 @@ def main() -> None:
     except RefusedError as exc:
         print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
+    except migration_lock.MigrationLockBusy as exc:
+        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
+        raise SystemExit(migration_lock.REFUSAL_EXIT_CODE) from exc
 
 
 if __name__ == "__main__":

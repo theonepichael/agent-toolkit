@@ -3307,14 +3307,14 @@ FOREMAN_PARAMS: dict[str, dict[str, str]] = {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
+description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', 'delegate to a worker', or 'run the queue unattended'."
 ---""",
     },
     "copilot": {
         "FRONTMATTER": """\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'."
+description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', 'delegate to a worker', or 'run the queue unattended'."
 allowed-tools: shell
 ---""",
     },

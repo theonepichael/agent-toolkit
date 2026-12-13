@@ -249,6 +249,20 @@ RULES: tuple[Rule, ...] = (
     # rename-transition: remove after the clean-break renames
     Rule(f"python3 {_SCRIPTS}/dev_status.py prune*", Tier.DENY, "toolkit-scripts"),
     Rule(f"python3 {_SCRIPTS}/work_tracker.py prune*", Tier.DENY, "toolkit-scripts"),
+    # The unattended foreman's grant is the operator's to give: an agent never
+    # writes or deletes it (the operator runs these from a plain shell).
+    Rule(
+        f"python3 {_SCRIPTS}/herdr_queue_runner.py authority grant*",
+        Tier.DENY,
+        "toolkit-scripts",
+        "operator-only grant for an unattended foreman run",
+    ),
+    Rule(
+        f"python3 {_SCRIPTS}/herdr_queue_runner.py authority revoke*",
+        Tier.DENY,
+        "toolkit-scripts",
+        "operator-only grant for an unattended foreman run",
+    ),
 )
 
 

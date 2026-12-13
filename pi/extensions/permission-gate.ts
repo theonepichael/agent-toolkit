@@ -133,6 +133,8 @@ export const ASK_PATTERNS: string[] = [
 export const DENY_PATTERNS: string[] = [
   "python3 ~/.agent-toolkit/scripts/dev_status.py prune*",
   "python3 ~/.agent-toolkit/scripts/work_tracker.py prune*",
+  "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority grant*",
+  "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority revoke*",
 ];
 // <permission-matrix:end>
 

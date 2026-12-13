@@ -137,6 +137,28 @@ class CopilotBashVerdictTests(unittest.TestCase):
                 self.assertEqual(json.loads(out)["decision"], "deny")
                 self.assertTrue(err)
 
+    def test_the_operator_only_authority_grant_is_denied(self) -> None:
+        """grant/revoke are denied; check, show and the rest of the runner are
+        not (positive control: the same runner path with ``check`` passes)."""
+        runner = "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py"
+        for verb in (
+            "grant --run r --repo . --actions merge --expires x",
+            "revoke --run r",
+        ):
+            with self.subTest(verb=verb):
+                out, _err, code = self._run(f"{runner} authority {verb}")
+                self.assertEqual(code, 2)
+                self.assertEqual(json.loads(out)["decision"], "deny")
+        for allowed in (
+            "authority check --run r --slug s --action merge",
+            "next --run r --repo .",
+        ):
+            with self.subTest(allowed=allowed):
+                out, _err, code = self._run(f"{runner} {allowed}")
+                self.assertEqual(code, 0)
+        rules = [record["rule"] for record in self._records()]
+        self.assertEqual(rules[:2], ["foreman-authority-grant"] * 2)
+
     @pytest.mark.regression(
         "copilot-bash-hook-defeat-deny",
         "AssertionError: 0 != 2",

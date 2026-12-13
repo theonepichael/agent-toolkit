@@ -82,7 +82,11 @@
       "Bash(python3 ~/.agent-toolkit/scripts/dev_status.py prune*)",
       "Bash(* python3 ~/.agent-toolkit/scripts/dev_status.py prune*)",
       "Bash(python3 ~/.agent-toolkit/scripts/work_tracker.py prune*)",
-      "Bash(* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*)"
+      "Bash(* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*)",
+      "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority grant*)",
+      "Bash(* python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority grant*)",
+      "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority revoke*)",
+      "Bash(* python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority revoke*)"
     ],
     "ask": [
       "Bash(git commit*)",

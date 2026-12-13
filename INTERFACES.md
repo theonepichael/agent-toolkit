@@ -46,6 +46,8 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
 | [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py — forwarder to work_tracker.py, removed once every machine is switched. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
+| [`foreman_authority.py`](#agentscriptsforemanauthoritypy) | The operator's written grant for an unattended foreman run. |
+| [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its park ledger. |
 | [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
 | [`gen_interfaces.py`](#agentscriptsgeninterfacespy) | gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources. |
@@ -498,6 +500,46 @@ Named crash points for proving what a killed process leaves behind.
   - `checkpoint(name: str) -> None` — Die here by SIGKILL if the harness armed this checkpoint; else return.
 - Tested by: `agent-scripts/test_fault_injection.py`, `test/test_fault_checkpoint.py`
 
+### `agent-scripts/foreman_authority.py`
+
+The operator's written grant for an unattended foreman run.
+
+- Installed at: `~/.agent-toolkit/scripts/foreman_authority.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree.py`
+- Exceptions:
+  - `class AuthorityError(RuntimeError)` — A grant that is absent, invalid, or does not cover the request.
+- Public functions:
+  - `foreman_dir() -> Path` — The foreman's data directory (handoffs, digests, grants, ledgers).
+  - `validate_run(run: str) -> str` — ``run`` when it is a safe file-name stem; refuse anything else.
+  - `record_path(run: str) -> Path` — Where the grant for ``run`` lives.
+  - `load(run: str) -> dict[str, object]` — The validated record for ``run``, expired or not.
+  - `grant(run: str, repo: str, actions: Iterable[str], expires: str, *, cost_cap_total: float, now: datetime | None = None) -> dict[str, object]` — Write the grant for ``run`` and return it.
+  - `check(run: str, slug: str, actions: Iterable[str], *, now: datetime | None = None) -> dict[str, object]` — Return the record when it covers every action for ``slug``; else refuse.
+  - `revoke(run: str) -> Path` — Delete the grant for ``run``; refuse when there is none.
+- Tested by: `test/test_foreman_authority.py`, `test/test_migration_lock_adoption.py`
+
+### `agent-scripts/foreman_queue.py`
+
+Pick an unattended foreman run's next items, and keep its park ledger.
+
+- Installed at: `~/.agent-toolkit/scripts/foreman_queue.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Depends on: `cli_common.py`, `foreman_authority.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree.py`
+- Exceptions:
+  - `class QueueError(RuntimeError)` — A pick or ledger request that cannot be answered with certainty.
+- Public functions:
+  - `ledger_path(run: str) -> Path` — Where ``run``'s park ledger lives.
+  - `park(run: str, slug: str, reason: str) -> None` — Record that ``slug`` is parked in ``run``, and why.
+  - `unpark(run: str, slug: str) -> None` — Release a parked ``slug``; refuse when it is not parked.
+  - `parked(run: str) -> dict[str, str]` — Each slug currently parked in ``run``, with its park reason.
+  - `mapped_test_files(root: Path, path: Path) -> set[Path]` — The test files a ``.py`` path under ``root`` maps to (see module doc).
+  - `conflict_keys(item: Mapping[str, object], root: Path) -> set[tuple[str, str]]` — What ``item`` would hold while running: paths, mapped tests, tags.
+  - `next_items(run: str, repo: str, running: Sequence[str], *, limit: int = 1) -> dict[str, object]` — The next items to launch in ``run`` for ``repo``, and why others wait.
+- Tested by: `test/test_foreman_queue.py`, `test/test_migration_lock_adoption.py`
+
 ### `agent-scripts/gen_adversarial_review.py`
 
 gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template.
@@ -899,7 +941,7 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `live_install_repo(home: Path | None = None) -> Path | None` — Return the repository root of the live install source, or None if unknown.
   - `is_live_install_source(info: RepoInfo) -> bool` — Whether this repository is the live install source where harness scripts are symlinked from.
   - `evaluate_bash_override(command: str, cwd: str) -> Verdict` — Deny the git-native ways to defeat the no-commit-on-main git hook, on a protected branch only -- see the module docstring.
-  - `evaluate_bash_destructive(command: str) -> Verdict` — Deny ``sudo`` and ``rm -rf`` for agy's and Copilot's shell tools, mirroring pi's guard-rails.ts.
+  - `evaluate_bash_destructive(command: str) -> Verdict` — Deny ``sudo`` and ``rm -rf`` for agy's and Copilot's shell tools, mirroring pi's guard-rails.ts, and the operator-only foreman authority grant/revoke.
   - `evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict` — Dispatch a normalized call: Bash calls to the hook-defeat check, write-family calls to :func:`_evaluate_write` once per target path.
   - `parse_payload(harness: str, payload: object) -> Request | None` — Normalize a harness's native hook payload.
   - `render(harness: str | None, verdict: Verdict) -> tuple[str, int]` — Shape a verdict into the harness's own reply.
@@ -1130,7 +1172,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1194,8 +1236,8 @@ Launch supported agents in herdr tabs to work backlog items.
   - `codex_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool` — Whether a new or grown rollout carries this probe's unique marker.
   - `confirm_session_prompt_receipt(*, kind: str, tab: str, prompt: str, baseline: PromptReceiptBaseline, timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S) -> None` — Wait for a structured receipt; never resend or read a pane.
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`
-- Tested by: `test/test_copilot_author_model.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
 
@@ -1918,9 +1960,11 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `out_of_scope_lock() -> Iterator[None]` — Hold an exclusive lock over an out-of-scope command's read-modify-write cycle.
   - `load_rev() -> int` — Read the current revision counter.
   - `bump_rev() -> int` — Increment and persist the revision counter.
+  - `named_repo_root_for_path(path: str) -> Path | None` — :func:`_main_checkout_root_for_path`, refusing a root that has no name.
   - `backlog_config_path() -> Path` — Where :func:`load_backlog_config` reads from.
   - `load_backlog_config(path: Path | None = None) -> BacklogConfig` — Read the backlog config; a missing file means no settings.
-  - `item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]` — The one repository an item's ``related_files`` resolve to.
+  - `item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]` — The one repository name an item's ``related_files`` resolve to.
+  - `item_target_root(item: Mapping[str, object]) -> tuple[Path | None, str | None]` — The one main checkout root an item's ``related_files`` resolve to.
   - `worker_safety(item: Mapping[str, object], *, config: BacklogConfig | None = None) -> tuple[bool, str | None]` — Whether a worker may take this item, and why not when it may not.
   - `render(items: list[BacklogItem] | None = None, pending_items: list[PendingItem] | None = None, *, out: TextIO | None = None, err: TextIO | None = None, rev: int | None = None, dispatch: bool = False) -> None` — Render the full dashboard: pending items, then the five backlog sections.
   - `append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None` — Append one event to the journal, best-effort.
@@ -1929,6 +1973,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `append_run_record(record: RunRecord) -> bool` — Append one run-evidence row to :func:`work_tracker_storage.runs_file` (best-effort).
   - `read_journal_entries(within_hours: float | None = None, *, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
   - `confirm_resolution(cmd: str, arg: str | int, item: BacklogItem | PendingItem, summary_key: str = 'summary', *, quiet: bool = False) -> None` — Echo what a mutating command resolved to, so misresolution is visible.
+  - `ready_records() -> tuple[int, list[dict[str, object]]]` — The store's rev and its READY bucket, each record stamped with its worker safety.
   - `format_run_rows(runs: list[RunRecord]) -> list[str]` — One ``runs`` listing line per record, naming the commit and checkout.
   - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
 - Subcommand handlers: `cmd_internal_regen`, `cmd_recap`, `cmd_worktree`, `cmd_integration_merge`, `cmd_render`, `cmd_ready`, `cmd_list`, `cmd_show`, `cmd_validate`, `cmd_add`, `cmd_update`, `cmd_start`, `cmd_done`, `cmd_obe`, `cmd_reopen`, `cmd_review`, `cmd_approve`, `cmd_reject`, `cmd_sendback`, `cmd_gate_set`, `cmd_gate_pass`, `cmd_acceptance_set`, `cmd_verifier_check`, `cmd_contract_touch`, `cmd_slug_check`, `cmd_cited_by`, `cmd_run`, `cmd_machine_id`, `cmd_runs`, `cmd_backfill_gate`, `cmd_rename`, `cmd_block`, `cmd_unblock`, `cmd_out_of_scope_add`, `cmd_out_of_scope_link`, `cmd_out_of_scope_unlink`, `cmd_out_of_scope_remove`, `cmd_out_of_scope_list`, `cmd_out_of_scope_show`, `cmd_pending_add`, `cmd_pending_update`, `cmd_pending_list`, `cmd_remove`, `cmd_prune`, `cmd_archive`
@@ -2305,7 +2350,7 @@ the workflow's template plus its generator's capability/parameter tables.
 - **`/draft-voice`** — Apply the user's own voice and formatting rules when drafting an outgoing informal peer message on their behalf — a Teams reply, a Slack-style ping, a PR comment to a teammate. Use when asked to 'draft a reply', 'write a Teams message', 'draft a Slack message to my teammate', 'write a PR comment', 'respond to this PR comment', 'draft a message to my coworker', or similar. Do not use for formal drafts (email to a director, a written PR description, a public README) — ask before applying these rules there.
   - Source: `claude/commands/draft-voice.md` (hand-authored)
   - Installed at: `~/.claude/commands/draft-voice.md` (claude)
-- **`/foreman`** — Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', or 'delegate to a worker'.
+- **`/foreman`** — Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', 'delegate to a worker', or 'run the queue unattended'.
   - Generated from: `templates/foreman.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/foreman.md` (claude)
@@ -2863,6 +2908,13 @@ named doc, not regenerating this file.
 | `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
+
+### `notify.py`
+
+| Doc | Status |
+| --- | --- |
+| `claude/commands/foreman.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
 
 ### `standup.py`
 

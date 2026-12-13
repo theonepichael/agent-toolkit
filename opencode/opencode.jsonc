@@ -99,7 +99,11 @@
       "python3 ~/.agent-toolkit/scripts/dev_status.py prune*": "deny",
       "* python3 ~/.agent-toolkit/scripts/dev_status.py prune*": "deny",
       "python3 ~/.agent-toolkit/scripts/work_tracker.py prune*": "deny",
-      "* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*": "deny"
+      "* python3 ~/.agent-toolkit/scripts/work_tracker.py prune*": "deny",
+      "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority grant*": "deny",
+      "* python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority grant*": "deny",
+      "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority revoke*": "deny",
+      "* python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority revoke*": "deny"
     },
     "external_directory": {
       "~/.claude/**": "allow",

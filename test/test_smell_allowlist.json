@@ -1141,6 +1141,10 @@
     {
       "fingerprint": "^prefix_rule\\(pattern=\\[.+, decision=\"(allow|prompt|forbidden)\"\\)$",
       "reason": "Shape assertion for the generated Codex rules file (one rule per line, declared decision); a regex is the only compact way to state it."
+    },
+    {
+      "fingerprint": "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority *)",
+      "reason": "Permission rule as data: the exact compiled Claude deny entry for the operator-only authority grant/revoke is what the assertion proves exists, not its count."
     }
   ]
 }

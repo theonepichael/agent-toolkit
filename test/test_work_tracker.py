@@ -5946,6 +5946,50 @@ class PrefixFreeWorkerSafetyTests(unittest.TestCase):
                 self.assertIsNone(repo, item["id"])
                 self.assertIn(expected, reason or "", item["id"])
 
+    def test_same_named_checkouts_share_a_name_but_not_a_root(self):
+        roots = {
+            "/home/a/agent-toolkit/x.py": Path("/home/a/agent-toolkit"),
+            "/home/b/agent-toolkit/y.py": Path("/home/b/agent-toolkit"),
+        }
+        item = self._item("x-two-roots", *roots)
+        with patch.object(work_tracker, "_main_checkout_root_for_path", side_effect=roots.get):
+            self.assertEqual(work_tracker.item_target_repo(item), ("agent-toolkit", None))
+            root, reason = work_tracker.item_target_root(item)
+        self.assertIsNone(root)
+        self.assertIn("multiple repositories", reason or "")
+
+    def test_target_root_is_the_main_checkout_root(self):
+        roots = {"/home/a/agent-toolkit/x.py": Path("/home/a/agent-toolkit")}
+        with patch.object(work_tracker, "_main_checkout_root_for_path", side_effect=roots.get):
+            self.assertEqual(
+                work_tracker.item_target_root(self._item("x-one", *roots)),
+                (Path("/home/a/agent-toolkit"), None),
+            )
+
+    def test_target_root_skips_a_decisions_domain_plan(self):
+        plan = str(
+            agent_toolkit_paths.path_for("decisions") / "x-plan.md"
+        )
+        roots = {"/home/a/agent-toolkit/x.py": Path("/home/a/agent-toolkit")}
+        item = self._item("x-planned", *roots, plan)
+        with patch.object(
+            work_tracker, "_main_checkout_root_for_path", side_effect=roots.get
+        ):
+            self.assertEqual(
+                work_tracker.item_target_root(item),
+                (Path("/home/a/agent-toolkit"), None),
+            )
+
+    def test_target_root_refuses_a_nameless_root(self):
+        item = self._item("x-slash", "/x.py")
+        with patch.object(work_tracker, "_main_checkout_root_for_path", return_value=Path("/")):
+            root, reason = work_tracker.item_target_root(item)
+            repo, repo_reason = work_tracker.item_target_repo(item)
+        self.assertIsNone(root)
+        self.assertIsNone(repo)
+        self.assertIn("cannot resolve", reason or "")
+        self.assertIn("cannot resolve", repo_reason or "")
+
     def test_prefix_does_not_decide_safety(self):
         # A slug that looks like harness work but targets agent-toolkit is
         # safe; one that looks like toolkit work but targets a listed repo is not.
