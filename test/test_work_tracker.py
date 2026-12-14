@@ -6074,6 +6074,44 @@ class PrefixFreeWorkerSafetyTests(unittest.TestCase):
                 with self.assertRaises(work_tracker.BacklogConfigError, msg=text):
                     work_tracker.load_backlog_config(path)
 
+    def test_config_reads_default_worker_kind_and_model(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text(
+                '{"default_worker_kind": "copilot", '
+                '"default_worker_model": "mai-code-2-flash"}'
+            )
+            config = work_tracker.load_backlog_config(path)
+        self.assertEqual(config.default_worker_kind, "copilot")
+        self.assertEqual(config.default_worker_model, "mai-code-2-flash")
+
+    def test_config_without_worker_defaults_reads_none(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            path.write_text('{"worker_unsafe_repos": []}')
+            config = work_tracker.load_backlog_config(path)
+        self.assertIsNone(config.default_worker_kind)
+        self.assertIsNone(config.default_worker_model)
+
+    def test_config_malformed_worker_defaults_are_errors(self):
+        bad = (
+            '{"default_worker_kind": 3}',
+            '{"default_worker_kind": ""}',
+            '{"default_worker_kind": "copilot", "default_worker_model": ["x"]}',
+            '{"default_worker_kind": "copilot", "default_worker_model": ""}',
+            # A model with no kind would be silently inert, so it is refused.
+            '{"default_worker_model": "mai-code-2-flash"}',
+            # null is not "absent": it must not silently select pi or unpin.
+            '{"default_worker_kind": null}',
+            '{"default_worker_kind": "copilot", "default_worker_model": null}',
+        )
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "config.json"
+            for text in bad:
+                path.write_text(text)
+                with self.assertRaises(work_tracker.BacklogConfigError, msg=text):
+                    work_tracker.load_backlog_config(path)
+
 
 class SerialRepoNameRealGitTests(unittest.TestCase):
     """`_repo_name_for_path` against a real `git` subprocess.

@@ -124,6 +124,11 @@ from expiry, the item targets that root, and every named action is granted.
 conflict with nothing running, picked, or parked; ``park``/``unpark`` keep the
 run's park ledger. A write the migration lock refuses exits 75.
 
+``launch`` without ``--kind`` uses the backlog config's
+``default_worker_kind`` (else ``pi``), and without ``--model`` that kind's
+``default_worker_model``; an unknown configured kind or an unreadable config
+exits 2 before anything is created.
+
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
                              [--reasoning-effort <level>]
@@ -205,7 +210,11 @@ import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
-from work_tracker_impl import BacklogConfigError, worker_safety  # noqa: E402
+from work_tracker_impl import (  # noqa: E402
+    BacklogConfigError,
+    load_backlog_config,
+    worker_safety,
+)
 from work_tracker_types import TERMINAL_STATUSES  # noqa: E402
 from worktree import (  # noqa: E402
     WorktreeError,
@@ -532,6 +541,36 @@ def require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None:
             "not running inside herdr (HERDR_ENV is not exactly '1'), so there "
             "is no session to launch into"
         )
+
+
+LAUNCH_KINDS = ("pi", "copilot", "agy", "codex")
+
+
+def resolve_launch_target(args: argparse.Namespace) -> None:
+    """Fill ``args.kind`` and ``args.model`` from the per-machine defaults.
+
+    ``--kind`` wins, else the backlog config's ``default_worker_kind``, else
+    ``pi``. ``default_worker_model`` fills an omitted ``--model`` only when
+    the resolved kind is the configured one, so ``--kind pi`` alone never
+    inherits another harness's model id. Idempotent, so ``main`` and
+    ``cmd_launch`` both call it. The config is read even when ``--kind`` is
+    given: an unreadable config or an unknown configured kind raises
+    :class:`RefusedError` on every launch, never falling back to ``pi``.
+    """
+    try:
+        config = load_backlog_config()
+    except BacklogConfigError as exc:
+        raise RefusedError(str(exc)) from exc
+    configured = config.default_worker_kind
+    if configured is not None and configured not in LAUNCH_KINDS:
+        raise RefusedError(
+            f"default_worker_kind {configured!r} is not one of "
+            f"{', '.join(LAUNCH_KINDS)}"
+        )
+    kind = getattr(args, "kind", None) or configured or "pi"
+    args.kind = kind
+    if getattr(args, "model", None) is None and kind == configured:
+        args.model = config.default_worker_model
 
 
 def _require_worker_safe(item: Mapping[str, object], slug: str) -> None:
@@ -5680,7 +5719,8 @@ def _looks_like_json_object(text: str) -> bool:
 def cmd_launch(args: argparse.Namespace) -> None:
     """Create a tab, start a single-item worker, and hand it its prompt."""
     require_herdr_env(os.environ)
-    kind = getattr(args, "kind", "pi")
+    resolve_launch_target(args)
+    kind = args.kind
     reasoning_effort = getattr(args, "reasoning_effort", None)
     _validate_reasoning_effort(kind, reasoning_effort)
     # copilot: --session-id belongs on every copilot `agent start` so the
@@ -6004,9 +6044,9 @@ def main() -> None:
     )
     launch.add_argument(
         "--kind",
-        choices=["pi", "copilot", "agy", "codex"],
-        default="pi",
-        help="agent harness (default: pi)",
+        choices=LAUNCH_KINDS,
+        help="agent harness (default: the backlog config's default_worker_kind, "
+        "else pi; its default_worker_model applies only to that kind)",
     )
     launch.add_argument(
         "--handoff",
@@ -6239,6 +6279,10 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "launch":
+        try:
+            resolve_launch_target(args)
+        except RefusedError as exc:
+            parser.error(str(exc))
         if args.kind in ("agy", "codex", "copilot") and args.cwd is not None:
             parser.error(f"--kind {args.kind} resolves the worktree; omit --cwd")
         if args.handoff and args.kind not in ("pi", "agy", "copilot"):

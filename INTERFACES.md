@@ -1117,12 +1117,12 @@ Launch supported agents in herdr tabs to work backlog items.
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
-  - `launch --slug <SLUG> [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind {pi,copilot,agy,codex}] [--handoff]` — start a worker on one backlog item
+  - `launch --slug <SLUG> [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
     - `--model` — pinned model; pi/agy/copilot are preflighted against their catalogues before launch
     - `--reasoning-effort` — Copilot reasoning effort (default: high) (choices computed at runtime)
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
-    - `--kind` — agent harness (default: pi) (choices: pi, copilot, agy, codex; default: pi)
+    - `--kind` — agent harness (default: the backlog config's default_worker_kind, else pi; its default_worker_model applies only to that kind) (choices computed at runtime)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
   - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
@@ -1187,6 +1187,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `launch_log_file() -> Path` — The launch ledger: one JSONL record per completed launch.
   - `is_inside_git_repo(path: Path) -> bool` — Check whether a path is inside any git repository.
   - `require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None` — Refuse unless this process is inside a herdr-managed pane.
+  - `resolve_launch_target(args: argparse.Namespace) -> None` — Fill ``args.kind`` and ``args.model`` from the per-machine defaults.
   - `check_launchable(*, slug: str) -> None` — Refuse a launch for an item no worker may take, or no item at all.
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
   - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None) -> list[str]` — `herdr tab create` argv.

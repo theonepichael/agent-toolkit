@@ -143,8 +143,16 @@ is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --kind {pi,agy,copilot} [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
+python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
 ```
+
+Omit `--kind` and `--model` so the machine's default worker applies
+(`default_worker_kind` / `default_worker_model` in the backlog config, see
+`docs/backlog-items.md`; `pi` when unset). Pass `--kind pi` when the run's
+operator decisions record a pi fallback (step 3's quota fallback). Any other
+`--kind` needs a one-line reason recorded in the run handoff. A configured
+model follows only its configured kind, so a non-default kind gets that
+harness's default model unless you also pass `--model`.
 
 For pi, agy, and copilot, `--model` is preflighted against the harness
 catalogue before any tab, worktree, pane, or trust mutation. An unknown model
@@ -259,6 +267,24 @@ acting; it also drops that dead turn's own `done`/`idle` from the next report,
 while a `blocked` prompt still reports. An ordinary `--ack name=seq`
 acknowledges the pane status only — the error keeps waking you. A later prompt
 clears the error by itself, so an ack is for a worker left standing.
+
+**Quota fallback.** A Copilot worker whose `errors` entry says the premium
+request quota or allowance is used up (key on its `type` first, its message
+only when there is no type), or a Copilot `launch` refused for the same
+reason, means pi for the rest of the run. "No model endpoints", rate limits,
+auth failures and anything ambiguous are ordinary dead workers, so a real
+Copilot bug is never hidden behind a relaunch. For a refused launch, rerun the
+same `launch` with `--kind pi`. For a dead worker, run step 5's
+relaunch sequence with `launch --kind pi` (same `--handoff`, pi's default
+model, no `--cwd`), then send the handover note: what the Copilot worker left
+in the worktree (nothing, partial edits, staged work or a commit) and that
+quota ended it, not a send-back. Re-arm `watch`: `--ack-error` the dead
+turn, `--ack-gone` the closed agent, add the new one, and add the
+operator's pi caps next to any `--aic-cap-*` caps, which still cover the
+Copilot workers left running. Record "copilot quota: pi for the
+rest of this run" and the item under the handoff file's operator decisions,
+with the error's `type` and message verbatim. Done when the pi worker is
+watched and the decision is recorded.
 
 ### Spend and call caps
 
@@ -419,6 +445,12 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   the not-allowed list in the acceptance criteria up front.
 - **Re-run the tests yourself** — run the suite (or the relevant subset)
   again rather than trusting the worker's report.
+- **Copilot path vs item code** — for a Copilot worker, separate "the item's
+  code is wrong" (send back as usual) from "the Copilot path got in the
+  way": harness behaviour, hooks, the question picker, session-log or AIC
+  parsing, provider or model errors, a toolkit skill that reads differently
+  under Copilot. Offer each instance of the second kind as its own backlog
+  item whose summary starts `Copilot:`, using the proactive-capture line.
 
 ### Commit-gate review
 
@@ -498,14 +530,16 @@ recorded send-back.
 
 **A third send-back on the same item relaunches it.** A worker gets at most
 two send-backs. On the third, record it as usual, then first check the
-run's escalation model (an operator decision, recorded in the handoff file) is
-set and still in the catalogue; if not, ask the operator and keep the current
+run's escalation kind and model (an operator decision, recorded in the
+handoff file) are set, the kind supports this launch's `--handoff` (pi, agy
+or copilot), and the model is still in that harness's catalogue; if not, ask the operator and keep the current
 worker. Then stop that worker (decline its commit gate so its staged work stays
 in the worktree; a worker that already handed off has committed it, so there is
 no gate to decline), close its tab with `close --force` (the operator's
 relaunch decision), and confirm `work_tracker.py show <slug>` reports the item
 `open` again (closing the tab ends the worker, and its dead claim is swept)
-before you `launch` the same slug on the escalation model. Send the handover
+before you `launch` the same slug with the escalation `--kind` and
+`--model`. Send the handover
 note at once: the worktree already holds the reviewed work (staged, or
 committed on the branch, which the new worker amends on top of), what review
 accepted, and the one outstanding change. The launch prompt runs first, which
@@ -681,7 +715,8 @@ When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `~/.agent-toolkit/data/foreman/<run>-handoff.md`.
 Required contents:
 - **Operator decisions and caps**: delegated authorities, active spend/call caps,
-  the worker model and the third-send-back escalation model.
+  the worker kind and model, the third-send-back escalation kind and model,
+  and any quota fallback to pi (step 3).
 - **Open items**: each in-flight item's slug, worker agent name, pane, worktree,
   and current state.
 - **Watch command**: the exact `herdr_queue_runner.py watch` command line and state file.
@@ -702,8 +737,9 @@ before acting.
 One repository's READY queue, nobody watching: steps 2-6 as written, sequenced
 by the runner and bounded by the operator's grant. The run is
 **park-and-continue**: anything that needs a human is parked and reported, and
-the run keeps landing the rest. Launch pi workers only (the run budget is pi's
-day-wide `--cost-cap-total`). The host runs in its unattended permission mode
+the run keeps landing the rest. Launch pi workers only, with an explicit
+`--kind pi` whatever the machine's default (the run budget is pi's day-wide
+`--cost-cap-total`). The host runs in its unattended permission mode
 (Claude Code Auto Mode) with no new permission rules. Where steps 1-7 say to
 ask the operator, this run parks the item instead: a classifier denial or
 permission prompt on a routine command parks that item; one on merge or push

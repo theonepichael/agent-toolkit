@@ -877,6 +877,13 @@ class BacklogConfig:
     worker_unsafe_repos: frozenset[str] = frozenset()
     """Repos a concurrent worker never takes items for (e.g. the harness's
     own repo, or a day-job repo with its own policy)."""
+    default_worker_kind: str | None = None
+    """Harness a foreman worker launch uses when ``--kind`` is omitted; unset
+    means ``pi``. The launcher, which owns the kind list, rejects unknown
+    names."""
+    default_worker_model: str | None = None
+    """Model for a launch whose kind resolves to ``default_worker_kind``;
+    never applied to any other kind."""
 
 
 def backlog_config_path() -> Path:
@@ -912,7 +919,28 @@ def load_backlog_config(path: Path | None = None) -> BacklogConfig:
         raise BacklogConfigError(
             f"{path}: worker_unsafe_repos must be a list of non-empty repo names"
         )
-    return BacklogConfig(worker_unsafe_repos=frozenset(repos))
+    kind = _optional_config_name(data, "default_worker_kind", path)
+    model = _optional_config_name(data, "default_worker_model", path)
+    if model is not None and kind is None:
+        raise BacklogConfigError(
+            f"{path}: default_worker_model needs default_worker_kind; a model "
+            "only ever applies to its configured kind"
+        )
+    return BacklogConfig(
+        worker_unsafe_repos=frozenset(repos),
+        default_worker_kind=kind,
+        default_worker_model=model,
+    )
+
+
+def _optional_config_name(data: dict[str, object], key: str, path: Path) -> str | None:
+    """A config value that is absent, or a non-empty string (never null)."""
+    if key not in data:
+        return None
+    value = data[key]
+    if not isinstance(value, str) or not value:
+        raise BacklogConfigError(f"{path}: {key} must be a non-empty string")
+    return value
 
 
 def _item_single_target[T](

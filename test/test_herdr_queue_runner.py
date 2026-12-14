@@ -2041,6 +2041,158 @@ class LaunchTests(DelegateTests):
         self.assertEqual(code, 2)
         self.assertIn("resolves the worktree", err)
 
+    def _with_worker_defaults(
+        self, kind: str | None, model: str | None = None
+    ) -> None:
+        """Write the per-machine backlog config the real loader reads."""
+        import work_tracker_impl
+
+        config = Path(tempfile.mkdtemp()) / "config.json"
+        self.addCleanup(shutil.rmtree, config.parent, True)
+        data = {"default_worker_kind": kind, "default_worker_model": model}
+        config.write_text(json.dumps({k: v for k, v in data.items() if v}))
+        patcher = mock.patch.object(
+            work_tracker_impl, "backlog_config_path", return_value=config
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _launch_with_listed_copilot_models(
+        self, argv: list[str]
+    ) -> tuple[int, str, mock.MagicMock]:
+        with (
+            mock.patch.object(
+                herdr_queue_runner.cli_common,
+                "_run_copilot_acp",
+                return_value=copilot_acp_result("mai-code-2-flash", "gpt-6-luna"),
+            ),
+            mock.patch.object(
+                herdr_queue_runner,
+                "prepare_worker_worktree",
+                return_value="/tmp/copilot-item-worktree",
+            ) as prepare,
+        ):
+            code, _, err = self.run_main(["launch", "--slug", "atk-example", *argv])
+        return code, err, prepare
+
+    def _started(self) -> list[str]:
+        return self.fake.named("agent", "start")[0]
+
+    def test_launch_without_kind_uses_the_configured_worker_default(self) -> None:
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        code, err, prepare = self._launch_with_listed_copilot_models([])
+        self.assertEqual(code, 0, err)
+        prepare.assert_called_once_with("atk-example")
+        start = self._started()
+        self.assertEqual(start[start.index("--kind") + 1], "copilot")
+        passthrough = start[start.index("--") + 1 :]
+        self.assertEqual(
+            passthrough[passthrough.index("--model") + 1], "mai-code-2-flash"
+        )
+
+    def test_explicit_model_overrides_the_configured_model(self) -> None:
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        code, err, _ = self._launch_with_listed_copilot_models(
+            ["--model", "gpt-6-luna"]
+        )
+        self.assertEqual(code, 0, err)
+        passthrough = self._started()[self._started().index("--") + 1 :]
+        self.assertEqual(passthrough[passthrough.index("--model") + 1], "gpt-6-luna")
+
+    def test_explicit_kind_overrides_config_and_drops_its_model(self) -> None:
+        # The quota fallback launches `--kind pi` alone: a Copilot model id
+        # must never follow it into pi's argv.
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        self._launch_slug_expects_cwd(
+            kind="pi", expect_cwd=Path(tempfile.gettempdir()) / "pi-override-repo"
+        )
+        start = self._started()
+        self.assertEqual(start[start.index("--kind") + 1], "pi")
+        self.assertNotIn("mai-code-2-flash", start)
+
+    def test_explicit_configured_kind_inherits_its_model(self) -> None:
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        code, err, _ = self._launch_with_listed_copilot_models(["--kind", "copilot"])
+        self.assertEqual(code, 0, err)
+        passthrough = self._started()[self._started().index("--") + 1 :]
+        self.assertEqual(
+            passthrough[passthrough.index("--model") + 1], "mai-code-2-flash"
+        )
+
+    def test_unknown_configured_kind_refuses_an_explicit_kind_too(self) -> None:
+        self._with_worker_defaults("copliot")
+        code, _, err = self.run_main(["launch", "--slug", "atk-example", "--kind", "pi"])
+        self.assertEqual(code, 2)
+        self.assertIn("copliot", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_no_configured_default_still_launches_pi(self) -> None:
+        self._with_worker_defaults(None)
+        self._launch_slug_expects_cwd(
+            kind=None, expect_cwd=Path(tempfile.gettempdir()) / "pi-default-repo"
+        )
+        start = self._started()
+        self.assertEqual(start[start.index("--kind") + 1], "pi")
+
+    def test_unknown_configured_kind_is_refused_not_defaulted(self) -> None:
+        self._with_worker_defaults("copliot")
+        code, _, err = self.run_main(["launch", "--slug", "atk-example"])
+        self.assertEqual(code, 2)
+        self.assertIn("copliot", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_malformed_config_is_refused_before_any_tab(self) -> None:
+        with mock.patch.object(
+            herdr_queue_runner,
+            "load_backlog_config",
+            side_effect=herdr_queue_runner.BacklogConfigError("bad config"),
+        ):
+            code, _, err = self.run_main(["launch", "--slug", "atk-example"])
+        self.assertEqual(code, 2)
+        self.assertIn("bad config", err)
+        self.assertEqual(self.fake.named("tab", "create"), [])
+
+    def test_configured_copilot_refuses_cwd(self) -> None:
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        code, _, err = self.run_main(["launch", "--slug", "atk-example", "--cwd", "/tmp"])
+        self.assertEqual(code, 2)
+        self.assertIn("resolves the worktree", err)
+
+    def test_reasoning_effort_follows_the_resolved_kind(self) -> None:
+        self._with_worker_defaults("copilot", "mai-code-2-flash")
+        code, err, _ = self._launch_with_listed_copilot_models(
+            ["--reasoning-effort", "low"]
+        )
+        self.assertEqual(code, 0, err)
+        tabs_before = len(self.fake.named("tab", "create"))
+        code, _, _ = self.run_main(
+            ["launch", "--slug", "atk-example", "--kind", "pi", "--reasoning-effort", "low"]
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self.fake.named("tab", "create")), tabs_before)
+
+    def test_cmd_launch_resolves_an_unset_kind_itself(self) -> None:
+        # A caller that skips main() must not reach build_tab_argv with
+        # kind=None, which would drop pi's PI_AGENT_UNATTENDED=1.
+        self._with_worker_defaults(None)
+        args = argparse.Namespace(
+            slug="atk-example",
+            model=None,
+            kind=None,
+            cwd="/tmp",
+            handoff=False,
+            reasoning_effort=None,
+        )
+        with (
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            redirect_stdout(io.StringIO()),
+        ):
+            herdr_queue_runner.cmd_launch(args)
+        start = self._started()
+        self.assertEqual(start[start.index("--kind") + 1], "pi")
+        create = self.fake.named("tab", "create")[-1]
+        self.assertIn("PI_AGENT_UNATTENDED=1", create)
+
     def test_launch_slug_without_cwd_refuses_when_item_missing(self) -> None:
         with mock.patch.object(
             herdr_queue_runner, "resolve_backlog_item", return_value=None

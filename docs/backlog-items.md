@@ -58,4 +58,20 @@ means no such repositories. A file that cannot be read or parsed, or whose
 `worker_unsafe_repos` is not a list of non-empty names, is an error, never
 an empty list.
 
+Two optional keys set this machine's default foreman worker:
+
+```json
+{"default_worker_kind": "copilot", "default_worker_model": "mai-code-2-flash"}
+```
+
+`herdr_queue_runner.py launch` uses `default_worker_kind` when `--kind` is
+omitted, and `pi` when the key is absent. `default_worker_model` fills an
+omitted `--model` only when the launch's kind is `default_worker_kind`, so
+`--kind pi` on its own never inherits another harness's model. It still goes
+through that harness's model preflight. Each key must be a non-empty string,
+and a model without a kind is an error. An unknown kind refuses the launch
+rather than falling back to `pi`. Every reader of this file shares one
+loader, so a malformed value here also stops `ready` and the dashboard's
+safety stamps, not just `launch`.
+
 The file is per machine. Nothing syncs it.
