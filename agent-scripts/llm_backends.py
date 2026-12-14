@@ -181,7 +181,12 @@ BACKEND_ISOLATION: dict[str, dict[str, object]] = {
         # Grounded mode re-enables view,grep,glob tools, so read reach exists
         # again and OS containment is the only constraining mechanism.
         "_grounded": {"tools_reach": OS_CONTAINED},
-        "_contain": {"expose": [".copilot"], "shadow": {}},
+        # ~/.copilot is rebuilt without hooks/: Copilot runs preToolUse hooks
+        # fail-closed, and a user hook whose command lives outside the
+        # sandbox (RTK's matcher-less `rtk hook copilot` in ~/.local/bin)
+        # exits 127 there, so Copilot denies every view/grep/glob call. Hooks
+        # defined inline in settings.json or by plugins still load.
+        "_contain": {"expose": [], "shadow": {".copilot": ["hooks"]}},
     },
     # The adversary agent's "permission": "deny" genuinely blocks tools —
     # verified, it refused a canary write. But opencode reads
@@ -839,6 +844,13 @@ if [ -d "$STAGE/real" ]; then
             [ "$entry" = "$omit" ] && skip=1
         done
         [ "$skip" = "1" ] && continue
+        # A symlink entry is recreated with its own target, as the whole-dir
+        # bind would show it: binding it instead follows the link, and a link
+        # into the now-hidden rest of $HOME has no source left to bind.
+        if [ -L "$STAGE/real/$entry" ]; then
+            ln -s "$(readlink "$STAGE/real/$entry")" "$H/$SB_SHADOW_DIR/$entry"
+            continue
+        fi
         if [ -d "$STAGE/real/$entry" ]; then
             mkdir -p "$H/$SB_SHADOW_DIR/$entry"
         else

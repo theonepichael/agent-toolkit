@@ -900,6 +900,72 @@ class RecursiveReadonlyExposeTests(unittest.TestCase):
         )
         self.assertIn("WRAPPER_REACHED", result.stdout)
 
+
+class ShadowSymlinkEntryTests(unittest.TestCase):
+    @pytest.mark.allow_real_subprocess  # exercises the wrapper in a disposable user namespace
+    @pytest.mark.regression(
+        "shadow-rebuild-aborts-on-symlink-to-hidden-path",
+        "AssertionError: 70 != 0 : shadow rebuild failed on a symlink entry",
+    )
+    def test_shadow_rebuild_keeps_symlink_into_hidden_home(self) -> None:
+        """A shadowed dir's top-level symlink into a hidden part of $HOME
+        (~/.copilot/copilot-instructions.md -> ~/.agent-toolkit/...) must not
+        abort the wrapper; it is recreated as the same, now dangling, link —
+        what the whole-directory bind showed before the dir was shadowed."""
+        if llm_backends.shutil.which("unshare") is None:
+            self.skipTest("unshare is not installed")
+        availability = subprocess.run(
+            ["unshare", "-Urm", "--map-root-user", "true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if availability.returncode != 0:
+            self.skipTest(
+                f"user/mount namespaces unavailable: {availability.stderr.strip()}"
+            )
+
+        # Keep the synthetic HOME outside /tmp because the wrapper masks /tmp.
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as temp_dir:
+            home = Path(temp_dir) / "home"
+            hidden = home / ".agent-toolkit" / "generated"
+            hidden.mkdir(parents=True)
+            (hidden / "CORE.md").write_text("core")
+            shadowed = home / ".copilot"
+            (shadowed / "hooks").mkdir(parents=True)
+            (shadowed / "config.json").write_text("{}")
+            (shadowed / "instructions.md").symlink_to(hidden / "CORE.md")
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                command = llm_backends._wrap_in_containment(
+                    [
+                        "/bin/sh",
+                        "-c",
+                        'd="$SB_HOME/.copilot"; '
+                        '[ -f "$d/config.json" ] || exit 21; '
+                        '[ ! -e "$d/hooks" ] || exit 22; '
+                        '[ -L "$d/instructions.md" ] || exit 23; '
+                        "printf WRAPPER_REACHED",
+                    ],
+                    {"shadow": {".copilot": ["hooks"]}},
+                    mode="text-only",
+                )
+                result = subprocess.run(
+                    ["unshare", "-Urm", "--map-root-user", *command],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+
+        self.assertEqual(
+            result.returncode,
+            0,
+            "shadow rebuild failed on a symlink entry",
+        )
+        self.assertIn("WRAPPER_REACHED", result.stdout)
+
+
 class RunCopilotTests(unittest.TestCase):
     # copilot's -p/--prompt takes the next argument as its prompt VALUE, so
     # the prompt must sit right after -p (last in _base) with the isolation
@@ -2237,6 +2303,31 @@ class GroundedModeTests(unittest.TestCase):
         self.assertIn("--available-tools", cmd)
         self.assertIn("view,grep,glob", cmd)
         self.assertIn("--allow-tool=view", cmd)
+
+    @pytest.mark.regression(
+        "copilot-grounded-sandbox-runs-user-hooks",
+        "AssertionError: 'SB_SHADOW_DIR=.copilot' not found in ['unshare', '-Urm', '...",
+    )
+    def test_copilot_grounded_containment_omits_user_hooks(self) -> None:
+        """~/.copilot/hooks must not reach the contained reviewer.
+
+        Copilot runs preToolUse hooks fail-closed. A user hook whose command
+        lives outside the sandbox (RTK's matcher-less ``rtk hook copilot``,
+        installed in ~/.local/bin) exits 127 there, and Copilot then denies
+        every view/grep/glob call, so the grounded review cannot read the repo.
+        The rest of ~/.copilot (credentials, config) must stay reachable.
+        """
+        cmd = llm_backends.build_isolated_command(
+            "copilot",
+            "my prompt",
+            model=None,
+            mode="grounded",
+            target_dir=Path("/tmp/sample-repo"),
+        )
+        self.assertIn("SB_SHADOW_DIR=.copilot", cmd)
+        self.assertIn("SB_SHADOW_OMIT=hooks", cmd)
+        exposed = next(a for a in cmd if a.startswith("SB_EXPOSE="))
+        self.assertNotIn(".copilot", exposed.removeprefix("SB_EXPOSE=").split())
 
 
 class GroundedContainmentExposureTests(unittest.TestCase):
