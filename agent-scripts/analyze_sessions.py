@@ -99,6 +99,8 @@ CLAUDE_PRICING: dict[str, tuple[float, float, float, float]] = {
     # are kept pointed at each family's current-generation rate (not the
     # oldest one) so an unrecognized future model id degrades to a
     # reasonable estimate instead of a wildly wrong one.
+    # cache_write is the 5-minute TTL write rate as published per model; a
+    # 1-hour write costs CLAUDE_CACHE_WRITE_1H_MULTIPLIER x input instead.
     "claude-3-7-sonnet": (3.0, 15.0, 0.30, 3.75),
     "claude-3-5-sonnet": (3.0, 15.0, 0.30, 3.75),
     "claude-sonnet-4": (3.0, 15.0, 0.30, 3.75),  # bare 4, and 4.5/4.6 (same rate)
@@ -217,13 +219,21 @@ def parse_date_boundary(val: str | None, *, is_until: bool = False) -> datetime 
         return dt
 
 
+# 1-hour TTL cache writes cost 2x base input (5-minute writes 1.25x, which is
+# CLAUDE_PRICING's cache_write column). Same pricing page as the table.
+CLAUDE_CACHE_WRITE_1H_MULTIPLIER = 2.0
+
+
 def calculate_claude_cost(
     model: str | None,
     in_tok: int,
     out_tok: int,
     cr_tok: int,
     cw_tok: int,
+    cw_1h_tok: int = 0,
 ) -> tuple[float | None, str]:
+    """USD cost of one call; ``cw_1h_tok`` is the part of ``cw_tok`` written
+    with the 1-hour TTL, the rest is priced at the 5-minute rate."""
     if not model:
         return None, "unavailable"
     m_lower = model.lower()
@@ -235,16 +245,23 @@ def calculate_claude_cost(
     if best_key is None:
         return None, "unavailable"
     in_rate, out_rate, cr_rate, cw_rate = CLAUDE_PRICING[best_key]
+    cw_1h_tok = min(cw_1h_tok, cw_tok)
     cost = (
-        in_tok * in_rate + out_tok * out_rate + cr_tok * cr_rate + cw_tok * cw_rate
+        in_tok * in_rate
+        + out_tok * out_rate
+        + cr_tok * cr_rate
+        + (cw_tok - cw_1h_tok) * cw_rate
+        + cw_1h_tok * in_rate * CLAUDE_CACHE_WRITE_1H_MULTIPLIER
     ) / 1_000_000.0
     return cost, "derived"
 
 
 def _claude_usage(
     msg: dict[str, object], seen_ids: set[str]
-) -> tuple[int, int, int, int]:
-    """(input, output, cache_read, cache_write) tokens of one Claude transcript line.
+) -> tuple[int, int, int, int, int]:
+    """(input, output, cache_read, cache_write, cache_write_1h) tokens of one
+    Claude transcript line. ``cache_write_1h`` is the part of ``cache_write``
+    that ``usage.cache_creation`` reports at the 1-hour TTL (0 when absent).
 
     Claude Code writes one line per content block of an API response, each
     repeating the response's ``message.id`` and full ``usage``, and forked or
@@ -254,17 +271,20 @@ def _claude_usage(
     """
     usage = msg.get("usage")
     if not isinstance(usage, dict):
-        return 0, 0, 0, 0
+        return 0, 0, 0, 0, 0
     msg_id = msg.get("id")
     if isinstance(msg_id, str) and msg_id:
         if msg_id in seen_ids:
-            return 0, 0, 0, 0
+            return 0, 0, 0, 0, 0
         seen_ids.add(msg_id)
+    split = usage.get("cache_creation")
+    cw_1h = split.get("ephemeral_1h_input_tokens", 0) if isinstance(split, dict) else 0
     return (
         int(usage.get("input_tokens", 0) or 0),
         int(usage.get("output_tokens", 0) or 0),
         int(usage.get("cache_read_input_tokens", 0) or 0),
         int(usage.get("cache_creation_input_tokens", 0) or 0),
+        int(cw_1h or 0),
     )
 
 
@@ -1231,17 +1251,19 @@ def load_claude_records(
             )
 
             model: str | None = None
-            in_tok, out_tok, cr_tok, cw_tok = 0, 0, 0, 0
+            in_tok, out_tok, cr_tok, cw_tok, cw_1h_tok = 0, 0, 0, 0, 0
             cost_usd: float | None = None
             cost_origin = "unavailable"
 
             if isinstance(msg, dict):
                 model = msg.get("model")
-                in_tok, out_tok, cr_tok, cw_tok = _claude_usage(msg, seen_ids)
+                in_tok, out_tok, cr_tok, cw_tok, cw_1h_tok = _claude_usage(
+                    msg, seen_ids
+                )
 
             if in_tok or out_tok or cr_tok or cw_tok:
                 cost_usd, cost_origin = calculate_claude_cost(
-                    model, in_tok, out_tok, cr_tok, cw_tok
+                    model, in_tok, out_tok, cr_tok, cw_tok, cw_1h_tok
                 )
 
             records.append(
@@ -2462,12 +2484,12 @@ def _milestone_rows_claude(
                 continue
             if model is None and msg.get("model"):
                 model = str(msg["model"])
-            in_tok, out_tok, cr_tok, cw_tok = _claude_usage(msg, seen_ids)
+            in_tok, out_tok, cr_tok, cw_tok, cw_1h_tok = _claude_usage(msg, seen_ids)
             cost: float | None = None
             charge = bool(in_tok or out_tok or cr_tok or cw_tok)
             if charge:
                 cost, _origin = calculate_claude_cost(
-                    msg.get("model"), in_tok, out_tok, cr_tok, cw_tok
+                    msg.get("model"), in_tok, out_tok, cr_tok, cw_tok, cw_1h_tok
                 )
             write_path: str | None = None
             content = msg.get("content")

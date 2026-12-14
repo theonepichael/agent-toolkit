@@ -311,7 +311,7 @@ analyze_sessions.py — multi-harness session analysis tool.
 - Public functions:
   - `normalize_timestamp(ts: object) -> tuple[str, datetime | None]` — Convert string ISO timestamp or int/float epoch ms/s into ISO 8601 string and datetime.
   - `parse_date_boundary(val: str | None, *, is_until: bool = False) -> datetime | None`
-  - `calculate_claude_cost(model: str | None, in_tok: int, out_tok: int, cr_tok: int, cw_tok: int) -> tuple[float | None, str]`
+  - `calculate_claude_cost(model: str | None, in_tok: int, out_tok: int, cr_tok: int, cw_tok: int, cw_1h_tok: int = 0) -> tuple[float | None, str]` — USD cost of one call; ``cw_1h_tok`` is the part of ``cw_tok`` written with the 1-hour TTL, the rest is priced at the 5-minute rate.
   - `calculate_openai_cost(model: str | None, in_tok: int, out_tok: int, cr_tok: int, cw_tok: int) -> tuple[float | None, str]`
   - `aggregate_cost(records: Sequence[SessionRecord]) -> CostSummary` — Pure builder: aggregate + cost-origin classification over a record list.
   - `query_sessions(query: SessionQuery, *, roots: Mapping[str, Path | None] | None = None) -> SessionQueryResult` — Read-only query/report service over harness session stores.

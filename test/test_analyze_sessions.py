@@ -211,6 +211,60 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
 
         self.assertTrue(sub_rec.is_subagent)
 
+    def _claude_write_cost(self, usage: dict[str, object]) -> float | None:
+        line = {
+            "type": "assistant",
+            "sessionId": "t1",
+            "timestamp": "2026-12-14T12:00:05.000Z",
+            "message": {
+                "id": "msg_ttl",
+                "role": "assistant",
+                "model": "claude-sonnet-5",
+                "content": [{"type": "text", "text": "ok"}],
+                "usage": usage,
+            },
+        }
+        _write_jsonl(self.root / ".claude" / "projects" / "ttl" / "t1.jsonl", [line])
+        records, _skipped = analyze_sessions.load_claude_records(
+            base_dir=self.root / ".claude" / "projects"
+        )
+        return records[0].cost_usd
+
+    @pytest.mark.regression(
+        "claude-1h-cache-write-priced-at-5m-rate",
+        "AssertionError: 2.5 != 4.0",
+    )
+    def test_claude_1h_cache_write_is_priced_at_twice_input(self) -> None:
+        # Sonnet 5 input is $2/MTok: a 1-hour write costs 2x input ($4.00 per
+        # MTok), a 5-minute write 1.25x ($2.50).
+        cost = self._claude_write_cost(
+            {
+                "cache_creation_input_tokens": 1_000_000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 0,
+                    "ephemeral_1h_input_tokens": 1_000_000,
+                },
+            }
+        )
+        self.assertAlmostEqual(cost or 0, 4.0)
+
+    def test_claude_mixed_ttl_cache_write_prices_each_part(self) -> None:
+        cost = self._claude_write_cost(
+            {
+                "cache_creation_input_tokens": 1_000_000,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 600_000,
+                    "ephemeral_1h_input_tokens": 400_000,
+                },
+            }
+        )
+        # 0.6M * $2.50 + 0.4M * $4.00 = 1.50 + 1.60
+        self.assertAlmostEqual(cost or 0, 3.10)
+
+    def test_claude_cache_write_without_ttl_split_keeps_the_5m_rate(self) -> None:
+        cost = self._claude_write_cost({"cache_creation_input_tokens": 1_000_000})
+        self.assertAlmostEqual(cost or 0, 2.5)
+
     @pytest.mark.regression(
         "claude-usage-counted-per-content-block",
         "AssertionError: 22000 != 11000",
@@ -2678,6 +2732,27 @@ class TestMilestonesClaudeAndOpencode(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertAlmostEqual(rows[0].spend_to_first_write or -1, 0.002, places=4)
         self.assertAlmostEqual(rows[0].total_spend or -1, 0.002, places=4)
+
+    def test_claude_milestone_spend_prices_1h_cache_writes_at_twice_input(
+        self,
+    ) -> None:
+        d = self.root / "claude" / "proj"
+        d.mkdir(parents=True)
+        usage = {"cache_creation_input_tokens": 1_000_000,
+                 "cache_creation": {"ephemeral_5m_input_tokens": 0,
+                                    "ephemeral_1h_input_tokens": 1_000_000}}
+        line = {"type": "assistant", "sessionId": "c1", "cwd": str(self.repo),
+                "timestamp": "2026-11-03T12:00:00Z", "isSidechain": False,
+                "message": {"id": "msg_1", "role": "assistant", "model": "claude-sonnet-5",
+                            "content": [{"type": "tool_use", "name": "Write",
+                                         "input": {"file_path": str(self.repo / "b.py")}}],
+                            "usage": usage}}
+        (d / "c1.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+        rows, _ = analyze_sessions.session_milestones(
+            "claude", self.root / "claude", repo=str(self.repo)
+        )
+        # Sonnet 5 input is $2/MTok; a 1-hour write is 2x input.
+        self.assertAlmostEqual(rows[0].spend_to_first_write or -1, 4.0)
 
     def test_claude_sidechain_writes_never_mark_the_parent(self) -> None:
         d = self.root / "claude" / "proj"
