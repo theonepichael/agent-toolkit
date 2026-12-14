@@ -48,6 +48,8 @@ EXPECTED_SETTINGS_NONCOSMETIC = frozenset(
         "hooks",
         "skipDangerousModePermissionPrompt",
         "autoCompactEnabled",
+        "skillOverrides",
+        "deniedMcpServers",
     }
 )
 EXPECTED_OPENCODE_COSMETIC = frozenset({"$schema", "agent"})

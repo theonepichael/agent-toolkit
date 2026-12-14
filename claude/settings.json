@@ -179,5 +179,21 @@
   "skipDangerousModePermissionPrompt": true,
   "theme": "light-daltonized",
   "agentPushNotifEnabled": true,
-  "autoCompactEnabled": true
+  "autoCompactEnabled": true,
+  "skillOverrides": {
+    "anthropic-skills:android-widget-builder": "user-invocable-only",
+    "anthropic-skills:iphone-widget-builder": "user-invocable-only",
+    "anthropic-skills:computer-use": "user-invocable-only",
+    "anthropic-skills:built-in-browser": "user-invocable-only",
+    "anthropic-skills:chrome-browser": "user-invocable-only",
+    "anthropic-skills:workday-skills-entry": "user-invocable-only",
+    "anthropic-skills:job-search-inbox-sync": "user-invocable-only",
+    "anthropic-skills:morning": "user-invocable-only",
+    "anthropic-skills:import-memory": "user-invocable-only"
+  },
+  "deniedMcpServers": [
+    {
+      "serverName": "claude.ai PocketSmith Complete Access"
+    }
+  ]
 }
