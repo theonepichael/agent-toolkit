@@ -211,6 +211,54 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
 
         self.assertTrue(sub_rec.is_subagent)
 
+    @pytest.mark.regression(
+        "claude-usage-counted-per-content-block",
+        "AssertionError: 22000 != 11000",
+    )
+    def test_claude_usage_counts_once_per_message_id(self) -> None:
+        """Claude Code writes one line per content block of an API response,
+        each repeating the response's message.id and usage. The usage is
+        billed once, so it must be counted once; every line still keeps its
+        record so its text stays searchable."""
+        claude_dir = self.root / ".claude" / "projects" / "proj"
+        claude_dir.mkdir(parents=True)
+        usage = {
+            "input_tokens": 1000,
+            "output_tokens": 500,
+            "cache_read_input_tokens": 9000,
+            "cache_creation_input_tokens": 500,
+        }
+        lines = [
+            {
+                "type": "assistant",
+                "sessionId": "c1",
+                "timestamp": "2026-08-31T12:00:05.000Z",
+                "message": {
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "model": "claude-3-5-sonnet",
+                    "content": [block],
+                    "usage": usage,
+                },
+            }
+            for block in (
+                {"type": "text", "text": "Reading the file."},
+                {"type": "tool_use", "name": "Read", "input": {}},
+            )
+        ]
+        with (claude_dir / "c1.jsonl").open("w", encoding="utf-8") as f:
+            for item in lines:
+                f.write(json.dumps(item) + "\n")
+
+        records, _skipped = analyze_sessions.load_claude_records(
+            base_dir=self.root / ".claude" / "projects"
+        )
+        summary = analyze_sessions.aggregate_cost(records)
+        self.assertEqual(summary.total_tokens, 11000)
+        self.assertEqual(summary.cost_origin, "derived")
+        self.assertEqual(len(records), 2)
+        self.assertEqual(records[0].text, "Reading the file.")
+
     def test_opencode_adapter(self) -> None:
         db_path = self.root / "opencode.db"
         conn = sqlite3.connect(str(db_path))
@@ -2600,6 +2648,36 @@ class TestMilestonesClaudeAndOpencode(unittest.TestCase):
         self.assertAlmostEqual(row.minutes_to_first_write or -1, 2.0, places=3)
         self.assertAlmostEqual(row.spend_to_first_write or -1, 0.003, places=4)
         self.assertEqual(row.first_write_cost_origin, "derived")
+
+    @pytest.mark.regression(
+        "claude-milestone-spend-counted-per-content-block",
+        "AssertionError: 0.004 != 0.002 within 4 places (0.002 difference)",
+    )
+    def test_claude_milestone_spend_counts_usage_once_per_message_id(self) -> None:
+        d = self.root / "claude" / "proj"
+        d.mkdir(parents=True)
+        usage = {"input_tokens": 1000, "output_tokens": 0,
+                 "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+        lines = [
+            {"type": "assistant", "sessionId": "c1", "cwd": str(self.repo),
+             "timestamp": "2026-11-03T12:00:00Z", "isSidechain": False,
+             "message": {"id": "msg_1", "role": "assistant", "model": "claude-sonnet-5",
+                         "content": [block], "usage": usage}}
+            for block in (
+                {"type": "text", "text": "Writing it."},
+                {"type": "tool_use", "name": "Write",
+                 "input": {"file_path": str(self.repo / "src" / "b.py")}},
+            )
+        ]
+        with (d / "c1.jsonl").open("w", encoding="utf-8") as f:
+            for line in lines:
+                f.write(json.dumps(line) + "\n")
+        rows, _ = analyze_sessions.session_milestones(
+            "claude", self.root / "claude", repo=str(self.repo)
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertAlmostEqual(rows[0].spend_to_first_write or -1, 0.002, places=4)
+        self.assertAlmostEqual(rows[0].total_spend or -1, 0.002, places=4)
 
     def test_claude_sidechain_writes_never_mark_the_parent(self) -> None:
         d = self.root / "claude" / "proj"

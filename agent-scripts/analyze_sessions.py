@@ -241,6 +241,33 @@ def calculate_claude_cost(
     return cost, "derived"
 
 
+def _claude_usage(
+    msg: dict[str, object], seen_ids: set[str]
+) -> tuple[int, int, int, int]:
+    """(input, output, cache_read, cache_write) tokens of one Claude transcript line.
+
+    Claude Code writes one line per content block of an API response, each
+    repeating the response's ``message.id`` and full ``usage``, and forked or
+    resumed sessions copy earlier lines into their own file. The response is
+    billed once, so its usage counts on the first line seen with that id and
+    as zero on every later one; ``seen_ids`` spans the whole load.
+    """
+    usage = msg.get("usage")
+    if not isinstance(usage, dict):
+        return 0, 0, 0, 0
+    msg_id = msg.get("id")
+    if isinstance(msg_id, str) and msg_id:
+        if msg_id in seen_ids:
+            return 0, 0, 0, 0
+        seen_ids.add(msg_id)
+    return (
+        int(usage.get("input_tokens", 0) or 0),
+        int(usage.get("output_tokens", 0) or 0),
+        int(usage.get("cache_read_input_tokens", 0) or 0),
+        int(usage.get("cache_creation_input_tokens", 0) or 0),
+    )
+
+
 OPENAI_PRICING: dict[str, tuple[float, float, float, float]] = {
     # per 1,000,000 tokens: (input, output, cache_read, cache_write).
     # Verified against platform.openai.com/pricing (September 2026).
@@ -1168,6 +1195,7 @@ def load_claude_records(
     skipped: list[SkippedRecord] = []
     if not base_dir.exists():
         return records, skipped
+    seen_ids: set[str] = set()
     for p in sorted(base_dir.rglob("*.jsonl")):
         session_id = p.stem
         session_cwd: str | None = None
@@ -1209,12 +1237,7 @@ def load_claude_records(
 
             if isinstance(msg, dict):
                 model = msg.get("model")
-                usage = msg.get("usage", {})
-                if isinstance(usage, dict):
-                    in_tok = int(usage.get("input_tokens", 0) or 0)
-                    out_tok = int(usage.get("output_tokens", 0) or 0)
-                    cr_tok = int(usage.get("cache_read_input_tokens", 0) or 0)
-                    cw_tok = int(usage.get("cache_creation_input_tokens", 0) or 0)
+                in_tok, out_tok, cr_tok, cw_tok = _claude_usage(msg, seen_ids)
 
             if in_tok or out_tok or cr_tok or cw_tok:
                 cost_usd, cost_origin = calculate_claude_cost(
@@ -2411,6 +2434,7 @@ def _milestone_rows_claude(
     skipped: list[SkippedRecord] = []
     if not base_dir.exists():
         return rows, skipped
+    seen_ids: set[str] = set()
     for p in sorted(base_dir.rglob("*.jsonl")):
         session_id = p.stem
         session_cwd: str | None = None
@@ -2438,12 +2462,7 @@ def _milestone_rows_claude(
                 continue
             if model is None and msg.get("model"):
                 model = str(msg["model"])
-            usage = msg.get("usage", {})
-            usage = usage if isinstance(usage, dict) else {}
-            in_tok = int(usage.get("input_tokens", 0) or 0)
-            out_tok = int(usage.get("output_tokens", 0) or 0)
-            cr_tok = int(usage.get("cache_read_input_tokens", 0) or 0)
-            cw_tok = int(usage.get("cache_creation_input_tokens", 0) or 0)
+            in_tok, out_tok, cr_tok, cw_tok = _claude_usage(msg, seen_ids)
             cost: float | None = None
             charge = bool(in_tok or out_tok or cr_tok or cw_tok)
             if charge:
