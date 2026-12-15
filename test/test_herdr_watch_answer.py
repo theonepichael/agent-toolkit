@@ -1080,6 +1080,38 @@ class CopilotAnswerTests(unittest.TestCase):
             fake.prompts()[0][-1], "Approve commit?\nAnswer: No (schema value: false)"
         )
 
+    @pytest.mark.regression(
+        "copilot-multi-field-schema-recovery",
+        """AssertionError: '--other --text "<decision>"' not found in 'Copilot ask_user schema has no supported choice list'""",
+    )
+    def test_multi_field_schema_refuses_choice_with_recovery(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        record = json.loads(self.events_path.read_text(encoding="utf-8"))
+        record["data"]["arguments"]["requestedSchema"] = {
+            "type": "object",
+            "properties": {
+                "commit": {"type": "boolean"},
+                "recommended": {"type": "boolean", "default": True},
+            },
+        }
+        self.events_path.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--option", "Yes")
+        self.assertEqual(code, 3)
+        outcome = json.loads(out)
+        self.assertEqual(outcome["input_sent"], "none")
+        self.assertIn("--other --text", outcome["reason"])
+        self.assertEqual(fake.sent_keys(), [])
+        self.assertEqual(fake.prompts(), [])
+
+        recovery_fake = CopilotAnswerFakeHerdr(self.events_path)
+        decision = "Approve: commit=true; recommended=true"
+        code, _ = self._answer(recovery_fake, "--other", "--text", decision)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            recovery_fake.prompts(), [["agent", "prompt", "atk-w1", decision]]
+        )
+
     def test_non_object_schema_type_is_refused_before_cancellation(self) -> None:
         self._load_events("ask-user-open-array-schema.jsonl")
         fake = CopilotAnswerFakeHerdr(self.events_path)

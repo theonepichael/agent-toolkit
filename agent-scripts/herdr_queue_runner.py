@@ -4130,7 +4130,8 @@ def _copilot_answer_text(
             3,
             "needs_manual",
             "none",
-            "Copilot ask_user schema has no supported choice list",
+            "Copilot ask_user schema has no supported choice list; answer it "
+            'with --other --text "<decision>"',
         )
     if args.option is not None:
         matches = [

@@ -493,7 +493,9 @@ For Copilot, use its interactive question picker: read the open call's
 matches it against the schema, cancels the picker, and prompts the selected
 choice. The picker starts on No, so choose the affirmative answer explicitly;
 never rely on its cursor or a guessed index. Do not send a prompt while the
-picker is open. AgY asks for approval
+picker is open. If `answer --option` exits 3 because the question has more than
+one field, nothing was sent; state the whole decision with
+`answer --other --text`. AgY asks for approval
 in plain text, so approve an agy worker's commit with `herdr agent prompt
 <agent>` followed by the approval text. A send-back is not an approval: it
 goes through step 5 first, so the round is recorded before the worker is told.
