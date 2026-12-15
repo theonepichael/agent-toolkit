@@ -91,8 +91,10 @@ candidate, the script prints a one-line stderr notice (the `adversarial_review`
 tool has no quiet parameter, so it always reaches you) naming what it passed
 over and why, and that backend sorts last for the rest of the run (only a real
 dispatch failure demotes; a payload-size rule-out or a not-installed entry is
-just skipped); read the `Adversarial review via ...` header to see who
-answered.
+just skipped); a backend inside a log-derived account quota cooldown is
+filtered before dispatch, is recorded once as an `outcome="skipped"`
+quota-cooldown decision, and is tried again after expiry. Read the `Adversarial
+review via ...` header to see who answered.
 
 Inside one backend, the model comes from a per-machine pool
 (`ADVERSARIAL_REVIEW_CODEX_MODEL_POOL` / `_AGY_MODEL_POOL` / `_PI_MODEL_POOL` /

@@ -1798,6 +1798,72 @@ class ReviewPlanTests(unittest.TestCase):
         )
         self.assertFalse(exc.size_rule_out)
 
+    @pytest.mark.regression(
+        "panel-quota-cooled-roster",
+        "AttributeError: module 'adversarial_review' has no attribute "
+        "'_uncooled_panel_backends'",
+    )
+    def test_panel_roster_filters_quota_cooled_backend(self) -> None:
+        with patch.object(
+            llm_backends,
+            "_quota_cooldown_remaining_seconds",
+            side_effect=lambda backend: 900 if backend == "agy" else 0,
+        ):
+            uncooled = adversarial_review._uncooled_panel_backends(["agy", "pi"])
+        self.assertEqual(uncooled, ["pi"])
+
+    @pytest.mark.regression(
+        "quota-cooled-backend-dispatched",
+        "AssertionError: quota-pre-dispatch-called runner",
+    )
+    def test_review_plan_skips_quota_cooled_backend_before_dispatch(self) -> None:
+        with (
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(adversarial_review, "available_backends", return_value=["agy"]),
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                create=True,
+                return_value=900,
+            ),
+            patch.object(
+                adversarial_review,
+                "_run_backend_once",
+                side_effect=AssertionError("quota-pre-dispatch-called runner"),
+            ),
+        ):
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan")
+                )
+        self.assertEqual(cm.exception.failed_backends, ())
+
+    def test_review_plan_live_quota_error_is_not_described_as_cooldown(self) -> None:
+        quota = llm_backends.BackendQuotaError(
+            "agy account quota exhausted (HTTP 429)"
+        )
+        with (
+            patch("shutil.which", side_effect=lambda b: f"/usr/bin/{b}"),
+            patch.object(adversarial_review, "available_backends", return_value=["agy"]),
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                return_value=0,
+            ),
+            patch.object(
+                adversarial_review,
+                "_run_backend_once",
+                side_effect=quota,
+            ),
+        ):
+            with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
+                adversarial_review.review_plan(
+                    adversarial_review.ReviewRequest(plan_text="my plan")
+                )
+        self.assertIn("quota exhausted", str(cm.exception))
+        self.assertNotIn("in quota cooldown", str(cm.exception))
+        self.assertEqual(cm.exception.errors, (quota,))
+
     def test_review_plan_surfaces_backend_error_subclass_single_backend(self) -> None:
         timeout_exc = llm_backends.BackendTimeoutError("pi timed out")
         with (

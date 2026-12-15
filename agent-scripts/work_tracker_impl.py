@@ -52,7 +52,6 @@ import json
 import math
 import os
 import re
-import stat
 import subprocess
 import sys
 import textwrap
@@ -1242,28 +1241,7 @@ def _read_log_tail(path: Path, max_bytes: int) -> bytes:
     read that starts mid-record drops the partial first line, and a window too
     small to hold one full line yields nothing rather than a fragment.
     """
-    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return b""
-        size = os.lseek(fd, 0, os.SEEK_END)
-        offset = max(0, size - max_bytes)
-        os.lseek(fd, offset, os.SEEK_SET)
-        chunks: list[bytes] = []
-        remaining = max_bytes
-        while remaining > 0:
-            chunk = os.read(fd, remaining)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
-        data = b"".join(chunks)
-    finally:
-        os.close(fd)
-    if offset == 0:
-        return data
-    newline = data.find(b"\n")
-    return data[newline + 1 :] if newline != -1 else b""
+    return cli_common.read_regular_file_tail(path, max_bytes)
 
 
 def _finite_duration(value: object) -> float | None:
@@ -1488,12 +1466,25 @@ def _backend_health_warnings(color: bool) -> list[str]:
             continue
         if outcome not in ("success", "timeout", "error"):
             continue
-        if _fresh_review_start(record.get("ts"), since) is None:
+        fresh = _fresh_review_start(record.get("ts"), since)
+        if fresh is None:
+            continue
+        now = _health_now()
+        if fresh > now:
             continue
         backend = _clean_snippet(backend)
+        if not backend:
+            continue
+        error_kind = record.get("error_kind")
         caller = record.get("caller")
         caller = _clean_snippet(caller) if isinstance(caller, str) else ""
         if not backend or not caller:
+            continue
+        if (
+            outcome == "error"
+            and error_kind == "quota"
+            and caller != "adversarial_review:probe"
+        ):
             continue
         snippet = record.get("error_snippet")
         if isinstance(snippet, str) and snippet:
@@ -1501,6 +1492,24 @@ def _backend_health_warnings(color: bool) -> list[str]:
         else:
             snippet = None
         attempts.setdefault((caller, backend), []).append((outcome, snippet))
+
+    try:
+        quota_health = llm_backends._quota_health_backends(now=_health_now())
+    except Exception:  # noqa: BLE001 — quota evidence never aborts render
+        quota_health = {}
+    for backend, last_failed in quota_health.items():
+        backend = _clean_snippet(backend)
+        if not backend:
+            continue
+        stamp = (
+            last_failed.astimezone(UTC)
+            .isoformat(timespec="seconds")
+            .replace("+00:00", "Z")
+        )
+        lines.append(
+            f"{_colorize('⚠️ ', _COLORS['warn'], color)}"
+            f"{backend} quota; last failed {stamp}"
+        )
 
     for (caller, backend), records in attempts.items():
         window = records[-_HEALTH_WINDOW:]
@@ -2282,6 +2291,22 @@ def _run_recap_regen(
         [backend_override] if backend_override else llm_backends.available_backends()
     )
     for backend in candidates:
+        if backend not in ("agy", "opencode", "pi", "copilot"):
+            continue
+        if llm_backends._quota_cooldown_remaining_seconds(backend) > 0:
+            model = RECAP_AGY_MODEL if backend == "agy" else None
+            llm_backends._log_backend_call(
+                backend,
+                model,
+                "skipped",
+                0.0,
+                len(prompt.encode()),
+                fallback_reason="quota_cooldown",
+                mode="text-only",
+                timeout_seconds=None,
+                error_kind=None,
+            )
+            continue
         try:
             if backend == "agy":
                 raw = llm_backends.run_agy(

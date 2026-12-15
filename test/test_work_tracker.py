@@ -8500,11 +8500,17 @@ class BackendHealthWarningTestCase(BacklogFixture):
         attributed: bool = True,
         caller: str = "adversarial_review:review",
         hours_ago: float = 0.0,
+        error_kind: str | None = None,
+        timestamp: datetime | None = None,
     ) -> None:
         path = self._log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         record = {
-            "ts": (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat(),
+            "ts": (
+                timestamp
+                if timestamp is not None
+                else datetime.now(UTC) - timedelta(hours=hours_ago)
+            ).isoformat(),
             "backend": backend,
             "model": "m",
             "outcome": outcome,
@@ -8512,6 +8518,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
             "prompt_bytes": 10,
             "error_snippet": snippet,
             "fallback_reason": None,
+            "error_kind": error_kind,
         }
         if attributed:
             # The fields this change adds, for old/new/mixed compatibility
@@ -8889,6 +8896,79 @@ class BackendHealthWarningTestCase(BacklogFixture):
         for _ in range(20):
             self._append("pi", "success")
         self.assertEqual(self._warnings(), [])
+
+    @pytest.mark.regression(
+        "backend-health-quota-warning",
+        "AssertionError: quota warning missing",
+    )
+    def test_quota_warning_names_backend_and_last_failure_time(self) -> None:
+        self._append(
+            "agy",
+            "error",
+            "fixed quota cause",
+            caller="adversarial_review:review",
+            hours_ago=1,
+            error_kind="quota",
+        )
+        warnings = self._warnings()
+        quota_warnings = [line for line in warnings if "quota" in line.lower()]
+        self.assertEqual(len(quota_warnings), 1)
+        self.assertIn("agy", quota_warnings[0])
+        self.assertIn("last failed", quota_warnings[0])
+        self.assertFalse(
+            any("0% success" in line for line in warnings),
+            warnings,
+        )
+
+    @pytest.mark.regression(
+        "backend-health-quota-tie-order",
+        "AssertionError: 0 != 1",
+    )
+    def test_quota_warning_uses_append_order_for_ties(self) -> None:
+        moment = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        self._append("agy", "success", timestamp=moment)
+        self._append(
+            "agy",
+            "error",
+            "fixed quota cause",
+            timestamp=moment,
+            error_kind="quota",
+        )
+        with patch.object(work_tracker, "_health_now", return_value=moment):
+            warnings = self._warnings()
+        self.assertEqual(
+            len([line for line in warnings if "quota" in line.lower()]),
+            1,
+        )
+
+    def test_probe_quota_failure_is_visible_as_quota_health(self) -> None:
+        self._append(
+            "agy",
+            "error",
+            "HTTP 429",
+            caller="adversarial_review:probe",
+            error_kind="quota",
+        )
+        warnings = self._warnings()
+        self.assertTrue(any("quota" in line.lower() for line in warnings))
+
+    @pytest.mark.regression(
+        "backend-health-quota-tail",
+        "AssertionError: 0 != 1",
+    )
+    def test_quota_warning_survives_large_later_telemetry(self) -> None:
+        self._append(
+            "agy",
+            "error",
+            "fixed quota cause",
+            error_kind="quota",
+        )
+        self._append("pi", "success", "x" * (300 * 1024))
+        warnings = self._warnings()
+        self.assertEqual(
+            len([line for line in warnings if "quota" in line.lower()]),
+            1,
+        )
 
     @pytest.mark.regression(
         "backend-health-caller-window-never-ages-out",

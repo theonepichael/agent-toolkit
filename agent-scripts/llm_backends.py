@@ -10,6 +10,7 @@ Requires Python 3.12+.
 
 import functools
 import json
+import math
 import os
 import re
 import select
@@ -1440,6 +1441,19 @@ class BackendModelPolicyError(BackendError):
     """
 
 
+class BackendQuotaError(BackendError):
+    """A backend call failed because an account quota was exhausted.
+
+    Raised only from a verified structured HTTP 429 or gRPC
+    RESOURCE_EXHAUSTED signal; vendor prose and reset-time text are never
+    quota evidence.
+    """
+
+
+class BackendQuotaCooldownError(BackendError):
+    """Every candidate backend is inside a log-derived quota cooldown."""
+
+
 class BackendToolPermissionDeniedError(BackendError):
     """A backend's tool use was auto-denied, so it produced no output.
 
@@ -1482,8 +1496,50 @@ _PERMISSION_DENIED_CAUSE = (
 )
 
 
+def _terminal_agy_error(detail: str) -> tuple[str, dict[str, object] | None]:
+    """Return the terminal AGY_ERROR payload, if present and JSON-shaped."""
+    lines = [line for line in detail.splitlines() if line.strip()]
+    if not lines:
+        return "", None
+    terminal = lines[-1]
+    if not terminal.startswith("AGY_ERROR:"):
+        return "", None
+    payload = terminal[len("AGY_ERROR:") :].strip()
+    try:
+        parsed = json.loads(payload)
+    except (json.JSONDecodeError, ValueError, RecursionError):
+        return "malformed", None
+    if not isinstance(parsed, dict):
+        return "unknown-shape", None
+    return "", parsed
+
+
+def _is_agy_quota_payload(payload: dict[str, object]) -> bool:
+    """Whether an AGY structured payload is a verified quota signal."""
+    status = payload.get("status")
+    error_code = payload.get("error_code")
+    code_kind = payload.get("code_kind")
+    retryable = payload.get("retryable")
+    if not isinstance(retryable, bool):
+        return False
+    if (
+        code_kind == "http"
+        and isinstance(error_code, int)
+        and not isinstance(error_code, bool)
+        and error_code == 429
+        and status == "RESOURCE_EXHAUSTED"
+    ):
+        return True
+    return code_kind == "grpc" and status == "RESOURCE_EXHAUSTED"
+
+
 def _backend_failure(
-    prefix: str, *, stderr: str, stdout: str = "", limit: int | None = None
+    prefix: str,
+    *,
+    stderr: str,
+    stdout: str = "",
+    limit: int | None = None,
+    backend: str | None = None,
 ) -> BackendError:
     """Build a BackendError (or permission-denied subtype) from backend output.
 
@@ -1510,6 +1566,30 @@ def _backend_failure(
     detail = stderr.strip() or stdout.strip() or "(no output)"
     if _is_auto_denied_permission_output(detail):
         exc = BackendToolPermissionDeniedError(f"{prefix}: {_PERMISSION_DENIED_CAUSE}")
+    elif backend == "agy":
+        parse_kind, payload = _terminal_agy_error(stderr)
+        if payload is not None and _is_agy_quota_payload(payload):
+            if payload.get("code_kind") == "grpc":
+                exc = BackendQuotaError(
+                    "agy account quota exhausted (gRPC RESOURCE_EXHAUSTED)"
+                )
+            else:
+                exc = BackendQuotaError("agy account quota exhausted (HTTP 429)")
+        elif parse_kind or payload is not None:
+            if parse_kind:
+                exc = BackendError(
+                    f"{prefix}: unrecognised AGY_ERROR line ({parse_kind})"
+                )
+            else:
+                budget = limit or cli_common.DEFAULT_EXCERPT_MAX_CHARS
+                exc = BackendError(
+                    f"{prefix}: {cli_common.redacted_excerpt(detail, max_chars=budget)}"
+                )
+        else:
+            budget = limit or cli_common.DEFAULT_EXCERPT_MAX_CHARS
+            exc = BackendError(
+                f"{prefix}: {cli_common.redacted_excerpt(detail, max_chars=budget)}"
+            )
     else:
         budget = limit or cli_common.DEFAULT_EXCERPT_MAX_CHARS
         exc = BackendError(
@@ -1817,6 +1897,8 @@ def run_with_fallback(
         IsolationError: if no backend meets the contract at all — a capability
             failure, deliberately distinct from every backend having been tried
             and failed.
+        BackendQuotaCooldownError: if every eligible backend is quota-cooled
+            before dispatch.
         BackendError: if every eligible backend was tried and each failed.
     """
     candidates = backends if backends is not None else eligible_backends()
@@ -1832,11 +1914,28 @@ def run_with_fallback(
         )
 
     failures: list[str] = []
+    quota_cooled: list[str] = []
+    attempted = 0
     global _pending_fallback_reason
     try:
-        for index, backend in enumerate(candidates):
-            if index:
+        for backend in candidates:
+            remaining = _quota_cooldown_remaining_seconds(backend)
+            if remaining > 0:
+                quota_cooled.append(backend)
+                _log_backend_call(
+                    backend,
+                    None,
+                    "skipped",
+                    0.0,
+                    0,
+                    fallback_reason="quota_cooldown",
+                    timeout_seconds=None,
+                    error_kind=None,
+                )
+                continue
+            if attempted:
                 _pending_fallback_reason = _last_attempt_outcome
+            attempted += 1
             try:
                 return backend, runner(backend)
             except BackendError as exc:
@@ -1845,6 +1944,12 @@ def run_with_fallback(
         # Consumed by a successful next attempt or abandoned; either way it
         # must never outlive this call.
         _pending_fallback_reason = None
+    if quota_cooled and len(quota_cooled) == len(candidates):
+        raise BackendQuotaCooldownError(
+            "all eligible backends are in quota cooldown — " + ", ".join(quota_cooled)
+        )
+    if quota_cooled:
+        failures.extend(f"{backend}: quota cooldown" for backend in quota_cooled)
     raise BackendError("all eligible backends failed — " + "; ".join(failures))
 
 
@@ -2013,6 +2118,7 @@ def _run_command(
     Args:
         cmd: The command and arguments to execute.
         timeout: Seconds to wait before killing the process.
+        backend: Optional backend name that owns structured stderr parsing.
         retries: Extra attempts after an initial *timeout*, before raising —
             each retry re-runs ``cmd`` from scratch (a fresh subprocess),
             waiting up to ``timeout`` again, so worst-case wall time is
@@ -2175,7 +2281,9 @@ def _run_command(
     )
 
 
-def run_backend_command(cmd: list[str], timeout: float) -> str:
+def run_backend_command(
+    cmd: list[str], timeout: float, backend: str | None = None
+) -> str:
     """Run a backend CLI command and return its critique/prose text.
 
     Args:
@@ -2186,6 +2294,7 @@ def run_backend_command(cmd: list[str], timeout: float) -> str:
         The backend's stripped stdout.
 
     Raises:
+        BackendQuotaError: For a verified structured account-quota signal.
         BackendError: If the process exits nonzero, or exits 0 with empty
             stdout (still a failure — see inline comment). On either path, when
             the backend's stderr is the vendor's auto-denied-permission message,
@@ -2194,8 +2303,22 @@ def run_backend_command(cmd: list[str], timeout: float) -> str:
             :func:`_is_auto_denied_permission_output`).
     """
     returncode, stdout, stderr = _run_command(cmd, timeout)
+    if backend == "agy":
+        parse_kind, payload = _terminal_agy_error(stderr)
+        if parse_kind or payload is not None:
+            raise _backend_failure(
+                f"exited {returncode}",
+                stderr=stderr,
+                stdout=stdout,
+                backend=backend,
+            )
     if returncode != 0:
-        raise _backend_failure(f"exited {returncode}", stderr=stderr, stdout=stdout)
+        raise _backend_failure(
+            f"exited {returncode}",
+            stderr=stderr,
+            stdout=stdout,
+            backend=backend,
+        )
     result = stdout.strip()
     if not result:
         # Exit 0 with empty stdout is still a failure — e.g. agy in headless
@@ -2205,7 +2328,10 @@ def run_backend_command(cmd: list[str], timeout: float) -> str:
         # permission-denial sanitizer lives in _backend_failure, so both this
         # path and the nonzero path above route through it.
         raise _backend_failure(
-            "exited 0 but produced no output", stderr=stderr, stdout=stdout
+            "exited 0 but produced no output",
+            stderr=stderr,
+            stdout=stdout,
+            backend=backend,
         )
     return result
 
@@ -2234,6 +2360,7 @@ def _log_backend_call(
     fallback_reason: str | None = None,
     mode: str | None = None,
     timeout_seconds: float | None = None,
+    error_kind: str | None = None,
 ) -> None:
     """Best-effort: append one JSONL record of a backend-call attempt.
 
@@ -2256,7 +2383,8 @@ def _log_backend_call(
     ``fallback_reason`` names the *prior* attempt's outcome when this call
     follows a fallback ("timeout", "error", "stall" — the same bounded enum
     ``outcome`` uses, plus "pool_skip" for "the prior pool entry was
-    skipped") and is ``None`` for the first attempt in a chain. All of these
+    skipped" and "quota_cooldown" for a pre-dispatch backend skip) and is
+    ``None`` for the first attempt in a chain. All of these
     fields are additive: no other module requires any of them to be present,
     and the in-tree reader tolerates the nulls.
 
@@ -2288,6 +2416,7 @@ def _log_backend_call(
             else None
         ),
         "fallback_reason": fallback_reason,
+        "error_kind": error_kind,
         "caller": _logged_id(caller),
         "run_id": _logged_id(run_id),
         "mode": mode,
@@ -2308,6 +2437,144 @@ def _log_backend_call(
         migration_lock.observe("backend-log", "refused-telemetry", str(exc), quiet=True)
     except Exception as exc:  # noqa: BLE001 — logging must never raise
         print(f"[llm_backends] logging failed: {exc}", file=sys.stderr)
+
+
+_QUOTA_COOLDOWN_TAIL_BYTES = 4 * 1024 * 1024
+_QUOTA_COOLDOWN_INITIAL_SECONDS = 15 * 60
+_QUOTA_COOLDOWN_MAX_SECONDS = 60 * 60
+_QUOTA_COOLDOWN_LOOKBACK_SECONDS = 24 * 60 * 60
+
+
+def _quota_history_state(
+    *,
+    now: datetime | None = None,
+    path: Path | None = None,
+) -> dict[str, dict[str, object]]:
+    """Read one shared 24-hour quota-history state for every backend.
+
+    The result is append-order-stable at equal timestamps and contains both
+    cooldown streak evidence and the latest dashboard action.
+    """
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+    try:
+        log_path = path or _backend_call_log_path()
+        raw = cli_common.read_regular_file_tail(log_path, _QUOTA_COOLDOWN_TAIL_BYTES)
+    except Exception:  # noqa: BLE001 — telemetry is not a dispatch dependency
+        return {}
+    since = current.timestamp() - _QUOTA_COOLDOWN_LOOKBACK_SECONDS
+    entries: list[tuple[datetime, int, str, dict[str, object]]] = []
+    append_index = 0
+    for line in raw.decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        append_index += 1
+        try:
+            record = json.loads(line)
+        except (json.JSONDecodeError, ValueError, RecursionError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        backend = record.get("backend")
+        if not isinstance(backend, str):
+            continue
+        parsed = cli_common.parse_utc_timestamp(record.get("ts"))
+        if parsed is None or parsed > current:
+            continue
+        if parsed.timestamp() <= since:
+            continue
+        entries.append((parsed, append_index, backend, record))
+
+    states: dict[str, dict[str, object]] = {}
+    for parsed, _index, backend, record in sorted(
+        entries, key=lambda item: (item[0], item[1])
+    ):
+        state = states.setdefault(
+            backend,
+            {
+                "streak": 0,
+                "latest_normal_quota": None,
+                "latest_action": None,
+                "latest_action_ts": None,
+            },
+        )
+        outcome = record.get("outcome")
+        error_kind = record.get("error_kind")
+        caller = record.get("caller")
+        if outcome == "error" and error_kind == "quota":
+            if caller != "adversarial_review:probe":
+                state["streak"] = int(state["streak"]) + 1
+                state["latest_normal_quota"] = parsed
+            state["latest_action"] = "quota"
+            state["latest_action_ts"] = parsed
+        elif outcome in ("success", "timeout", "error"):
+            state["streak"] = 0
+            state["latest_action"] = "nonquota"
+            state["latest_action_ts"] = parsed
+        # skipped and unknown records do not change state.
+    return states
+
+
+def _quota_cooldown_remaining_seconds(
+    backend: str,
+    *,
+    now: datetime | None = None,
+    path: Path | None = None,
+) -> int:
+    """Return remaining log-derived quota-cooldown seconds for a backend.
+
+    The reducer is read-only and degrades to zero on missing or malformed
+    telemetry. Only validated quota-error rows from the last 24 hours count;
+    success, timeout, and ordinary errors reset the streak. Probe quota rows
+    remain logged but do not inflate the streak.
+    """
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+    state = _quota_history_state(now=current, path=path).get(backend)
+    if state is None:
+        return 0
+    streak = int(state["streak"])
+    latest_quota = state["latest_normal_quota"]
+    if streak <= 0 or latest_quota is None:
+        return 0
+    window = min(
+        _QUOTA_COOLDOWN_INITIAL_SECONDS * (2 ** (streak - 1)),
+        _QUOTA_COOLDOWN_MAX_SECONDS,
+    )
+    expires = latest_quota.timestamp() + window
+    remaining = expires - current.timestamp()
+    if remaining <= 0:
+        return 0
+    return int(math.ceil(remaining))
+
+
+def _quota_health_backends(
+    *,
+    now: datetime | None = None,
+    path: Path | None = None,
+) -> dict[str, datetime]:
+    """Return backends whose most recent 24-hour action is a quota failure.
+
+    JSONL append order breaks timestamp ties. Probe quota rows are telemetry
+    evidence too, but do not inflate the cooldown streak.
+    """
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    else:
+        current = current.astimezone(UTC)
+    return {
+        backend: parsed
+        for backend, state in _quota_history_state(now=current, path=path).items()
+        if state["latest_action"] == "quota"
+        and (parsed := state["latest_action_ts"]) is not None
+    }
 
 
 @contextmanager
@@ -2353,9 +2620,15 @@ def _track_backend_call(
     start = time.monotonic()
     prompt_bytes = len(prompt.encode())
     outcome = "success"
+    error_kind: str | None = None
     error_snippet: str | None = None
     try:
         yield
+    except BackendQuotaError as exc:
+        outcome = "error"
+        error_kind = "quota"
+        error_snippet = str(exc)
+        raise
     except BackendTimeoutError as exc:
         outcome = "timeout"
         error_snippet = str(exc)
@@ -2392,6 +2665,7 @@ def _track_backend_call(
             fallback_reason=fallback_reason,
             mode=mode,
             timeout_seconds=timeout_seconds,
+            error_kind=error_kind,
         )
         _last_attempt_outcome = outcome
         _last_attempt_timeout = timeout_seconds
@@ -2491,7 +2765,7 @@ def run_agy(
     with _track_backend_call(
         "agy", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
     ):
-        return run_backend_command(cmd, timeout)
+        return run_backend_command(cmd, timeout, backend="agy")
 
 
 def run_copilot(

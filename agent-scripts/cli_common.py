@@ -837,6 +837,62 @@ class JsonlWriteError(Exception):
     path: Path
 
 
+def parse_utc_timestamp(value: object) -> datetime | None:
+    """Parse an ISO timestamp and normalize it to an aware UTC datetime.
+
+    Returns ``None`` for booleans, non-strings, missing timezone offsets,
+    malformed strings, and timestamps whose offsets overflow datetime
+    arithmetic. This is the shared journal/telemetry timestamp boundary.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            return None
+        return parsed.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def read_regular_file_tail(path: Path, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` from a regular file without blocking.
+
+    FIFO and device paths are refused. A read that starts mid-record drops
+    the partial first line, and an unusable/small tail yields no data.
+    """
+    if max_bytes <= 0:
+        return b""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return b""
+    try:
+        offset = 0
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return b""
+        size = os.lseek(fd, 0, os.SEEK_END)
+        offset = max(0, size - max_bytes)
+        os.lseek(fd, offset, os.SEEK_SET)
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return b""
+    finally:
+        os.close(fd)
+    if offset == 0:
+        return data
+    newline = data.find(b"\n")
+    return data[newline + 1 :] if newline != -1 else b""
+
+
 OnError = Literal["log", "silent", "raise"]
 
 

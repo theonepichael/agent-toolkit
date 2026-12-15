@@ -20,6 +20,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, redirect_stderr
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -655,6 +656,60 @@ class RunBackendCommandTests(unittest.TestCase):
             py("print('  output text  ')"), timeout=30
         )
         self.assertEqual(result, "output text")
+
+    @pytest.mark.regression(
+        "run-backend-command-backend-positional",
+        "TypeError: run_backend_command() takes 2 positional arguments but 3 were given",
+    )
+    def test_backend_identifier_accepts_positional_argument(self) -> None:
+        with patch.object(
+            llm_backends,
+            "_run_command",
+            return_value=(0, "ok", ""),
+        ):
+            result = llm_backends.run_backend_command(
+                ["agy", "--print"],
+                30,
+                "agy",
+            )
+        self.assertEqual(result, "ok")
+
+    def test_exit_zero_with_terminal_agy_quota_line_raises_quota_error(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        with patch.object(
+            llm_backends,
+            "_run_command",
+            return_value=(0, "partial text", corpus["quota"]["line"]),
+        ):
+            with self.assertRaises(llm_backends.BackendQuotaError):
+                llm_backends.run_backend_command(
+                    ["agy", "--print"],
+                    30,
+                    backend="agy",
+                )
+
+    def test_exit_zero_with_malformed_agy_line_raises_plain_error(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        with patch.object(
+            llm_backends,
+            "_run_command",
+            return_value=(0, "partial text", corpus["malformed"]["line"]),
+        ):
+            with self.assertRaises(llm_backends.BackendError) as cm:
+                llm_backends.run_backend_command(
+                    ["agy", "--print"],
+                    30,
+                    backend="agy",
+                )
+        self.assertNotIsInstance(cm.exception, llm_backends.BackendQuotaError)
 
     def test_31_nonzero_exit_raises_with_stderr(self) -> None:
         with self.assertRaises(llm_backends.BackendError) as cm:
@@ -1465,6 +1520,24 @@ class LogBackendCallTests(_LogPathRedirected):
         self.assertEqual(record["prompt_bytes"], 512)
         self.assertIn("ts", record)
 
+    @pytest.mark.regression(
+        "quota-error-kind-not-logged",
+        "TypeError: _log_backend_call() got an unexpected keyword argument "
+        "'error_kind'",
+    )
+    def test_quota_error_kind_is_additive_in_jsonl(self) -> None:
+        llm_backends._log_backend_call(
+            "agy",
+            "gemini",
+            "error",
+            0.1,
+            10,
+            error_snippet="agy account quota exhausted (HTTP 429)",
+            error_kind="quota",
+        )
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["error_kind"], "quota")
+
     def test_67_model_none_serializes_to_null(self) -> None:
         llm_backends._log_backend_call("opencode", None, "success", 0.5, 10)
         record = _read_jsonl(self.log_path)[0]
@@ -1666,6 +1739,28 @@ class TrackBackendCallTests(_LogPathRedirected):
             raise llm_backends.BackendError("exited 1: boom")
         record = _read_jsonl(self.log_path)[0]
         self.assertEqual(record["outcome"], "error")
+
+    @pytest.mark.regression(
+        "quota-track-call-error-kind",
+        "AttributeError: module 'llm_backends' has no attribute 'BackendQuotaError'",
+    )
+    def test_quota_exception_logs_quota_error_kind_end_to_end(self) -> None:
+        with (
+            self.assertRaises(llm_backends.BackendQuotaError),
+            llm_backends._track_backend_call(
+                "agy",
+                "gemini",
+                "p",
+                mode="text-only",
+                timeout_seconds=30,
+            ),
+        ):
+            raise llm_backends.BackendQuotaError(
+                "agy account quota exhausted (HTTP 429)"
+            )
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["outcome"], "error")
+        self.assertEqual(record["error_kind"], "quota")
 
     def test_74_unanticipated_exception_logs_error_and_reraises(self) -> None:
         # Not a BackendError at all -- proves the broad except in
@@ -1917,6 +2012,27 @@ class FallbackReasonTests(_LogPathRedirected):
                 return "ok"
 
         return run
+
+    def test_quota_cooled_backend_logs_skip_and_falls_through(self) -> None:
+        def runner(backend: str) -> str:
+            return "ok"
+
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda backend: 900 if backend == "agy" else 0,
+            ),
+            patch.object(llm_backends, "_log_backend_call") as log_skip,
+        ):
+            backend, out = llm_backends.run_with_fallback(
+                runner,
+                backends=["agy", "pi"],
+            )
+        self.assertEqual((backend, out), ("pi", "ok"))
+        log_skip.assert_called_once()
+        kwargs = log_skip.call_args.kwargs
+        self.assertEqual(kwargs["fallback_reason"], "quota_cooldown")
 
     def test_86_first_attempt_logs_no_fallback_reason(self) -> None:
         backend, out = llm_backends.run_with_fallback(self._runner({}), backends=["pi"])
@@ -3568,6 +3684,229 @@ class BackendErrorDetailTests(unittest.TestCase):
     # reachable only with the default budget, so restoring a small head/tail
     # limit (`limit=200`) fails this test instead of passing by luck.
     TRAILER = "[codex] flushing\n" * 40
+
+    @pytest.mark.regression(
+        "agy-recorded-quota-line-classifies",
+        "TypeError: _backend_failure() got an unexpected keyword argument 'backend'",
+    )
+    def test_agy_recorded_quota_line_raises_distinct_error(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr="progress\n" + corpus["quota"]["line"],
+            backend="agy",
+        )
+        self.assertIsInstance(exc, llm_backends.BackendQuotaError)
+        self.assertIsInstance(exc, llm_backends.BackendError)
+        self.assertNotIn("Resets in", str(exc))
+
+    @pytest.mark.regression(
+        "agy-malformed-line-fails-loudly",
+        "TypeError: _backend_failure() got an unexpected keyword argument 'backend'",
+    )
+    def test_agy_malformed_line_remains_plain_backend_error(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr=corpus["malformed"]["line"],
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+
+    def test_agy_not_found_fixture_is_plain_with_cause_visible(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr=corpus["not_found"]["line"],
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+        self.assertIn("NOT_FOUND", str(exc))
+
+    @pytest.mark.regression(
+        "agy-terminal-error-after-cleanup",
+        "AssertionError: 'BackendQuotaError' != 'BackendError'",
+    )
+    def test_agy_only_terminal_prefixed_line_is_structured(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr=corpus["quota"]["line"] + "\ncleanup complete",
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+
+    @pytest.mark.regression(
+        "agy-quota-in-stdout-only",
+        "AssertionError: 'BackendQuotaError' != 'BackendError'",
+    )
+    def test_agy_quota_payload_is_not_read_from_stdout(self) -> None:
+        corpus = json.loads(
+            (Path(__file__).parent / "fixtures" / "agy_error_corpus.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr="",
+            stdout=corpus["quota"]["line"],
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+
+    @pytest.mark.regression(
+        "agy-incomplete-quota-shape",
+        "AssertionError: 'BackendQuotaError' != 'BackendError'",
+    )
+    def test_agy_incomplete_quota_shape_is_plain_error(self) -> None:
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr='AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http"}',
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+
+    @pytest.mark.regression(
+        "grpc-quota-message-correct",
+        "AssertionError: 'HTTP 429' not found",
+    )
+    def test_grpc_quota_payload_keeps_grpc_cause(self) -> None:
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr=(
+                'AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429,'
+                '"code_kind":"grpc","retryable":true}'
+            ),
+            backend="agy",
+        )
+        self.assertIsInstance(exc, llm_backends.BackendQuotaError)
+        self.assertIn("gRPC", str(exc))
+
+    @pytest.mark.regression(
+        "agy-permission-before-structured-error",
+        "AssertionError: 'BackendError' != 'BackendToolPermissionDeniedError'",
+    )
+    def test_permission_denial_precedes_terminal_structured_error(self) -> None:
+        exc = llm_backends._backend_failure(
+            "exited 0",
+            stderr=(
+                "no output produced - a tool required the command permission; "
+                "re-run with --dangerously-skip-permissions\n"
+                'AGY_ERROR: {"status":"NOT_FOUND","error_code":404,'
+                '"code_kind":"http","retryable":false}'
+            ),
+            backend="agy",
+        )
+        self.assertIsInstance(exc, llm_backends.BackendToolPermissionDeniedError)
+
+    @pytest.mark.regression(
+        "agy-large-json-integer-loud-failure",
+        "ValueError: Exceeds the limit",
+    )
+    def test_agy_large_json_integer_fails_as_plain_error(self) -> None:
+        exc = llm_backends._backend_failure(
+            "exited 1",
+            stderr='AGY_ERROR: {"error_code":' + ("9" * 5000) + "}",
+            backend="agy",
+        )
+        self.assertIs(type(exc), llm_backends.BackendError)
+
+    @pytest.mark.regression(
+        "quota-cooldown-log-history",
+        "AttributeError: module 'llm_backends' has no attribute "
+        "'_quota_cooldown_remaining_seconds'",
+    )
+    def test_quota_cooldown_history_uses_latest_failure_and_expiry(self) -> None:
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "backend_calls.jsonl"
+            rows = [
+                {
+                    "ts": "2026-12-15T11:50:00+00:00",
+                    "backend": "agy",
+                    "outcome": "error",
+                    "error_kind": "quota",
+                },
+                {
+                    "ts": "2026-12-15T11:55:00+00:00",
+                    "backend": "agy",
+                    "outcome": "error",
+                    "error_kind": "quota",
+                },
+            ]
+            with path.open("w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row) + "\n")
+            remaining = llm_backends._quota_cooldown_remaining_seconds(
+                "agy", now=now, path=path
+            )
+        self.assertEqual(remaining, 25 * 60)
+
+    @pytest.mark.regression(
+        "quota-cooldown-exact-24h-boundary",
+        "AssertionError: 1500 != 600",
+    )
+    def test_quota_cooldown_excludes_exact_24h_boundary_row(self) -> None:
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "backend_calls.jsonl"
+            rows = [
+                {
+                    "ts": "2026-12-14T12:00:00+00:00",
+                    "backend": "agy",
+                    "outcome": "error",
+                    "error_kind": "quota",
+                },
+                {
+                    "ts": "2026-12-15T11:55:00+00:00",
+                    "backend": "agy",
+                    "outcome": "error",
+                    "error_kind": "quota",
+                },
+            ]
+            with path.open("w", encoding="utf-8") as fh:
+                for row in rows:
+                    fh.write(json.dumps(row) + "\n")
+            remaining = llm_backends._quota_cooldown_remaining_seconds(
+                "agy", now=now, path=path
+            )
+        self.assertEqual(remaining, 10 * 60)
+
+    @pytest.mark.regression(
+        "quota-cooldown-subsecond-floor",
+        "AssertionError: 899 != 900",
+    )
+    def test_quota_cooldown_rounds_partial_second_up(self) -> None:
+        now = datetime(2026, 12, 15, 11, 55, 14, 500000, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "backend_calls.jsonl"
+            row = {
+                "ts": "2026-12-15T11:55:14.000000+00:00",
+                "backend": "agy",
+                "outcome": "error",
+                "error_kind": "quota",
+            }
+            path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            remaining = llm_backends._quota_cooldown_remaining_seconds(
+                "agy", now=now, path=path
+            )
+        self.assertEqual(remaining, 15 * 60)
 
     @pytest.mark.regression(
         "backend-error-message-keeps-output-tail",

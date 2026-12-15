@@ -570,6 +570,33 @@ def _pool_skip_condition(backend: str, exc: BaseException) -> bool:
     )
 
 
+def _log_quota_cooldown_skip(
+    backend: str,
+    model: str | None,
+    prompt_bytes: int,
+    *,
+    mode: str,
+) -> None:
+    """Record one pre-dispatch skip for a quota-cooled backend."""
+    try:
+        llm_backends._log_backend_call(
+            backend,
+            model,
+            "skipped",
+            0.0,
+            prompt_bytes,
+            fallback_reason="quota_cooldown",
+            mode=mode,
+            timeout_seconds=None,
+            error_kind=None,
+        )
+    except Exception as exc_log:  # noqa: BLE001 — telemetry never raises
+        print(
+            f"[adversarial_review] quota cooldown skip logging failed: {exc_log}",
+            file=sys.stderr,
+        )
+
+
 def _log_pool_skip(
     backend: str,
     model: str | None,
@@ -3177,6 +3204,7 @@ def review_plan(
     # than a whole backend.
     failed_backends: list[str] = []
     round_failed_slots: list[tuple[str, str | None]] = []
+    quota_cooled: list[str] = []
 
     # A diff is code, not a plan: its context lines can look like the
     # review-debris headings sanitize_plan_text strips, so leave it whole.
@@ -3210,6 +3238,10 @@ def review_plan(
             size_rule_outs.append(exc)
             caught.append(exc)
             failures.append(f"{backend}: {exc}")
+        for backend in dict.fromkeys(quota_cooled):
+            reason = f"{backend}: quota cooldown"
+            if reason not in failures:
+                failures.append(reason)
         raise AllBackendsFailedError(
             f"all backends ruled out by payload size ({prompt_bytes} bytes) — "
             + "; ".join(failures),
@@ -3247,6 +3279,10 @@ def review_plan(
         attempts, family_dropped_models = _drop_author_family(
             attempts_all, filter_family, family_aliases
         )
+        if request.model_index is not None:
+            err = _validate_model_index(backend, request.model_index, os.environ)
+            if err:
+                raise ModelIndexConfigError(err)
         if not attempts_all:
             # Every pool model already quarantined in this process: name the
             # backend instead of passing over it silently.
@@ -3262,6 +3298,21 @@ def review_plan(
                 m or "the backend's default" for m in family_dropped_models
             )
             family_excluded.append(f"{backend} ({named})")
+            continue
+        remaining = llm_backends._quota_cooldown_remaining_seconds(backend)
+        if remaining > 0:
+            quota_cooled.append(backend)
+            model = attempts[0][1] if attempts else None
+            reason = f"{backend}: quota cooldown ({remaining}s remaining)"
+            passed_over.append(reason)
+            if verbose:
+                notices.append(f"[adversarial_review] {reason}")
+            _log_quota_cooldown_skip(
+                backend,
+                model,
+                prompt_bytes,
+                mode=mode,
+            )
             continue
         if backend == "pi" and prompt_bytes > llm_backends.PI_MAX_PROMPT_BYTES:
             exc = llm_backends.BackendPayloadSizeError(
@@ -3311,6 +3362,14 @@ def review_plan(
                         images=list(resolved_images) if resolved_images else None,
                     )
             except BackendError as exc:
+                if isinstance(exc, llm_backends.BackendQuotaError):
+                    reason = f"{backend}: quota exhausted"
+                    passed_over.append(reason)
+                    caught.append(exc)
+                    failures.append(reason)
+                    if verbose:
+                        notices.append(f"[adversarial_review] {reason}")
+                    break
                 # A timeout is a budget problem, not an outage: name the env
                 # var that raises the budget and the hard ceiling, so the next
                 # reader doesn't misdiagnose a slow backend as a dead one
@@ -3457,6 +3516,16 @@ def review_plan(
         # call this chain: drop any parked skip reason before the next
         # candidate's first attempt inherits it as its own fallback cause.
         llm_backends._pending_fallback_reason = None
+
+    if quota_cooled and len(quota_cooled) == len(candidates):
+        raise AllBackendsFailedError(
+            "all candidate backends are in quota cooldown — " + "; ".join(quota_cooled),
+            failures=tuple(),
+            errors=tuple(),
+            notices=tuple(notices),
+            failed_backends=tuple(),
+            failed_slots=tuple(),
+        )
 
     # "No reviewer of another family exists" is its own condition, and it is
     # the one the acceptance criteria name: nothing was dispatched, nothing was
@@ -3903,6 +3972,15 @@ panel. ``model_index`` is the pool index :func:`_attempts_for` named, or
 ``--backends`` roster, which keeps its pre-slot meaning: that backend's
 configured model, pool[0] or its single-model override).
 """
+
+
+def _uncooled_panel_backends(backends: Sequence[str]) -> list[str]:
+    """Drop backends that are inside the shared quota cooldown."""
+    return [
+        backend
+        for backend in dict.fromkeys(backends)
+        if llm_backends._quota_cooldown_remaining_seconds(backend) <= 0
+    ]
 
 
 def _panel_slots(
@@ -4891,7 +4969,18 @@ def run_panel(
         # Family-chosen roster: the caller named no backends, so a backend that
         # is not installed is not a "failure" to report — it simply offers no
         # families. Only the distinct-family floor can fail this path.
-        candidates = [b for b in BACKEND_PRIORITY if _usable(b)]
+        usable = [b for b in BACKEND_PRIORITY if _usable(b)]
+        cooled: list[str] = []
+        for backend in usable:
+            if llm_backends._quota_cooldown_remaining_seconds(backend) > 0:
+                cooled.append(backend)
+                _log_quota_cooldown_skip(
+                    backend,
+                    _resolved_model(backend, None),
+                    len(plan_text.encode("utf-8")),
+                    mode="text-only" if text_only else "grounded",
+                )
+        candidates = [b for b in usable if b not in cooled]
         chosen = _panel_slots(candidates, author_family, aliases, one_per_backend=False)
         if len(chosen) < 2:
             found = _panel_families(chosen, aliases)
@@ -4919,7 +5008,17 @@ def run_panel(
         # --author-model means here exactly what it means in `review`, though,
         # so a backend whose every configured model resolves to the author's
         # family is dropped rather than seated against the flag.
-        named = list(backends)
+        cooled_backends: list[str] = []
+        for backend in dict.fromkeys(backends):
+            if llm_backends._quota_cooldown_remaining_seconds(backend) > 0:
+                cooled_backends.append(backend)
+                _log_quota_cooldown_skip(
+                    backend,
+                    _resolved_model(backend, None),
+                    len(plan_text.encode("utf-8")),
+                    mode="text-only" if text_only else "grounded",
+                )
+        named = [backend for backend in backends if backend not in cooled_backends]
         kept = _panel_slots(named, author_family, aliases, one_per_backend=True)
         if len(kept) < 2:
             dropped = [
@@ -4933,6 +5032,12 @@ def run_panel(
                 if dropped
                 else ""
             )
+            if cooled_backends:
+                reason += (
+                    ("; " if reason else " -- ")
+                    + "quota-cooled: "
+                    + ", ".join(cooled_backends)
+                )
             raise PanelError(
                 "panel needs at least 2 panelists — " + (reason or "no panelists left")
             )
@@ -4941,6 +5046,9 @@ def run_panel(
 
     eligible: list[PanelSlot] = []
     for slot in slots:
+        if llm_backends._quota_cooldown_remaining_seconds(slot[0]) > 0:
+            failures.append(f"{labels[slot]} — round 1 (position): quota cooldown")
+            continue
         if _usable(slot[0]):
             eligible.append(slot)
         else:
@@ -5370,6 +5478,22 @@ def cmd_panel_worker(args: argparse.Namespace) -> None:
     prompt = Path(args.prompt_file).read_text(encoding="utf-8")
     mode = "text-only" if getattr(args, "text_only", False) else "grounded"
     target_dir = (getattr(args, "dir", None) or Path.cwd()).resolve()
+    if llm_backends._quota_cooldown_remaining_seconds(args.backend) > 0:
+        model = _resolved_model(
+            args.backend,
+            getattr(args, "model_index", None),
+        )
+        _log_quota_cooldown_skip(
+            args.backend,
+            model,
+            len(prompt.encode("utf-8")),
+            mode=mode,
+        )
+        print(
+            f"{args.backend}: quota cooldown",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     try:
         answer = _run_backend_once(
             args.backend,

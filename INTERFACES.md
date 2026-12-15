@@ -411,6 +411,8 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `color_enabled(stream: object) -> bool` — Return whether ANSI codes should be emitted to ``stream``.
   - `preview(message: str, *, quiet: bool = False) -> None` — Print a dry-run preview line.
   - `get_logger(name: str, *, verbose: bool = False, quiet: bool = False) -> logging.Logger` — Return a stderr-only diagnostic logger, a structured complement to vprint.
+  - `parse_utc_timestamp(value: object) -> datetime | None` — Parse an ISO timestamp and normalize it to an aware UTC datetime.
+  - `read_regular_file_tail(path: Path, max_bytes: int) -> bytes` — Read at most ``max_bytes`` from a regular file without blocking.
   - `append_jsonl(path: Path, record: dict[str, object], *, on_error: OnError = 'log', mode: int = 438, max_bytes: int | None = None) -> None` — Append one JSON record to ``path`` as a single JSONL line, opt-in failure reporting.
   - `atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``data``.
   - `atomic_write_text(path: Path, text: str, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``text``.
@@ -1331,6 +1333,8 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `class BackendPayloadSizeError(BackendError)` — A backend call was rejected before invocation because the payload exceeds the maximum size known to work reliably for that backend.
   - `class BackendToolUseError(BackendError)` — A backend answered with a tool-use transcript instead of a critique.
   - `class BackendModelPolicyError(BackendError)` — A backend rejected a model because the ACCOUNT cannot select models through the model flag -- an entitlement failure, not a bad model id.
+  - `class BackendQuotaError(BackendError)` — A backend call failed because an account quota was exhausted.
+  - `class BackendQuotaCooldownError(BackendError)` — Every candidate backend is inside a log-derived quota cooldown.
   - `class BackendToolPermissionDeniedError(BackendError)` — A backend's tool use was auto-denied, so it produced no output.
   - `class ImageValidationError(ValueError)` — An image request failed validation (path, count, size, or format).
 - Public classes:
@@ -1352,7 +1356,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `eligible_backends(mode: str = 'text-only') -> list[str]` — Backends that are installed AND meet the isolation contract, in priority order.
   - `resolve_backend(mode: str = 'text-only') -> str | None` — Return the highest-priority eligible backend, or ``None`` if none is.
   - `run_with_fallback(runner: 'Callable[[str], str]', *, backends: list[str] | None = None) -> tuple[str, str]` — Try each eligible backend in turn; return ``(backend, output)``.
-  - `run_backend_command(cmd: list[str], timeout: float) -> str` — Run a backend CLI command and return its critique/prose text.
+  - `run_backend_command(cmd: list[str], timeout: float, backend: str | None = None) -> str` — Run a backend CLI command and return its critique/prose text.
   - `run_codex(prompt: str, *, model: str | None = None, timeout: float = 120, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Codex CLI non-interactively and return its critique text.
   - `run_agy(prompt: str, *, model: str, timeout: float, mode: str = 'text-only', target_dir: Path | None = None) -> str` — Run the ``agy`` backend with the given model and return its text output.
   - `run_copilot(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its text output.
