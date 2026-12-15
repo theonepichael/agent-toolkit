@@ -32,12 +32,15 @@ the end-to-end audit coverage through the unchanged entrypoint.
 
 import ast
 import fnmatch
+import hashlib
 import json
 import os
+import stat
 import tomllib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypeGuard
 
 import agent_toolkit_paths
 import harness_spec
@@ -483,6 +486,74 @@ def read_manifest_entries(path: Path) -> list[dict[str, object]]:
     return entries
 
 
+@dataclass(frozen=True)
+class ComposedCopyBaseline:
+    """Strict ownership record for one composed-instructions destination."""
+
+    state: str
+    sha256: str | None = None
+    error_text: str | None = None
+
+
+def is_valid_composed_sha256(digest: object) -> TypeGuard[str]:
+    """Return whether an object is a lowercase 64-character SHA-256."""
+    return (
+        isinstance(digest, str)
+        and len(digest) == 64
+        and all(char in "0123456789abcdef" for char in digest)
+    )
+
+
+def inspect_composed_copy_manifest(
+    manifest_path: Path, dest: Path
+) -> ComposedCopyBaseline:
+    """Inspect exact-destination copy history for drift-safe composition.
+
+    This intentionally differs from ``read_manifest_entries``: compose and
+    audit can only use a baseline they can trust, while rollback keeps the
+    tolerant reader that survives unrelated truncated history.
+    """
+    try:
+        text = manifest_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ComposedCopyBaseline("missing")
+    except (OSError, UnicodeDecodeError) as exc:
+        return ComposedCopyBaseline("manifest-error", error_text=str(exc))
+
+    dest_text = str(dest)
+    latest_sha: str | None = None
+    found = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            parsed = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        if parsed.get("kind") != "file-copied" or parsed.get("dest") != dest_text:
+            continue
+        found = True
+        if "sha256" not in parsed:
+            latest_sha = None
+            continue
+        digest = parsed.get("sha256")
+        if not is_valid_composed_sha256(digest):
+            return ComposedCopyBaseline(
+                "manifest-error",
+                error_text="manifest contains an invalid composed-file digest",
+            )
+        latest_sha = digest
+
+    if not found:
+        return ComposedCopyBaseline("missing")
+    if latest_sha is not None:
+        return ComposedCopyBaseline("digest", sha256=latest_sha)
+    return ComposedCopyBaseline("legacy")
+
+
 def format_path(path: Path, home: Path) -> str:
     """Render ``path`` with the home directory shortened back to ``~``.
 
@@ -657,6 +728,7 @@ class LinkFinding:
     managed_dir_decl: str | None = None
     entry_kind: str | None = None
     error_text: str | None = None
+    drift: str | None = None
     source_missing: bool = False
     importers: tuple[str, ...] = ()
 
@@ -758,7 +830,12 @@ def collect_link_findings(
         ),
         manifest_entries=entries,
     )
-    stale = check_composed_instructions(links, repo_root=repo_root, home=home)
+    stale = check_composed_instructions(
+        links,
+        repo_root=repo_root,
+        home=home,
+        manifest_file=manifest_file,
+    )
     return LinkAuditResult(
         findings=[*applicable, *orphaned, *unmanaged, *stale],
         foreign=foreign,
@@ -843,13 +920,33 @@ def render_findings(
                     "but no links.toml entry produces it"
                 )
         elif finding.kind == CHECK_BUCKET_STALE_COMPOSED:
-            reason = (
-                f"could not be checked ({finding.error_text})"
-                if finding.error_text is not None
-                else "no longer matches CORE_INSTRUCTIONS.md plus "
-                "personal-instructions.md"
-            )
-            detail = f"{reason}; run install.py to recompose it"
+            if finding.drift == "external-drift":
+                detail = (
+                    "external-drift: contains content not written by the last recorded toolkit "
+                    "composition; move only the external block into the resolved "
+                    "personal overlay, remove this generated file, and rerun"
+                )
+            elif finding.drift == "unknown-drift":
+                detail = (
+                    "unknown-drift: differs from the current composition and has no trusted "
+                    "recorded digest; remove or restore the generated file after "
+                    "preserving external text, then rerun"
+                )
+            elif finding.drift == "manifest-error":
+                detail = f"manifest-error: history manifest could not be checked ({finding.error_text})"
+            elif finding.drift == "live-error":
+                detail = (
+                    f"live-error: composed file could not be read or is not a regular "
+                    f"file ({finding.error_text}); repair or restore it before rerunning"
+                )
+            else:
+                reason = (
+                    f"could not be checked ({finding.error_text})"
+                    if finding.error_text is not None
+                    else "no longer matches CORE_INSTRUCTIONS.md plus "
+                    "personal-instructions.md"
+                )
+                detail = f"{reason}; run install.py to recompose it"
         else:
             raise ValueError(f"unknown finding kind: {finding.kind}")
         buckets[finding.kind].append(f"{format_path(finding.path)} — {detail}")
@@ -1010,8 +1107,28 @@ def personal_overlay_composed_target(home: Path) -> Path:
     return home / "dotfiles" / "claude" / "global-instructions.md"
 
 
+def read_regular_file(path: Path) -> tuple[str, bytes | None, str | None]:
+    """Read a regular file while distinguishing absence, special paths, and errors."""
+    try:
+        live_stat = path.lstat()
+    except FileNotFoundError:
+        return "missing", None, None
+    except OSError as exc:
+        return "error", None, str(exc)
+    if not stat.S_ISREG(live_stat.st_mode):
+        return "error", None, "path is not a regular file"
+    try:
+        return "present", path.read_bytes(), None
+    except OSError as exc:
+        return "error", None, str(exc)
+
+
 def check_composed_instructions(
-    links: Iterable[tuple[Path, Path, str, bool]], *, repo_root: Path, home: Path
+    links: Iterable[tuple[Path, Path, str, bool]],
+    *,
+    repo_root: Path,
+    home: Path,
+    manifest_file: Path,
 ) -> list[LinkFinding]:
     """Flag a composed instructions file that no longer matches core + overlay.
 
@@ -1025,20 +1142,57 @@ def check_composed_instructions(
         for src, _dest, rel, applicable in links
     ):
         return []
-    if not composed.exists():
-        return []  # every linking destination already reports broken-source
+    live_state, current, live_error = read_regular_file(composed)
+    if live_state == "missing":
+        return []
+    if live_state == "error":
+        return [
+            LinkFinding(
+                CHECK_BUCKET_STALE_COMPOSED,
+                composed,
+                error_text=live_error,
+                drift="live-error",
+            )
+        ]
+    baseline = inspect_composed_copy_manifest(manifest_file, composed)
+    if baseline.state == "manifest-error":
+        return [
+            LinkFinding(
+                CHECK_BUCKET_STALE_COMPOSED,
+                composed,
+                error_text=baseline.error_text,
+                drift="manifest-error",
+            )
+        ]
     try:
         want = compose_instructions(
             (repo_root / PERSONAL_OVERLAY_SRC_REL).read_text(encoding="utf-8"),
             personal_instructions_path(home).read_text(encoding="utf-8"),
-        )
-        current = composed.read_bytes() == want.encode("utf-8")
-        error = None
+        ).encode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
-        current, error = False, str(exc)
-    if current:
+        return [LinkFinding(CHECK_BUCKET_STALE_COMPOSED, composed, error_text=str(exc))]
+    if current == want:
         return []
-    return [LinkFinding(CHECK_BUCKET_STALE_COMPOSED, composed, error_text=error)]
+    if baseline.state == "digest":
+        live_digest = hashlib.sha256(current).hexdigest()
+        if live_digest == baseline.sha256:
+            return [LinkFinding(CHECK_BUCKET_STALE_COMPOSED, composed)]
+        return [
+            LinkFinding(
+                CHECK_BUCKET_STALE_COMPOSED,
+                composed,
+                error_text="contents differ from the last recorded toolkit composition",
+                drift="external-drift",
+            )
+        ]
+    return [
+        LinkFinding(
+            CHECK_BUCKET_STALE_COMPOSED,
+            composed,
+            error_text="no trusted recorded digest for the composed file",
+            drift="unknown-drift",
+        )
+    ]
 
 
 def scan_importers(import_dir: Path, module_name: str) -> list[str]:

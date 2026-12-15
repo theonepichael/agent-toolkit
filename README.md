@@ -96,6 +96,12 @@ The composed copy is a snapshot: after a core or overlay edit, re-run the
 installer. Until then `--check-links` reports it as `stale-composed`, and the
 SessionStart link check prints the same.
 
+On a toolkit-managed machine, run RTK setup with `rtk init --hook-only`.
+Put any RTK instruction text you intend to keep in
+`~/.agent-toolkit/personal-instructions.md` (or `$AGENT_TOOLKIT_HOME/personal-instructions.md`)
+rather than editing the generated composed instructions file. The installer
+refuses to overwrite external drift in that generated file.
+
 To commit an intentional SessionStart hook-group drop without disabling the rest of the hook:
 
 ```bash

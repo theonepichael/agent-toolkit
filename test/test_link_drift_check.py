@@ -382,7 +382,7 @@ class CacheTests(unittest.TestCase):
         self.assertEqual(self.fx.check(), "")
         # Recomputed and rewritten in the new shape.
         data = json.loads(self.cache_file.read_text())
-        self.assertEqual(data["schema"], 2)
+        self.assertEqual(data["schema"], 3)
 
 
 class UninstalledImportedTests(unittest.TestCase):

@@ -674,6 +674,184 @@ def test_rerun_recomposes_an_edited_overlay_and_relinks_core_once_removed(
     assert dest.readlink() == REPO_ROOT / CORE_REL
 
 
+@pytest.mark.regression(
+    "composed-instructions-external-drift",
+    "AssertionError: assert 0 == 1",
+)
+def test_external_drift_in_composed_instructions_is_reported_and_preserved(
+    home, links, offline_install, capsys
+) -> None:
+    _overlay(home)
+    ctx = make_ctx(home, harnesses=INSTRUCTION_HARNESSES)
+    assert install.run_install(ctx, links) == 0
+
+    composed = _composed(home)
+    external = composed.read_text() + "\n<!-- external rtk block -->\n"
+    composed.write_text(external)
+    capsys.readouterr()
+
+    rerun = make_ctx(home, harnesses=INSTRUCTION_HARNESSES)
+    assert install.run_install(rerun, links) == 1
+
+    assert composed.read_text() == external
+    skip_text = "\n".join(rerun.reporter.skipped)
+    assert "drift" in skip_text
+    assert "move only" in skip_text
+    assert "remove" in skip_text
+    assert "rerun" in skip_text
+    for rel in INSTRUCTION_DESTS:
+        assert (home / rel).is_symlink()
+        assert (home / rel).readlink() == composed
+    out = capsys.readouterr().out
+    assert "CORE_INSTRUCTIONS.md" in out
+    assert "personal-instructions.md" in out
+
+
+def test_drift_does_not_prune_other_instruction_symlinks(
+    home, links, offline_install
+) -> None:
+    _overlay(home)
+    assert install.run_install(
+        make_ctx(home, harnesses=INSTRUCTION_HARNESSES),
+        links,
+    ) == 0
+
+    composed = _composed(home)
+    copilot_dest = home / ".copilot" / "copilot-instructions.md"
+    assert copilot_dest.is_symlink()
+    composed.write_text(composed.read_text() + "\n<!-- external rtk block -->\n")
+
+    assert install.run_install(
+        make_ctx(home, harnesses=("claude",)),
+        links,
+    ) == 1
+
+    assert copilot_dest.is_symlink()
+    assert copilot_dest.readlink() == composed
+
+
+def test_legacy_composed_record_establishes_baseline_without_rewriting(
+    home, links, offline_install
+) -> None:
+    overlay = _overlay(home)
+    ctx = make_ctx(home)
+    assert install.run_install(ctx, links) == 0
+
+    composed = _composed(home)
+    entries: list[dict[str, object]] = []
+    for line in ctx.manifest.path.read_text(encoding="utf-8").splitlines():
+        entry = json.loads(line)
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "file-copied"
+            and entry.get("dest") == str(composed)
+        ):
+            entry.pop("sha256", None)
+        entries.append(entry)
+    ctx.manifest.path.write_text(
+        "".join(json.dumps(entry) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+
+    original_mtime = composed.stat().st_mtime_ns
+    assert install.run_install(make_ctx(home), links) == 0
+    assert composed.stat().st_mtime_ns == original_mtime
+
+    overlay.write_text("## Personal Policy\n\nchanged\n")
+    assert install.run_install(make_ctx(home), links) == 0
+    assert composed.read_text().endswith("\n\nchanged\n")
+
+
+def test_legacy_composed_mismatch_fails_closed(
+    home, links, offline_install
+) -> None:
+    _overlay(home)
+    ctx = make_ctx(home)
+    assert install.run_install(ctx, links) == 0
+
+    composed = _composed(home)
+    external = composed.read_text() + "\n<!-- external rtk block -->\n"
+    composed.write_text(external)
+    entries: list[dict[str, object]] = []
+    for line in ctx.manifest.path.read_text(encoding="utf-8").splitlines():
+        entry = json.loads(line)
+        if (
+            isinstance(entry, dict)
+            and entry.get("kind") == "file-copied"
+            and entry.get("dest") == str(composed)
+        ):
+            entry.pop("sha256", None)
+        entries.append(entry)
+    ctx.manifest.path.write_text(
+        "".join(json.dumps(entry) + "\n" for entry in entries),
+        encoding="utf-8",
+    )
+
+    rerun = make_ctx(home)
+    assert install.run_install(rerun, links) == 1
+    assert composed.read_text() == external
+    skip_text = "\n".join(rerun.reporter.skipped)
+    assert "drift" in skip_text
+    assert "move only" in skip_text
+
+
+def test_drifted_dry_run_leaves_file_and_manifest_unchanged(
+    home, links, offline_install
+) -> None:
+    _overlay(home)
+    ctx = make_ctx(home)
+    assert install.run_install(ctx, links) == 0
+
+    composed = _composed(home)
+    external = composed.read_text() + "\n<!-- external rtk block -->\n"
+    composed.write_text(external)
+    manifest = ctx.manifest.path
+    manifest_before = manifest.read_bytes()
+
+    rerun = make_ctx(home, dry_run=True)
+    assert install.run_install(rerun, links) == 1
+    assert composed.read_text() == external
+    assert manifest.read_bytes() == manifest_before
+
+
+def test_composed_symlink_fails_closed(
+    home, links, offline_install
+) -> None:
+    _overlay(home)
+    assert install.run_install(make_ctx(home), links) == 0
+
+    composed = _composed(home)
+    composed.unlink()
+    target = composed.parent / "external-target.md"
+    target.write_text("do not replace\n")
+    composed.symlink_to(target)
+
+    rerun = make_ctx(home)
+    assert install.run_install(rerun, links) == 1
+    assert composed.is_symlink()
+    assert composed.readlink() == target
+
+
+def test_digest_append_failure_is_reported(
+    home, links, offline_install, monkeypatch
+) -> None:
+    _overlay(home)
+    assert install.run_install(make_ctx(home), links) == 0
+
+    composed = _composed(home)
+    composed.unlink()
+
+    def fail_record_copy(self, dest, *, sha256=None):
+        raise OSError("manifest append failed")
+
+    monkeypatch.setattr(install.Manifest, "record_copy", fail_record_copy)
+    rerun = make_ctx(home)
+    assert install.run_install(rerun, links) == 1
+    assert "could not record composed-file digest" in "\n".join(
+        rerun.reporter.skipped
+    )
+
+
 def test_unreadable_overlay_fails_the_run_and_leaves_the_links_alone(
     home, links, offline_install
 ):

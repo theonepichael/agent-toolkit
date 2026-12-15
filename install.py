@@ -32,6 +32,7 @@ Requires Python 3.12+.
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -234,7 +235,9 @@ usage: ./install.sh --harness=<claude,copilot,opencode,agy,pi,codex>[,...]|all [
               instructions file (written when
               <toolkit-root>/personal-instructions.md exists) that no longer
               matches CORE_INSTRUCTIONS.md plus that overlay — a core or
-              overlay edit since the last install.
+              overlay edit since the last install, external drift, unknown
+              drift without a trusted digest, an unreadable manifest, or a
+              live file that is not a readable regular file.
               No other flag may be combined with --check-links.
               Exits 0 when nothing is wrong, 1 when any bucket finding is
               non-empty, 2 if links.toml itself cannot be read.
@@ -316,7 +319,8 @@ class Manifest:
     Entry kinds:
         ``run``               ``timestamp``, ``profile``
         ``symlink-created``   ``dest``, ``src`` (the link's recorded target)
-        ``file-copied``       ``dest``
+        ``file-copied``       ``dest``, optional ``sha256`` for composed
+                              instructions
         ``file-backed-up``    ``dest``, ``backup``
         ``package-installed`` ``name`` (historical ledgers only — no longer
                               written, but ``--rollback`` still reports them)
@@ -343,9 +347,14 @@ class Manifest:
         """Record a symlink this run created, along with what it points at."""
         self._record({"kind": "symlink-created", "dest": str(dest), "src": str(src)})
 
-    def record_copy(self, dest: Path) -> None:
-        """Record a file this run created by copying or downloading."""
-        self._record({"kind": "file-copied", "dest": str(dest)})
+    def record_copy(self, dest: Path, *, sha256: str | None = None) -> None:
+        """Record a file this run created, optionally with a content digest."""
+        entry: dict[str, object] = {"kind": "file-copied", "dest": str(dest)}
+        if sha256 is not None:
+            if not link_inspect.is_valid_composed_sha256(sha256):
+                raise ValueError("sha256 must be 64 lowercase hexadecimal characters")
+            entry["sha256"] = sha256
+        self._record(entry)
 
     def record_backup(self, dest: Path, backup: Path) -> None:
         """Record a pre-existing file this run moved aside."""
@@ -1572,8 +1581,9 @@ def compose_personal_instructions(
     global instructions file, so the two are joined into
     ``<toolkit-root>/generated/CORE_INSTRUCTIONS.md``, which the instruction
     destinations then link (``link_inspect.instructions_source``). Rewritten
-    whenever it differs, like ``sync_codex_rules``; the overlay itself is
-    only ever read. Must run before :func:`install_symlinks`, and only
+    only when the live file matches its recorded toolkit digest or is missing;
+    external drift is reported and left in place. The overlay itself is only
+    ever read. Must run before :func:`install_symlinks`, and only
     composes when an applicable row in ``links`` links the instructions, so
     no run writes a file nothing links.
 
@@ -1603,12 +1613,53 @@ def compose_personal_instructions(
     except (OSError, UnicodeDecodeError) as exc:
         ctx.reporter.skip("personal instructions", f"could not read input: {exc}")
         return False
-    try:
-        current = dest.read_bytes() if dest.is_file() else None
-    except OSError:
-        current = None
+
+    want_sha = hashlib.sha256(want).hexdigest()
+    live_state, current, live_error = link_inspect.read_regular_file(dest)
+    if live_state == "error":
+        ctx.reporter.skip(
+            "personal instructions",
+            f"could not read composed file {ctx.display(dest)}: {live_error}",
+        )
+        return False
+
+    baseline = link_inspect.inspect_composed_copy_manifest(ctx.manifest.path, dest)
+    if baseline.state == "manifest-error":
+        ctx.reporter.skip(
+            "personal instructions",
+            f"could not verify composed-file manifest for {ctx.display(dest)}: "
+            f"{baseline.error_text}",
+        )
+        return False
+
     if current == want:
+        if baseline.state == "digest" and baseline.sha256 == want_sha:
+            return True
+        if not ctx.opts.dry_run:
+            try:
+                ctx.manifest.record_copy(dest, sha256=want_sha)
+            except (OSError, ValueError) as exc:
+                ctx.reporter.skip(
+                    "personal instructions",
+                    f"could not record composed-file digest for "
+                    f"{ctx.display(dest)}: {exc}",
+                )
+                return False
         return True
+
+    if current is not None:
+        live_sha = hashlib.sha256(current).hexdigest()
+        if baseline.state == "digest" and live_sha == baseline.sha256:
+            pass
+        else:
+            ctx.reporter.skip(
+                "personal instructions",
+                f"composed instructions drift in {ctx.display(dest)}; move only "
+                f"the external text into {ctx.display(overlay)}, remove "
+                f"{ctx.display(dest)}, then rerun",
+            )
+            return False
+
     if ctx.opts.dry_run:
         _preview(
             f"would compose {ctx.display(dest)} ← {ctx.display(core)} + "
@@ -1621,7 +1672,14 @@ def compose_personal_instructions(
     except OSError:
         ctx.reporter.skip("personal instructions", "write failed")
         return False
-    ctx.manifest.record_copy(dest)
+    try:
+        ctx.manifest.record_copy(dest, sha256=want_sha)
+    except (OSError, ValueError) as exc:
+        ctx.reporter.skip(
+            "personal instructions",
+            f"could not record composed-file digest for {ctx.display(dest)}: {exc}",
+        )
+        return False
     cli_common.qprint(
         PALETTE.ok(f"  composed {ctx.display(dest)}"), quiet=ctx.opts.quiet
     )
@@ -2838,7 +2896,10 @@ def _check_unmanaged_files(
 
 
 def _cleanup_orphaned_links(
-    ctx: Context, links: Sequence[tuple[Path, Path, str, bool]]
+    ctx: Context,
+    links: Sequence[tuple[Path, Path, str, bool]],
+    *,
+    preserve: set[Path] | None = None,
 ) -> None:
     """Remove every orphaned symlink this run finds, plus its manifest entry.
 
@@ -2850,6 +2911,8 @@ def _cleanup_orphaned_links(
     pointer, never real content, so this is safe to do without asking.
     """
     orphans = _find_orphaned_links(ctx, links)
+    if preserve:
+        orphans = [dest for dest in orphans if dest not in preserve]
     if not orphans:
         return
 
@@ -3142,11 +3205,34 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
 
     if compose_personal_instructions(ctx, links):
         install_symlinks(ctx, links)
+        preserve: set[Path] | None = None
     else:
         rel = link_inspect.PERSONAL_OVERLAY_SRC_REL
         install_symlinks(ctx, [link for link in links if link[2] != rel])
+        preserve = {
+            dest for _src, dest, row_rel, _applicable in links if row_rel == rel
+        }
+        composed = link_inspect.composed_instructions_path(ctx.home)
+        core = ctx.repo_root / rel
     migrate_herdr_hook_ownership(ctx)
-    _cleanup_orphaned_links(ctx, links)
+    try:
+        if preserve is not None:
+            for entry in ctx.manifest.entries():
+                if entry.get("kind") != "symlink-created":
+                    continue
+                recorded_dest = entry.get("dest")
+                recorded_src = entry.get("src")
+                if recorded_dest is not None and recorded_src in (
+                    str(composed),
+                    str(core),
+                ):
+                    preserve.add(Path(str(recorded_dest)))
+        _cleanup_orphaned_links(ctx, links, preserve=preserve)
+    except (OSError, UnicodeDecodeError) as exc:
+        ctx.reporter.skip(
+            "orphan cleanup",
+            f"could not read the history manifest: {exc}",
+        )
     run_data_transforms(ctx)
     sync_codex_skills(ctx)
     sync_codex_rules(ctx)

@@ -1275,6 +1275,7 @@ link_inspect.py — link inspection, path classification, drift finding, and the
 - Public classes:
   - `class LinkSpec` — One row of ``links.toml``: a repo file and where it gets linked.
   - `class ManagedDirSpec` — One row of ``links.toml``: a directory this repo owns exclusively.
+  - `class ComposedCopyBaseline` — Strict ownership record for one composed-instructions destination.
   - `class LinkFinding` — One render-free audit finding with structured, kind-specific facts.
   - `class LinkAuditResult` — What one full link audit produced: typed findings plus the aggregates that are deliberately *not* findings (see :func:`check_applicable_links` for ``foreign``).
 - Public functions:
@@ -1294,6 +1295,8 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `detect_wsl(system: str) -> bool` — Return whether this is a WSL kernel (as opposed to native Linux).
   - `manifest_path(home: Path) -> Path` — Return the history-manifest path installs write under ``home``.
   - `read_manifest_entries(path: Path) -> list[dict[str, object]]` — Read every recorded entry from a history manifest, oldest first.
+  - `is_valid_composed_sha256(digest: object) -> TypeGuard[str]` — Return whether an object is a lowercase 64-character SHA-256.
+  - `inspect_composed_copy_manifest(manifest_path: Path, dest: Path) -> ComposedCopyBaseline` — Inspect exact-destination copy history for drift-safe composition.
   - `format_path(path: Path, home: Path) -> str` — Render ``path`` with the home directory shortened back to ``~``.
   - `link_applies(spec: LinkSpec, *, harnesses: Iterable[str], is_mac: bool, is_linux: bool, is_wsl: bool, profile: str) -> bool` — Return whether ``spec`` should be linked for this machine/options.
   - `iter_concrete_links(spec: LinkSpec, *, repo_root: Path, home: Path) -> Iterator[tuple[Path, Path, str]]` — Expand one ``links.toml`` row into concrete ``(src, dest, relative_src)`` triples.
@@ -1307,7 +1310,8 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `compose_instructions(core_text: str, overlay_text: str) -> str` — Core, the do-not-edit marker, then the overlay, each unmodified.
   - `instructions_source(repo_root: Path, home: Path) -> Path` — What the instruction destinations link: the composed file when an overlay exists (any entry at its path, so a non-file there fails loudly at compose time instead of silently linking bare core), else the core.
   - `personal_overlay_composed_target(home: Path) -> Path` — The file dotfiles actually composes and links ``PERSONAL_OVERLAY_SRC_REL``'s destinations to while it still provisions them on a machine with both repos checked out; the audit accepts it as correct until then.
-  - `check_composed_instructions(links: Iterable[tuple[Path, Path, str, bool]], *, repo_root: Path, home: Path) -> list[LinkFinding]` — Flag a composed instructions file that no longer matches core + overlay.
+  - `read_regular_file(path: Path) -> tuple[str, bytes | None, str | None]` — Read a regular file while distinguishing absence, special paths, and errors.
+  - `check_composed_instructions(links: Iterable[tuple[Path, Path, str, bool]], *, repo_root: Path, home: Path, manifest_file: Path) -> list[LinkFinding]` — Flag a composed instructions file that no longer matches core + overlay.
   - `scan_importers(import_dir: Path, module_name: str) -> list[str]` — Return the installed modules in ``import_dir`` that import ``module_name``.
   - `check_applicable_links(links: Sequence[tuple[Path, Path, str, bool]], *, repo_root: Path, manifest_entries: Iterable[dict[str, object]] = (), report_uninstalled: bool = False, home: Path | None = None, specs: Sequence[LinkSpec] | None = None, force_uninstalled: bool = False) -> tuple[list[LinkFinding], dict[Path, int]]` — Report inconsistencies on destinations in scope for this machine.
   - `find_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[Path]` — Return manifest-recorded symlink destinations no current entry produces.

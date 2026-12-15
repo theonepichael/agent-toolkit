@@ -30,15 +30,13 @@ nothing to have running. Also silent when the audit cannot run at all
 (links.toml missing or malformed): a broken checker must not itself become
 a session-start warning about the checker rather than the machine.
 
-One bucket prints louder than the summary: ``uninstalled-imported`` — a
-never-installed .py module that an installed sibling imports, so the importer
-would fail with ModuleNotFoundError on any sys.path holding the unlinked
-directory (the 2026-09-22 agent_toolkit_paths incident) — renders its full
-message, naming the importers and the absolute-path fix command, on every
-run even under ``--quiet``. The cache replay includes it: the buckets are
-cached verbatim, and the cache key hashes the installed Python modules'
-contents so an importer edit (adding or removing such an import) raises and
-lowers the escalation instead of replaying stale.
+Two finding classes print louder than the summary: ``uninstalled-imported``
+renders its full importer and fix command on every run, and
+``stale-composed`` renders external-drift, unknown-drift, manifest-error, or
+live-error recovery detail. Both print even under ``--quiet``. The cache
+replay includes them: the buckets are cached verbatim, and the cache key hashes
+the installed Python modules' contents so relevant edits invalidate stale
+escalations.
 
 A fingerprint cache memoizes the findings keyed on the exact state of
 links.toml, this file, install.py, link_inspect.py, the history manifest,
@@ -77,7 +75,7 @@ _CACHE_REPO_DIRNAME: str = "agent-toolkit"
 _CACHE_FILENAME: str = "link-drift-check-cache.json"
 # Bumped whenever the payload shape changes; an entry without a matching
 # marker is a miss, never misread across schema edits.
-_CACHE_SCHEMA: int = 2
+_CACHE_SCHEMA: int = 3
 
 # Repo-side files whose content the findings depend on. links.toml holds the
 # rows themselves; the other three are the code that interprets them (the
@@ -273,12 +271,19 @@ def _summary(buckets: dict[str, list[str]]) -> str:
     return "; ".join(named) if named else "see the full audit"
 
 
-def _report(findings: dict[str, list[str]], quiet: bool, repo: Path) -> None:
+def _report(
+    findings: dict[str, list[str]],
+    escalations: list[str],
+    quiet: bool,
+    repo: Path,
+) -> None:
     summary = _summary(findings)
     cli_common.qprint(
         f"links: {summary} — run `python3 {repo}/install.py --check-links`",
         quiet=quiet,
     )
+    for message in escalations:
+        print(message)
     for message in findings.get(link_inspect.CHECK_BUCKET_UNINSTALLED_IMPORTED, ()):
         # The escalation is essential output, not a note: a failing importer
         # breaks session-start code, so it prints even under --quiet, and on
@@ -293,7 +298,7 @@ def _audit(
     repo: Path,
     home: Path,
     machine: tuple[bool, bool, bool],
-) -> dict[str, list[str]] | None:
+) -> tuple[dict[str, list[str]], list[str]] | None:
     """Run the shared audit in-process and render its buckets, or None.
 
     Consumes the typed result API (``collect_link_findings``) and renders
@@ -322,11 +327,27 @@ def _audit(
         )
     except (OSError, ValueError, TypeError):
         return None
-    return link_inspect.render_findings(
+
+    def format_path(path: Path) -> str:
+        return link_inspect.format_path(path, home)
+
+    findings = link_inspect.render_findings(
         result.findings,
-        lambda path: link_inspect.format_path(path, home),
+        format_path,
         repo_root=repo,
     )
+    escalations: list[str] = []
+    for finding in result.findings:
+        if finding.kind == link_inspect.CHECK_BUCKET_STALE_COMPOSED and finding.drift:
+            rendered = link_inspect.render_findings(
+                [finding],
+                format_path,
+                repo_root=repo,
+            )
+            messages = rendered.get(link_inspect.CHECK_BUCKET_STALE_COMPOSED, [])
+            if messages:
+                escalations.append(messages[0])
+    return findings, escalations
 
 
 def cmd_check(
@@ -367,12 +388,28 @@ def cmd_check(
         ):
             if cached_entry["exit"] == 0:
                 return
-            _report(cached_entry["buckets"], quiet, repo)  # type: ignore[arg-type]
+            raw_escalations = cached_entry.get("escalations", [])
+            escalations = (
+                [
+                    str(message)
+                    for message in raw_escalations
+                    if isinstance(message, str)
+                ]
+                if isinstance(raw_escalations, list)
+                else []
+            )
+            _report(
+                cached_entry["buckets"],
+                escalations,
+                quiet,
+                repo,
+            )  # type: ignore[arg-type]
             return
 
-    findings = _audit(specs, managed_dirs, repo, home, machine or _machine_facts())
-    if findings is None:
+    audit = _audit(specs, managed_dirs, repo, home, machine or _machine_facts())
+    if audit is None:
         return
+    findings, escalations = audit
 
     exit_code = (
         1 if any(findings[bucket] for bucket in link_inspect.CHECK_BUCKETS) else 0
@@ -389,6 +426,7 @@ def cmd_check(
                 "audit": {
                     "fingerprint": fp,
                     "buckets": findings,
+                    "escalations": escalations,
                     "exit": exit_code,
                 },
             },
@@ -396,7 +434,7 @@ def cmd_check(
 
     if exit_code == 0:
         return
-    _report(findings, quiet, repo)
+    _report(findings, escalations, quiet, repo)
 
 
 def build_parser() -> argparse.ArgumentParser:
