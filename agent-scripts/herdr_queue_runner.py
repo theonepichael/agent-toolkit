@@ -1702,6 +1702,8 @@ def _measure_costs(
 
     if args.cost_cap_agent is not None:
         for name, session in sorted(agents.items()):
+            if name not in pi_workers:
+                continue
             if session is None:
                 measured = analyze_sessions.PiCost(0.0, False, ("no pi session path",))
             else:

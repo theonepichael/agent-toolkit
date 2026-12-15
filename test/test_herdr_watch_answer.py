@@ -2578,6 +2578,44 @@ class WatchCostTests(unittest.TestCase):
 
     # ── per-agent caps ──────────────────────────────────────────────────────
 
+    @pytest.mark.regression(
+        "pi-cost-cap-excludes-copilot-alert",
+        "AssertionError: Items in the first set but not the second:",
+    )
+    def test_mixed_watch_missing_pi_session_excludes_copilot(self) -> None:
+        agents = [
+            _pi_agent("atk-pi", "working", 3, None),
+            _copilot_agent("atk-copilot", "working", 3, None),
+            _agy_agent("atk-agy", "working", 3, None),
+            _agent("atk-unknown", "working", 3),
+        ]
+        code, out, _ = self.run_watch(
+            ["atk-pi", "atk-copilot", "atk-agy", "atk-unknown", "--cost-cap-agent", "4"],
+            agents,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(out["cost"]["alerts"]["agent:atk-pi"]["reason"], "unmeasured")
+        self.assertEqual(set(out["cost"]["alerts"]), {"agent:atk-pi"})
+        self.assertEqual(set(out["cost"]["agents"]), {"atk-pi"})
+
+    @pytest.mark.regression(
+        "pi-cost-cap-excludes-copilot-measurement",
+        "AssertionError: Items in the first set but not the second:",
+    )
+    def test_mixed_watch_healthy_pi_is_quiet(self) -> None:
+        session = self.session("healthy", [1.0])
+        agents = [
+            _pi_agent("atk-pi", "working", 3, session),
+            _copilot_agent("atk-copilot", "working", 3, None),
+        ]
+        code, out, _ = self.run_watch(
+            ["atk-pi", "atk-copilot", "--cost-cap-agent", "4"], agents
+        )
+        self.assertEqual(out["cost"]["agents"]["atk-pi"]["usd"], 1.0)
+        self.assertEqual(set(out["cost"]["agents"]), {"atk-pi"})
+        self.assertEqual(out["cost"]["alerts"], {})
+        self.assertEqual(code, 124)
+
     def test_agent_over_cap_alerts_and_ack_snoozes_one_step(self) -> None:
         s = self.session("w1", [2.0, 2.5])
         agents = [_pi_agent("atk-w1", "working", 3, s)]
@@ -3322,7 +3360,7 @@ class WatchCostTests(unittest.TestCase):
 
     def test_agent_without_session_path_is_unmeasured(self) -> None:
         code, out, _ = self.run_watch(
-            ["atk-w1", "--cost-cap-agent", "4"], [_agent("atk-w1", "working", 3)]
+            ["atk-w1", "--cost-cap-agent", "4"], [_pi_agent("atk-w1", "working", 3, None)]
         )
         self.assertEqual(code, 0)
         self.assertEqual(
