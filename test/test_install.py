@@ -1609,6 +1609,7 @@ _APPROVED_BASH_PATTERNS = frozenset(
         "python3 ~/.agent-toolkit/scripts/decision_registry.py *",
         "python3 agent-scripts/decision_registry.py *",
         "python3 ~/.agent-toolkit/scripts/worktree.py *",
+        "python3 ~/.agent-toolkit/scripts/ci_status.py *",
         # backlog CLI behind AGENT=1 -- narrowed from any python3 script.
         # Both names are approved during the rename window.
         "DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *",

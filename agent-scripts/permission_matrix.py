@@ -150,6 +150,7 @@ RULES: tuple[Rule, ...] = (
         f"python3 {_SCRIPTS}/decision_registry.py *",
         "python3 agent-scripts/decision_registry.py *",
         f"python3 {_SCRIPTS}/worktree.py *",
+        f"python3 {_SCRIPTS}/ci_status.py *",
         # Narrowed from `DEVSTATUS_AGENT=1 python3 *`, which allowed any script.
         # rename-transition: remove after the clean-break renames (next two)
         f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",

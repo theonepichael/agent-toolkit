@@ -345,6 +345,7 @@ describe("classify: per-pattern regression table", () => {
         "python3 ~/.agent-toolkit/scripts/worktree.py",
         "python3 ~/.agent-toolkit/scripts/worktree.py slug",
       ],
+      ["ci_status", "python3 ~/.agent-toolkit/scripts/ci_status.py --repo /repo --branch main"],
       ["git worktree add", "git worktree add ../repo-slug -b slug"],
       ["git -C worktree add", "git -C /repo worktree add ../repo-slug -b slug"],
       ["git worktree list", "git worktree list --porcelain"],
@@ -439,8 +440,9 @@ describe("patternToRegExp: neutral grammar", () => {
 describe("classify: generated policy", () => {
   test("the generated lists are non-empty and git commit is an ask everywhere", () => {
     // Pi keeps both backlog CLI forms out of its allowlist, so the three new
-    // work_tracker.py allows are cancelled by three new exceptions: net 84.
-    expect(ALLOW_PATTERNS.length).toBe(84);
+    // work_tracker.py allows are cancelled by three new exceptions:
+    // ci_status.py adds one allow; net 85.
+    expect(ALLOW_PATTERNS.length).toBe(85);
     expect(ASK_PATTERNS).toContain("git commit*");
     expect(ASK_PATTERNS).toContain("git -C <dir> commit*");
     expect(DENY_PATTERNS).toContain("python3 ~/.agent-toolkit/scripts/dev_status.py prune*");

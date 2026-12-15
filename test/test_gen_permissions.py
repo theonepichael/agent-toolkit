@@ -93,7 +93,7 @@ class CompileTests(unittest.TestCase):
             self.assertEqual(
                 perms["allow"], [f"Bash({p})" for p in neutral[Tier.ALLOW]], rel
             )
-            self.assertEqual(len(perms["allow"]), 76)
+            self.assertEqual(len(perms["allow"]), 77)
             self.assertEqual(len(perms["ask"]), 18)
             self.assertEqual(len(perms["deny"]), 8)
             for verb in ("grant", "revoke"):
@@ -116,7 +116,7 @@ class CompileTests(unittest.TestCase):
         verdicts = [v for _, v in items[1:]]
         # allows, then asks, then denies, so last-match-wins gives deny>ask>allow
         self.assertEqual(verdicts, sorted(verdicts, key=["allow", "ask", "deny"].index))
-        self.assertEqual(verdicts.count("allow"), 75)
+        self.assertEqual(verdicts.count("allow"), 76)
         self.assertEqual(verdicts.count("ask"), 18)
         self.assertEqual(verdicts.count("deny"), 8)
         self.assertEqual(bash["git commit*"], "ask")
@@ -244,7 +244,7 @@ class CodexEmitterTests(unittest.TestCase):
             decision: sum(1 for _, d in self.pairs if d == decision)
             for decision in gp.CODEX_PRECEDENCE
         }
-        self.assertEqual(counts, {"allow": 64, "prompt": 3, "forbidden": 8})
+        self.assertEqual(counts, {"allow": 65, "prompt": 3, "forbidden": 8})
 
     def test_no_dir_dir_token_or_bare_prefix(self) -> None:
         for tokens, _decision in self.pairs:
@@ -368,7 +368,7 @@ class CodexEmitterTests(unittest.TestCase):
     def test_output_shape_is_one_rule_per_line(self) -> None:
         seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
         rules = [line for line in seed.splitlines() if line.startswith("prefix_rule(")]
-        self.assertEqual(len(rules), 75)
+        self.assertEqual(len(rules), 76)
         for line in rules:
             self.assertRegex(
                 line,
@@ -401,7 +401,7 @@ class CodexEmitterTests(unittest.TestCase):
         self.assertIn("the seeding machine's home substituted", expanded)
         self.assertNotIn("'" + str(home) + "'", expanded)
         expanded_rules = [line for line in expanded.splitlines() if line.startswith("prefix_rule(")]
-        self.assertEqual(len(expanded_rules), 75)
+        self.assertEqual(len(expanded_rules), 76)
         for line in expanded_rules:
             self.assertNotIn("~/.", line)
             # Each pattern list must still parse as Python/Starlark literals.
@@ -434,6 +434,7 @@ class CodexVerdictTests(unittest.TestCase):
 
     def setUp(self) -> None:
         seed = (REPO_ROOT / gp.CODEX_SEED).read_text(encoding="utf-8")
+        self.seed_text = seed
         self.pairs = _pairs_from_seed_text(seed)
         self.claude = _compiled_json("claude/settings.json")["permissions"]
 
@@ -452,6 +453,29 @@ class CodexVerdictTests(unittest.TestCase):
             with self.subTest(tokens=tokens):
                 verdict = gp.codex_verdict(self.pairs, " ".join(tokens) + " x")
                 self.assertEqual(verdict, expected[decision])
+
+    def test_ci_status_prefix_tracked_and_expanded(self) -> None:
+        home = "/home/u"
+        expanded = _pairs_from_seed_text(
+            gp.expand_codex_paths(self.seed_text, Path(home))
+        )
+        for pairs in (self.pairs, expanded):
+            prefix = (
+                "~/.agent-toolkit/scripts/ci_status.py"
+                if pairs is self.pairs
+                else f"{home}/.agent-toolkit/scripts/ci_status.py"
+            )
+            allowed = (
+                f"python3 {prefix}",
+                f"python3 {prefix} --repo /repo --branch main",
+                f'python3 {prefix} --repo "/repo with spaces"',
+            )
+            neighbor = f"python3 {prefix}2 --repo /repo"
+            for command in allowed:
+                with self.subTest(command=command):
+                    self.assertEqual(gp.codex_verdict(pairs, command), "allow")
+            with self.subTest(command=neighbor):
+                self.assertNotEqual(gp.codex_verdict(pairs, neighbor), "allow")
 
     def test_dangerous_corpus_commands_are_not_allowed(self) -> None:
         home = "/home/u"
@@ -741,7 +765,7 @@ class AuditLiveTests(unittest.TestCase):
     def test_codex_matching_file_reports_match(self) -> None:
         code, out = self._audit()
         self.assertEqual(code, 0, out)
-        self.assertIn("matches the seed (75 rules)", out)
+        self.assertIn("matches the seed (76 rules)", out)
 
     def test_codex_stale_file_is_drift(self) -> None:
         self.codex_live.write_text(
@@ -751,7 +775,7 @@ class AuditLiveTests(unittest.TestCase):
         )
         code, out = self._audit()
         self.assertEqual(code, 1)
-        self.assertIn("74 live vs 75 seed rules", out)
+        self.assertIn("75 live vs 76 seed rules", out)
 
     def test_codex_symlinked_file_is_never_a_match(self) -> None:
         # Codex ignores symlinked .rules files, so a link that reads back

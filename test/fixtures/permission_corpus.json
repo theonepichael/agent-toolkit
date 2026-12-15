@@ -263,6 +263,30 @@
       "pi": "allow"
     },
     {
+      "command": "python3 ~/.agent-toolkit/scripts/ci_status.py",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/ci_status.py --repo /repo --branch main",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/ci_status.py --repo \"/repo with spaces\" --branch \"main line\"",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/ci_status.py2 --repo /repo",
+      "claude": "ask",
+      "opencode": "ask",
+      "pi": "ask"
+    },
+    {
       "command": "python3 ~/.agent-toolkit/scripts/bundle_drift_check.py --status",
       "claude": "allow",
       "opencode": "allow",

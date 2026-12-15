@@ -37,6 +37,7 @@ export const ALLOW_PATTERNS: string[] = [
   "python3 ~/.agent-toolkit/scripts/settings_seed_drift_check.py *",
   "python3 ~/.agent-toolkit/scripts/bundle_drift_check.py *",
   "python3 ~/.agent-toolkit/scripts/worktree.py *",
+  "python3 ~/.agent-toolkit/scripts/ci_status.py *",
   "./scripts/bootstrap-worktree.sh*",
   "scripts/bootstrap-worktree.sh*",
   "npm install*",
