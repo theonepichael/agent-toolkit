@@ -1359,6 +1359,27 @@ class ForemanWatchReArmTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class ForemanResumePreflightTests(unittest.TestCase):
+    """Both Foreman entry points route through the handoff preflight."""
+
+    @pytest.mark.regression(
+        "foreman-resume-preflight",
+        "AssertionError: '### Resume preflight' not found in",
+    )
+    def test_resume_preflight_is_in_handoff_and_linked_from_entry_points(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            path = gs.OUTPUT_PATHS[("foreman", harness)]
+            text = rendered[path]
+            with self.subTest(harness=harness):
+                handoff = _section(text, "## 8. Handoff and resume", "## 9.")
+                self.assertIn("### Resume preflight", handoff, path)
+                entry = _section(text, "## 1. Preflight", "## 2.")
+                self.assertIn("#resume-preflight", entry, path)
+                unattended = _section(text, "## 9. Unattended runs", "## 10.")
+                self.assertIn("#resume-preflight", unattended, path)
+
+
 class EndToEndTests(unittest.TestCase):
     """Assert the real templates + params render to exactly what's committed."""
 

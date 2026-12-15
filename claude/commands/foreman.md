@@ -20,6 +20,9 @@ itself, record which items the run covers alongside it.
 
 ## 1. Preflight
 
+Continuing an existing run, including from a fork or a task notification?
+Use the [resume preflight](#resume-preflight) in step 8 before acting on it.
+
 ```bash
 test "${HERDR_ENV:-}" = 1
 ```
@@ -745,6 +748,9 @@ Required contents:
 - **Watch command**: the exact `herdr_queue_runner.py watch` command line and state file.
 - **Not-for-workers list**: backlog items not eligible for worker launch.
 - **Worker metrics**: the `worker_run_metrics.py` rows reported above.
+- **Coordinator handoff**: record which checks are still running and where
+  to read their results. Stop your watcher, then record that you have
+  stopped coordinating this run. Leave worker panes running.
 
 Resume the run in a new session with:
 
@@ -752,8 +758,17 @@ Resume the run in a new session with:
 /foreman resume ~/.agent-toolkit/data/foreman/<run>-handoff.md
 ```
 
-On resume, reconcile recorded worker panes and states against live herdr state
-before acting.
+### Resume preflight
+
+Confirm the prior coordinator has relinquished the run, from its handoff or
+the operator. A fork or task notification does not transfer ownership. If
+another coordinator is active or ownership is unclear, stop and ask the
+operator to reconcile before running checks or acting on workers.
+
+Reconcile the handoff's panes with live herdr state and account for any
+checks still running. If workers need watching, re-arm the recorded watch
+before rerunning checks or acting on workers. On watch-state lock contention,
+stop for operator reconciliation and keep the existing watcher untouched.
 
 ## 9. Unattended runs (`/foreman --unattended <run> <repo>`)
 
@@ -817,8 +832,9 @@ stops the run.
    (`--type completed`, a one-line summary), plus a push notification when
    the session has one.
 
-**Resume** (`/foreman resume` on such a run): reconcile against git and the
-tracker first, then run `authority check` for the actions the next step
+**Resume** (`/foreman resume` on such a run): complete the
+[resume preflight](#resume-preflight) in step 8, reconcile against git and
+the tracker, then run `authority check` for the actions the next step
 needs; a refusal stops the run with the item's state named in the handoff.
 An item already on `origin/<merge target>` but not approved continues at
 gate-pass; a local-only fast-forward continues at push; any earlier phase
