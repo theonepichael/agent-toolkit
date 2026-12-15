@@ -8056,6 +8056,10 @@ class CompactMutationOutputTestCase(BacklogFixture):
             self.assertFalse(work_tracker._is_compact(_args(full=True)))
             self.assertTrue(work_tracker._is_compact(_args(compact=True)))
 
+        # Only "1" turns agent mode on, matching integration-merge's check
+        with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "0"}):
+            self.assertFalse(work_tracker._is_compact(_args()))
+
     def test_start_compact_output_slug_and_numeric(self):
         self.write_items([make_item("item-one"), make_item("item-two")])
         out = io.StringIO()

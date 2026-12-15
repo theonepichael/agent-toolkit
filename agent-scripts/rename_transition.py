@@ -202,7 +202,12 @@ def report_main(
     if session:
         if hits:
             pairs = ", ".join(f"{old} -> {new}" for old, new in hits)
-            print(f"legacy env vars set: {pairs} — rename them in your shell config")
+            print(
+                f"legacy env vars set: {pairs} — rename them in your shell config;"
+                " if it no longer sets them, a long-lived parent still does"
+                " (e.g. tmux: `tmux show-environment [-g]`); unset them there, then"
+                " start a new shell"
+            )
         return 0
     if not hits:
         print("no legacy environment variables set")

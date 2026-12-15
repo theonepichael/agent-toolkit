@@ -212,6 +212,8 @@ def test_report_cli_session_mode_is_silent_or_one_line(capsys):
     assert out.count("\n") == 1
     assert out.startswith("legacy env vars set: ")
     assert "OLD_TOOL_CODEX_MODEL -> NEW_TOOL_CODEX_MODEL" in out
+    # Names can outlive the shell config in a parent's environment.
+    assert "tmux show-environment" in out
 
 
 # ── store-transform framework ────────────────────────────────────────────────
