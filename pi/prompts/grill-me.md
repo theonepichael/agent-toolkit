@@ -44,6 +44,8 @@ Check what codebase context is already in scope from prior exploration. Do a tar
 
 Also check the decision registry for already-settled facts on this topic before asking about it: use the `decision_registry` tool with action `search` and `query` set to the topic keywords (set `backlogSlug` too, if this session is tied to a backlog item) instead of reading the raw file. Treat a matching record as a settled fact: don't re-ask a question it already answers, and cite it (`source_slug`/`source_decision_id`) if it informs a new decision. Skip this check entirely if the decision registry directory doesn't exist yet — nothing has been promoted. If the `decision_registry` tool returns an error, report it as an error — a failed search is an error to report, not 'no settled facts'.
 
+Then check the ideas already rejected: use the `work_tracker` tool's `out_of_scope_list` action, then `out_of_scope_show` with `slug` for any slug that could be the same idea. A record that rejected the same idea for the same project (judge the project from its reason and linked items; ask the user when unsure) is settled: leave it out and cite it as `out-of-scope: <slug> (<date>)`. Where your idea differs, say how and let the user decide; reopen one only when the user asks, and if the plan then adopts it, offer the `out_of_scope_remove` action and run it only on confirmation. If the call fails, tell the user the check was unavailable and carry on.
+
 Then use the `grill` tool's `list` action to find an existing session matching the topic. If one matches, resume it — action `next` picks up at the first open question; tell the user you're resuming. Only use action `new` when nothing matches or the user says "start over".
 
 **Q&A loop:**

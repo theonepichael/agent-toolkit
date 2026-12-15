@@ -19,6 +19,8 @@ Fill in what you can from the named task and context already in scope (files rea
 - **Edge cases** — what could go wrong or fall through.
 - **Verification steps** — tests/checks that must pass before this counts as done, and where the tests go: the highest-level test points available, existing ones before new, as few as possible.
 
+Before filling **Context** and **Constraints**, check the ideas already rejected: run `python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope list`, then `out-of-scope show <slug>` for any slug that could be the same idea. A record that rejected the same idea for the same project (judge the project from its reason and linked items; ask the user when unsure) is settled: leave it out and cite it as `out-of-scope: <slug> (<date>)`. Where your idea differs, say how and let the user decide; reopen one only when the user asks, and if the plan then adopts it, offer `out-of-scope remove <slug>` and run it only on confirmation. If the call fails, tell the user the check was unavailable and carry on. Put each settled rejection in **Context** under "Prior rejections", and in **Constraints** when it limits the design.
+
 ## 2. Fill gaps — ask, don't guess
 
 For each field you can't confidently fill, ask one at a time. When the plausible answers are enumerable (2–4 real options), use the `question` tool with your recommendation as the first option, labeled "(Recommended)". When the question is genuinely open-ended, state it directly, give your recommended answer with brief reasoning, and wait for the response. Skip fields already unambiguous from context — a trivial task doesn't need all eight interrogated.

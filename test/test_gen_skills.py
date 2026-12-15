@@ -1554,6 +1554,32 @@ class EndToEndTests(unittest.TestCase):
                 apply_guidance, text, f"apply guidance missing in grill-me/{harness}"
             )
 
+    def test_planning_outputs_consult_rejected_ideas(self) -> None:
+        """grill-me, spec and to-tickets read the out-of-scope store before
+        proposing anything. The drift check compares each output only with its
+        own template, so a missing paragraph in one template would pass it."""
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for skill in ("grill-me", "spec", "to-tickets"):
+            for harness in gs.SKILL_HARNESSES[skill]:
+                text = rendered[gs.OUTPUT_PATHS[(skill, harness)]]
+                where = f"{skill}/{harness}"
+                pi_native = harness in ("pi", "pi-prompt")
+                list_call = "out_of_scope_list" if pi_native else "out-of-scope list"
+                self.assertIn(list_call, text, f"list call missing in {where}")
+                show_call = "out_of_scope_show" if pi_native else "out-of-scope show <slug>"
+                self.assertIn(show_call, text, f"show call missing in {where}")
+                remove_call = "out_of_scope_remove" if pi_native else "out-of-scope remove"
+                self.assertIn(remove_call, text, f"reopen removal missing in {where}")
+                self.assertIn("check was unavailable", text, f"failure wording missing in {where}")
+                if harness == "claude":
+                    # The frontmatter's allowed-tools must permit the call,
+                    # or a run restricted to it is refused.
+                    self.assertIn("work_tracker.py out-of-scope:*", text, where)
+                if skill == "to-tickets":
+                    self.assertIn("Excluded (rejected earlier)", text, where)
+                    self.assertIn("check each newly drafted slice", text, where)
+                    self.assertIn("every slice is excluded", text, where)
+
 
 class OpencodeSkillSurfaceTests(unittest.TestCase):
     """opencode's second surface: `opencode/skills/<name>/SKILL.md`, loaded by

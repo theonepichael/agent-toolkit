@@ -299,8 +299,8 @@ python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope add <concept-slug>
 
 #### Lifecycle commands
 
-**Read `~/.agent-toolkit/docs/work-tracker-lifecycle.md` before running any lifecycle command beyond `add`, `show`
-and `out-of-scope add`** — it holds the command reference, the review cycle,
+**Read `~/.agent-toolkit/docs/work-tracker-lifecycle.md` before running any lifecycle command beyond `add`, `show`,
+`out-of-scope add` and the read-only `out-of-scope list` and `show`** — it holds the command reference, the review cycle,
 OBE, gates and acceptance, confirmation lines and exit code 75. The rules that
 always apply:
 
