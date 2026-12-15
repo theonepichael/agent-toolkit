@@ -964,10 +964,12 @@ conversation:
   Capture the pre-handoff state first: `git -C <worktree> rev-parse
   HEAD`. Then, as one grouped command so a failing `cd` still lands in the
   log instead of leaking to this session's stderr: `(cd <worktree> &&
-  timeout -k 30 1800 copilot --model <id> --allow-all-tools -p "Implement
+  timeout -k 30 1800 copilot --model <id> --allow-all-tools --allow-all-paths -p "Implement
   <absolute plan path> exactly as written — TDD, run the full suite, then
   STOP without committing or pushing.") > <logfile> 2>&1`, where
   `<worktree>` is `$(dirname <repo>)/<repo-name>-<slug>` (see step 1).
+  `--allow-all-paths` is there because `--allow-all-tools` alone can deny
+  reading the plan or running a toolkit script outside the worktree.
   Clear any pre-existing `<logfile>` first and create it with restrictive
   permissions (`umask 077` before the redirect, or `chmod 600` right
   after) — it can hold the child's full transcript on a work machine.
@@ -2276,12 +2278,19 @@ over-specifying trigger phrases.""",
             "invocation mode."
         ),
         "VERIFY_PROBE": """\
-Probe with `copilot -p '<a real trigger phrase>' --allow-all-tools`
+Probe with `copilot -p '<a real trigger phrase>' --allow-all-tools --allow-all-paths`
 (confirmed non-interactive print-mode flags, `copilot/CLAUDE_CODE_PARITY.md`
-§1) for model-invoke, `copilot -p '/<name> <args>' --allow-all-tools` for a
-direct user-typed invocation. Check the output (and reasoning, if visible)
-repeats your leading words back. If the agent skips a step, that step needs
-splitting or stronger steering — not more prose.""",
+§1) for model-invoke, `copilot -p '/<name> <args>' --allow-all-tools --allow-all-paths`
+for a direct user-typed invocation. `--allow-all-paths` is needed because
+`--allow-all-tools` alone can deny reading a file or running a script outside
+the working folder (a probe from a worktree reads `~/.agent-toolkit/...`).
+For the pre-commit body probe (step 5.4 below), name the worktree's copy of
+the skill by absolute path and say not to load the installed skill —
+Copilot otherwise activates the already-installed copy at
+`~/.copilot/skills/<name>/SKILL.md` and exits 0 having tested the old text.
+Check the output (and reasoning, if visible) repeats your leading words back.
+If the agent skips a step, that step needs splitting or stronger steering —
+not more prose.""",
         "PLUMBING_STEPS": f"""\
 1. File lives at {edit_root("copilot/skills/<name>/SKILL.md")} (same for any ref files, under {edit_root("copilot/skills/<name>/ref/")}).
 2. Add a `[[link]]` entry (`src = "copilot/skills/<name>/SKILL.md"`, `dest = "~/.copilot/skills/<name>/SKILL.md"`, `harness = "copilot"`) in `links.toml` next to the existing ones (same for any ref files).

@@ -229,10 +229,12 @@ conversation:
   Capture the pre-handoff state first: `git -C <worktree> rev-parse
   HEAD`. Then, as one grouped command so a failing `cd` still lands in the
   log instead of leaking to this session's stderr: `(cd <worktree> &&
-  timeout -k 30 1800 copilot --model <id> --allow-all-tools -p "Implement
+  timeout -k 30 1800 copilot --model <id> --allow-all-tools --allow-all-paths -p "Implement
   <absolute plan path> exactly as written — TDD, run the full suite, then
   STOP without committing or pushing.") > <logfile> 2>&1`, where
   `<worktree>` is `$(dirname <repo>)/<repo-name>-<slug>` (see step 1).
+  `--allow-all-paths` is there because `--allow-all-tools` alone can deny
+  reading the plan or running a toolkit script outside the worktree.
   Clear any pre-existing `<logfile>` first and create it with restrictive
   permissions (`umask 077` before the redirect, or `chmod 600` right
   after) — it can hold the child's full transcript on a work machine.

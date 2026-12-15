@@ -95,7 +95,13 @@ the locally-installed CLI surface, except where noted.
 
 - **Non-interactive print mode**: `copilot -p "<prompt>"` (alias
   `--prompt`) with `--allow-all-tools` (required for non-interactive mode)
-  / `--allow-all`/`--yolo` for permission scope. Confirmed via
+  / `--allow-all`/`--yolo` for permission scope. `--allow-all-paths` is a
+  separate path-access approval: without it a bare `copilot -p` (no rooted
+  `--add-dir` grants — the other way `copilot-work` covers the toolkit, §6)
+  can deny reading a file or running a script outside the working folder
+  ("Denied, no one to approve read path" / "shell path", confirmed live
+  2026-12-15: both denied without the flag, both allowed with it; a plain
+  shell `head` of the same file was once allowed without it). Confirmed via
   `copilot --help`. Used for the live invocation probe in §3.
 
 - **Custom agents/subagents location: `~/.copilot/agents/` (personal) or

@@ -647,6 +647,10 @@
     {
       "fingerprint": "the shared instructions file's Backlog section",
       "reason": "Wording contract: asserts non-Pi dashboard copies name the shared instructions file's Backlog section, and its absence in Pi."
+    },
+    {
+      "fingerprint": "name the worktree's copy of the skill by absolute path and say not to load the installed skill",
+      "reason": "Wording contract: asserts the Copilot make-skill pre-commit body probe names the worktree copy by absolute path and forbids loading the installed skill (the steering rule that keeps a pre-merge probe from testing old installed text)."
     }
   ],
   "test/test_herdr_remote_deploy.py": [

@@ -690,6 +690,20 @@ class CapabilityFixtureTests(unittest.TestCase):
         self.assertIn("Cheaper Copilot session", text)
         self.assertIn("A cheaper Copilot model, same machine", text)
         self.assertNotIn("AskUserQuestion", text)
+        # wording contract: the Copilot handoff command (step 7) must pass
+        # --allow-all-paths — the executor views the plan and toolkit scripts
+        # outside its worktree, and --allow-all-tools does not cover Copilot's
+        # separate path-access approval.
+        step7 = _section(text, "## 7. Handoff", "## 8.")
+        handoff = [
+            span
+            for span in re.findall(r"`([^`]*)`", step7)
+            if "copilot --model" in span
+        ]
+        self.assertEqual(1, len(handoff), step7)
+        handoff_args = handoff[0].split()
+        self.assertIn("--allow-all-tools", handoff_args)
+        self.assertIn("--allow-all-paths", handoff_args)
         # wording contract: rendered skill text
         self.assertIn("If the item is already in-progress: STOP immediately", text)
         # wording contract: rendered skill text
@@ -784,6 +798,30 @@ class CapabilityFixtureTests(unittest.TestCase):
         # Corrected, per copilot/CLAUDE_CODE_PARITY.md: typed-slash invocation
         # DOES exist -- the old hand-forked copy claimed it didn't.
         self.assertIn("explicit user-typed invocation", text)
+        # wording contract: both Copilot probe commands (step 4) must pass
+        # --allow-all-paths — Copilot's path-access approval is separate from
+        # --allow-all-tools, so without it a probe run from a worktree is
+        # denied a headless view of a path outside the working folder.
+        step4 = _section(text, "## 4. Verify in a fresh session", "## 5.")
+        probes = re.findall(r"`(copilot -p [^`]*)`", step4)
+        self.assertEqual(2, len(probes), step4)
+        trigger = [p for p in probes if "<a real trigger phrase>" in p]
+        direct = [p for p in probes if "/<name> <args>" in p]
+        self.assertEqual(1, len(trigger), probes)
+        self.assertEqual(1, len(direct), probes)
+        for probe in trigger + direct:
+            args = probe.split()
+            self.assertIn("--allow-all-tools", args)
+            self.assertIn("--allow-all-paths", args)
+        # wording contract: the pre-commit body probe (step 5.4) must name the
+        # worktree copy by absolute path and forbid loading the installed
+        # skill — Copilot otherwise activates ~/.copilot/skills/<name>/SKILL.md
+        # and exits 0 having tested the old text.
+        self.assertIn(
+            "name the worktree's copy of the skill by absolute path and say "
+            "not to load the installed skill",
+            step4,
+        )
 
     def test_make_skill_opencode(self) -> None:
         text = self._render("make-skill", "opencode")

@@ -38,12 +38,19 @@ over-specifying trigger phrases.
 
 ## 4. Verify in a fresh session
 
-Probe with `copilot -p '<a real trigger phrase>' --allow-all-tools`
+Probe with `copilot -p '<a real trigger phrase>' --allow-all-tools --allow-all-paths`
 (confirmed non-interactive print-mode flags, `copilot/CLAUDE_CODE_PARITY.md`
-§1) for model-invoke, `copilot -p '/<name> <args>' --allow-all-tools` for a
-direct user-typed invocation. Check the output (and reasoning, if visible)
-repeats your leading words back. If the agent skips a step, that step needs
-splitting or stronger steering — not more prose.
+§1) for model-invoke, `copilot -p '/<name> <args>' --allow-all-tools --allow-all-paths`
+for a direct user-typed invocation. `--allow-all-paths` is needed because
+`--allow-all-tools` alone can deny reading a file or running a script outside
+the working folder (a probe from a worktree reads `~/.agent-toolkit/...`).
+For the pre-commit body probe (step 5.4 below), name the worktree's copy of
+the skill by absolute path and say not to load the installed skill —
+Copilot otherwise activates the already-installed copy at
+`~/.copilot/skills/<name>/SKILL.md` and exits 0 having tested the old text.
+Check the output (and reasoning, if visible) repeats your leading words back.
+If the agent skips a step, that step needs splitting or stronger steering —
+not more prose.
 
 ## 5. Plumbing (house convention)
 
