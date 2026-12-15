@@ -202,7 +202,7 @@ Env vars
                                     set without --model-index, wins outright
                                     over the pool; an explicit --model-index
                                     selects the pool regardless.
-  ADVERSARIAL_REVIEW_AGY_MODEL          force the agy model (default "Gemini 3.8 Flash (High)")
+  ADVERSARIAL_REVIEW_AGY_MODEL          force the agy model (default "gemini-4-neon-high")
   ADVERSARIAL_REVIEW_AGY_MODEL_POOL     comma-separated agy model pool
                                     (default: unset). An unindexed review
                                     starts at its first entry — or, on a
@@ -1996,7 +1996,7 @@ def _filter_runner_kwargs(func: object, **kwargs: object) -> dict[str, object]:
         return {k: v for k, v in kwargs.items() if v is not None}
 
 
-DEFAULT_AGY_MODEL = "Gemini 3.8 Flash (High)"
+DEFAULT_AGY_MODEL = "gemini-4-neon-high"
 
 
 def run_codex(

@@ -219,7 +219,7 @@ models, these are the contract:
 
 | Variable | Purpose | Unset behavior |
 | :--- | :--- | :--- |
-| `ADVERSARIAL_REVIEW_AGY_MODEL` | Force the agy backend's model | Built-in default (`Gemini 3.8 Flash (High)`) |
+| `ADVERSARIAL_REVIEW_AGY_MODEL` | Force the agy backend's model | Built-in default (`gemini-4-neon-high`) |
 | `ADVERSARIAL_REVIEW_AGY_MODEL_POOL` | Comma-separated agy model pool. A review without `--model-index` uses the single override when set, else takes its model from the pool — index order for an unkeyed or `--backend`-pinned call, least-recently-served model family for a rotating keyed one — and pool-skips forward; `--model-index` selects one entry (a pool-skip can still advance past it) | agy falls back to the single override or its built-in default |
 | `ADVERSARIAL_REVIEW_PI_MODEL` / `_PI_MODEL_POOL` | Same contract for the pi backend | pi's configured default model |
 | `ADVERSARIAL_REVIEW_OPENCODE_MODEL` / `_OPENCODE_MODEL_POOL` | Same contract for the opencode backend | opencode's live config |

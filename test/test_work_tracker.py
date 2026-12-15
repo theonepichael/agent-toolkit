@@ -3514,6 +3514,8 @@ class BacklogTestCase(BacklogFixture):
             work_tracker._run_recap_regen()
         self.assertEqual(mock.call_args.kwargs["timeout"], 180.0)
 
+    # ── recap: backend call-log attribution ─────────────────────────────────
+
     def test_recap_rows_name_the_dev_status_subcommand(self):
         # The row must answer "who called this?" on its own: without it, a slow
         # recap call could only be attributed by joining timing.jsonl spans and
@@ -7399,11 +7401,25 @@ class ThinLauncherTests(unittest.TestCase):
         with patch.object(work_tracker, "RECAP_TTL_SECONDS", 7):
             self.assertEqual(work_tracker_impl.RECAP_TTL_SECONDS, 7)
 
+    @pytest.mark.regression(
+        "agy-recap-default-model-retired",
+        "AssertionError: 'Gemini 3.8 Flash (High)' != 'gemini-4-neon-low'",
+    )
     def test_recap_agy_model_default(self):
-        import work_tracker_impl
-
-        expected = os.environ.get("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
-        self.assertEqual(work_tracker_impl.RECAP_AGY_MODEL, expected)
+        # agy retired "Gemini 3.8 Flash (High)"; the recap is a cheap
+        # summarisation, so its default is the low level of the same family.
+        # Read once at import time, so load the module fresh with the
+        # override unset; otherwise an exported override compares to itself.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WORK_TRACKER_RECAP_AGY_MODEL", None)
+            spec = importlib.util.spec_from_file_location(
+                "work_tracker_impl_recap_agy_default",
+                Path(work_tracker.__file__).resolve(),
+            )
+            fresh = importlib.util.module_from_spec(spec)
+            assert spec.loader is not None
+            spec.loader.exec_module(fresh)
+            self.assertEqual(fresh.RECAP_AGY_MODEL, "gemini-4-neon-low")
 
     def test_old_store_path_names_resolve_per_read(self):
         # Scripts outside this repo read work_tracker.DATA_DIR and friends.
@@ -8481,12 +8497,14 @@ class BackendHealthWarningTestCase(BacklogFixture):
         outcome: str,
         snippet: str | None = None,
         *,
-        attributed: bool = False,
+        attributed: bool = True,
+        caller: str = "adversarial_review:review",
+        hours_ago: float = 0.0,
     ) -> None:
         path = self._log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         record = {
-            "ts": "2026-01-01T00:00:00+00:00",
+            "ts": (datetime.now(UTC) - timedelta(hours=hours_ago)).isoformat(),
             "backend": backend,
             "model": "m",
             "outcome": outcome,
@@ -8500,7 +8518,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
             # fixtures. Kept on the same builder so the two shapes cannot drift
             # apart in some field the reader cares about.
             record |= {
-                "caller": "adversarial_review:review",
+                "caller": caller,
                 "run_id": "loop-3",
                 "mode": "grounded",
                 "timeout_seconds": 600,
@@ -8842,6 +8860,7 @@ class BackendHealthWarningTestCase(BacklogFixture):
         self.assertIn("10% success", warnings[0])
         self.assertIn("(2/20 calls)", warnings[0])
         self.assertIn("Connection timed out after 120s", warnings[0])
+        self.assertIn("for adversarial_review:review", warnings[0])
         self.assertNotIn("codex", warnings[0])
 
     def test_healthy_backend_not_warned(self):
@@ -8871,46 +8890,61 @@ class BackendHealthWarningTestCase(BacklogFixture):
             self._append("pi", "success")
         self.assertEqual(self._warnings(), [])
 
-    def test_new_attribution_fields_do_not_change_the_warning(self):
-        # Compatibility check, not a regression test of the change: this is the
-        # property criterion 2 names (existing readers keep working), so it is
-        # expected to pass on the pre-change reader too. It fails only if the
-        # reader stops producing its line. The fixture is small enough that
-        # the reader's 256 KiB tail holds every row, and it includes a
-        # `skipped` row to exercise the exclusion path.
-        expected = (
-            '⚠️ adversarial-review: pi 10% success (2/20 calls) — '
-            '"Connection timed out after 120s"'
-        )
+    @pytest.mark.regression(
+        "backend-health-caller-window-never-ages-out",
+        "AssertionError: Lists differ: ['⚠️ agy 0% success for adversarial_review:probe",
+    )
+    def test_stale_failures_of_a_rare_caller_stop_warning(self):
+        # One failed probe two days ago, then healthy review calls: the probe
+        # caller has no newer calls to push it out of its own window, so only
+        # an age limit stops it warning on every render.
+        self._append("agy", "error", "probe broke", caller="adversarial_review:probe", hours_ago=48)
+        for _ in range(20):
+            self._append("agy", "success")
+        self.assertEqual(self._warnings(), [])
 
-        def rows(write) -> list[str]:
-            self._log_path().unlink(missing_ok=True)
-            for _ in range(2):
-                write("pi", "success")
-            for _ in range(18):
-                write("pi", "error", "Connection timed out after 120s")
-            write("pi", "skipped")
-            return self._warnings()
-
-        legacy = rows(self._append)
-        attributed = rows(
-            lambda backend, outcome, snippet=None: self._append(
-                backend, outcome, snippet, attributed=True
+    @pytest.mark.regression(
+        "backend-health-label-counts-every-caller",
+        "AssertionError: 1 != 2",
+    )
+    def test_each_caller_gets_its_own_line_and_snippet(self):
+        # The dashboard said "adversarial-review: agy 0% success" and quoted
+        # the recap's "invalid model selection", while the review calls had in
+        # fact failed on quota. Each caller is now counted and quoted apart.
+        for _ in range(20):
+            self._append("agy", "error", "quota exhausted")
+        for _ in range(20):
+            self._append(
+                "agy",
+                "error",
+                "invalid model selection",
+                caller="work_tracker:_internal-regen",
             )
+        warnings = self._warnings()
+        self.assertEqual(len(warnings), 2)
+        by_caller = {
+            caller: [w for w in warnings if f"for {caller} " in w]
+            for caller in ("adversarial_review:review", "work_tracker:_internal-regen")
+        }
+        self.assertEqual(len(by_caller["adversarial_review:review"]), 1)
+        self.assertIn("quota exhausted", by_caller["adversarial_review:review"][0])
+        self.assertEqual(len(by_caller["work_tracker:_internal-regen"]), 1)
+        self.assertIn(
+            "invalid model selection", by_caller["work_tracker:_internal-regen"][0]
         )
+        self.assertFalse(any("adversarial-review" in w for w in warnings))
 
-        seen: list[str] = []
-
-        def alternating(backend: str, outcome: str, snippet: str | None = None) -> None:
-            seen.append(outcome)
-            self._append(backend, outcome, snippet, attributed=len(seen) % 2 == 0)
-
-        mixed_warnings = rows(alternating)
-        # The literal line, not fragments: three fixtures whose label, count
-        # and snippet all drifted together would otherwise still "agree".
-        self.assertEqual(legacy, [expected])
-        self.assertEqual(attributed, [expected])
-        self.assertEqual(mixed_warnings, [expected])
+    @pytest.mark.regression(
+        "backend-health-label-counts-every-caller",
+        "AssertionError: Lists differ: ['⚠️ adversarial-review: pi 0% success "
+        "(0/20 calls) — \"down\"'] != []",
+    )
+    def test_unattributed_rows_are_not_counted(self):
+        # Rows written before the log recorded a caller cannot be labelled
+        # honestly, and no current writer omits the caller.
+        for _ in range(20):
+            self._append("pi", "error", "down", attributed=False)
+        self.assertEqual(self._warnings(), [])
 
     def test_skipped_records_excluded(self):
         for _ in range(20):
@@ -8926,8 +8960,8 @@ class BackendHealthWarningTestCase(BacklogFixture):
             self._append("pi", "error", "boom")
         out, err = io.StringIO(), io.StringIO()
         work_tracker.render([], [], out=out, err=err)
-        self.assertIn("adversarial-review", out.getvalue())
-        self.assertNotIn("adversarial-review", err.getvalue())
+        self.assertIn("for adversarial_review:review", out.getvalue())
+        self.assertNotIn("for adversarial_review:review", err.getvalue())
 
 
 class _FixedDate(date):

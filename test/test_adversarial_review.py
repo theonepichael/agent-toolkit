@@ -294,8 +294,14 @@ class RunAgyWrapperTests(unittest.TestCase):
             "my prompt", model="Gemini 3.5 Flash (Medium)", timeout=300
         )
 
+    @pytest.mark.regression(
+        "agy-review-default-model-retired",
+        "AssertionError: 'Gemini 3.8 Flash (High)' != 'gemini-4-neon-high'",
+    )
     def test_03c_default_agy_model_value(self) -> None:
-        self.assertEqual(adversarial_review.DEFAULT_AGY_MODEL, "Gemini 3.8 Flash (High)")
+        # agy retired "Gemini 3.8 Flash (High)" from its catalogue; the default
+        # is the id form `agy models` prints first, the critique-grade level.
+        self.assertEqual(adversarial_review.DEFAULT_AGY_MODEL, "gemini-4-neon-high")
 
 
 class RunCopilotWrapperTests(unittest.TestCase):

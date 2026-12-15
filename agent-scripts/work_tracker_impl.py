@@ -262,7 +262,9 @@ RECAP_TIMEOUT_SECONDS = float(_env("WORK_TRACKER_RECAP_TIMEOUT_SECONDS", "120"))
 # outruns the shared budget; floor it above RECAP_TIMEOUT_SECONDS without
 # lifting opencode/pi/copilot. A raised shared override still applies (max).
 RECAP_AGY_TIMEOUT_SECONDS = max(RECAP_TIMEOUT_SECONDS, 180.0)
-RECAP_AGY_MODEL = _env("WORK_TRACKER_RECAP_AGY_MODEL", "Gemini 3.8 Flash (High)")
+# The id form `agy models` lists in its first column. A recap is a short
+# summarisation, so the low thinking level is enough.
+RECAP_AGY_MODEL = _env("WORK_TRACKER_RECAP_AGY_MODEL", "gemini-4-neon-low")
 # Trailing-edge debounce for background recap regeneration: a burst of board
 # mutations each spawns a detached ``_internal-regen`` child, but a child sleeps
 # this long *before* taking the regen lock and then bails out (without a backend
@@ -1180,12 +1182,13 @@ def _in_progress_suffix(item: dict[str, object], color: bool) -> str:
 #
 # Two read-only evidence sources feed one alert path:
 #
-# * backend_calls.jsonl -- one row per attempt. The schema now carries a
-#   caller/mode/budget (written by llm_backends at its single write site), but
-#   this global facet deliberately still reads every row regardless of caller:
-#   its window is per backend, not per subcommand. The
-#   global facet warns when a backend's success rate over its last
-#   _HEALTH_WINDOW attempts falls below _HEALTH_FAILURE_RATE.
+# * backend_calls.jsonl -- one row per attempt, carrying a caller/mode/budget
+#   (written by llm_backends at its single write site). This facet windows
+#   per (backend, caller): it warns when one caller's success rate on a
+#   backend over its last _HEALTH_WINDOW attempts falls below
+#   _HEALTH_FAILURE_RATE, and names that caller, so a failing recap is not
+#   reported as a failing review. Rows without a caller, or older than
+#   _HEALTH_REVIEW_MAX_AGE_SECONDS, are not counted.
 # * timing.jsonl ($XDG_STATE_HOME/agent-toolkit/timing.jsonl, written by
 #   cli_common.timing_span) -- per-candidate "backend" spans joined by
 #   trace_id to their "command" span, which names the caller. The review
@@ -1443,13 +1446,19 @@ def _backend_health_warnings(color: bool) -> list[str]:
     """Backend-health warning lines for the dashboard render.
 
     Read-only; never raises, never writes. Two sources behind one alert path:
-    ``backend_calls.jsonl`` (the global per-backend success rate, unchanged)
-    and ``timing.jsonl`` (adversarial_review's own review attempts -- failure rate
+    ``backend_calls.jsonl`` (each caller's per-backend success rate) and
+    ``timing.jsonl`` (adversarial_review's own review attempts -- failure rate
     and p90 latency against that backend's earlier attempts). Each source
-    degrades on its own, so the global lines still print when the timing log is
-    missing, unreadable or unusable. ``"skipped"`` records in the call log are
-    decision markers, not call attempts, and are dropped; labels are cleaned
-    before they can reach a printed line.
+    degrades on its own, so the call-log lines still print when the timing log
+    is missing, unreadable or unusable. ``"skipped"`` records in the call log
+    are decision markers, not call attempts, and are dropped; labels are
+    cleaned before they can reach a printed line.
+
+    Call-log lines are counted and quoted per ``caller`` (``<script>:<cmd>``)
+    and name it: one pooled line under one caller's label misattributed every
+    other caller's failures and quoted their error as its own. Rows with no
+    caller predate the field -- every writer has set it since -- and cannot be
+    attributed, so they are not counted.
     """
     lines = _review_health_lines(color)
 
@@ -1459,7 +1468,11 @@ def _backend_health_warnings(color: bool) -> list[str]:
     except Exception:  # noqa: BLE001 — health check must never raise
         return lines
 
-    attempts: dict[str, list[tuple[str, str | None]]] = {}
+    # The review lines' age limit: a caller that runs rarely has no newer calls
+    # to push an old failure out of its own window, so without it one failed
+    # probe would warn on every render until the log tail rolled past it.
+    since = _health_now() - timedelta(seconds=_HEALTH_REVIEW_MAX_AGE_SECONDS)
+    attempts: dict[tuple[str, str], list[tuple[str, str | None]]] = {}
     for entry in raw.decode("utf-8", errors="replace").splitlines():
         if not entry.strip():
             continue
@@ -1475,17 +1488,21 @@ def _backend_health_warnings(color: bool) -> list[str]:
             continue
         if outcome not in ("success", "timeout", "error"):
             continue
+        if _fresh_review_start(record.get("ts"), since) is None:
+            continue
         backend = _clean_snippet(backend)
-        if not backend:
+        caller = record.get("caller")
+        caller = _clean_snippet(caller) if isinstance(caller, str) else ""
+        if not backend or not caller:
             continue
         snippet = record.get("error_snippet")
         if isinstance(snippet, str) and snippet:
             snippet = _clean_snippet(snippet) or None
         else:
             snippet = None
-        attempts.setdefault(backend, []).append((outcome, snippet))
+        attempts.setdefault((caller, backend), []).append((outcome, snippet))
 
-    for backend, records in attempts.items():
+    for (caller, backend), records in attempts.items():
         window = records[-_HEALTH_WINDOW:]
         total = len(window)
         successes = sum(1 for outcome, _ in window if outcome == "success")
@@ -1494,7 +1511,7 @@ def _backend_health_warnings(color: bool) -> list[str]:
         percent = round(successes / total * 100)
         line = (
             f"{_colorize('⚠️ ', _COLORS['warn'], color)}"
-            f"adversarial-review: {backend} {percent}% success ({successes}/{total} calls)"
+            f"{backend} {percent}% success for {caller} ({successes}/{total} calls)"
         )
         top_snippet = _top_error_snippet(window)
         if top_snippet is not None:
