@@ -89,7 +89,7 @@ export default function (pi: ExtensionAPI) {
     promptSnippet: "Promote settled grill decisions into the decision registry, or search it",
     promptGuidelines: [
       "Never invoke decision_registry.py via bash, for any reason, including a dry run or a search -- always use decision_registry instead.",
-      'decision_registry covers everything decision_registry.py does: action "run" is the promote/supersede pass (apply: true writes, omitted is a dry run that only prints), and action "search" looks up registry records matching query (space-separated keywords, AND-combined -- every keyword must appear, no length filtering) without loading the whole store. If you are about to compose a `python3 ~/.agent-toolkit/scripts/decision_registry.py ...` bash command, use decision_registry with the matching action instead.',
+      'decision_registry covers everything decision_registry.py does: action "run" is the promote/supersede pass (apply: true writes, omitted is a dry run that only prints), and action "search" looks up registry records matching query (space-separated keywords, AND-combined -- every keyword must match literally or via a former script name, as a substring, no length filtering) without loading the whole store. If you are about to compose a `python3 ~/.agent-toolkit/scripts/decision_registry.py ...` bash command, use decision_registry with the matching action instead.',
       "The pass is global, not per-session: it re-classifies every session on disk, so it also catches drift from sessions closed since the last run. Show its printed report to the user rather than summarizing the counts away.",
       "search defaults to the global registry file only; pass backlogSlug to also search that backlog item's own registry file. Superseded records are excluded unless includeSuperseded is set -- a superseded record is not a settled fact.",
     ],
@@ -104,7 +104,7 @@ export default function (pi: ExtensionAPI) {
       query: Type.Optional(
         Type.String({
           description:
-            'search (required): space-separated keywords, AND-combined, matched case-insensitively against each record\'s text and reasoning. Not accepted on "run".',
+            'search (required): space-separated keywords, AND-combined, matched case-insensitively as substrings of each record\'s text and reasoning; a keyword also matches a former script name. Not accepted on "run".',
         }),
       ),
       includeSuperseded: Type.Optional(

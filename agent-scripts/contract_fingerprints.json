@@ -128,7 +128,7 @@
     "arg (top-level) --include-superseded: \u2014 with --search, also match superseded records",
     "arg (top-level) --json: \u2014 with --search, emit matching records as a JSON list instead of plain text",
     "arg (top-level) --quiet/-q: ",
-    "arg (top-level) --search: \u2014 search registry records for QUERY (space-separated keywords, AND-combined) and exit",
+    "arg (top-level) --search: \u2014 search registry records for QUERY (space-separated keywords, AND-combined; a keyword also matches a former script name as a substring) and exit",
     "arg (top-level) --verbose/-v: ",
     "exit codes: 1",
     "module docstring: decision_registry.py \u2014 promote settled grill decisions into the decision registry."

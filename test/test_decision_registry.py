@@ -5,6 +5,7 @@ import copy
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -574,6 +575,14 @@ class MatchesQueryTests(unittest.TestCase):
 
 
 class SearchRegistryTests(TempDirTestCase):
+    def ids(self, keywords: list[str]) -> list[str]:
+        return [
+            r["source_decision_id"]
+            for r in vp.search_registry(
+                self.registry_dir, keywords, include_superseded=False
+            )
+        ]
+
     def test_raises_on_empty_keywords(self) -> None:
         self.write_registry(None, [make_registry_record()])
         with self.assertRaises(ValueError):
@@ -687,6 +696,83 @@ class SearchRegistryTests(TempDirTestCase):
             self.registry_dir, ["vitables", "query"], include_superseded=False
         )
         self.assertEqual(results, [])
+
+    def test_current_name_matches_former_spellings(self) -> None:
+        self.write_registry(
+            None,
+            [
+                make_registry_record(source_decision_id="dep", text="depart.py x"),
+                make_registry_record(
+                    source_decision_id="impl", text="dev_status_impl x"
+                ),
+                make_registry_record(
+                    source_decision_id="gen", text="gen_second_opinion x"
+                ),
+                make_registry_record(
+                    source_decision_id="rg", text="refresh-guidance x"
+                ),
+                make_registry_record(
+                    source_decision_id="case",
+                    text="x",
+                    reasoning="Dev_Status note",
+                ),
+                make_registry_record(source_decision_id="nosep", text="devstatus x"),
+                make_registry_record(
+                    source_decision_id="vp", text="vitals_promotion.py x"
+                ),
+            ],
+        )
+        self.assertEqual(self.ids(["uninstall_state.py"]), ["dep"])
+        self.assertEqual(self.ids(["work_tracker_impl"]), ["impl"])
+        self.assertEqual(self.ids(["gen_adversarial_review"]), ["gen"])
+        self.assertEqual(self.ids(["Guidance-Audit"]), ["rg"])
+        self.assertEqual(self.ids(["decision_registry.py"]), ["vp"])
+        self.assertEqual(self.ids(["Work_Tracker"]), ["impl", "case", "nosep"])
+
+    def test_alias_match_still_requires_all_keywords(self) -> None:
+        self.write_registry(
+            None,
+            [
+                make_registry_record(source_decision_id="both", text="dev_status registry x"),
+                make_registry_record(source_decision_id="only", text="dev_status x"),
+                make_registry_record(source_decision_id="lit", text="work_tracker registry x"),
+            ],
+        )
+
+        self.assertEqual(self.ids(["work_tracker"]), ["both", "only", "lit"])
+        self.assertEqual(self.ids(["work_tracker", "registry"]), ["both", "lit"])
+        self.assertEqual(self.ids(["work_tracker", "missing"]), [])
+
+    def test_changelog_clean_break_renames_are_covered(self) -> None:
+        changelog = (
+            Path(__file__).resolve().parent.parent / "CHANGELOG.md"
+        ).read_text(encoding="utf-8")
+        pairs = []
+        for line in changelog.splitlines():
+            if "Clean-break rename" not in line:
+                continue
+            match = re.search(
+                r"Clean-break rename \d+ \(`([^`]+)` → `([^`]+)`\)", line
+            )
+            if match is None:
+                self.fail(line)
+            pairs.append((match.group(1), match.group(2)))
+        self.assertTrue(pairs)
+        for old, new in pairs:
+            self.write_registry(
+                None,
+                [make_registry_record(source_decision_id="old", text=f"{old}.py x")],
+            )
+            self.assertEqual(self.ids([f"{new}.py"]), ["old"], new)
+        self.write_registry(
+            None,
+            [
+                make_registry_record(source_decision_id="old", text="dev_status x"),
+                make_registry_record(source_decision_id="cur", text="work_tracker x"),
+            ],
+        )
+        self.assertEqual(self.ids(["work_tracker"]), ["old", "cur"])
+        self.assertEqual(self.ids(["dev_status"]), ["old"])
 
 
 class PrintSearchResultsTests(unittest.TestCase):

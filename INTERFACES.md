@@ -454,7 +454,7 @@ decision_registry.py — promote settled grill decisions into the decision regis
   - `--verbose/-v`
   - `--data-dir` — grill session data directory (default: the toolkit data root's grill/)
   - `--apply` — write registry files (default: dry-run, prints only)
-  - `--search` — search registry records for QUERY (space-separated keywords, AND-combined) and exit
+  - `--search` — search registry records for QUERY (space-separated keywords, AND-combined; a keyword also matches a former script name as a substring) and exit
   - `--backlog-slug` — with --search, also search <SLUG>.json (default: _global.json only)
   - `--include-superseded` — with --search, also match superseded records
   - `--json` — with --search, emit matching records as a JSON list instead of plain text
@@ -470,7 +470,7 @@ decision_registry.py — promote settled grill decisions into the decision regis
   - `build_decision_lookup(sessions: list[Session]) -> dict[DecisionKey, Decision]`
   - `load_registry_file(path: Path) -> list[RegistryRecord]` — Parse one registry file and enforce the version-1 container shape.
   - `registry_path(registry_dir: Path, backlog_slug: str | None) -> Path`
-  - `matches_query(record: RegistryRecord, keywords: list[str]) -> bool` — True iff every keyword is a case-insensitive substring of text or reasoning.
+  - `matches_query(record: RegistryRecord, keywords: list[str]) -> bool` — True iff every keyword matches text or reasoning, literally or via a former script name (case-insensitive substring match).
   - `search_registry(registry_dir: Path, keywords: list[str], include_superseded: bool, backlog_slug: str | None = None) -> list[RegistryRecord]` — Search _global.json (plus <backlog_slug>.json if given) for matches.
   - `print_search_results(results: list[RegistryRecord], as_json: bool, quiet: bool = False, file: TextIO | None = None) -> None`
   - `anomaly_reason(decision: Decision) -> str`

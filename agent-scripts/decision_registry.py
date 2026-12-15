@@ -14,7 +14,10 @@ detection, no curation. The CLI is dry-run by default; pass --apply to write.
 
 Also supports --search <query> to look up already-promoted registry records by
 keyword without loading the whole store, so a caller (e.g. grill-me's own
-pre-step) can check for already-settled facts cheaply.
+pre-step) can check for already-settled facts cheaply. A keyword matches its
+literal text or a former script name for the current name it spells (the
+clean-break renames recorded in CHANGELOG.md), as a case-insensitive substring
+match.
 
 Flags
   --quiet, -q             suppress non-essential output
@@ -296,18 +299,52 @@ def registry_path(registry_dir: Path, backlog_slug: str | None) -> Path:
 
 # ── search ────────────────────────────────────────────────────────────────────
 
+# Former script names keyed by the current name, from the clean-break renames
+# recorded in CHANGELOG.md. Stored registry records keep the old spellings, so
+# this table is permanent historical-data compatibility (not transition code).
+# Removed features (e.g. swarm) are not renames and get no row.
+FORMER_SCRIPT_NAMES: dict[str, tuple[str, ...]] = {
+    "uninstall_state": ("depart",),
+    "uninstall": ("depart",),
+    "guidance_audit": ("refresh_guidance",),
+    "herdr_queue_runner": ("herdr_delegate",),
+    "decision_registry": ("vitals", "vitals_promotion"),
+    "adversarial_review": ("second_opinion",),
+    "work_tracker": ("dev_status", "devstatus"),
+}
+
+
+def _former_spellings(keyword: str) -> list[str]:
+    """``keyword`` with a current script name in it swapped for each former one."""
+    name = keyword.lower().replace("-", "_")
+    return [
+        name.replace(current, former)
+        for current, formers in FORMER_SCRIPT_NAMES.items()
+        if current in name
+        for former in formers
+    ]
+
 
 def matches_query(record: RegistryRecord, keywords: list[str]) -> bool:
-    """True iff every keyword is a case-insensitive substring of text or reasoning.
+    """True iff every keyword matches text or reasoning, literally or via a
+    former script name (case-insensitive substring match).
 
-    No length filtering: substring matching can't distinguish a short
-    stopword ("of", "is") from a short domain term ("ci", "cd", "ui", "db"),
-    so every keyword is used as given.
+    A keyword matches when the keyword itself or one of its former script
+    names (FORMER_SCRIPT_NAMES, swapped into the keyword) is a substring of
+    text or reasoning; former spellings compare against the haystack with
+    separators normalized to underscores. No length filtering: substring
+    matching can't distinguish a short stopword ("of", "is") from a short
+    domain term ("ci", "cd", "ui", "db"), so every keyword is used as given.
     """
     if not keywords:
         raise ValueError("keywords must not be empty")
     haystack = f"{record.get('text', '')} {record.get('reasoning', '')}".lower()
-    return all(keyword.lower() in haystack for keyword in keywords)
+    normalized = haystack.replace("-", "_")
+    return all(
+        keyword.lower() in haystack
+        or any(former in normalized for former in _former_spellings(keyword))
+        for keyword in keywords
+    )
 
 
 def search_registry(
@@ -641,7 +678,8 @@ def _main() -> None:
         "--search",
         metavar="QUERY",
         help="search registry records for QUERY (space-separated keywords, "
-        "AND-combined) and exit",
+        "AND-combined; a keyword also matches a former script name as a "
+        "substring) and exit",
     )
     parser.add_argument(
         "--backlog-slug",
