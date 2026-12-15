@@ -187,7 +187,7 @@ GRILL_ME_PARAMS: dict[str, dict[str, str]] = {
 name: grill-me
 description: Interview the user relentlessly about a plan or design until reaching shared understanding, resolving each branch of the decision tree. Use when user wants to stress-test a plan, get grilled on their design, or mentions "grill me".
 argument-hint: "[--verify | --auto] [topic or plan to grill on]"
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/grill.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/grill.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py out-of-scope:*)"]
 ---""",
         "DEFAULT_MODE_OPENING": (
             "If $ARGUMENTS is empty (and contains neither `--verify` nor `--auto`), "
@@ -2482,7 +2482,7 @@ SPEC_PARAMS: dict[str, dict[str, str]] = {
 name: spec
 description: "Turn a vague coding task into a structured specification (objective, context, inputs, output format, constraints, evaluation criteria, edge cases, verification steps) before generation begins. Use when the user wants to formalize a task, write a spec, or invokes /spec."
 argument-hint: [task description]
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py out-of-scope:*)"]
 ---""",
         "OPENING_LINE": (
             "If $ARGUMENTS is empty, use the task under discussion in the "
@@ -3107,7 +3107,7 @@ TO_TICKETS_PARAMS: dict[str, dict[str, str]] = {
 name: to-tickets
 description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
 argument-hint: [plan or spec file path]
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/to_tickets_runner.py:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/to_tickets_runner.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py out-of-scope:*)"]
 ---""",
         "OPENING_LINE": (
             "If $ARGUMENTS is empty, use the plan or spec under discussion in "
