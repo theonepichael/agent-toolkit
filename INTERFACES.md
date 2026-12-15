@@ -1207,7 +1207,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `copilot_session_dir() -> Path` — Where Copilot's CLI keeps one directory per session.
   - `copilot_events_path(session_id: str | None) -> Path | None` — Copilot's event-log path for ``session_id``; else None.
   - `copilot_events_file(session_id: str | None) -> Path | None` — Copilot's own event log for ``session_id``; else None.
-  - `copilot_session_aic(session_id: str | None) -> CopilotAIC` — Sum one Copilot session's native AI Credits from its event log.
+  - `copilot_session_aic(session_id: str | None, *, allow_open_first_turn: bool = False) -> CopilotAIC` — Sum one Copilot session's native AI Credits from its event log.
   - `copilot_turn_error(session_id: str | None) -> CopilotTurnError | None` — The session log's current failed turn; None when it names none.
   - `copilot_first_write(session_id: str | None) -> CopilotFirstWrite` — Time from one Copilot session's start to its first file write.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.

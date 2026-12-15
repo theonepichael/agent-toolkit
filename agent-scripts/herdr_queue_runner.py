@@ -80,8 +80,13 @@ ledger, whose newest row for a reused pane can name an older session).
 AIC caps likewise fail closed when Copilot's event vocabulary drifts: an
 active session with a renamed usage record reports ``unmeasured`` with
 ``unrecognised-usage@line:N`` in ``problems``, and one with assistant activity
-but no usage record yet is ``incomplete`` with ``no-usage-record@line:N``.
-An empty or prompt-only log stays a real zero.
+in a closed turn and no usage record is ``incomplete`` with
+``no-usage-record@line:N``. Live watch polls treat a positively identified,
+still-open first turn as in flight rather than missing usage; historical and
+direct-reader callers keep the fail-closed default. A markerless assistant
+activity log also stays fail-closed; an empty or prompt-only log stays a real zero.
+Prefixed user/error boundaries and mismatched turn ends revoke the live
+exemption and also stay fail-closed.
 
 ``handoff`` answers "what did this worker hand off?" from the worker's own
 session record rather than the pane alone — pi's session JSONL, Copilot's
@@ -1849,7 +1854,7 @@ def _measure_aic(
     # One read per session per poll: the agent cap and the watched aggregate
     # both measure from this map.
     measured_by_session = {
-        session: copilot_session_aic(session)
+        session: copilot_session_aic(session, allow_open_first_turn=True)
         for session in sorted({value for value in agents.values() if value is not None})
     }
     unmeasured = CopilotAIC(None, False, True, ("missing",))
@@ -3006,7 +3011,15 @@ def _copilot_is_assistant_activity(kind: object) -> bool:
     )
 
 
-def copilot_session_aic(session_id: str | None) -> CopilotAIC:
+def _copilot_turn_id(data: dict[str, object]) -> str | None:
+    """Return a non-blank Copilot turn id from event data."""
+    value = data.get("turnId")
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def copilot_session_aic(
+    session_id: str | None, *, allow_open_first_turn: bool = False
+) -> CopilotAIC:
     """Sum one Copilot session's native AI Credits from its event log.
 
     Reads the log as raw bytes and splits on newline bytes only, so a live
@@ -3018,9 +3031,13 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     left the usage family but whose payload is usage-shaped is named as
     ``unrecognised-usage`` and makes the spend unmeasurable (``None`` unless a
     recognised floor is still available for an over-cap alert); an active
-    session with no recognised usage record yet is ``incomplete`` unless it is
-    waiting on an open ``ask_user``. ``unreadable`` stays reserved for file-level
-    failures so readability decisions elsewhere need no problem-token parser.
+    session with no recognised usage record in a closed turn is ``incomplete``.
+    Live watch may opt into ``allow_open_first_turn``: a valid first turn start
+    with no activity before it and no matching end or later-turn boundary stays
+    in flight instead of missing usage. The default is fail-closed for historical
+    and direct callers. Waiting on an open ``ask_user`` remains complete.
+    ``unreadable`` stays reserved for file-level failures so readability decisions
+    elsewhere need no problem-token parser.
     """
     path = copilot_events_file(session_id)
     if path is None:
@@ -3033,6 +3050,8 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
     unrecognised_usage = False
     activity_line: int | None = None
     open_questions: set[str] = set()
+    first_lifecycle_seen = False
+    open_first_turn_id: str | None = None
     try:
         log = _open_copilot_events(path)
     except (OSError, ValueError):
@@ -3079,6 +3098,33 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
                         continue
                     total_nano += value
                     continue
+                data = record.get("data")
+                turn_data = data if isinstance(data, dict) else {}
+                if allow_open_first_turn:
+                    if isinstance(kind, str) and kind.startswith(
+                        "assistant.turn_start"
+                    ):
+                        if not first_lifecycle_seen:
+                            first_lifecycle_seen = True
+                            candidate = (
+                                _copilot_turn_id(turn_data)
+                                if kind == "assistant.turn_start"
+                                else None
+                            )
+                            if kind == "assistant.turn_start" and activity_line is None:
+                                open_first_turn_id = candidate
+                        else:
+                            open_first_turn_id = None
+                    elif isinstance(kind, str) and kind.startswith(
+                        "assistant.turn_end"
+                    ):
+                        if not first_lifecycle_seen:
+                            first_lifecycle_seen = True
+                        open_first_turn_id = None
+                    elif isinstance(kind, str) and kind.startswith(
+                        (COPILOT_TURN_BOUNDARY_EVENT, COPILOT_TURN_ERROR_EVENT)
+                    ):
+                        open_first_turn_id = None
                 if activity_line is None and _copilot_is_assistant_activity(kind):
                     activity_line = event.line_no
                 if _copilot_usage_shaped(record):
@@ -3093,6 +3139,7 @@ def copilot_session_aic(session_id: str | None) -> CopilotAIC:
         and not unrecognised_usage
         and activity_line is not None
         and not open_questions
+        and open_first_turn_id is None
     ):
         complete = False
         problems.append(f"no-usage-record@line:{activity_line}")

@@ -2904,6 +2904,180 @@ class WatchCostTests(unittest.TestCase):
         )
 
     @pytest.mark.regression(
+        "copilot-aic-open-first-turn-misreported",
+        "AssertionError: 0 != 124",
+    )
+    def test_copilot_aic_open_first_turn_is_complete_in_live_watch(self) -> None:
+        open_turn = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174026",
+            json.dumps(
+                {"type": "assistant.turn_start", "data": {"turnId": "0"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n",
+        )
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "1"],
+            [_copilot_agent("atk-w1", "working", 3, open_turn)],
+        )
+
+        self.assertEqual(code, 124)
+        self.assertEqual(out["aic"]["alerts"], {})
+        self.assertEqual(
+            (
+                out["aic"]["agents"]["atk-w1"]["aic"],
+                out["aic"]["agents"]["atk-w1"]["complete"],
+                out["aic"]["agents"]["atk-w1"]["problems"],
+            ),
+            (0.0, True, []),
+        )
+        measured = herdr_queue_runner.copilot_session_aic(open_turn)
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        closed_turn = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174027",
+            json.dumps(
+                {"type": "assistant.turn_start", "data": {"turnId": "0"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.turn_end", "data": {"turnId": "0"}}
+            )
+            + "\n",
+        )
+        code, out, _ = self.run_watch(
+            ["atk-w1", "--aic-cap-agent", "1"],
+            [_copilot_agent("atk-w1", "working", 3, closed_turn)],
+        )
+
+        self.assertEqual(code, 0)
+        alert = out["aic"]["alerts"]["agent:atk-w1"]
+        self.assertEqual(alert["reason"], "incomplete")
+        self.assertEqual(
+            out["aic"]["agents"]["atk-w1"]["problems"],
+            ["no-usage-record@line:1"],
+        )
+
+        second_turn = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174028",
+            json.dumps({"type": "assistant.turn_start", "data": {"turnId": "0"}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "first"}}
+            )
+            + "\n"
+            + json.dumps({"type": "assistant.turn_start", "data": {"turnId": "1"}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "second"}}
+            )
+            + "\n",
+        )
+        measured = herdr_queue_runner.copilot_session_aic(
+            second_turn, allow_open_first_turn=True
+        )
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        malformed_turn = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174029",
+            json.dumps({"type": "assistant.turn_start", "data": {"turnId": " "}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n",
+        )
+        measured = herdr_queue_runner.copilot_session_aic(
+            malformed_turn, allow_open_first_turn=True
+        )
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        renamed_start = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174032",
+            json.dumps(
+                {"type": "assistant.turn_start.v2", "data": {"turnId": "0"}}
+            )
+            + "\n",
+        )
+        measured = herdr_queue_runner.copilot_session_aic(
+            renamed_start, allow_open_first_turn=True
+        )
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+        renamed_end = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174031",
+            json.dumps({"type": "assistant.turn_start", "data": {"turnId": "0"}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.message", "data": {"content": "working"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.turn_end.v2", "data": {"turnId": "0"}}
+            )
+            + "\n",
+        )
+        measured = herdr_queue_runner.copilot_session_aic(
+            renamed_end, allow_open_first_turn=True
+        )
+        self.assertFalse(measured.complete)
+        self.assertEqual(measured.problems, ("no-usage-record@line:1",))
+
+    def test_copilot_aic_default_closed_turn_stays_incomplete(self) -> None:
+        closed_turn = self.copilot_session(
+            "123e4567-e89b-12d3-a456-426614174033",
+            json.dumps({"type": "user.message", "data": {"content": "go"}})
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.turn_start", "data": {"turnId": "0"}}
+            )
+            + "\n"
+            + json.dumps(
+                {"type": "assistant.turn_end", "data": {"turnId": "0"}}
+            )
+            + "\n",
+        )
+
+        measured = herdr_queue_runner.copilot_session_aic(closed_turn)
+
+        self.assertEqual(
+            (measured.aic, measured.complete, measured.unreadable, measured.problems),
+            (0.0, False, False, ("no-usage-record@line:2",)),
+        )
+
+        for boundary in ("user.message.v2", "session.error.v2"):
+            revoked = self.copilot_session(
+                "123e4567-e89b-12d3-a456-426614174034"
+                if boundary == "user.message.v2"
+                else "123e4567-e89b-12d3-a456-426614174035",
+                json.dumps(
+                    {"type": "assistant.turn_start", "data": {"turnId": "0"}}
+                )
+                + "\n"
+                + json.dumps(
+                    {"type": "assistant.message", "data": {"content": "working"}}
+                )
+                + "\n"
+                + json.dumps({"type": boundary, "data": {}})
+                + "\n",
+            )
+            measured = herdr_queue_runner.copilot_session_aic(
+                revoked, allow_open_first_turn=True
+            )
+            self.assertFalse(measured.complete)
+
+    @pytest.mark.regression(
         "copilot-aic-activity-without-usage-is-complete",
         "AssertionError: Tuples differ: (0.0, True, False) != (0.0, False, False)",
     )
