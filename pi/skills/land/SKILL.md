@@ -101,6 +101,12 @@ If any ignored file sits under a provenance root the repo declares in
 so cited evidence is not deleted with the worktree. Run the same check before
 the recovery `rm -rf` below.
 
+**CI callout.** Before the merge/push question, run
+`python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
+and put its output in the question. Red never blocks the landing, since the
+push that repairs CI lands on red too; it means the target's checks cannot
+vouch for this change. No answer (exit 2) is shown as it is, never as green.
+
 In a `--handoff` run (the invoking backlog-item was `/backlog-item --auto
 <slug> --handoff`), commit exactly as below (conventional format), then —
 with `PI_WORKER_CAPTURE_FILE` set, having first completed step 2's handoff

@@ -41,6 +41,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`analyze_sessions.py`](#agentscriptsanalyzesessionspy) | analyze_sessions.py — multi-harness session analysis tool. |
 | [`backlog_claim_lookup.py`](#agentscriptsbacklogclaimlookuppy) | Read-only snapshot lookup over the backlog store for guard consumers. |
 | [`bundle_drift_check.py`](#agentscriptsbundledriftcheckpy) | SessionStart hook: flag when this repo has drifted from the last commit bundled over to a GitHub-blocked work machine. |
+| [`ci_status.py`](#agentscriptscistatuspy) | ci_status.py — is CI green on a branch, and if not, since when. |
 | [`cli_common.py`](#agentscriptsclicommonpy) | Shared CLI helpers used across agent-toolkit scripts. |
 | [`copilot_author_model.py`](#agentscriptscopilotauthormodelpy) | copilot_author_model.py — the model a Copilot CLI session is routed to. |
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
@@ -377,6 +378,23 @@ SessionStart hook: flag when this repo has drifted from the last commit bundled 
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_check`, `cmd_mark`
 - Tested by: `test/test_bundle_drift_check.py`
+
+### `agent-scripts/ci_status.py`
+
+ci_status.py — is CI green on a branch, and if not, since when.
+
+- Installed at: `~/.agent-toolkit/scripts/ci_status.py` (all harnesses)
+- Entrypoint: executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): no `description=` set
+  - `--repo` — a checkout of the repository (required)
+  - `--branch` — the branch to report on (required)
+- Depends on: `cli_common.py`
+- Exceptions:
+  - `class UnknownStatusError(RuntimeError)` — GitHub could not be asked, or its answer was not understood.
+- Public functions:
+  - `fetch_runs(repo: str, branch: str) -> list[dict[str, str]]` — The branch's last ``WINDOW`` push runs, newest first.
+  - `describe(runs: list[dict[str, str]]) -> tuple[int, list[str]]` — The exit code and one line per workflow for ``runs``, newest first.
+- Tested by: `test/test_ci_status.py`
 
 ### `agent-scripts/cli_common.py`
 
@@ -2836,6 +2854,20 @@ named doc, not regenerating this file.
 | `opencode/command/retro.md` | OK |
 | `pi/skills/analyze-sessions/SKILL.md` | OK |
 | `pi/skills/retro/SKILL.md` | OK |
+
+### `ci_status.py`
+
+| Doc | Status |
+| --- | --- |
+| `agy/skills/land/SKILL.md` | OK |
+| `claude/commands/foreman.md` | OK |
+| `claude/commands/land.md` | OK |
+| `codex/skills/land/SKILL.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
+| `copilot/skills/land/SKILL.md` | OK |
+| `opencode/command/land.md` | OK |
+| `opencode/skills/land/SKILL.md` | OK |
+| `pi/skills/land/SKILL.md` | OK |
 
 ### `copilot_author_model.py`
 

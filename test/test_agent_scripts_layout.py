@@ -38,6 +38,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "agy_workspace_trust.py",
         "agent_toolkit_paths.py",
         "analyze_sessions.py",
+        "ci_status.py",
         "cli_common.py",
         "fault_checkpoint.py",
         "migration_lock.py",
@@ -150,7 +151,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 62, f"expected 62 script links, got {len(script_links)}"
+    assert len(script_links) == 63, f"expected 63 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

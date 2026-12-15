@@ -117,6 +117,12 @@
     "subcommand prompts: list user prompts",
     "subcommand search: search message transcripts"
   ],
+  "ci_status.py": [
+    "arg (top-level) --branch: \u2014 the branch to report on (required)",
+    "arg (top-level) --repo: \u2014 a checkout of the repository (required)",
+    "exit codes: ",
+    "module docstring: ci_status.py \u2014 is CI green on a branch, and if not, since when."
+  ],
   "copilot_author_model.py": [
     "exit codes: 2",
     "module docstring: copilot_author_model.py \u2014 the model a Copilot CLI session is routed to."

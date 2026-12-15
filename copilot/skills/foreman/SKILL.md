@@ -648,8 +648,10 @@ report or `work_tracker.py show <slug>` cites, checking each command's real
 output against the claim — a claim backed only by the worker's summary is not
 landed. Also run at least one negative or mutant case the change's own check
 must reject with a non-zero exit; a check that passes on that case, or fails
-for an unrelated reason, sends the item back. Only then fast-forward merge
-and push.
+for an unrelated reason, sends the item back. Run
+`python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
+and keep every line that is not green for your report to the operator: it
+never blocks the landing. Only then fast-forward merge and push.
 
 Before removing the worktree, run `git -C <worktree> status --ignored --short`.
 If any ignored file sits under a provenance root the repo declares in
@@ -802,7 +804,7 @@ stops the run.
    did; use it afterwards, only to record the passing commands for gate-pass)
    → `contract-touch` on the rebased range and against the merge target →
    `authority check ... --action merge push gate-pass approve cleanup` →
-   fast-forward + push → gate-pass, review, approve → cleanup (step 6). Keep
+   `ci_status.py` (step 6) → fast-forward + push → gate-pass, review, approve → cleanup (step 6). Keep
    the worktree until approve succeeds.
 5. **Park** with `herdr_queue_runner.py park --run <run> --slug <slug>
    --reason <why>`, leave its worker idle at its gate, keep its slug in
@@ -828,9 +830,9 @@ stops the run.
    `next` returns no picks, or a stop fired; items left in `deferred` then
    wait on parked ones. Write the step 8 handoff with landed, parked (`next`'s
    `parked` map), skipped (`next`'s `skipped`), deferred, any
-   pushed-but-unapproved or locally merged item, and the collected offers,
-   then notify the operator with the `notify.py` line above
-   (`--type completed`, a one-line summary), plus a push notification when
+   pushed-but-unapproved or locally merged item, every `ci_status.py` line
+   that was not green (step 6), and the collected offers, then notify the operator with the `notify.py` line above
+   (`--type completed`, a one-line summary that says if CI was not green), plus a push notification when
    the session has one.
 
 **Resume** (`/foreman resume` on such a run): complete the
@@ -838,7 +840,7 @@ stops the run.
 the tracker, then run `authority check` for the actions the next step
 needs; a refusal stops the run with the item's state named in the handoff.
 An item already on `origin/<merge target>` but not approved continues at
-gate-pass; a local-only fast-forward continues at push; any earlier phase
+gate-pass; a local-only fast-forward continues at push, after step 6's `ci_status.py`; any earlier phase
 restarts its landing from the rebase. Parked items stay parked until the
 operator runs `unpark`.
 
