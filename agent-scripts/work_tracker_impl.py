@@ -288,13 +288,13 @@ def _agent_quiet() -> bool:
     per invocation either way; a function also lets tests toggle it
     per-test without needing to reload the module).
     """
-    return bool(_env("WORK_TRACKER_AGENT"))
+    return _env("WORK_TRACKER_AGENT") == "1"
 
 
 def _is_compact(args: argparse.Namespace | None = None) -> bool:
     """True when mutating commands should emit a single-line structured confirmation.
 
-    Compact mode is active when WORK_TRACKER_AGENT is truthy or --compact is
+    Compact mode is active when WORK_TRACKER_AGENT=1 or --compact is
     explicitly supplied, unless overridden by --full / --no-compact.
     """
     if args is not None:
@@ -2800,7 +2800,7 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
 
-    if _env("WORK_TRACKER_AGENT") == "1":
+    if _agent_quiet():
         print(
             f"[integration-merge] slug={slug} branch={source_branch} target={target_branch} "
             f"commit={new_head[:7]} pushed={'true' if pushed else 'false'}"
