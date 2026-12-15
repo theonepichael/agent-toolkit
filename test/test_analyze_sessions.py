@@ -76,6 +76,196 @@ def _copilot_db(path: Path) -> None:
     con.close()
 
 
+class TestCopilotCredits(unittest.TestCase):
+    """The copilot-credits subcommand, over synthetic session event logs."""
+
+    def setUp(self) -> None:
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp_dir.name) / ".copilot" / "session-state"
+
+    def tearDown(self) -> None:
+        self.temp_dir.cleanup()
+
+    @staticmethod
+    def _usage(fresh: int, cache_read: int) -> dict[str, object]:
+        """One call: 1 credit per 1000 fresh/output, 0.1 per 1000 cached."""
+        details = [
+            {
+                "tokenType": kind,
+                "tokenCount": count,
+                "costPerBatch": price,
+                "batchSize": 1000,
+            }
+            for kind, count, price in (
+                ("input", fresh, 1_000_000_000),
+                ("cache_read", cache_read, 100_000_000),
+                ("output", 1000, 1_000_000_000),
+            )
+        ]
+        return {
+            "type": "session.usage_record",
+            "data": {
+                "usage": {
+                    "inputTokens": fresh + cache_read,
+                    "copilotUsage": {
+                        "tokenDetails": details,
+                        "totalNanoAiu": fresh * 1_000_000
+                        + cache_read * 100_000
+                        + 1_000_000_000,
+                    },
+                }
+            },
+        }
+
+    @staticmethod
+    def _tool(
+        call_id: str, name: str, arguments: dict[str, str], tokens: int
+    ) -> list[dict[str, object]]:
+        return [
+            {
+                "type": "tool.execution_start",
+                "data": {
+                    "toolCallId": call_id,
+                    "toolName": name,
+                    "arguments": arguments,
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "toolCallId": call_id,
+                    "result": {"content": "x" * (tokens * 4)},
+                },
+            },
+        ]
+
+    def _session(
+        self,
+        name: str,
+        events: list[dict[str, object]],
+        start: str = "2026-12-01T10:00:00.000Z",
+    ) -> Path:
+        path = self.root / name / "events.jsonl"
+        path.parent.mkdir(parents=True)
+        head: dict[str, object] = {"type": "session.start", "timestamp": start}
+        path.write_text("".join(json.dumps(e) + "\n" for e in [head, *events]))
+        return path
+
+    def _full_session(self) -> list[dict[str, object]]:
+        script = "python3 ~/.agent-toolkit/scripts/work_tracker.py start secret-slug"
+        return [
+            self._usage(2000, 0),
+            *self._tool("a", "view", {"path": "/repo/secret-file.py"}, 100),
+            self._usage(1000, 2000),
+            *self._tool("b", "bash", {"command": script}, 2000),
+            self._usage(1000, 3000),
+            *self._tool("c", "rg", {"pattern": "secret-pattern"}, 400),
+            self._usage(1000, 4000),
+            *self._tool("d", "bash", {"command": "git log secret-branch"}, 300),
+            self._usage(1000, 5000),
+            *self._tool("e", "apply_patch", {}, 50),
+        ]
+
+    def _run(self, *argv: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(Path, "home", return_value=Path(self.temp_dir.name)),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = analyze_sessions.main(["copilot-credits", *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_totals(self) -> None:
+        self._session("s1", self._full_session())
+        rc, out, _err = self._run("--json")
+        self.assertEqual(rc, 0)
+        got = json.loads(out)
+        self.assertEqual((got["sessions"], got["calls"]), (1, 5))
+        self.assertEqual(
+            got["credits"], {"input": 6.0, "cache_read": 1.4, "output": 5.0}
+        )
+        self.assertEqual(got["total_credits"], 12.4)
+        self.assertEqual(got["median_first_call_input_tokens"], 2000)
+        self.assertEqual(got["mean_input_tokens_per_call"], 4000)
+        # Four later calls each re-read the 2000-token start at 0.1 per 1000.
+        self.assertEqual(got["starting_prompt_credits"], 0.8)
+        # Tokens times calls left: 100*4, 2000*3, 400*2, 300*1, 50*0.
+        self.assertEqual(
+            got["carried_tool_tokens"],
+            {
+                "file views": 400,
+                "toolkit commands": 6000,
+                "search": 800,
+                "other shell": 300,
+                "other tools": 0,
+            },
+        )
+        self.assertEqual(got["large_toolkit_results"], 1)
+        self.assertEqual(got["mean_large_toolkit_result_tokens"], 2000)
+        self.assertEqual(
+            (got["unpriced_calls"], got["unreadable_lines"], got["unreadable_logs"]),
+            (0, 0, 0),
+        )
+
+    def test_output_names_nothing_from_the_sessions(self) -> None:
+        path = self._session("secret-session", self._full_session())
+        with path.open("a") as f:
+            f.write("secret-garbage\n")
+        for argv in ([], ["--json"], ["-v"]):
+            rc, out, err = self._run(*argv)
+            self.assertEqual(rc, 0)
+            self.assertIn("12.4", out, "positive control: the session was read")
+            self.assertNotIn("secret", out + err)
+            self.assertNotIn(self.temp_dir.name, out + err)
+
+    def test_short_sessions_are_left_out_and_counted(self) -> None:
+        self._session("long", self._full_session())
+        self._session("short", [self._usage(9000, 0)] * 4)
+        got = json.loads(self._run("--json")[1])
+        self.assertEqual((got["sessions"], got["short_sessions"]), (1, 1))
+        self.assertEqual((got["calls"], got["total_credits"]), (5, 12.4))
+        # Four calls of 9 input and 1 output credit each.
+        self.assertEqual(got["short_session_credits"], 40.0)
+
+    def test_unknown_usage_shapes_are_reported_not_zero(self) -> None:
+        no_details = {
+            "type": "session.usage_record",
+            "data": {"usage": {"inputTokens": 5, "copilotUsage": {}}},
+        }
+        disagrees = json.loads(json.dumps(self._usage(1000, 0)))
+        disagrees["data"]["usage"]["copilotUsage"]["totalNanoAiu"] = 1
+        path = self._session("s1", [*self._full_session(), no_details, disagrees])
+        with path.open("a") as f:
+            f.write("{broken\n")
+        got = json.loads(self._run("--json")[1])
+        self.assertEqual((got["calls"], got["unpriced_calls"]), (7, 2))
+        self.assertEqual(got["unreadable_lines"], 1)
+        self.assertEqual(got["total_credits"], 12.4)
+        self.assertEqual(got["mean_input_tokens_per_call"], 4000)
+
+    def test_unreadable_log_is_reported(self) -> None:
+        self._session("s1", self._full_session())
+        (self.root / "s2" / "events.jsonl").mkdir(parents=True)
+        got = json.loads(self._run("--json")[1])
+        self.assertEqual((got["sessions"], got["unreadable_logs"]), (1, 1))
+
+    def test_since_and_until_select_by_session_start(self) -> None:
+        self._session("old", self._full_session(), "2026-11-01T10:00:00.000Z")
+        self._session("mid", self._full_session(), "2026-11-15T10:00:00.000Z")
+        self._session("new", self._full_session(), "2026-12-01T10:00:00.000Z")
+        got = json.loads(
+            self._run("--json", "--since", "2026-11-10", "--until", "2026-11-20")[1]
+        )
+        self.assertEqual(got["sessions"], 1)
+        self.assertEqual(json.loads(self._run("--json")[1])["sessions"], 3)
+
+    def test_missing_log_directory_is_an_error(self) -> None:
+        rc, out, err = self._run("--json")
+        self.assertEqual((rc, out), (1, ""))
+        self.assertTrue(err)
+
+
 class TestAnalyzeSessionsAdapters(unittest.TestCase):
     def setUp(self) -> None:
         self.temp_dir = tempfile.TemporaryDirectory()
@@ -401,7 +591,7 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
             "INSERT INTO turns VALUES (1, 'cop_sess1', 1, 'Analyze performance', 'Here is the analysis', '2026-08-31 10:00:05')"
         )
         cursor.execute(
-            "INSERT INTO assistant_usage_events VALUES (1, 'cop_sess1', 1, 'copilot-model-v1', 2000, 300, 100, 0)"
+            "INSERT INTO assistant_usage_events VALUES (1, 'cop_sess1', 1, 'copilot-model-v1', 2000, 300, 100, 50)"
         )
         conn.commit()
         conn.close()
@@ -416,9 +606,11 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
         self.assertEqual(a_rec.role, "assistant")
         self.assertEqual(a_rec.text, "Here is the analysis")
         self.assertEqual(a_rec.model, "copilot-model-v1")
-        self.assertEqual(a_rec.input_tokens, 2000)
+        # Logged input (2000) includes the 100 cache-read and 50 cache-write.
+        self.assertEqual(a_rec.input_tokens, 1850)
         self.assertEqual(a_rec.output_tokens, 300)
         self.assertEqual(a_rec.cache_read_tokens, 100)
+        self.assertEqual(a_rec.cache_write_tokens, 50)
         self.assertIsNone(a_rec.cost_usd)
         self.assertEqual(a_rec.cost_origin, "unavailable")
 
@@ -452,8 +644,9 @@ class TestAnalyzeSessionsAdapters(unittest.TestCase):
         a_rec = records[1]
         self.assertEqual(a_rec.role, "assistant")
         self.assertEqual(a_rec.model, "gpt-4o")
-        # 1M * 2.50 + 0.1M * 10.0 + 0.5M * 1.25 = 2.50 + 1.00 + 0.625 = 4.125
-        self.assertAlmostEqual(a_rec.cost_usd or 0, 4.125)
+        # Half the 1M input is cache reads, billed only at the cache rate:
+        # 0.5M * 2.50 + 0.1M * 10.0 + 0.5M * 1.25 = 1.25 + 1.00 + 0.625 = 2.875
+        self.assertAlmostEqual(a_rec.cost_usd or 0, 2.875)
         self.assertEqual(a_rec.cost_origin, "derived")
 
     @pytest.mark.regression(

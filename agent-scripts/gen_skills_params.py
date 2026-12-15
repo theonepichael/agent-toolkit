@@ -3341,8 +3341,8 @@ allowed-tools: shell
 
 _ANALYZE_SESSIONS_DESCRIPTION = (
     "Analyze coding-agent sessions across pi, Claude Code, opencode, Copilot CLI, "
-    "agy, and Codex: calculate token/USD cost rollups, report first-write milestones, list user prompts, or search message "
-    "transcripts. Use when the user asks about session costs, token usage, previous "
+    "agy, and Codex: calculate token/USD cost rollups, report first-write milestones, total where Copilot AI credits go, list user prompts, or search message "
+    "transcripts. Use when the user asks about session costs, token usage, Copilot credits, previous "
     "prompts, time to first write, or wants to search past coding session transcripts across harnesses."
 )
 

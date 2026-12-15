@@ -3,12 +3,14 @@
 
 Analyzes coding-agent sessions across pi, Claude Code, opencode, Copilot CLI,
 agy, and Codex harnesses. Exposes subcommands for calculating token/USD costs,
-reporting per-session time/spend to the first file write (milestones), listing
-user prompts, and searching message transcripts.
+reporting per-session time/spend to the first file write (milestones), totalling
+where Copilot AI credits go (copilot-credits), listing user prompts, and
+searching message transcripts.
 
 Usage:
     python3 ~/.agent-toolkit/scripts/analyze_sessions.py cost [--by total|day|project|harness|model|session|item] [filters]
     python3 ~/.agent-toolkit/scripts/analyze_sessions.py milestones [--repo PATH] [filters]
+    python3 ~/.agent-toolkit/scripts/analyze_sessions.py copilot-credits [--since WHEN] [--until WHEN] [--json]
     python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts [--format markdown|jsonl] [filters]
     python3 ~/.agent-toolkit/scripts/analyze_sessions.py search <query> [--regex] [--context N] [filters]
 
@@ -46,6 +48,11 @@ Notes:
   session's launch prompt (/backlog-item ... <slug>); sessions without a
   recognizable launch prompt group as 'unattributed' and an item's cost sums
   across relaunches.
+  copilot-credits prints totals only, never a file name, command, session id
+  or message, so its output can leave the machine. It breaks down sessions of
+  at least 5 model calls, gives one credit total for the rest, and takes only --since, --until and --json; the dates
+  select by session start. Tool output is estimated at 4 characters per token,
+  weighted by the calls left in the session, because each one re-reads it.
 
 Env vars: none.
 Files read:
@@ -53,6 +60,7 @@ Files read:
   ~/.claude/projects/**/*.jsonl
   ~/.local/share/opencode/opencode.db
   ~/.copilot/session-store.db
+  ~/.copilot/session-state/*/events.jsonl (copilot-credits only)
   ~/.gemini/antigravity-cli/brain/**/transcript_full.jsonl (or transcript.jsonl)
   ~/.codex/sessions/**/*.jsonl
 Files written: none.
@@ -68,7 +76,9 @@ import math
 import os
 import re
 import sqlite3
+import statistics
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -1503,7 +1513,8 @@ def load_copilot_records(
                 t_idx = int(turn_idx) if turn_idx is not None else 0
                 usage_map[(sess_id, t_idx)] = (
                     model,
-                    int(in_tok),
+                    # Copilot's input count includes both cache counts.
+                    max(0, int(in_tok) - int(cr_tok) - int(cw_tok)),
                     int(out_tok),
                     int(cr_tok),
                     int(cw_tok),
@@ -2992,6 +3003,240 @@ def cmd_milestones(
     return 0
 
 
+_COPILOT_MIN_CALLS = 5
+_LARGE_TOOL_RESULT_TOKENS = 1000
+_TOOLKIT_COMMAND = re.compile(r"agent-toolkit/scripts/\w+\.py")
+_COPILOT_TOOL_GROUPS = {
+    "view": "file views",
+    "rg": "search",
+    "grep": "search",
+    "glob": "search",
+    "bash": "other shell",
+    "read_bash": "other shell",
+}
+
+
+@dataclass
+class CopilotCredits:
+    """Credit totals over Copilot sessions; holds nothing from their content."""
+
+    sessions: int = 0
+    short_sessions: int = 0
+    short_session_credits: float = 0.0
+    calls: int = 0
+    unpriced_calls: int = 0
+    unreadable_lines: int = 0
+    unreadable_logs: int = 0
+    credits: Counter[str] = field(default_factory=Counter)
+    priced_calls: int = 0
+    input_tokens: int = 0
+    first_call_input_tokens: list[int] = field(default_factory=list)
+    starting_prompt_credits: float = 0.0
+    carried_tool_tokens: Counter[str] = field(default_factory=Counter)
+    large_toolkit_results: list[float] = field(default_factory=list)
+
+
+def _copilot_call_credits(
+    data: Mapping[str, object],
+) -> tuple[int, dict[str, tuple[float, float]]] | None:
+    """One call's input tokens and ``{token type: (tokens, credits)}``.
+
+    None when the record has another shape, or when its parts do not add up to
+    the total Copilot logged: either way the breakdown cannot be trusted.
+    """
+    try:
+        usage = data["usage"]
+        billed = usage["copilotUsage"]  # type: ignore[index]
+        parts: dict[str, tuple[float, float]] = {}
+        for part in billed["tokenDetails"]:
+            tokens, credits = parts.get(part["tokenType"], (0.0, 0.0))
+            count = part["tokenCount"]
+            price = part["costPerBatch"] / part["batchSize"] / 1e9
+            parts[part["tokenType"]] = (tokens + count, credits + count * price)
+        total = billed["totalNanoAiu"] / 1e9
+        input_tokens = int(usage["inputTokens"])  # type: ignore[index]
+    except (KeyError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if not math.isclose(
+        sum(credits for _, credits in parts.values()), total, abs_tol=1e-6
+    ):
+        return None
+    return input_tokens, parts
+
+
+def _copilot_tool_group(data: Mapping[str, object]) -> str:
+    """The report group of one ``tool.execution_start`` record."""
+    name = data.get("toolName")
+    arguments = data.get("arguments")
+    command = arguments.get("command") if isinstance(arguments, dict) else None
+    if name == "bash" and _TOOLKIT_COMMAND.search(str(command)):
+        return "toolkit commands"
+    return _COPILOT_TOOL_GROUPS.get(str(name), "other tools")
+
+
+def _add_copilot_session(
+    totals: CopilotCredits, events: Sequence[tuple[object, dict[str, object]]]
+) -> None:
+    """Add one session's ``(event type, data)`` records to ``totals``."""
+    calls_left = sum(kind == "session.usage_record" for kind, _ in events)
+    if calls_left < _COPILOT_MIN_CALLS:
+        totals.short_sessions += 1
+        for kind, data in events:
+            if kind == "session.usage_record":
+                call = _copilot_call_credits(data)
+                if call is None:
+                    totals.unpriced_calls += 1
+                else:
+                    totals.short_session_credits += sum(c for _, c in call[1].values())
+        return
+    totals.sessions += 1
+    totals.calls += calls_left
+    first_input: int | None = None
+    seen_call = False
+    groups: dict[object, str] = {}
+    for kind, data in events:
+        if kind == "session.usage_record":
+            calls_left -= 1
+            call = _copilot_call_credits(data)
+            if call is None:
+                totals.unpriced_calls += 1
+            else:
+                input_tokens, parts = call
+                totals.priced_calls += 1
+                totals.input_tokens += input_tokens
+                totals.credits.update({k: credits for k, (_, credits) in parts.items()})
+                if not seen_call:
+                    first_input = input_tokens
+                    totals.first_call_input_tokens.append(input_tokens)
+                cached, credits = parts.get("cache_read", (0.0, 0.0))
+                if first_input is not None and cached:
+                    totals.starting_prompt_credits += (
+                        credits * min(first_input, cached) / cached
+                    )
+            seen_call = True
+        elif kind == "tool.execution_start":
+            groups[data.get("toolCallId")] = _copilot_tool_group(data)
+        elif kind == "tool.execution_complete":
+            group = groups.get(data.get("toolCallId"), "other tools")
+            result = data.get("result")
+            content = result.get("content") if isinstance(result, dict) else None
+            tokens = len(content) / 4 if isinstance(content, str) else 0.0
+            totals.carried_tool_tokens[group] += tokens * calls_left
+            if group == "toolkit commands" and tokens > _LARGE_TOOL_RESULT_TOKENS:
+                totals.large_toolkit_results.append(tokens)
+
+
+def copilot_credits(
+    root: Path, since: datetime | None = None, until: datetime | None = None
+) -> CopilotCredits:
+    """Total the AI credits of the Copilot sessions started in a date range."""
+    totals = CopilotCredits()
+    for path in sorted(root.glob("*/events.jsonl")):
+        started: datetime | None = None
+        events: list[tuple[object, dict[str, object]]] = []
+        bad_lines = 0
+        unreadable = False
+        for record in _iter_jsonl(path, "copilot"):
+            if isinstance(record, SkippedRecord):
+                if record.kind == "decode":
+                    bad_lines += 1
+                else:
+                    unreadable = True
+                continue
+            if started is None:
+                _, started = normalize_timestamp(record.get("timestamp"))
+            data = record.get("data")
+            events.append((record.get("type"), data if isinstance(data, dict) else {}))
+        if unreadable or (started is None and events):
+            totals.unreadable_logs += 1
+            continue
+        if started is not None and (
+            (since is not None and started < since)
+            or (until is not None and started > until)
+        ):
+            continue
+        totals.unreadable_lines += bad_lines
+        _add_copilot_session(totals, events)
+    return totals
+
+
+def cmd_copilot_credits(args: argparse.Namespace) -> int:
+    """Print where Copilot AI credits went, as totals only."""
+    root = Path.home() / ".copilot" / "session-state"
+    if not root.is_dir():
+        print("Error: no Copilot session logs on this machine", file=sys.stderr)
+        return 1
+    t = copilot_credits(
+        root,
+        parse_date_boundary(args.since, is_until=False),
+        parse_date_boundary(args.until, is_until=True),
+    )
+    total = sum(t.credits.values())
+    priced = t.priced_calls
+    firsts = t.first_call_input_tokens
+    large = t.large_toolkit_results
+    report: dict[str, object] = {
+        "sessions": t.sessions,
+        "short_sessions": t.short_sessions,
+        "short_session_credits": round(t.short_session_credits, 1),
+        "calls": t.calls,
+        "total_credits": round(total, 1),
+        "credits": {k: round(v, 1) for k, v in t.credits.most_common()},
+        "median_first_call_input_tokens": (
+            round(statistics.median(firsts)) if firsts else None
+        ),
+        "mean_input_tokens_per_call": (
+            round(t.input_tokens / priced) if priced else None
+        ),
+        "starting_prompt_credits": round(t.starting_prompt_credits, 1),
+        "carried_tool_tokens": {
+            k: round(v) for k, v in t.carried_tool_tokens.most_common()
+        },
+        "large_toolkit_results": len(large),
+        "mean_large_toolkit_result_tokens": (
+            round(statistics.mean(large)) if large else None
+        ),
+        "unpriced_calls": t.unpriced_calls,
+        "unreadable_lines": t.unreadable_lines,
+        "unreadable_logs": t.unreadable_logs,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+
+    def shares(parts: Counter[str]) -> str:
+        whole = sum(parts.values()) or 1
+        return ", ".join(f"{k} {v / whole:.0%}" for k, v in parts.most_common())
+
+    print(
+        f"Sessions: {t.sessions}, with {t.calls:,} model calls "
+        f"(left out: {t.short_sessions} sessions under {_COPILOT_MIN_CALLS} calls, "
+        f"{t.short_session_credits:,.1f} credits)"
+    )
+    if priced:
+        print(f"AI credits: {total:,.1f} ({shares(t.credits)})")
+        print(f"Input per call: {t.input_tokens / priced:,.0f} tokens on average")
+    if firsts:
+        print(
+            f"Starting prompt: {statistics.median(firsts):,.0f} tokens (median); "
+            f"re-reading it cost {t.starting_prompt_credits:,.1f} credits"
+        )
+    if t.carried_tool_tokens:
+        print(f"Tool output re-read by later calls: {shares(t.carried_tool_tokens)}")
+    if large:
+        print(
+            f"Toolkit results over {_LARGE_TOOL_RESULT_TOKENS:,} tokens: "
+            f"{len(large)}, averaging {statistics.mean(large):,.0f}"
+        )
+    if t.unpriced_calls or t.unreadable_lines or t.unreadable_logs:
+        print(
+            f"INCOMPLETE, the totals are too low: {t.unpriced_calls} calls without a "
+            f"usable credit record, {t.unreadable_lines} unreadable log lines, "
+            f"{t.unreadable_logs} unreadable logs"
+        )
+    return 0
+
+
 def cmd_prompts(
     args: argparse.Namespace,
     records: list[SessionRecord],
@@ -3174,6 +3419,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="repo root whose file writes count (default: each session's own cwd; sessions with neither root report no-root, never a number)",
     )
 
+    # copilot-credits subcommand
+    p_credits = subparsers.add_parser(
+        "copilot-credits",
+        help="where Copilot AI credits went, as totals with no session content",
+    )
+    p_credits.add_argument(
+        "--since", help="sessions started on/after (YYYY-MM-DD, 30d, today)"
+    )
+    p_credits.add_argument(
+        "--until", help="sessions started on/before (YYYY-MM-DD, today)"
+    )
+    p_credits.add_argument("--json", action="store_true", help="emit output as JSON")
+    cli_common.add_verbosity_args(p_credits)
+
     # prompts subcommand
     p_prompts = subparsers.add_parser("prompts", help="list user prompts")
     add_common_filters(p_prompts)
@@ -3226,6 +3485,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.subcommand == "milestones":
         return cmd_milestones(args, roots=_resolve_cli_roots())
+    if args.subcommand == "copilot-credits":
+        return cmd_copilot_credits(args)
 
     include_subagents = True
     if args.subcommand == "cost":

@@ -272,6 +272,10 @@ analyze_sessions.py — multi-harness session analysis tool.
     - `--grep/-g` — filter message text by substring or regex
     - `--json` — emit output as JSON
     - `--repo` — repo root whose file writes count (default: each session's own cwd; sessions with neither root report no-root, never a number)
+  - `copilot-credits [--since <SINCE>] [--until <UNTIL>] [--json] [--quiet] [--verbose]` — where Copilot AI credits went, as totals with no session content
+    - `--since` — sessions started on/after (YYYY-MM-DD, 30d, today)
+    - `--until` — sessions started on/before (YYYY-MM-DD, today)
+    - `--json` — emit output as JSON
   - `prompts [--harness {all,pi,claude,opencode,copilot,agy,codex}] [--since <SINCE>] [--until <UNTIL>] [--cwd <CWD>] [--model <MODEL>] [--session <SESSION>] [--limit <LIMIT>] [--grep <GREP>] [--json] [--quiet] [--verbose] [--format {markdown,jsonl}] [--include-subagents]` — list user prompts
     - `--harness` — harness to analyze: all, pi, claude, opencode, copilot, agy, codex (default: all; note: agy is opt-in and excluded from 'all') (choices: all, pi, claude, opencode, copilot, agy, codex; default: all)
     - `--since` — filter sessions on/after date/time (ISO 8601 YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS, or relative e.g. 7d, today)
@@ -310,6 +314,7 @@ analyze_sessions.py — multi-harness session analysis tool.
   - `class PiCost` — A pi cost measurement: pi's own price-table estimate, not provider billing.
   - `class AgyCalls` — An AgY call-count measurement: distinct request IDs from gen_metadata.
   - `class SessionMilestone` — Time and spend from session start to the first in-repo file write.
+  - `class CopilotCredits` — Credit totals over Copilot sessions; holds nothing from their content.
 - Public functions:
   - `normalize_timestamp(ts: object) -> tuple[str, datetime | None]` — Convert string ISO timestamp or int/float epoch ms/s into ISO 8601 string and datetime.
   - `parse_date_boundary(val: str | None, *, is_until: bool = False) -> datetime | None`
@@ -333,8 +338,9 @@ analyze_sessions.py — multi-harness session analysis tool.
   - `load_launch_slugs(roots: Mapping[str, Path | None] | None = None) -> dict[tuple[str, str], str]` — Map ``(harness, session_id)`` to the slug named by its launch prompt.
   - `pi_session_first_write(path: Path) -> str | None` — Path of the first file write observed in one pi session, or None.
   - `session_milestones(harness: str, base_dir: Path | None = None, *, repo: str | None = None, since: datetime | None = None, until: datetime | None = None, model: str | None = None, session: str | None = None, cwd: str | None = None) -> tuple[list[SessionMilestone], list[SkippedRecord]]` — Per-session first-file-write milestones for one measurable harness.
+  - `copilot_credits(root: Path, since: datetime | None = None, until: datetime | None = None) -> CopilotCredits` — Total the AI credits of the Copilot sessions started in a date range.
   - `build_parser() -> argparse.ArgumentParser`
-- Subcommand handlers: `cmd_cost`, `cmd_milestones`, `cmd_prompts`, `cmd_search`
+- Subcommand handlers: `cmd_cost`, `cmd_milestones`, `cmd_copilot_credits`, `cmd_prompts`, `cmd_search`
 - Tested by: `test/test_analyze_sessions.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/backlog_claim_lookup.py`
@@ -2385,7 +2391,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/adversarial_review.md.tmpl` by `gen_adversarial_review.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/adversarial-review.md` (claude)
-- **`/analyze-sessions`** — Analyze coding-agent sessions across pi, Claude Code, opencode, Copilot CLI, agy, and Codex: calculate token/USD cost rollups, report first-write milestones, list user prompts, or search message transcripts. Use when the user asks about session costs, token usage, previous prompts, time to first write, or wants to search past coding session transcripts across harnesses.
+- **`/analyze-sessions`** — Analyze coding-agent sessions across pi, Claude Code, opencode, Copilot CLI, agy, and Codex: calculate token/USD cost rollups, report first-write milestones, total where Copilot AI credits go, list user prompts, or search message transcripts. Use when the user asks about session costs, token usage, Copilot credits, previous prompts, time to first write, or wants to search past coding session transcripts across harnesses.
   - Generated from: `templates/analyze_sessions.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/analyze-sessions.md` (claude)
