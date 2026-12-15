@@ -315,7 +315,7 @@ export function buildArgv(action: Action, params: WorkTrackerParams): string[] {
       return [
         "ready",
         ...(params.prefix ? ["--prefix", params.prefix] : []),
-        ...(params.repo ? ["--repo", params.repo] : []),
+        ...(params.repo !== undefined ? ["--repo", params.repo] : []),
       ];
     case "list":
       return [
@@ -602,7 +602,8 @@ export default function (pi: ExtensionAPI) {
           description:
             "slug_check/worktree/integration_merge: path to git repository (when not " +
             "resolving from backlog item). slug_check normalizes it to the worktree root. " +
-            "ready: a repository name instead; only items whose related_files resolve to it.",
+            "ready: a repository name or path; names match directory names, paths resolve " +
+            "to the main checkout, and a blank or unresolved path is refused.",
         }),
       ),
       branch: Type.Optional(

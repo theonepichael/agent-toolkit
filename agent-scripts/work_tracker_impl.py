@@ -791,24 +791,24 @@ def _main_checkout_root_for_path(path: str) -> Path | None:
     ancestor, verifies containment in the discovered worktree, and fails
     closed whenever Git cannot provide both roots unambiguously.
     """
-    candidate = Path(path).expanduser()
-    if not candidate.is_absolute():
-        return None
     try:
+        candidate = Path(path).expanduser()
+        if not candidate.is_absolute():
+            return None
         canonical = candidate.resolve(strict=False)
+        start: Path | None = None
+        if canonical.is_dir():
+            start = canonical
+        elif canonical.is_file():
+            start = canonical.parent
+        else:
+            for ancestor in canonical.parents:
+                if ancestor.is_dir():
+                    start = ancestor
+                    break
     except (OSError, RuntimeError, ValueError):
         return None
 
-    start: Path | None = None
-    if canonical.is_dir():
-        start = canonical
-    elif canonical.is_file():
-        start = canonical.parent
-    else:
-        for ancestor in canonical.parents:
-            if ancestor.is_dir():
-                start = ancestor
-                break
     if start is None:
         return None
 
@@ -856,15 +856,38 @@ def named_repo_root_for_path(path: str) -> Path | None:
     return root if root is not None and root.name else None
 
 
+def resolve_cli_repo_path(value: str) -> tuple[Path | None, str | None]:
+    """Normalize and resolve a path-like CLI repository argument.
+
+    Returns ``(main_checkout_root, None)``, or ``(None, reason)`` for blank,
+    unknown tilde, or non-repository values. Bare repository names are handled
+    by their own callers and are not resolved here.
+    """
+    if not value.strip():
+        return None, f"{value!r} does not resolve to a repository's main checkout"
+    try:
+        candidate = Path(value).expanduser()
+        if not candidate.is_absolute():
+            candidate = candidate.absolute()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"cannot expand --repo path {value!r}: {exc}"
+    root = named_repo_root_for_path(str(candidate))
+    if root is None:
+        return None, f"{value} does not resolve to a repository's main checkout"
+    return root, None
+
+
 def _is_serial_context_artifact(path: str) -> bool:
     """Whether a path is a mandated planning artifact, not a code target."""
     try:
         candidate = Path(path).resolve(strict=False)
-        artifact_root = agent_toolkit_paths.path_for("decisions").resolve(strict=False)
-        candidate.relative_to(artifact_root)
-    except (OSError, RuntimeError, ValueError):
+        for domain in ("decisions", "plans"):
+            artifact_root = agent_toolkit_paths.path_for(domain).resolve(strict=False)
+            if candidate.is_relative_to(artifact_root):
+                return True
+    except (OSError, RuntimeError, ValueError, agent_toolkit_paths.LayoutError):
         return False
-    return True
+    return False
 
 
 class BacklogConfigError(RuntimeError):
@@ -950,8 +973,8 @@ def _item_single_target[T](
     """The one value ``resolve`` maps every target ``related_files`` path to.
 
     Returns ``(value, None)``, or ``(None, reason)`` whenever the answer is not
-    a single certain value. Planning artifacts under the decisions domain are
-    skipped; every other path must be absolute and resolve.
+    a single certain value. Planning artifacts under the registered decisions
+    and plans domains are skipped; every other path must be absolute and resolve.
     """
     related = item.get("related_files")
     if not isinstance(related, list) or not related:
@@ -3049,15 +3072,46 @@ def cmd_ready(args: argparse.Namespace) -> None:
     tell whether two items would edit the same file, and a second round-trip
     per item to fetch that would be both slower and racier.
 
+    Bare ``--repo`` values filter by repository directory name. Absolute,
+    tilde, dot, dot-relative, and slash-containing values normalize and resolve
+    to a main checkout root before the backlog is read. Blank or unresolved
+    path-like values exit 1 without a READY JSON or revision banner.
+
     Pure — same contract as :func:`cmd_render`, no writes, safe to call on a
     loop while workers are running. A snapshot read: it needs no machine id.
     """
+    repo_root: Path | None = None
+    repo_name: str | None = None
+    if args.repo is not None:
+        repo_arg = args.repo
+        if not repo_arg.strip():
+            _root, reason = resolve_cli_repo_path(repo_arg)
+            print(f"[ready] error: {reason}", file=sys.stderr)
+            sys.exit(1)
+        path_like = (
+            "/" in repo_arg
+            or repo_arg in (".", "..")
+            or repo_arg.startswith(("./", "../", "~"))
+        )
+        if path_like:
+            repo_root, reason = resolve_cli_repo_path(repo_arg)
+            if repo_root is None:
+                print(
+                    f"[ready] error: {reason}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+        else:
+            repo_name = repo_arg
+
     rev, ready = ready_records()
     print(f"# rev={rev}", file=sys.stderr)
     if args.prefix:
         ready = [item for item in ready if str(item["id"]).startswith(args.prefix)]
-    if args.repo:
-        ready = [item for item in ready if item_target_repo(item)[0] == args.repo]
+    if repo_name is not None:
+        ready = [item for item in ready if item_target_repo(item)[0] == repo_name]
+    elif repo_root is not None:
+        ready = [item for item in ready if item_target_root(item)[0] == repo_root]
     print(json.dumps(ready, indent=2))
 
 
@@ -5278,8 +5332,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--repo",
         default=None,
-        help="only items whose related_files resolve to this repository "
-        "(its main checkout directory name)",
+        help="only items targeting this repository name or repository path "
+        "(bare names match directory names; paths resolve to the main checkout)",
     )
 
     p = sub.add_parser(

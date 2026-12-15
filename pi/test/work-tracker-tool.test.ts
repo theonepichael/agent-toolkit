@@ -367,6 +367,7 @@ describe("buildArgv", () => {
       "--repo",
       "agent-toolkit",
     ]);
+    expect(buildArgv("ready", { action: "ready", repo: "" })).toEqual(["ready", "--repo", ""]);
   });
 
   test("slug actions", () => {

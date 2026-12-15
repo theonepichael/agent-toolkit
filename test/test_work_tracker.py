@@ -5540,6 +5540,142 @@ class BacklogTestCase(BacklogFixture):
             work_tracker.cmd_ready(_args(prefix=None, repo="iron-logbook"))
         self.assertEqual([i["id"] for i in json.loads(out.getvalue())], ["two-b"])
 
+    def test_ready_repo_path_resolves_to_the_main_checkout_root(self):
+        self.write_items(
+            [
+                self._targeting("one-a", "/repos/agent-toolkit/a.py"),
+                self._targeting("two-b", "/repos/iron-logbook/b.py"),
+            ]
+        )
+        root = Path("/repos/agent-toolkit")
+        roots = {
+            "/repos/agent-toolkit/a.py": root,
+            "/repos/iron-logbook/b.py": Path("/repos/iron-logbook"),
+        }
+        out = io.StringIO()
+        with (
+            patch.object(
+                work_tracker,
+                "named_repo_root_for_path",
+                side_effect=lambda path: root
+                if path == "/repos/agent-toolkit"
+                else None,
+            ),
+            patch.object(
+                work_tracker,
+                "item_target_root",
+                side_effect=lambda item: (
+                    roots.get(
+                        item["related_files"][0]["path"],
+                        None,
+                    ),
+                    None,
+                ),
+            ),
+            patch("sys.stdout", out),
+        ):
+            work_tracker.cmd_ready(
+                _args(prefix=None, repo="/repos/agent-toolkit")
+            )
+        self.assertEqual([i["id"] for i in json.loads(out.getvalue())], ["one-a"])
+
+    def test_ready_repo_path_keeps_same_named_checkouts_distinct(self):
+        self.write_items(
+            [
+                self._targeting("left-a", "/home/a/agent-toolkit/a.py"),
+                self._targeting("right-b", "/home/b/agent-toolkit/b.py"),
+            ]
+        )
+        left = Path("/home/a/agent-toolkit")
+        right = Path("/home/b/agent-toolkit")
+        roots = {
+            "/home/a/agent-toolkit/a.py": left,
+            "/home/b/agent-toolkit/b.py": right,
+        }
+        out = io.StringIO()
+        with (
+            patch.object(
+                work_tracker,
+                "named_repo_root_for_path",
+                side_effect=lambda path: left if path == str(left) else None,
+            ),
+            patch.object(
+                work_tracker,
+                "item_target_root",
+                side_effect=lambda item: (
+                    roots[item["related_files"][0]["path"]],
+                    None,
+                ),
+            ),
+            patch("sys.stdout", out),
+        ):
+            work_tracker.cmd_ready(_args(prefix=None, repo=str(left)))
+        self.assertEqual([i["id"] for i in json.loads(out.getvalue())], ["left-a"])
+
+    def test_ready_repo_dot_prefixed_name_remains_a_bare_name(self):
+        self.write_items(
+            [
+                self._targeting("dot-a", "/repos/.hidden/a.py"),
+                self._targeting("other-b", "/repos/other/b.py"),
+            ]
+        )
+        out = io.StringIO()
+        repos = {
+            "/repos/.hidden/a.py": ".hidden",
+            "/repos/other/b.py": "other",
+        }
+        with (
+            patch.object(
+                work_tracker,
+                "_repo_name_for_path",
+                side_effect=lambda path: repos[path],
+            ),
+            patch("sys.stdout", out),
+        ):
+            work_tracker.cmd_ready(_args(prefix=None, repo=".hidden"))
+        self.assertEqual([i["id"] for i in json.loads(out.getvalue())], ["dot-a"])
+
+    def test_ready_repo_path_refusal_has_no_banner_or_json(self):
+        self.write_items([self._targeting("one-a", "/repos/agent-toolkit/a.py")])
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            patch.object(
+                work_tracker,
+                "named_repo_root_for_path",
+                return_value=None,
+            ),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            work_tracker.cmd_ready(
+                _args(prefix=None, repo="/outside/not-a-repo")
+            )
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn("# rev=", err.getvalue())
+        self.assertIn("does not resolve", err.getvalue())
+
+    def test_ready_repo_blank_refuses_before_ready_output(self):
+        self.write_items([self._targeting("one-a", "/repos/agent-toolkit/a.py")])
+        out = io.StringIO()
+        err = io.StringIO()
+        with (
+            patch.object(
+                work_tracker,
+                "named_repo_root_for_path",
+                return_value=Path("/repos/agent-toolkit"),
+            ),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            work_tracker.cmd_ready(_args(prefix=None, repo=""))
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertNotIn("# rev=", err.getvalue())
+
     def test_ws8_serial_path_resolution_uses_file_parent_and_absolute_git_paths(self):
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "repo"
@@ -5974,6 +6110,20 @@ class PrefixFreeWorkerSafetyTests(unittest.TestCase):
         )
         roots = {"/home/a/agent-toolkit/x.py": Path("/home/a/agent-toolkit")}
         item = self._item("x-planned", *roots, plan)
+        with patch.object(
+            work_tracker, "_main_checkout_root_for_path", side_effect=roots.get
+        ):
+            self.assertEqual(
+                work_tracker.item_target_root(item),
+                (Path("/home/a/agent-toolkit"), None),
+            )
+
+    def test_target_root_skips_a_plans_domain_plan(self):
+        plan = str(
+            agent_toolkit_paths.path_for("plans") / "x-plan.md"
+        )
+        roots = {"/home/a/agent-toolkit/x.py": Path("/home/a/agent-toolkit")}
+        item = self._item("x-plans", *roots, plan)
         with patch.object(
             work_tracker, "_main_checkout_root_for_path", side_effect=roots.get
         ):

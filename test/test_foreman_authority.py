@@ -1,9 +1,9 @@
 """Tests for foreman_authority.py: the operator's grant for an unattended run.
 
 Repository resolution is a git subprocess, which the sandbox blocks, so the
-tests patch the two resolver seams (``named_repo_root_for_path`` for the
-grant's ``--repo``, ``item_target_root`` for the checked item) and the backlog
-lookup; the record itself is real files under a temp foreman directory.
+tests patch the resolver seams (``resolve_cli_repo_path`` for the grant's
+``--repo``, ``item_target_root`` for the checked item) and the backlog lookup;
+the record itself is real files under a temp foreman directory.
 """
 
 import json
@@ -35,8 +35,12 @@ def grants(tmp_path, monkeypatch):
     monkeypatch.setattr(foreman_authority, "foreman_dir", lambda: tmp_path)
     monkeypatch.setattr(
         foreman_authority,
-        "named_repo_root_for_path",
-        lambda path: ROOT if path.startswith(str(ROOT)) else None,
+        "resolve_cli_repo_path",
+        lambda path: (
+            (ROOT, None)
+            if path.startswith(str(ROOT))
+            else (None, f"{path} does not resolve to a repository's main checkout")
+        ),
     )
     monkeypatch.setattr(
         foreman_authority,

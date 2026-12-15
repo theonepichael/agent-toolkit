@@ -129,7 +129,7 @@ Eligibility comes from `work_tracker.py`, never from this skill's guesswork:
 python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py ready
 ```
 
-Add `--repo <repo>` to list only the items targeting one repository.
+Add `--repo <repo-name-or-path>` to list items targeting one repository.
 
 Only `worker_safe: true` items are eligible, because `launch --slug`
 refuses any other (`check_launchable`). An item that is not worker-safe (a
@@ -822,11 +822,12 @@ stops the run.
 7. **End** when no worker is still working (each has landed or parked) and
    `next` returns no picks, or a stop fired; items left in `deferred` then
    wait on parked ones. Write the step 8 handoff with landed, parked (`next`'s
-   `parked` map), skipped (`next`'s `skipped`), deferred, any
-   pushed-but-unapproved or locally merged item, every `ci_status.py` line
-   that was not green (step 6), and the collected offers, then notify the operator with the `notify.py` line above
-   (`--type completed`, a one-line summary that says if CI was not green), plus a push notification when
-   the session has one.
+   `parked` map), skipped (`next`'s `skipped`), unresolved (`next`'s
+   `unresolved`), deferred, any pushed-but-unapproved or locally merged item,
+   every `ci_status.py` line that was not green (step 6), and the collected
+   offers, then notify the operator with the `notify.py` line above
+   (`--type completed`, a one-line summary that says if CI was not green),
+   plus a push notification when the session has one.
 
 **Resume** (`/foreman resume` on such a run): complete the
 [resume preflight](#resume-preflight) in step 8, reconcile against git and

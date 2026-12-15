@@ -5970,7 +5970,7 @@ def cmd_authority_revoke(args: argparse.Namespace) -> None:
 
 
 def cmd_next(args: argparse.Namespace) -> None:
-    """Print the run's next picks, deferred, skipped and parked items."""
+    """Print the run's next picks, deferred, skipped, unresolved and parked items."""
     result = _foreman_call(
         lambda: foreman_queue.next_items(
             args.run, args.repo, args.running, limit=args.max

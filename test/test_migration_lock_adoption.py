@@ -642,7 +642,11 @@ def test_enforce_foreman_authority_and_queue_writes_exit_75(
     import herdr_queue_runner
 
     root = home / "repo"
-    monkeypatch.setattr(foreman_authority, "named_repo_root_for_path", lambda path: root)
+    monkeypatch.setattr(
+        foreman_authority,
+        "resolve_cli_repo_path",
+        lambda path: (root, None) if path == str(root) else (None, "unresolved"),
+    )
     runner = ["herdr_queue_runner.py"]
     for argv, written in (
         (

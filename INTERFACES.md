@@ -208,7 +208,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_worktree.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -1889,7 +1889,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
     - `--raw` — machine-readable TSV (id\tstatus\tsummary) instead of the table
   - `ready [--prefix <PREFIX>] [--repo <REPO>]` — print the READY bucket as JSON (open, unblocked, full records)
     - `--prefix` — only items whose slug starts with this; a naming filter only, with no bearing on worker safety
-    - `--repo` — only items whose related_files resolve to this repository (its main checkout directory name)
+    - `--repo` — only items targeting this repository name or repository path (bare names match directory names; paths resolve to the main checkout)
   - `show <slug|N>` — print full JSON for an item
   - `validate` — read-only store validation: load, parse, schema-check every store, render the dashboard without the claim sweep, list grill sessions, validate ticket batches, and resolve related_files paths -- no writes, no migration scope
   - `add '{"id": "my-slug", "summary": "...", "priority": "high"}'` — append a new item (id required in JSON)
@@ -2017,6 +2017,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `load_rev() -> int` — Read the current revision counter.
   - `bump_rev() -> int` — Increment and persist the revision counter.
   - `named_repo_root_for_path(path: str) -> Path | None` — :func:`_main_checkout_root_for_path`, refusing a root that has no name.
+  - `resolve_cli_repo_path(value: str) -> tuple[Path | None, str | None]` — Normalize and resolve a path-like CLI repository argument.
   - `backlog_config_path() -> Path` — Where :func:`load_backlog_config` reads from.
   - `load_backlog_config(path: Path | None = None) -> BacklogConfig` — Read the backlog config; a missing file means no settings.
   - `item_target_repo(item: Mapping[str, object]) -> tuple[str | None, str | None]` — The one repository name an item's ``related_files`` resolve to.

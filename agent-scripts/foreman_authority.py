@@ -34,7 +34,10 @@ from typing import cast
 import agent_toolkit_paths
 import cli_common
 import migration_lock
-from work_tracker_impl import item_target_root, named_repo_root_for_path
+from work_tracker_impl import (
+    item_target_root,
+    resolve_cli_repo_path,
+)
 from worktree import resolve_backlog_item
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -189,9 +192,9 @@ def grant(
         )
     if not _valid_cap(cost_cap_total):
         raise AuthorityError("--cost-cap-total must be a positive, finite number")
-    root = named_repo_root_for_path(str(Path(repo).expanduser().absolute()))
+    root, reason = resolve_cli_repo_path(repo)
     if root is None:
-        raise AuthorityError(f"{repo} does not resolve to a repository's main checkout")
+        raise AuthorityError(reason)
 
     for other in sorted(foreman_dir().glob("*-authority.json")):
         if other == path:

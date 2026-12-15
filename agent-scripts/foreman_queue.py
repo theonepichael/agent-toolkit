@@ -32,7 +32,11 @@ from pathlib import Path
 import cli_common
 import migration_lock
 from foreman_authority import foreman_dir, validate_run
-from work_tracker_impl import item_target_root, named_repo_root_for_path, ready_records
+from work_tracker_impl import (
+    item_target_root,
+    ready_records,
+    resolve_cli_repo_path,
+)
 from worktree import resolve_backlog_item
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -159,13 +163,14 @@ def next_items(
     Returns ``picks`` (at most ``limit``, each conflicting with nothing running
     or picked before it), ``deferred`` (eligible but conflicting now),
     ``skipped`` (READY items of this root no worker may take, with reasons) and
-    ``parked`` (slugs parked in this run, with reasons).
+    ``parked`` (slugs parked in this run, with reasons), plus ``unresolved``
+    (READY items whose target root cannot be resolved, with reasons).
     """
     if limit < 1:
         raise QueueError("--max must be at least 1")
-    root = named_repo_root_for_path(str(Path(repo).expanduser().absolute()))
+    root, reason = resolve_cli_repo_path(repo)
     if root is None:
-        raise QueueError(f"{repo} does not resolve to a repository's main checkout")
+        raise QueueError(reason)
     parked_now = parked(run)
     held = _running_keys(running, root)
     rev, ready = ready_records()
@@ -173,9 +178,19 @@ def next_items(
     picks: list[dict[str, object]] = []
     deferred: list[str] = []
     skipped: list[dict[str, object]] = []
+    unresolved: list[dict[str, object]] = []
     for item in ready:
         slug = str(item["id"])
-        item_root, _reason = item_target_root(item)
+        item_root, reason = item_target_root(item)
+        if item_root is None:
+            unresolved_item: dict[str, object] = {
+                "id": slug,
+                "target_resolution_reason": reason,
+            }
+            if item.get("worker_safety_reason"):
+                unresolved_item["worker_safety_reason"] = item["worker_safety_reason"]
+            unresolved.append(unresolved_item)
+            continue
         if item_root != root:
             continue
         if item.get("worker_safe") is not True:
@@ -202,5 +217,6 @@ def next_items(
         "picks": picks,
         "deferred": deferred,
         "skipped": skipped,
+        "unresolved": unresolved,
         "parked": parked_now,
     }

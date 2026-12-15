@@ -20,14 +20,18 @@ An item's target repository is the one its `related_files` resolve to:
   directory name. Two clones with the same directory name count as one
   repository. A checkout whose git data lives elsewhere
   (`--separate-git-dir`), and a submodule, do not resolve.
-- Planning artifacts under the decisions directory (`grill-me` plans,
-  specs) are skipped: they describe the work rather than being its target.
+- Planning artifacts under the `decisions` and `plans` domains (`grill-me`
+  plans/specs and `data/plans` files) are skipped: they describe the work
+  rather than being its target.
 - Every remaining path must resolve, and all of them to the same
   repository. No paths left, a path that does not resolve, or paths in two
   repositories means the item has no single target.
 
-`work_tracker.py ready --repo <name>` lists the ready items targeting one
-repository. `--prefix` remains a plain slug-starts-with filter.
+`work_tracker.py ready --repo <name-or-path>` lists the ready items targeting
+one repository. Bare names match repository directory names; absolute or
+path-like values resolve to the main checkout root. Blank or unresolved
+path-like values exit nonzero. `--prefix` remains a plain slug-starts-with
+filter.
 
 ## Worker safety
 

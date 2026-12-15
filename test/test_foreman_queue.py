@@ -18,6 +18,7 @@ import test_bootstrap  # noqa: E402, F401
 
 import foreman_queue  # noqa: E402
 import herdr_queue_runner  # noqa: E402
+import work_tracker_impl  # noqa: E402
 
 OTHER = Path("/elsewhere/agent-toolkit")
 
@@ -44,7 +45,7 @@ def repo(tmp_path, monkeypatch):
     foreman.mkdir()
     monkeypatch.setattr(foreman_queue, "foreman_dir", lambda: foreman)
     monkeypatch.setattr(
-        foreman_queue,
+        work_tracker_impl,
         "named_repo_root_for_path",
         lambda path: root if Path(path).is_relative_to(root) else None,
     )
@@ -104,6 +105,30 @@ def test_picks_non_conflicting_safe_items_of_the_root(repo, monkeypatch):
     assert result["deferred"] == []
     assert result["repo"] == str(repo)
     assert result["rev"] == 7
+
+
+def test_unresolved_ready_items_are_reported_not_silently_dropped(repo, monkeypatch):
+    unresolved = item(repo, "unresolved", "nowhere.py", safe=False)
+    use_backlog(monkeypatch, [item(repo, "pick", "agent-scripts/alpha.py"), unresolved])
+
+    original_target_root = foreman_queue.item_target_root
+
+    def target_root(record):
+        if record["id"] == "unresolved":
+            return None, "unresolved-target"
+        return original_target_root(record)
+
+    monkeypatch.setattr(foreman_queue, "item_target_root", target_root)
+    result = foreman_queue.next_items("run-a", str(repo), [], limit=5)
+
+    assert pick_ids(result) == ["pick"]
+    assert result["unresolved"] == [
+        {
+            "id": "unresolved",
+            "target_resolution_reason": "unresolved-target",
+            "worker_safety_reason": "item opted out of worker delegation",
+        }
+    ]
 
 
 @pytest.mark.parametrize(
