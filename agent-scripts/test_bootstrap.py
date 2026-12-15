@@ -46,6 +46,7 @@ from __future__ import annotations
 import atexit
 import builtins
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -56,6 +57,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NoReturn
+from unittest import mock
 
 REAL_HOME = Path(os.path.expanduser("~")).resolve()
 """The untouched real home, captured before any sandboxing."""
@@ -516,6 +518,25 @@ def scrub_retired_env() -> None:
         os.environ.pop(row.old, None)
 
 
+@contextmanager
+def json_nesting_overflow() -> Iterator[None]:
+    """Make ``json.loads`` overflow on input that opens with two arrays.
+
+    How deep real input must nest to raise ``RecursionError`` depends on the
+    Python version and the stack limit, so a fixed depth overflows on one
+    machine and parses on another.
+    """
+    real_loads = json.loads
+
+    def loads(text: str) -> object:
+        if text.startswith("[["):
+            raise RecursionError("nesting too deep")
+        return real_loads(text)
+
+    with mock.patch("json.loads", loads):
+        yield
+
+
 def install_sandbox_home() -> Path:
     """Redirect ``HOME`` to a throwaway directory for this process.
 
@@ -533,6 +554,10 @@ def install_sandbox_home() -> Path:
     # ~/.local/state. Tests that need either set it explicitly.
     os.environ.pop("XDG_STATE_HOME", None)
     os.environ.pop("AGENT_TOOLKIT_TIMING", None)
+    # A run started inside a herdr pane inherits these and a CI run does not,
+    # so a test that leans on one passes here and fails there.
+    for key in [key for key in os.environ if key.startswith("HERDR_")]:
+        del os.environ[key]
     scrub_git_config_env()
     scrub_retired_env()  # rename-transition: remove after the clean-break renames
     atexit.register(shutil.rmtree, str(sandbox), ignore_errors=True)

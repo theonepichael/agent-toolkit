@@ -1126,9 +1126,10 @@ class CopilotAnswerTests(unittest.TestCase):
         "copilot-ask-user-deeply-nested-record",
         "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
     )
+    @test_bootstrap.json_nesting_overflow()
     def test_ask_user_reports_a_deeply_nested_record_as_malformed(self) -> None:
         self.events_path.write_text(
-            "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8"
+            "[[]]\n", encoding="utf-8"
         )
         with self.assertRaises(herdr_queue_runner._CopilotEventError) as caught:
             herdr_queue_runner._open_copilot_ask_user(self.events_path)
@@ -2119,8 +2120,9 @@ class CopilotHandoffTests(unittest.TestCase):
         "copilot-handoff-deeply-nested-record",
         "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
     )
+    @test_bootstrap.json_nesting_overflow()
     def test_handoff_falls_back_to_the_pane_on_a_deeply_nested_record(self) -> None:
-        self.raw_events(("[" * 100_000 + "]" * 100_000 + "\n").encode())
+        self.raw_events(("[[]]\n").encode())
         self.append_ledger()
         code, out, err = self.run_handoff(
             HandoffSubcommandFakeHerdr(pane_text=HANDOFF_LINE)
@@ -2809,13 +2811,14 @@ class WatchCostTests(unittest.TestCase):
         "copilot-aic-deeply-nested-record",
         "RecursionError: Stack overflow (used 8152 kB) while decoding a JSON array from a unicode string",
     )
+    @test_bootstrap.json_nesting_overflow()
     def test_copilot_aic_reader_names_a_deeply_nested_record(self) -> None:
         # Line 1 is padded with a Unicode space JSON does not allow, so it stays
         # a malformed-json problem rather than becoming a blank line; line 2 is
         # blank and must still be counted, putting the nested record on line 3.
         session_id = self.copilot_session(
             "123e4567-e89b-12d3-a456-426614174009",
-            "\u00a0\n" + "\n" + "[" * 100_000 + "]" * 100_000 + "\n",
+            "\u00a0\n" + "\n" + "[[]]\n",
         )
 
         measured = herdr_queue_runner.copilot_session_aic(session_id)
@@ -5422,9 +5425,10 @@ class AgyHandoffTests(unittest.TestCase):
         (self.logs / "transcript_full.jsonl").symlink_to(self.logs / "missing.jsonl")
         self.assert_refused(self.live(""), "symlink", "atk-agy")
 
+    @test_bootstrap.json_nesting_overflow()
     def test_refuses_a_pathologically_nested_line(self) -> None:
         (self.logs / "transcript_full.jsonl").write_text(
-            "[" * 100_000 + "]" * 100_000 + "\n", encoding="utf-8"
+            "[[]]\n", encoding="utf-8"
         )
         self.assert_refused(self.live(""), "atk-agy")
 

@@ -2560,6 +2560,7 @@ class CopilotKindTests(DelegateTests):
                 effort,
             )
 
+    @mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
     def test_launch_rejects_reasoning_effort_for_non_copilot(self) -> None:
         for kind in ("pi", "agy", "codex"):
             code, _, err = self.run_main([

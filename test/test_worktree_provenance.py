@@ -596,7 +596,7 @@ class TestInspectItemWorktrees:
     def test_registered_worktree_metadata_dir_skipped_under_translated_messages(
         self, tmp_path: Path, localized_git: dict[str, int], monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A submodule's module dir shows up as a worktree record and is
+        """A bare main repository shows up as a worktree record and is
         skipped rather than reported; that skip reads "safe.bareRepository"
         from git's message, so its call pins the C locale. A pinned call whose
         message matches neither expected text is still a problem."""
@@ -604,26 +604,19 @@ class TestInspectItemWorktrees:
         monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
         monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.bareRepository")
         monkeypatch.setenv("GIT_CONFIG_VALUE_0", "explicit")
-        repo, wt = self._merged_wt(tmp_path, "slug-locale-b")
-        sub = _init_repo(tmp_path / "proj-locale-b-sub")
+        # A bare main repository, not a submodule's module dir: newer git
+        # accepts the latter under safe.bareRepository=explicit.
+        seed = _init_repo(tmp_path / "seed")
+        bare, wt = tmp_path / "proj.git", tmp_path / "proj-locale-b"
+        _git("clone", "-q", "--bare", str(seed), str(bare), cwd=tmp_path)
         _git(
-            "-c",
-            "protocol.file.allow=always",
-            "-c",
-            "safe.bareRepository=all",
-            "submodule",
-            "add",
-            "-q",
-            str(sub),
-            "sub",
-            cwd=wt,
+            *("-c", "safe.bareRepository=all"),
+            *("worktree", "add", "-q", str(wt), "-b", "slug-locale-b"),
+            cwd=bare,
         )
-        _git("commit", "-qm", "add submodule", cwd=wt)
-        _git("merge", "-q", "--no-ff", "slug-locale-b", cwd=repo)
+        related = [str(wt / "tracked.txt")]
         out = wp.inspect_item_worktrees(
-            related_files=[str(repo / "tracked.txt"), str(wt / "sub" / "tracked.txt")],
-            slug="slug-locale-b",
-            cwd=tmp_path,
+            related_files=related, slug="slug-locale-b", cwd=tmp_path
         )
         assert len(out) == 1
         assert out[0].problem is None
@@ -646,9 +639,7 @@ class TestInspectItemWorktrees:
 
         monkeypatch.setattr(cli_common, "run_git", reworded)
         out = wp.inspect_item_worktrees(
-            related_files=[str(repo / "tracked.txt"), str(wt / "sub" / "tracked.txt")],
-            slug="slug-locale-b",
-            cwd=tmp_path,
+            related_files=related, slug="slug-locale-b", cwd=tmp_path
         )
         problems = [i for i in out if i.problem is not None]
         assert len(problems) == 1
@@ -1260,10 +1251,10 @@ class TestPrunableAttribution:
             "garbage\n", encoding="utf-8"
         )
 
-        # git reports the garbage back-pointer as the record's own path.
-        assert self._prunable_targets(self._inspect(repo, "item-g", tmp_path)) == [
-            "garbage"
-        ]
+        # git reports the garbage back-pointer as the record's own path: as
+        # written, or (newer git) resolved against the admin dir.
+        targets = self._prunable_targets(self._inspect(repo, "item-g", tmp_path))
+        assert [Path(target).name for target in targets] == ["garbage"]
 
     def test_unresolvable_backpointer_never_reads_another_checkouts_marker(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

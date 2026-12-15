@@ -376,7 +376,9 @@ def _backup_invalid_machine_id(mid_file: Path) -> Path:
     for n in range(100):
         backup = mid_file.with_name(base if n == 0 else f"{base}-{n}")
         try:
-            os.link(mid_file, backup)
+            # Linking a symlink keeps the link itself before Python 3.14 and the
+            # file it names after, so name the file: it holds the old bytes.
+            os.link(os.path.realpath(mid_file), backup)
         except FileExistsError:
             continue
         return backup

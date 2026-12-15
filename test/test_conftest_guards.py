@@ -94,20 +94,23 @@ def test_sandbox_scrubs_inherited_state_paths(tmp_path):
 
     An inherited XDG_STATE_HOME or AGENT_TOOLKIT_TIMING would let a render's
     bounded timing.jsonl read (and any state write) land on the developer's
-    real ~/.local/state. Spawned with both set, because the ambient
-    environment may legitimately carry neither -- an in-process "is absent"
+    real ~/.local/state, and an inherited HERDR_ENV hides a test that only
+    passes inside a herdr pane. Spawned with all set, because the ambient
+    environment may legitimately carry none -- an in-process "is absent"
     assertion would then pass against the unfixed code too.
     """
     probe = tmp_path / "probe.py"
     probe.write_text(
         "import os, sys\n"
         "import test_bootstrap\n"
-        "print(os.environ.get('XDG_STATE_HOME'), os.environ.get('AGENT_TOOLKIT_TIMING'))\n"
+        "print(os.environ.get('XDG_STATE_HOME'), os.environ.get('AGENT_TOOLKIT_TIMING'),"
+        " os.environ.get('HERDR_ENV'))\n"
     )
     env = dict(
         os.environ,
         XDG_STATE_HOME="/somewhere/real",
         AGENT_TOOLKIT_TIMING="1",
+        HERDR_ENV="1",
         PYTHONPATH=str(Path(__file__).resolve().parent.parent / "agent-scripts"),
     )
     result = subprocess.run(
@@ -117,7 +120,7 @@ def test_sandbox_scrubs_inherited_state_paths(tmp_path):
         env=env,
         check=True,
     )
-    assert result.stdout.strip() == "None None"
+    assert result.stdout.strip() == "None None None"
 
 
 def test_tmp_path_writes_allowed_without_marker(tmp_path):
