@@ -25,6 +25,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -148,8 +149,12 @@ def _escape_xml(s: str) -> str:
 
 
 def _escape_powershell_string(s: str) -> str:
-    """Escape a string for use in single-quoted PowerShell literals."""
-    return s.replace("'", "''")
+    """Escape a string for use in single-quoted PowerShell literals.
+
+    PowerShell also ends such a literal at a curly or low single quote, so those
+    are doubled too; otherwise text after one would run as code.
+    """
+    return re.sub("(['\u2018\u2019\u201a\u201b])", r"\1\1", s)
 
 
 def send_wsl_toast(

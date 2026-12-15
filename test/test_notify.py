@@ -49,6 +49,21 @@ class NotifyTestCase(unittest.TestCase):
         escaped = notify._escape_powershell_string(raw)
         self.assertEqual(escaped, "Claude''s Task: don''t fail")
 
+    @patch("shutil.which", return_value="/usr/bin/powershell.exe")
+    @patch("subprocess.run")
+    def test_toast_text_cannot_end_the_powershell_string(
+        self, mock_run: MagicMock, mock_which: MagicMock
+    ) -> None:
+        # PowerShell ends a single-quoted string at any of these four too, so
+        # each must reach it doubled, in the title as well as the message.
+        mock_run.return_value = MagicMock(returncode=0)
+        for quote in "\u2018\u2019\u201a\u201b":
+            with self.subTest(quote=hex(ord(quote))):
+                notify.send_wsl_toast(f"t{quote}t", f"m{quote}m")
+                script = mock_run.call_args.args[0][6]
+                self.assertIn(f"t{quote}{quote}t", script)
+                self.assertIn(f"m{quote}{quote}m", script)
+
     def test_escape_xml(self) -> None:
         # Deliberate wording test: the exact escaped output (each XML entity)
         # is the behavior under test, not an incidental message.
