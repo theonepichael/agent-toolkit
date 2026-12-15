@@ -126,6 +126,86 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(code, 124)  # acked, nothing to report -> timeout
         self.assertEqual(json.loads(out)["attention"], {})
 
+    def test_left_out_worker_report_and_ack_survive_narrow_watch_run(self) -> None:
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, True)
+        state = Path(tmp) / "watch.json"
+        agents = [
+            _agent("atk-a", "blocked", 5),
+            _agent("atk-b", "working", 3),
+            _agent("atk-c", "blocked", 6),
+        ]
+        all_agents = {
+            "atk-a": {"status": "blocked", "seq": 5},
+            "atk-b": {"status": "working", "seq": 3},
+            "atk-c": {"status": "blocked", "seq": 6},
+        }
+
+        code, out, _ = self.run_watch(
+            ["watch", "atk-a", "atk-b", "atk-c",
+             "--state", str(state), "--timeout-s", "0"],
+            WatchFakeHerdr([agents]),
+        )
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            payload["attention"],
+            {
+                "atk-a": {"status": "blocked", "seq": 5},
+                "atk-c": {"status": "blocked", "seq": 6},
+            },
+        )
+        self.assertEqual(payload["gone"], [])
+        self.assertEqual(payload["all"], all_agents)
+
+        code, out, _ = self.run_watch(
+            ["watch", "atk-a", "atk-b", "atk-c",
+             "--state", str(state), "--timeout-s", "0",
+             "--ack", "atk-c=6"],
+            WatchFakeHerdr([agents]),
+        )
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            payload["attention"],
+            {"atk-a": {"status": "blocked", "seq": 5}},
+        )
+        self.assertEqual(payload["gone"], [])
+        self.assertEqual(payload["all"], all_agents)
+
+        narrow = WatchFakeHerdr([agents])
+        code, out, _ = self.run_watch(
+            ["watch", "atk-b",
+             "--state", str(state), "--timeout-s", "0"],
+            narrow,
+        )
+        payload = json.loads(out)
+        self.assertEqual(code, 124)
+        self.assertEqual(payload["attention"], {})
+        self.assertEqual(payload["gone"], [])
+        self.assertEqual(
+            payload["all"],
+            {"atk-b": {"status": "working", "seq": 3}},
+        )
+        self.assertEqual(
+            {agent["name"] for agent in narrow.last},
+            {"atk-a", "atk-b", "atk-c"},
+        )
+
+        code, out, _ = self.run_watch(
+            ["watch", "atk-a", "atk-b", "atk-c",
+             "--state", str(state), "--timeout-s", "0"],
+            WatchFakeHerdr([agents]),
+        )
+        payload = json.loads(out)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            payload["attention"],
+            {"atk-a": {"status": "blocked", "seq": 5}},
+        )
+        self.assertEqual(payload["gone"], [])
+        self.assertEqual(payload["all"], all_agents)
+
     def test_gone_is_reported_until_ack_gone(self) -> None:
         state = Path(tempfile.mkdtemp()) / "watch.json"
         # First run: the agent is present.
