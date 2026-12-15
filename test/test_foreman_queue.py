@@ -247,6 +247,14 @@ def test_refusals(repo, monkeypatch, call, token):
     assert token in str(ctx.value)
 
 
+def test_blank_repo_is_refused_not_read_as_the_current_directory(repo, monkeypatch):
+    monkeypatch.chdir(repo)
+    use_backlog(monkeypatch, [item(repo, "a", "agent-scripts/alpha.py")])
+    assert pick_ids(foreman_queue.next_items("run-a", ".", [])) == ["a"]
+    with pytest.raises(foreman_queue.QueueError):
+        foreman_queue.next_items("run-a", "", [])
+
+
 def test_cli_next_prints_json_and_refuses_with_exit_1(repo, monkeypatch, capsys):
     use_backlog(monkeypatch, [item(repo, "a", "agent-scripts/alpha.py")])
     monkeypatch.setattr(

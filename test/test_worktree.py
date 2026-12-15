@@ -17,7 +17,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import cli_common  # noqa: E402 — must follow sys.path.insert above
-import agent_toolkit_paths  # noqa: E402 — must follow sys.path.insert above
 import worktree  # noqa: E402 — must follow sys.path.insert above
 
 
@@ -607,7 +606,6 @@ class TestWorktree:
             }
         )
         assert repos == {main}
-
 
         # Preservation: a subdirectory of the main checkout still resolves to it.
         subdir = repo / "subdir"
