@@ -1438,6 +1438,21 @@ class EndToEndTests(unittest.TestCase):
                 stale.append(relpath)
         self.assertEqual(stale, [], f"stale (run gen_skills.py): {stale}")
 
+    @pytest.mark.regression(
+        "skill-text-dollar-amount-replaced-by-argument",
+        "AssertionError: {'claude/commands/foreman.md': ['$1']",
+    )
+    def test_no_copy_holds_a_positional_argument_placeholder(self) -> None:
+        # A harness that fills $1 with the skill's argument rewrites a dollar
+        # amount in the text: "default $1" reached the model as the run name.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        hits = {
+            path: found
+            for path, text in rendered.items()
+            if (found := re.findall(r"\$\d+", text))
+        }
+        self.assertEqual(hits, {})
+
     def test_copilot_review_diff_resolves_its_own_routed_model(self) -> None:
         # A Copilot session is never told its own model, so on --model auto the
         # copied guidance's only executable branch used to be "drop the flag".

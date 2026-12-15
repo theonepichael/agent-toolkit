@@ -321,7 +321,7 @@ A report can fire with empty `attention` and `gone` purely because of a cap aler
 
 Acknowledge a cost/call/elapsed alert only after acting on it, with `--ack-cost <token>`,
 passing the alert's `ack` token verbatim. An ack snoozes a pi alert for one
-more `--cost-step` (default $1), a Copilot AIC alert for `--aic-cost-step`
+more `--cost-step` (default 1 USD), a Copilot AIC alert for `--aic-cost-step`
 (default 1 AIC), or a call alert for 1 call. Unobservable spend re-alerts after
 `--cost-remind-s` (default 900 s). A new session, a changed problem set, or
 (for the day-wide pi total) a new day re-alerts at once.
