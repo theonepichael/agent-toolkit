@@ -3302,19 +3302,29 @@ description: "Decompose a plan or spec into multiple linked work_tracker.py back
     },
 }
 
+_FOREMAN_DESCRIPTION = (
+    "Schedule single-item pi, agy or copilot workers in herdr tabs, review "
+    "their work, send it back via the answer tool or a prompt (agy asks in "
+    "plain text; Copilot workers use an interactive picker), and land it "
+    "yourself. Use when the user wants backlog items handed to workers, or "
+    "says 'foreman', 'run this like a foreman', 'review and send back', "
+    "'hand this to pi', 'delegate to a worker', 'run the queue unattended', "
+    "'dispatch', 'dispatch these items', or 'dispatch sub agents'."
+)
+
 FOREMAN_PARAMS: dict[str, dict[str, str]] = {
     "claude": {
-        "FRONTMATTER": """\
+        "FRONTMATTER": f"""\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', 'delegate to a worker', or 'run the queue unattended'."
+description: "{_FOREMAN_DESCRIPTION}"
 ---""",
     },
     "copilot": {
-        "FRONTMATTER": """\
+        "FRONTMATTER": f"""\
 ---
 name: foreman
-description: "Schedule single-item pi, agy or copilot workers in herdr tabs, review their work, send it back via the answer tool or a prompt (agy asks in plain text; Copilot workers use an interactive picker), and land it yourself. Use when the user wants backlog items handed to workers, or says 'foreman', 'run this like a foreman', 'review and send back', 'hand this to pi', 'delegate to a worker', or 'run the queue unattended'."
+description: "{_FOREMAN_DESCRIPTION}"
 allowed-tools: shell
 ---""",
     },

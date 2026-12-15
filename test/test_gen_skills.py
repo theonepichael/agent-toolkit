@@ -1250,6 +1250,42 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn("'delegate to a worker'", text, path)
         self.assertGreater(seen, 0)
 
+    def test_dispatch_triggers_are_literal_and_identical(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        expected = [
+            "foreman",
+            "run this like a foreman",
+            "review and send back",
+            "hand this to pi",
+            "delegate to a worker",
+            "run the queue unattended",
+            "dispatch",
+            "dispatch these items",
+            "dispatch sub agents",
+        ]
+        descriptions: dict[str, str] = {}
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            path = gs.OUTPUT_PATHS[("foreman", harness)]
+            text = rendered[path]
+            match = re.match(r"---\r?\n(.*?)\r?\n---", text, re.DOTALL)
+            self.assertIsNotNone(match, path)
+            frontmatter = match.group(1) if match else ""
+            description_match = re.search(
+                r'^description:\s*"([^"]*)"$',
+                frontmatter,
+                re.MULTILINE,
+            )
+            self.assertIsNotNone(description_match, path)
+            description = description_match.group(1) if description_match else ""
+            descriptions[harness] = description
+            _, separator, tail = description.partition("or says ")
+            self.assertTrue(separator, path)
+            triggers = re.findall(r"'([^']*)'", tail)
+            self.assertEqual(triggers, expected, path)
+            remainder = re.sub(r"'[^']*'|,|\.|\bor\b", "", tail).strip()
+            self.assertEqual(remainder, "", path)
+        self.assertEqual(descriptions["claude"], descriptions["copilot"])
+
 
 class ForemanOperationalLessonsTests(unittest.TestCase):
     """Every foreman copy documents operational lessons from runs:
