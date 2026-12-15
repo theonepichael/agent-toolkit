@@ -489,6 +489,10 @@
   ],
   "test/test_gen_skills.py": [
     {
+      "fingerprint": "Bash(python3 ~/.agent-toolkit/scripts/decision_registry.py --search:*)",
+      "reason": "Claude Code allowed-tools permission spec for the read-only decision-registry search (command wildcard; data, not prose)."
+    },
+    {
       "fingerprint": "Bash(python3 ~/.agent-toolkit/scripts/standup.py:*)",
       "reason": "Claude Code allowed-tools permission spec (command wildcard; data, not prose)."
     },

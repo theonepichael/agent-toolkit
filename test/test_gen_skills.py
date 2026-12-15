@@ -889,6 +889,37 @@ class CapabilityFixtureTests(unittest.TestCase):
         self.assertNotIn("codex/skills/spec/SKILL.md", text)
         self.assertNotIn("sync_codex_skills", text)
 
+    def test_spec_step_one_names_the_decision_registry_lookup(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        paths = [
+            path
+            for (skill, _harness), path in gs.OUTPUT_PATHS.items()
+            if skill == "spec"
+        ]
+
+        self.assertIn("claude/commands/spec.md", paths)
+        self.assertIn("pi/skills/spec/SKILL.md", paths)
+        self.assertIn("pi/prompts/spec.md", paths)
+        self.assertIn("opencode/skills/spec/SKILL.md", paths)
+        for path in paths:
+            step_one = _section(
+                rendered[path], "## 1. Draft the eight fields", "## 2."
+            )
+            if path.startswith("pi/"):
+                self.assertIn("`decision_registry` tool", step_one, path)
+                self.assertNotIn("decision_registry.py --search", step_one, path)
+            else:
+                self.assertIn("decision_registry.py --search", step_one, path)
+
+        claude = rendered["claude/commands/spec.md"]
+        allowed = next(
+            line for line in claude.splitlines() if line.startswith("allowed-tools:")
+        )
+        self.assertIn(
+            "Bash(python3 ~/.agent-toolkit/scripts/decision_registry.py --search:*)",
+            allowed,
+        )
+
     # -- standup --------------------------------------------------------
 
     def test_standup_claude(self) -> None:

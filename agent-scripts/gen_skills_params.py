@@ -2434,7 +2434,7 @@ SPEC_PARAMS: dict[str, dict[str, str]] = {
 name: spec
 description: "Turn a vague coding task into a structured specification (objective, context, inputs, output format, constraints, evaluation criteria, edge cases, verification steps) before generation begins. Use when the user wants to formalize a task, write a spec, or invokes /spec."
 argument-hint: [task description]
-allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py out-of-scope:*)"]
+allowed-tools: [Read, Glob, Grep, Write, AskUserQuestion, "Bash(python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py out-of-scope:*)", "Bash(python3 {{TOOLKIT_SCRIPTS}}/decision_registry.py --search:*)"]
 ---""",
         "OPENING_LINE": (
             "If $ARGUMENTS is empty, use the task under discussion in the "

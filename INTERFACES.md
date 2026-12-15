@@ -2888,11 +2888,17 @@ named doc, not regenerating this file.
 | Doc | Status |
 | --- | --- |
 | `agy/skills/grill-me/SKILL.md` | OK |
+| `agy/skills/spec/SKILL.md` | OK |
 | `claude/commands/grill-me.md` | OK |
+| `claude/commands/spec.md` | OK |
 | `codex/skills/grill-me/SKILL.md` | OK |
+| `codex/skills/spec/SKILL.md` | OK |
 | `copilot/skills/grill-me/SKILL.md` | OK |
+| `copilot/skills/spec/SKILL.md` | OK |
 | `opencode/command/grill-me.md` | OK |
+| `opencode/command/spec.md` | OK |
 | `opencode/skills/grill-me/SKILL.md` | OK |
+| `opencode/skills/spec/SKILL.md` | OK |
 | `pi/skills/grill-me/SKILL.md` | OK |
 
 ### `gen_adversarial_review.py`
