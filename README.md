@@ -58,8 +58,8 @@ git config core.hooksPath githooks
 
 It also ships `githooks/post-merge`. After a merge into `main` in the
 primary checkout that changes what the installer links or copies
-(`links.toml`, a Codex `SKILL.md`, or files added to or removed from a
-directory link), it prints a reminder to run `./install.sh --harness=all`.
+(`links.toml`, a Codex `SKILL.md`, the Codex rules file, or files added to or
+removed from a directory link), it prints a reminder to run `./install.sh --harness=all`.
 To have it run the installer itself instead, opt this clone in:
 
 ```bash

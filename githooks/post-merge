@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Re-run the installer after a merge that changes what it links or copies.
 #
-# New skills land as per-file links.toml rows, Codex skills are copied (not
-# linked) by install.py, and a `dir = true` row is expanded into one link per
+# New skills land as per-file links.toml rows, Codex skills and rules are copied
+# (not linked) by install.py, and a `dir = true` row is expanded into one link per
 # file, so all of these stay invisible to the harnesses until the installer
 # runs again. This hook notices such a merge into main and either runs
 # `./install.sh --harness=all` (a checkout that opted in with
@@ -45,7 +45,7 @@ fi
 [ "$(git symbolic-ref --short -q HEAD)" = "main" ] || exit 0
 
 # Files whose content the installer links or copies one by one.
-CHANGED_PATHS=(links.toml ':(glob)codex/skills/*/SKILL.md')
+CHANGED_PATHS=(links.toml ':(glob)codex/skills/*/SKILL.md' codex/rules/agent-toolkit.rules)
 # The src of every `dir = true` row in links.toml: adding or removing a file
 # under one changes the set of links. test_post_merge_hook.py fails when a
 # dir row is missing here.
