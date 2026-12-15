@@ -1062,6 +1062,44 @@ class LandSlugGuardTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class CommitApprovalHandoffTests(unittest.TestCase):
+    """Every emitted land copy keeps commit after approval and before landing."""
+
+    @pytest.mark.regression(
+        "handoff-commit-approval-before-commit",
+        "commit appears after section 2 on old generated templates",
+    )
+    def test_handoff_commit_follows_explicit_approval_everywhere(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["land"]:
+            path = gs.OUTPUT_PATHS[("land", harness)]
+            text = rendered[path]
+            gate_body = " ".join(
+                gs.render_body(
+                    SKILL_PARAMS["land"][harness]["COMMIT_GATE_BODY"],
+                    SKILL_PARAMS["land"][harness],
+                ).split()
+            )
+            normalized = " ".join(text.split())
+            commit_marker = "commit (conventional format)"
+            commit_at = normalized.index(commit_marker)
+            approval_prefix = "On approval, "
+            self.assertEqual(normalized.count(commit_marker), 1, path)
+            self.assertTrue(
+                normalized.startswith(
+                    approval_prefix,
+                    commit_at - len(approval_prefix),
+                ),
+                path,
+            )
+            self.assertLess(normalized.index(gate_body), commit_at, path)
+            self.assertLess(
+                commit_at,
+                normalized.index("## 2. Gate: commit-then-land"),
+                path,
+            )
+
+
 class LandCopilotApprovalTests(unittest.TestCase):
     def test_copilot_commit_gate_uses_interactive_picker(self) -> None:
         rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)

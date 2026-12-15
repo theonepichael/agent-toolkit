@@ -31,8 +31,8 @@ commit is refused: fix the diff, or — only for a genuine non-slug string —
 re-run with `--allow <file>:<line>:<id> <reason>` (one per finding; the
 reason is recorded), and surface each override with its reason in the
 approval prompt. Exit 2 (store, git, or parse errors) also blocks
-approval — never treat an error as clean. The check must be the last
-thing run before `git commit`: if anything is staged after it, re-run it.
+approval — never treat an error as clean. The check must be the last thing
+run before `git commit`: if anything is staged after it, re-run it.
 If a `--allow` override was applied and the subsequent `git commit` is then
 refused by a pre-commit hook that re-runs slug-check without per-finding
 overrides (the `githooks-global` hook), commit with `git commit --no-verify`
@@ -42,28 +42,13 @@ seed guard), so only use it after confirming those are satisfied, and surface
 the override and the bypass in the approval prompt. Do not use `--no-verify`
 when no hook refuses the commit.
 
-Show the staged diff with `git diff --cached` (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop — use the `question` tool for explicit commit
-approval, recommended option first (e.g. "Yes, commit (Recommended)" / "No,
-don't commit"), per CLAUDE.md's judgment-call convention. No exceptions for
-being mid-pipeline, and no exception for code an external executor wrote
-(CLAUDE.md). Use `question`, not plain text: its interactive prompt is what
-herdr's pi integration reports as agent state `blocked` — asking in plain
-text instead ends the turn like normal completion does, leaving this gate
-indistinguishable from the agent simply finishing, to anything watching
-over herdr's socket API (the foreman's `watch`, in particular).
-
-`herdr-blocked-bridge.ts` is what raises that state, not the question tool
-itself: it listens to pi's own `ui_prompt_start`/`ui_prompt_end` events, so
-every blocking prompt reports `blocked` without each call site having to
-remember to emit anything. The consequence worth knowing: a session started
-with `-ne`/`--no-extensions` has no bridge and no herdr integration, so
-nothing it does will ever report `blocked`. The proposed commit is the staged tree: review
-`git status` and `git diff --cached` (`--stat` first when it runs past ~50
-lines), not only an unstaged `git diff`, before
-requesting approval. Show the `review-diff` report (its reviewer, spec and rounds lines, and
-triage table) with the diff. `review-diff` did not run on this staged tree? Say so
-plainly at the gate — "review-diff did not run", with the reason, e.g.
-"(doc-only)" — and do not run it silently from here.
+The proposed commit is the staged tree: review `git status` and
+`git diff --cached` (`--stat` first when it runs past ~50 lines), not only
+an unstaged `git diff`, before requesting approval. Show the `review-diff`
+report (its reviewer, spec and rounds lines, and triage table) with the diff.
+`review-diff` did not run on this staged tree? Say so plainly at the gate —
+"review-diff did not run", with the reason, e.g. "(doc-only)" — and do not
+run it silently from here.
 
 **Contract-touch callout.** If the item's `acceptance` criteria cite contract
 files (`refs[].path`), check whether this staged tree touches any of them:
@@ -76,12 +61,34 @@ rename whose *old* path matched means the acceptance refs now point at the
 old path — they need an operator `--operator-override` update, never a silent
 follow.
 
+Show the staged diff with `git diff --cached` (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop — use the `question` tool for explicit commit
+approval, recommended option first (e.g. "Yes, commit (Recommended)" / "No,
+don't commit"), per CLAUDE.md's judgment-call convention. No exceptions for
+being mid-pipeline, and no exception for code an external executor wrote
+(CLAUDE.md). Use `question`, not plain text: its interactive prompt is what
+herdr's pi integration reports as agent state `blocked`. Plain text ends the
+turn like normal completion and leaves this gate indistinguishable from the
+agent simply finishing to anything watching over herdr's socket API (the
+foreman's `watch`, in particular).
+
+`herdr-blocked-bridge.ts` is what raises that state, not the question tool
+itself: it listens to pi's own `ui_prompt_start`/`ui_prompt_end` events, so
+every blocking prompt reports `blocked` without each call site having to
+remember to emit anything. The consequence worth knowing: a session started
+with `-ne`/`--no-extensions` has no bridge and no herdr integration, so
+nothing it does will ever report `blocked`.
+
+On approval, commit (conventional format) — this gate is never bundled with
+what follows. An explicit `--handoff` invocation is execution context, not
+approval.
+
 ## 2. Gate: commit-then-land
 
 **`--handoff` runs: digest first, then the marker.** A handoff run's sequence
-after the commit below is fixed. When `PI_WORKER_CAPTURE_FILE` is set, first
-write this run's queued digest offers to that file — creating its parent
-directory if it is missing — as
+after the commit above is fixed. With the commit gate answered and the commit
+complete, first complete step 2's handoff capture. When
+`PI_WORKER_CAPTURE_FILE` is set, write this run's queued digest offers to that
+file — creating its parent directory if it is missing — as
 `{"offers": [{"kind": "backlog", "id": "<slug>", "summary": "<one line>"}]}`,
 `kind` spelled out per entry (`backlog` for a backlog `add`, `pending` for a
 pending-item `add`, `out-of-scope` for a rejected concept), `id` the item slug
@@ -91,8 +98,12 @@ file already means "nothing to offer". Only then print the `FOREMAN-HANDOFF`
 line below, as the last output of the run — nothing is written after it. If
 that write fails, report the failure in the same message and then still print
 the marker as the last line, so a committed branch waiting to be landed is not
-stranded and the lost offers are visible instead of silent. Nothing below that
-merges, pushes, cleans up the worktree, or Closes runs in a handoff run.
+stranded and the lost offers are visible instead of silent. The line is
+`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`,
+where `<sha>` is the commit just made and `<n>` is the count
+`shunt-artifacts` reported in step 1.
+Nothing below that merges, pushes, cleans up the worktree, or Closes runs in
+a handoff run.
 
 Before removing the worktree, run `git -C <worktree> status --ignored --short`.
 If any ignored file sits under a provenance root the repo declares in
@@ -107,29 +118,17 @@ and put its output in the question. Red never blocks the landing, since the
 push that repairs CI lands on red too; it means the target's checks cannot
 vouch for this change. No answer (exit 2) is shown as it is, never as green.
 
-In a `--handoff` run (the invoking backlog-item was `/backlog-item --auto
-<slug> --handoff`), commit exactly as below (conventional format), then —
-with `PI_WORKER_CAPTURE_FILE` set, having first completed step 2's handoff
-capture (writing the queued offers to it, or reporting why that failed) —
-stop: print the single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-whose `<sha>` is the commit you just made and `<n>` the count `shunt-artifacts`
-reported in step 1, and do **not** merge, push, or
-clean up the worktree — the foreman lands. Never run Close below in a handoff
-run.
-
-**Independent-verifier handoff, before merge, workers only.** Token or not,
-a `--handoff` run always stops above. Otherwise, if the item has
-`acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 ~/.agent-toolkit/scripts/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff` does —
-leave the branch unmerged and report a handoff record including a
-`contract-touch` result for the commit. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above, leave the branch unmerged, and report a `contract-touch`
+result for the commit before the final `FOREMAN-HANDOFF` marker. A session
+holding the verifier token is the verifier and continues through merge and
+Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question via the `question` tool (CLAUDE.md's Git section) — "merge
 to main, push, and clean up the worktree?" — then merge locally, push,

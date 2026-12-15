@@ -247,9 +247,11 @@ Delegate to the `land` skill via opencode's native skill tool (`skill({ name: "l
 
 Valid only as `/backlog-item --auto <slug> --handoff`: one named item, with no
 or batch — every other combination is a usage error.
-It makes the worker stop for the foreman: run `land` through its commit step
-(step 11's commit gate) only, then stop **before** the merge/push/cleanup gate
-and never run Close. The worker's last line must be exactly:
+Run `land` through its live commit gate: request explicit commit approval,
+wait for the answer, and commit only after an affirmative answer. A
+`--handoff` invocation alone is not approval. After the successful commit,
+stop for the foreman **before** the merge/push/cleanup gate and never run
+Close. The worker's last line must be exactly:
 
 ```
 FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>

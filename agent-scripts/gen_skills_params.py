@@ -1753,24 +1753,15 @@ LAND_PARAMS: dict[str, dict[str, str]] = {
         ),
         "LAND_BODY": (
             """\
-**Independent-verifier handoff, before merge, workers only.** After the
-commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
-step 2's handoff capture (writing the queued offers to it, or reporting why
-that failed), then leave the branch unmerged and report the handoff as the
-single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-— the commit you just made, and the count `shunt-artifacts` reported in step
-1; never merge, push, clean up, or run Close.
-Otherwise, if the item has `acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
-does — leave the branch unmerged. A session holding the verifier token is
-the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above and leave the branch unmerged. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question (CLAUDE.md's Git section) — "merge to main, push, and
 clean up the worktree?" — then merge locally, push, `git worktree remove`,
@@ -1815,24 +1806,15 @@ Show the staged diff (read from the worktree, not root) (`--stat` plus the files
         ),
         "LAND_BODY": (
             """\
-**Independent-verifier handoff, before merge, workers only.** After the
-commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
-step 2's handoff capture (writing the queued offers to it, or reporting why
-that failed), then leave the branch unmerged and report the handoff as the
-single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-— the commit you just made, and the count `shunt-artifacts` reported in step
-1; never merge, push, clean up, or run Close.
-Otherwise, if the item has `acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
-does — leave the branch unmerged. A session holding the verifier token is
-the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above and leave the branch unmerged. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled
-with what follows. Personal project (this repo, a personal side project —
+Personal project (this repo, a personal side project —
 never a `work-`-prefixed item or a work repo): offer the follow-on
 sequence as one bundled plain-text question (the shared instructions
 file's Git section) — "merge to main, push, and clean up the worktree?" —
@@ -1883,24 +1865,15 @@ print; don't just narrate a one-line confirmation.\nA tokenless agent — one th
         ),
         "LAND_BODY": (
             """\
-**Independent-verifier handoff, before merge, workers only.** After the
-commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
-step 2's handoff capture (writing the queued offers to it, or reporting why
-that failed), then leave the branch unmerged and report the handoff as the
-single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-— the commit you just made, and the count `shunt-artifacts` reported in step
-1; never merge, push, clean up, or run Close.
-Otherwise, if the item has `acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
-does — leave the branch unmerged. A session holding the verifier token is
-the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above and leave the branch unmerged. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question (the shared instructions file's Git section) — "merge to
 main, push, and clean up the worktree?" — then merge locally, push, `git
@@ -1950,24 +1923,15 @@ file)."""
         ),
         "LAND_BODY": (
             """\
-**Independent-verifier handoff, before merge, workers only.** After the
-commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
-step 2's handoff capture (writing the queued offers to it, or reporting why
-that failed), then leave the branch unmerged and report the handoff as the
-single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-— the commit you just made, and the count `shunt-artifacts` reported in step
-1; never merge, push, clean up, or run Close.
-Otherwise, if the item has `acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
-does — leave the branch unmerged. A session holding the verifier token is
-the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above and leave the branch unmerged. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question (the shared instructions file's Git section) — "merge to
 main, push, and clean up the worktree?" — then merge locally, push, `git
@@ -2017,24 +1981,15 @@ file)."""
         ),
         "LAND_BODY": (
             """\
-**Independent-verifier handoff, before merge, workers only.** After the
-commit below and before any merge/push: an explicit `--handoff` run always
-stops here, token or not — with `PI_WORKER_CAPTURE_FILE` set, first complete
-step 2's handoff capture (writing the queued offers to it, or reporting why
-that failed), then leave the branch unmerged and report the handoff as the
-single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-— the commit you just made, and the count `shunt-artifacts` reported in step
-1; never merge, push, clean up, or run Close.
-Otherwise, if the item has `acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff`
-does — leave the branch unmerged. A session holding the verifier token is
-the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above and leave the branch unmerged. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question (the shared instructions file's Git section) — "merge to
 main, push, and clean up the worktree?" — then merge locally, push, `git
@@ -2079,10 +2034,10 @@ approval, recommended option first (e.g. "Yes, commit (Recommended)" / "No,
 don't commit"), per CLAUDE.md's judgment-call convention. No exceptions for
 being mid-pipeline, and no exception for code an external executor wrote
 (CLAUDE.md). Use `question`, not plain text: its interactive prompt is what
-herdr's pi integration reports as agent state `blocked` — asking in plain
-text instead ends the turn like normal completion does, leaving this gate
-indistinguishable from the agent simply finishing, to anything watching
-over herdr's socket API (the foreman's `watch`, in particular).
+herdr's pi integration reports as agent state `blocked`. Plain text ends the
+turn like normal completion and leaves this gate indistinguishable from the
+agent simply finishing to anything watching over herdr's socket API (the
+foreman's `watch`, in particular).
 
 `herdr-blocked-bridge.ts` is what raises that state, not the question tool
 itself: it listens to pi's own `ui_prompt_start`/`ui_prompt_end` events, so
@@ -2091,29 +2046,17 @@ remember to emit anything. The consequence worth knowing: a session started
 with `-ne`/`--no-extensions` has no bridge and no herdr integration, so
 nothing it does will ever report `blocked`.""",
         "LAND_BODY": """\
-In a `--handoff` run (the invoking backlog-item was `/backlog-item --auto
-<slug> --handoff`), commit exactly as below (conventional format), then —
-with `PI_WORKER_CAPTURE_FILE` set, having first completed step 2's handoff
-capture (writing the queued offers to it, or reporting why that failed) —
-stop: print the single line
-`FOREMAN-HANDOFF slug=<slug> branch=<branch> commit=<sha> worktree=<path> untracked=<n>`
-whose `<sha>` is the commit you just made and `<n>` the count `shunt-artifacts`
-reported in step 1, and do **not** merge, push, or
-clean up the worktree — the foreman lands. Never run Close below in a handoff
-run.
-
-**Independent-verifier handoff, before merge, workers only.** Token or not,
-a `--handoff` run always stops above. Otherwise, if the item has
-`acceptance.independent_verifier` and
+**Independent-verifier handoff, before merge, workers only.** Outside an
+explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), stop exactly as `--handoff` does —
-leave the branch unmerged and report a handoff record including a
-`contract-touch` result for the commit. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
+(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
+sequence above, leave the branch unmerged, and report a `contract-touch`
+result for the commit before the final `FOREMAN-HANDOFF` marker. A session
+holding the verifier token is the verifier and continues through merge and
+Close normally.
 
-On approval, commit (conventional format) — this gate is never bundled with
-what follows. Personal project (this repo, a personal side project — never
+Personal project (this repo, a personal side project — never
 a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
 bundled question via the `question` tool (CLAUDE.md's Git section) — "merge
 to main, push, and clean up the worktree?" — then merge locally, push,
