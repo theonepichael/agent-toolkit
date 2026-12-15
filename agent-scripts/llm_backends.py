@@ -593,6 +593,12 @@ def build_isolated_command(
             "--deny-tool=write",
             "--deny-tool=shell",
         ]
+        if contained:
+            target = (target_dir or Path.cwd()).resolve()
+            # /tmp is blanked in the sandbox, and Copilot exits 1 on a
+            # missing --add-dir.
+            if not target.is_relative_to("/tmp"):
+                cmd += ["--add-dir", str(target)]
         if model:
             cmd += ["--model", model]
         if contained:
@@ -2779,11 +2785,8 @@ def run_copilot(
 ) -> str:
     """Run the ``copilot`` backend and return its text output.
 
-    No tool-permission flags are passed. Copilot CLI's permission system
-    (``copilot help permissions``) only gates ``shell``, ``write``, ``url``,
-    and MCP-server tools — its built-in file-read tool isn't gated at all.
-    An adversarial critique or a recap prompt never needs to write or run
-    shell commands, so there's nothing to allow.
+    Grounded mode allows view/grep/glob and grants the target directory,
+    never all paths. Text-only mode denies write and shell.
 
     ``model``, when truthy, forces ``--model``. Copilot CLI's ``--model``
     flag is gated by a per-account "model picker" policy — on a

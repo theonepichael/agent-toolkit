@@ -2420,6 +2420,33 @@ class GroundedModeTests(unittest.TestCase):
         self.assertIn("view,grep,glob", cmd)
         self.assertIn("--allow-tool=view", cmd)
 
+    def test_copilot_grounded_command_adds_only_target_dir_under_home(self) -> None:
+        target = Path("/home/tester/grounded-review-target")
+        with patch.object(
+            llm_backends.os.path, "expanduser", return_value="/home/tester"
+        ):
+            cmd = llm_backends.build_isolated_command(
+                "copilot", "my prompt", model=None, mode="grounded", target_dir=target
+            )
+        add_dirs = [
+            (cmd[i], cmd[i + 1])
+            for i, arg in enumerate(cmd[:-1])
+            if arg == "--add-dir"
+        ]
+        self.assertEqual(add_dirs, [("--add-dir", str(target.resolve()))])
+        self.assertNotIn("--allow-all-paths", cmd)
+
+    def test_copilot_grounded_command_does_not_add_dir_for_tmp_target(self) -> None:
+        cmd = llm_backends.build_isolated_command(
+            "copilot",
+            "my prompt",
+            model=None,
+            mode="grounded",
+            target_dir=Path("/tmp/sample-repo"),
+        )
+        self.assertNotIn("--add-dir", cmd)
+        self.assertNotIn("--allow-all-paths", cmd)
+
     @pytest.mark.regression(
         "copilot-grounded-sandbox-runs-user-hooks",
         "AssertionError: 'SB_SHADOW_DIR=.copilot' not found in ['unshare', '-Urm', '...",
