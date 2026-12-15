@@ -36,6 +36,27 @@ For genuinely open-ended questions, ask in plain text regardless of harness:
 state the question directly, give your recommended answer with brief
 reasoning, and wait for the user's response.
 
+### Handoffs for a fresh session
+
+When the user asks for a handoff to clear or resume in a fresh session, save
+one Markdown handoff in the workflow's handoff location or the repo's
+designated artifact directory. If neither applies, use a durable local path
+outside the checkout. End the file with a `## Resume prompt` heading and one
+fenced `text` block to paste as the first message in the new session.
+
+Begin the prompt with the concrete next action, relevant scope or constraint,
+and stopping point. Put file paths in a later sentence. Use absolute paths
+to existing artifacts, including the current plan or spec if one exists.
+Omit the handoff's path from the prompt unless the prompt names specific
+resume state available only in that handoff.
+Keep the workflow's exact resume command, if required, above the prompt.
+Keep one prompt block even if personal instructions also request one.
+
+Reopen the handoff and verify each referenced file is readable at its exact
+path. If a required file is missing, report it and stop before calling the
+handoff ready. In chat, give only the handoff's absolute path and tell the
+user to copy its **Resume prompt** into the new session.
+
 ### Root-causing recurring problems
 
 When something is reported as having happened before — a bug, a rough edge,
