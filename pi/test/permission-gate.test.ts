@@ -349,6 +349,7 @@ describe("classify: per-pattern regression table", () => {
       ["analyze_sessions", "python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts"],
       ["worker_run_metrics", "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py --json"],
       ["toolkit_checkout", "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py checkout"],
+      ["notify", "python3 ~/.agent-toolkit/scripts/notify.py done"],
       ["git worktree add", "git worktree add ../repo-slug -b slug"],
       ["git -C worktree add", "git -C /repo worktree add ../repo-slug -b slug"],
       ["git worktree list", "git worktree list --porcelain"],
@@ -443,8 +444,8 @@ describe("patternToRegExp: neutral grammar", () => {
 describe("classify: generated policy", () => {
   test("the generated lists are non-empty and git commit is an ask everywhere", () => {
     // Pi's allowlist is the shared matrix allows minus native Pi-tool scripts
-    // and minus herdr_queue_runner.py. Net count: 88.
-    expect(ALLOW_PATTERNS.length).toBe(88);
+    // and minus herdr_queue_runner.py. Net count: 89.
+    expect(ALLOW_PATTERNS.length).toBe(89);
     expect(ASK_PATTERNS).toContain("git commit*");
     expect(ASK_PATTERNS).toContain("git -C <dir> commit*");
     expect(DENY_PATTERNS).toContain("python3 ~/.agent-toolkit/scripts/dev_status.py prune*");

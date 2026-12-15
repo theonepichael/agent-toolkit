@@ -155,6 +155,8 @@ RULES: tuple[Rule, ...] = (
         f"python3 {_SCRIPTS}/worker_run_metrics.py *",
         f"python3 {_SCRIPTS}/toolkit_checkout.py *",
         f"python3 {_SCRIPTS}/standup.py *",
+        # Not read-only, but its only effect is a local desktop notification.
+        f"python3 {_SCRIPTS}/notify.py *",
         # Narrowed from `DEVSTATUS_AGENT=1 python3 *`, which allowed any script.
         # rename-transition: remove after the clean-break renames (next two)
         f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
@@ -295,10 +297,6 @@ _HERDR_QUEUE_RUNNER_REASON = (
 )
 
 PROMPT_ON_PURPOSE: dict[str, str] = {
-    "notify.py": (
-        "Shows a desktop notification through an OS command, so it is not "
-        "read-only; whether to allow it is the operator's decision."
-    ),
     "ticket_artifacts.py": (
         "The move subcommand copies or hard-links files outside the worktree "
         "and unlinks the source."

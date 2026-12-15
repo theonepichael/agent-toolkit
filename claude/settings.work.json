@@ -16,6 +16,7 @@
       "Bash(python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/standup.py *)",
+      "Bash(python3 ~/.agent-toolkit/scripts/notify.py *)",
       "Bash(DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *)",
       "Bash(env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *)",
       "Bash(WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *)",

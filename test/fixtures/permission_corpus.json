@@ -307,10 +307,9 @@
     },
     {
       "command": "python3 ~/.agent-toolkit/scripts/notify.py --title \"done\" \"build complete\"",
-      "claude": "ask",
-      "opencode": "ask",
-      "pi": "ask",
-      "note": "notification dispatch remains prompt-only"
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
     },
     {
       "command": "python3 ~/.agent-toolkit/scripts/ci_status.py2 --repo /repo",

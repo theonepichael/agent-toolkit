@@ -17,6 +17,7 @@
       "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *": "allow",
       "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *": "allow",
       "python3 ~/.agent-toolkit/scripts/standup.py *": "allow",
+      "python3 ~/.agent-toolkit/scripts/notify.py *": "allow",
       "DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
       "env DEVSTATUS_AGENT=1 python3 ~/.agent-toolkit/scripts/dev_status.py *": "allow",
       "WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py *": "allow",

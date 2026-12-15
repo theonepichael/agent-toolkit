@@ -42,6 +42,7 @@ export const ALLOW_PATTERNS: string[] = [
   "python3 ~/.agent-toolkit/scripts/analyze_sessions.py *",
   "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *",
   "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *",
+  "python3 ~/.agent-toolkit/scripts/notify.py *",
   "./scripts/bootstrap-worktree.sh*",
   "scripts/bootstrap-worktree.sh*",
   "npm install*",
