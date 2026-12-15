@@ -7,11 +7,16 @@ Run with: python3 test/test_permission_matrix.py or uv run pytest test/test_perm
 from __future__ import annotations
 
 import sys
+import re
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402,F401
+import gen_interfaces  # noqa: E402
+import gen_permissions  # noqa: E402
+import link_inspect  # noqa: E402
 import permission_matrix as pm  # noqa: E402
 from permission_matrix import (  # noqa: E402
     PatternException,
@@ -21,10 +26,75 @@ from permission_matrix import (  # noqa: E402
 )
 
 GOOD_REASON = "a real capability difference, written out in full"
+SCRIPT_INVOCATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])python3\s+(~/\.agent-toolkit/scripts/|agent-scripts/)"
+    r"(\w+\.py)(?![A-Za-z0-9_.-])"
+)
 
 
 def _rules(*patterns: str, tier: Tier = Tier.ALLOW) -> tuple[Rule, ...]:
     return tuple(Rule(p, tier, "g") for p in patterns)
+
+
+def _collect_skill_script_references(
+    text: str,
+    source: str,
+) -> dict[str, set[tuple[str, str]]]:
+    references: dict[str, set[tuple[str, str]]] = {}
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL)
+    text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.DOTALL)
+    for match in SCRIPT_INVOCATION_RE.finditer(text):
+        prefix, script = match.groups()
+        exact_invocation = "python3 " + prefix + script
+        references.setdefault(script, set()).add((exact_invocation, source))
+    return references
+
+
+def _skill_script_references(
+    repo_root: Path,
+    extra_paths: tuple[Path, ...] = (),
+) -> dict[str, set[tuple[str, str]]]:
+    references: dict[str, set[tuple[str, str]]] = {}
+    doc_paths = list(gen_interfaces.discover_doc_paths(repo_root))
+    doc_paths += sorted((repo_root / "pi/prompts").glob("*.md"))
+    doc_paths += list(extra_paths)
+
+    for path in sorted(set(doc_paths)):
+        if not path.is_file():
+            continue
+        relative = (
+            path.relative_to(repo_root).as_posix()
+            if path.is_relative_to(repo_root)
+            else str(path)
+        )
+        found = _collect_skill_script_references(
+            path.read_text(encoding="utf-8", errors="replace"),
+            relative,
+        )
+        for script, entries in found.items():
+            references.setdefault(script, set()).update(entries)
+    return references
+
+
+def _uncovered_skill_scripts(
+    references: dict[str, set[tuple[str, str]]],
+    rules: tuple[Rule, ...] | None = None,
+) -> list[tuple[str, str, str]]:
+    prompt_on_purpose = pm.PROMPT_ON_PURPOSE
+    checked_rules = pm.RULES if rules is None else rules
+    uncovered: set[tuple[str, str, str]] = set()
+    for script, entries in sorted(references.items()):
+        if script in prompt_on_purpose:
+            continue
+        for exact_invocation, source in entries:
+            covered = any(
+                rule.pattern == exact_invocation
+                or rule.pattern.startswith(exact_invocation + " ")
+                for rule in checked_rules
+            )
+            if not covered:
+                uncovered.add((script, source, exact_invocation))
+    return sorted(uncovered)
 
 
 class MatrixIsSoundTests(unittest.TestCase):
@@ -35,6 +105,112 @@ class MatrixIsSoundTests(unittest.TestCase):
         import harness_spec
 
         self.assertLessEqual(set(pm.TARGETS.values()), set(harness_spec.HARNESSES))
+
+    def test_prompt_on_purpose_scripts_resolve_from_links(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        links = link_inspect.load_links(repo_root / "links.toml")
+        known = set()
+        for spec in links:
+            known.add(Path(spec.src).name)
+            known.add(Path(spec.dest).name)
+        for script in pm.PROMPT_ON_PURPOSE:
+            self.assertIn(script, known, script)
+
+
+class SkillScriptCoverageTests(unittest.TestCase):
+    def test_real_tree_references_notify_script(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        references = _skill_script_references(repo_root)
+        self.assertIn("notify.py", references)
+
+    def test_collector_finds_both_scripts_in_chained_command(self) -> None:
+        text = (
+            "```sh\n"
+            "python3 ~/.agent-toolkit/scripts/grill.py list "
+            "&& python3 ~/.agent-toolkit/scripts/ci_status.py "
+            "--repo . --branch main\n"
+            "```\n"
+        )
+        references = _collect_skill_script_references(text, "synthetic.md")
+        entries = {
+            entry
+            for script_entries in references.values()
+            for entry in script_entries
+        }
+        exact = {
+            ("python3 ~/.agent-toolkit/scripts/grill.py", "synthetic.md"),
+            ("python3 ~/.agent-toolkit/scripts/ci_status.py", "synthetic.md"),
+        }
+        self.assertTrue(exact.issubset(entries))
+
+    def test_collector_strips_html_comments(self) -> None:
+        text = "<!-- python3 agent-scripts/comment_only.py -->"
+        references = _collect_skill_script_references(text, "synthetic.md")
+        self.assertNotIn("comment_only.py", references)
+
+    def test_collector_matches_wrapped_python_invocation(self) -> None:
+        text = "python3\n ~/.agent-toolkit/scripts/wrapped.py --check"
+        references = _collect_skill_script_references(text, "synthetic.md")
+        self.assertIn("wrapped.py", references)
+
+    def test_collector_accepts_one_letter_and_rejects_script_suffix(self) -> None:
+        text = (
+            "python3 ~/.agent-toolkit/scripts/x.py --check\n"
+            "python3 ~/.agent-toolkit/scripts/ci_status.py2 --repo .\n"
+        )
+        references = _collect_skill_script_references(text, "synthetic.md")
+        self.assertIn("x.py", references)
+        self.assertNotIn("ci_status.py", references)
+
+
+    def test_every_real_skill_script_invocation_has_a_decision(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        references = _skill_script_references(repo_root)
+        uncovered = _uncovered_skill_scripts(references)
+        self.assertEqual(
+            uncovered,
+            [],
+            f"skill-script invocations lack a matrix rule or prompt reason: {uncovered}",
+        )
+
+    def test_injected_uncovered_skill_script_is_reported(self) -> None:
+        repo_root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "synthetic-skill.md"
+            source.write_text(
+                "```sh\n"
+                "python3 ~/.agent-toolkit/scripts/synthetic_uncovered.py --check\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            references = _skill_script_references(
+                repo_root,
+                extra_paths=(source,),
+            )
+            uncovered = _uncovered_skill_scripts(references)
+            self.assertEqual(
+                [(script, found_source) for script, found_source, _exact in uncovered],
+                [("synthetic_uncovered.py", str(source))],
+            )
+
+    def test_repo_relative_invocation_is_not_covered_by_installed_rule(self) -> None:
+        references = {
+            "only_asked.py": [
+                (
+                    "python3 agent-scripts/only_asked.py",
+                    "synthetic.md",
+                )
+            ]
+        }
+        installed_rule = Rule(
+            "python3 ~/.agent-toolkit/scripts/only_asked.py *",
+            Tier.ALLOW,
+            "g",
+        )
+        self.assertNotEqual(
+            _uncovered_skill_scripts(references, (installed_rule,)),
+            [],
+        )
 
 
 class GrammarTests(unittest.TestCase):
@@ -78,6 +254,21 @@ class ExceptionTests(unittest.TestCase):
     def test_shipped_exceptions_all_carry_reasons(self) -> None:
         for exc in pm.EXCEPTIONS:
             self.assertGreaterEqual(len(exc.reason.strip()), pm.MIN_REASON_LEN, exc)
+
+    def test_prompt_on_purpose_entries_are_reasoned_and_not_allowed(self) -> None:
+        for script, reason in pm.PROMPT_ON_PURPOSE.items():
+            self.assertGreaterEqual(len(reason.strip()), pm.MIN_REASON_LEN, script)
+            for rule in pm.RULES:
+                if rule.tier is not Tier.ALLOW:
+                    continue
+                for command in (
+                    f"python3 ~/.agent-toolkit/scripts/{script} x",
+                    f"python3 agent-scripts/{script} x",
+                ):
+                    self.assertFalse(
+                        gen_permissions.claude_match(command, rule.pattern),
+                        (script, rule.pattern),
+                    )
 
     def test_exception_on_ask_or_deny_is_rejected(self) -> None:
         rules = _rules("git commit*", tier=Tier.ASK) + _rules(
@@ -141,6 +332,7 @@ class RulesForTests(unittest.TestCase):
             "grill.py",
             "adversarial_review.py",
             "decision_registry.py",
+            "standup.py",
         ):
             self.assertFalse([p for p in allow if script in p], script)
 
@@ -148,11 +340,12 @@ class RulesForTests(unittest.TestCase):
         counts = {
             t: tuple(len(pm.rules_for(t)[tier]) for tier in Tier) for t in pm.TARGETS
         }
-        self.assertEqual(len(pm.shared_allow()), 96)
-        self.assertEqual(counts["claude"], (77, 9, 4))
-        self.assertEqual(counts["claude-work"], (77, 9, 4))
-        self.assertEqual(counts["opencode"], (76, 9, 4))
-        self.assertEqual(counts["pi"], (85, 9, 4))
+        self.assertEqual(len(pm.shared_allow()), 100)
+        self.assertEqual(counts["claude"], (81, 9, 4))
+        self.assertEqual(counts["claude-work"], (81, 9, 4))
+        self.assertEqual(counts["opencode"], (80, 9, 4))
+        self.assertEqual(counts["pi"], (88, 9, 4))
+        self.assertEqual(counts["codex"], (80, 9, 4))
 
     def test_work_profile_matches_personal(self) -> None:
         self.assertEqual(pm.rules_for("claude"), pm.rules_for("claude-work"))

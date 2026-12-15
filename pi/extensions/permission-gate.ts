@@ -16,7 +16,8 @@ import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
 // Pi's one recorded exception: the scripts that have a native Pi tool
 // (dev_status.py / work_tracker.py — both names during the rename window —
 // grill.py, adversarial_review.py, decision_registry.py, plus the
-// DEVSTATUS_AGENT=1 / WORK_TRACKER_AGENT=1 forms) are NOT allowlisted here.
+// standup.py and the DEVSTATUS_AGENT=1 / WORK_TRACKER_AGENT=1 forms) are NOT
+// allowlisted here.
 // Each is wrapped by an extension in pi/extensions/ that replaces raw bash
 // calls; leaving the bash pattern allowed would let the model bypass the tool
 // silently. Dropping to the default ask makes a direct bash call require
@@ -38,6 +39,9 @@ export const ALLOW_PATTERNS: string[] = [
   "python3 ~/.agent-toolkit/scripts/bundle_drift_check.py *",
   "python3 ~/.agent-toolkit/scripts/worktree.py *",
   "python3 ~/.agent-toolkit/scripts/ci_status.py *",
+  "python3 ~/.agent-toolkit/scripts/analyze_sessions.py *",
+  "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *",
+  "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *",
   "./scripts/bootstrap-worktree.sh*",
   "scripts/bootstrap-worktree.sh*",
   "npm install*",

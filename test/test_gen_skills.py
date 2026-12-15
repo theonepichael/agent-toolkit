@@ -933,6 +933,10 @@ class CapabilityFixtureTests(unittest.TestCase):
         text = self._render("to-tickets", "claude")
         self.assertIn("AskUserQuestion", text)
         self.assertIn("to_tickets_runner.py run", text)
+        allowed = next(
+            line for line in text.splitlines() if line.startswith("allowed-tools:")
+        )
+        self.assertIn("/to_tickets_runner.py:*)", allowed)
 
     def test_to_tickets_copilot(self) -> None:
         text = self._render("to-tickets", "copilot")

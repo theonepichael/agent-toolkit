@@ -699,7 +699,7 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
   - `render_shared_helpers_pointer(modules: Sequence[ModuleInterface]) -> str | None` — Render the one-line pointer to the shared-helpers module, if it is here.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
 - Subcommand handlers: `cmd_function_name`
-- Tested by: `test/test_gen_interfaces.py`, `test/test_harness_spec.py`, `test/test_work_tracker_tool_action_coverage.py`
+- Tested by: `test/test_gen_interfaces.py`, `test/test_harness_spec.py`, `test/test_permission_matrix.py`, `test/test_work_tracker_tool_action_coverage.py`
 
 ### `agent-scripts/gen_keybinds.py`
 
@@ -767,7 +767,7 @@ gen_permissions.py — compile the shared bash-permission matrix into every seed
   - `codex_verdict(pairs: list[tuple[tuple[str, ...], str]], command: str) -> str` — Codex verdict: the most restrictive matching argv prefix, per segment.
   - `audit_live(repo_root: Path, home: Path) -> tuple[int, list[str]]` — Compare live Claude/opencode/Codex rules to the generated seeds.
   - `audit_codex(home: Path, seed_text: str) -> tuple[bool, list[str]]` — Compare the live Codex rules file to the home-expanded seed.
-- Tested by: `test/test_gen_permissions.py`, `test/test_install.py`, `test/test_settings_seed_drift_check.py`
+- Tested by: `test/test_gen_permissions.py`, `test/test_install.py`, `test/test_permission_matrix.py`, `test/test_settings_seed_drift_check.py`
 
 ### `agent-scripts/gen_shell_completion.py`
 
@@ -1337,7 +1337,7 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]]) -> list[LinkFinding]` — Return typed findings for manifest-recorded symlinks that links.toml no longer produces.
   - `live_backup_paths(manifest_entries: Iterable[dict[str, object]]) -> set[Path]` — Return manifest-recorded backups that are still live ``--rollback`` payload.
   - `check_unmanaged_files(managed_dirs: Sequence[ManagedDirSpec], links: Sequence[tuple[Path, Path, str, bool]], *, home: Path, dir_applies: Callable[[ManagedDirSpec], bool], manifest_entries: Iterable[dict[str, object]] = ()) -> tuple[list[LinkFinding], int]` — Report foreign entries in directories ``links.toml`` owns exclusively.
-- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_pi_extension_links.py`, `test/test_work_tracker_forwarder.py`
+- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_permission_matrix.py`, `test/test_pi_extension_links.py`, `test/test_work_tracker_forwarder.py`
 
 ### `agent-scripts/llm_backends.py`
 

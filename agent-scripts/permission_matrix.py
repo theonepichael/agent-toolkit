@@ -151,6 +151,10 @@ RULES: tuple[Rule, ...] = (
         "python3 agent-scripts/decision_registry.py *",
         f"python3 {_SCRIPTS}/worktree.py *",
         f"python3 {_SCRIPTS}/ci_status.py *",
+        f"python3 {_SCRIPTS}/analyze_sessions.py *",
+        f"python3 {_SCRIPTS}/worker_run_metrics.py *",
+        f"python3 {_SCRIPTS}/toolkit_checkout.py *",
+        f"python3 {_SCRIPTS}/standup.py *",
         # Narrowed from `DEVSTATUS_AGENT=1 python3 *`, which allowed any script.
         # rename-transition: remove after the clean-break renames (next two)
         f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
@@ -290,6 +294,38 @@ _HERDR_QUEUE_RUNNER_REASON = (
     "for it."
 )
 
+PROMPT_ON_PURPOSE: dict[str, str] = {
+    "notify.py": (
+        "Shows a desktop notification through an OS command, so it is not "
+        "read-only; whether to allow it is the operator's decision."
+    ),
+    "ticket_artifacts.py": (
+        "The move subcommand copies or hard-links files outside the worktree "
+        "and unlinks the source."
+    ),
+    "guidance_audit.py": (
+        "mark-reviewed and scaffold write audit state or repository documentation "
+        "even though check is read-only."
+    ),
+    "to_tickets_runner.py": (
+        "Creates backlog tickets and writes the batch state, so it keeps a "
+        "prompt outside the skill's operator-approved Claude allowance."
+    ),
+    "gen_interfaces.py": (
+        "Regenerates INTERFACES.md and can update contract fingerprints in "
+        "the repository."
+    ),
+    "gen_skills.py": (
+        "Regenerates generated skill copies across harness directories and "
+        "must not run as a blanket allowed command."
+    ),
+    "gen_adversarial_review.py": (
+        "Regenerates generated adversarial-review copies across harness "
+        "directories and writes repository files."
+    ),
+}
+
+
 EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
     *(
         PatternException(
@@ -307,6 +343,7 @@ EXCEPTIONS: tuple[PatternException | TokenException, ...] = (
             f"python3 {_SCRIPTS}/adversarial_review.py *",
             f"python3 {_SCRIPTS}/decision_registry.py *",
             "python3 agent-scripts/decision_registry.py *",
+            f"python3 {_SCRIPTS}/standup.py *",
             # rename-transition: remove after the clean-break renames (next two)
             f"DEVSTATUS_AGENT=1 {_DEVSTATUS}",
             f"env DEVSTATUS_AGENT=1 {_DEVSTATUS}",

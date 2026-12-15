@@ -281,6 +281,38 @@
       "pi": "allow"
     },
     {
+      "command": "python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py --json",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py checkout",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/standup.py fetch",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "ask",
+      "note": "Pi native standup tool"
+    },
+    {
+      "command": "python3 ~/.agent-toolkit/scripts/notify.py --title \"done\" \"build complete\"",
+      "claude": "ask",
+      "opencode": "ask",
+      "pi": "ask",
+      "note": "notification dispatch remains prompt-only"
+    },
+    {
       "command": "python3 ~/.agent-toolkit/scripts/ci_status.py2 --repo /repo",
       "claude": "ask",
       "opencode": "ask",
