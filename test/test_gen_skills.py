@@ -1327,6 +1327,38 @@ class ForemanOperationalLessonsTests(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class ForemanWatchReArmTests(unittest.TestCase):
+    """Every foreman copy keeps the other workers watched around long steps.
+
+    A watch invocation exits on its first report, so a foreman that handles
+    one worker's report (operator question, gate review, landing) without
+    re-arming leaves every other worker unwatched and their cap alerts unseen.
+    The rule lives in step 3; steps 4 and 7 point at it.
+    """
+
+    @pytest.mark.regression(
+        "foreman-watch-rearm-on-other-workers",
+        "AssertionError: 'Keep the other workers watched' not found in",
+    )
+    def test_foreman_watch_rearm_rule_is_in_step3_and_pointed_at(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        seen = 0
+        for (skill, _harness), path in gs.OUTPUT_PATHS.items():
+            if skill != "foreman":
+                continue
+            seen += 1
+            text = rendered[path]
+            step3 = _section(text, "## 3. Watching", "## 4.")
+            self.assertIn("Keep the other workers watched", step3, path)
+            step4 = _section(text, "## 4. Review checklist", "## 5.")
+            self.assertIn("Keep the other workers watched", step4, path)
+            step7 = _section(text, "## 7. When to ask the operator", "## 8.")
+            self.assertIn("Keep the other workers watched", step7, path)
+            step6 = _section(text, "## 6. Landing", "## 7.")
+            self.assertNotIn("Keep the other workers watched", step6, path)
+        self.assertGreater(seen, 0)
+
+
 class EndToEndTests(unittest.TestCase):
     """Assert the real templates + params render to exactly what's committed."""
 

@@ -375,6 +375,24 @@ watcher:
    other subjects, so raise them deliberately. Anything not identified as
    restart damage stays fail-closed: find out why before more paid work.
 
+### Keep the other workers watched
+
+`watch` exits on its first report, so nobody is watched until you re-arm
+it. After a report, before you ask the operator, review a gate, land an
+item or start any other long step, re-arm it on every other running
+worker: same state file and cap flags, names listed explicitly (no
+`--prefix`), the worker you are handling left out. Skip this when no other
+worker is running.
+
+- Leave a worker out only once it has stopped. Interrupt one that is over
+  its cap first: nothing watches its spend while it is out.
+- Never ack its open report or alert just to keep the others watched.
+- If the new watch reports at once, handle that report too.
+- Once the worker is dealt with, re-arm with it back in the list, passing
+  the acks for what you acted on.
+
+In an unattended run, step 9's stop on any cost alert still applies.
+
 ### Adding a worker mid-run
 
 To add a worker to an existing watcher, stop that watcher and re-arm it on the
@@ -394,6 +412,9 @@ same state file with the extended member list and the same cap flags.
   `--timeout-s`.
 
 ## 4. Review checklist
+
+Before reviewing a gate or any other long step, keep the other workers watched
+— see step 3's "Keep the other workers watched".
 
 Before landing or sending back, check every claim against the repo's written
 contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
@@ -688,6 +709,9 @@ is idle and the claim is taken over with `work_tracker.py start <slug>
 7). Otherwise send the change back to the worker.
 
 ## 7. When to ask the operator
+
+Before you ask the operator, keep the other workers watched — see step 3's
+"Keep the other workers watched".
 
 Ask, never decide alone: public or outward actions, taste gates, spend
 increases, destructive actions, and any auto-mode classifier denial (see
