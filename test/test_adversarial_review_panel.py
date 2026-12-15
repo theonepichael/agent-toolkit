@@ -2409,9 +2409,10 @@ class InliningTests(_PanelTestCase):
         self.assertEqual(sorted(round1_spawns), ["agy", "codex"])
         self.assertNotIn("pi", round1_spawns)
 
-    def test_inlined_artifact_scaffolding_is_sanitized(self) -> None:
+    def test_inlined_artifact_rejected_feedback_is_preserved(self) -> None:
         content = (
             "## Rejected Feedback\n\nSCAFFOLD-LINE-55\n\n"
+            "## Critique History\n\nHISTORY-LINE-77\n\n"
             "## Body\n\nKEPT-BODY-66\n"
         )
         with _grill_artifact("with-scaffolding.md", content):
@@ -2429,7 +2430,38 @@ class InliningTests(_PanelTestCase):
             self.assertEqual(len(round1_prompts), 2)
             for prompt in round1_prompts:
                 self.assertIn("KEPT-BODY-66", prompt)
-                self.assertNotIn("SCAFFOLD-LINE-55", prompt)
+                self.assertIn("SCAFFOLD-LINE-55", prompt)
+                self.assertIn("Do not re-raise", prompt)
+                self.assertNotIn("HISTORY-LINE-77", prompt)
+
+    def test_rejected_feedback_policy_in_cross_and_summary_prompts(self) -> None:
+        brief = "## Rejected Feedback\nUse SQLite.\n"
+        cross = adversarial_review._panel_cross_prompt(
+            brief, "Own position.", "Other position.", "Reviewer A"
+        )
+        summary = adversarial_review._panel_summary_prompt(
+            brief, "Agreed position.", n=2
+        )
+        self.assertIn("Do not re-raise", cross)
+        self.assertIn("Do not re-raise", summary)
+
+    def test_panel_inline_budget_reserves_rejected_feedback_policy(self) -> None:
+        brief = "Review. Details in ~/artifact.md."
+        base_prompt = adversarial_review._panel_round1_prompt(
+            brief, None, grounded=False, n=2
+        )
+        budget = adversarial_review._panel_inline_budget(
+            14000, base_prompt, brief
+        )
+        policy_bytes = len(
+            adversarial_review.REJECTED_FEEDBACK_POLICY_SECTION.encode("utf-8")
+        )
+        plain_budget = 14000 - len(base_prompt.encode("utf-8")) - 1
+        self.assertLessEqual(budget, plain_budget)
+        self.assertGreaterEqual(
+            plain_budget - budget,
+            policy_bytes,
+        )
 
 
 def _grill_relative(name: str) -> str:

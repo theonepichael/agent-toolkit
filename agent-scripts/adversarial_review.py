@@ -1147,6 +1147,7 @@ Keep critiques focused and concise: do not emit full replacement implementations
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
 interfaces, and failure modes directly in prose.
 {focus_section}
+{rejected_feedback_section}
 If the plan is genuinely solid, say so briefly — but don't pad
 agreement with praise. Skip preamble.
 
@@ -1179,6 +1180,7 @@ Keep critiques focused and concise: do not emit full replacement implementations
 long code listings, or boilerplate rewrites. Critique mechanisms, invariants,
 interfaces, and failure modes directly in prose.
 {focus_section}
+{rejected_feedback_section}
 If the plan is genuinely solid, say so briefly — but don't pad
 agreement with praise. Skip preamble.
 
@@ -1190,6 +1192,14 @@ FOCUS_SECTION = """
 The plan's author flagged these as this plan's specific risk points —
 scrutinize them closely, but don't let them limit the rest of your review:
 {hints}
+"""
+
+REJECTED_FEEDBACK_POLICY_SECTION = """
+Already considered and rejected feedback:
+The plan contains a "Rejected Feedback" section. Treat those points as already
+considered and rejected. Do not re-raise them or recommend the rejected
+approach again unless you can cite new evidence that materially changes the
+author's stated reason for rejection.
 """
 
 IMAGE_CRITIQUE_PROMPT = """\
@@ -1209,6 +1219,7 @@ specifically:
 Keep the review focused and concise. If the images genuinely satisfy the
 rubric, say so briefly — don't pad agreement with praise. Skip preamble.
 {focus_section}
+{rejected_feedback_section}
 ---
 {plan_text}
 """
@@ -1324,9 +1335,15 @@ def build_prompt(
     """
     hints = focus_hints.strip() if focus_hints else ""
     if images:
+        sanitized_plan_text, _bytes_saved = sanitize_plan_text(plan_text)
         focus_section = FOCUS_SECTION.format(hints=hints) if hints else ""
         return IMAGE_CRITIQUE_PROMPT.format(
-            count=len(images), focus_section=focus_section, plan_text=plan_text
+            count=len(images),
+            focus_section=focus_section,
+            rejected_feedback_section=_rejected_feedback_policy_section(
+                sanitized_plan_text
+            ),
+            plan_text=sanitized_plan_text,
         )
     if diff:
         return DIFF_REVIEW_PROMPT.format(
@@ -1339,9 +1356,16 @@ def build_prompt(
             focus_section=DIFF_FOCUS_SECTION.format(hints=hints) if hints else "",
             plan_text=plan_text,
         )
+    sanitized_plan_text, _bytes_saved = sanitize_plan_text(plan_text)
     focus_section = FOCUS_SECTION.format(hints=hints) if hints else ""
     tmpl = GROUNDED_CRITIQUE_PROMPT if grounded else CRITIQUE_PROMPT
-    return tmpl.format(plan_text=plan_text, focus_section=focus_section)
+    return tmpl.format(
+        plan_text=sanitized_plan_text,
+        focus_section=focus_section,
+        rejected_feedback_section=_rejected_feedback_policy_section(
+            sanitized_plan_text
+        ),
+    )
 
 
 def die(msg: str) -> NoReturn:
@@ -1350,12 +1374,68 @@ def die(msg: str) -> NoReturn:
     sys.exit(1)
 
 
+def _parse_atx_heading(stripped: str) -> tuple[int, str] | None:
+    """Parse an outside-fence ATX heading into (level, normalized title)."""
+    if not stripped.startswith("#"):
+        return None
+    hash_count = len(stripped) - len(stripped.lstrip("#"))
+    if hash_count < 1 or hash_count > 6:
+        return None
+    rest = stripped[hash_count:]
+    if rest and not rest.startswith(" "):
+        return None
+    return hash_count, rest.strip().lower()
+
+
+def _parse_fence(stripped: str) -> tuple[str, int] | None:
+    """Parse an opening Markdown fence, requiring at least three characters."""
+    if not stripped:
+        return None
+    char = stripped[0]
+    if char not in ("`", "~"):
+        return None
+    run_length = len(stripped) - len(stripped.lstrip(char))
+    if run_length < 3:
+        return None
+    if char == "`" and "`" in stripped[run_length:].strip():
+        return None
+    return char, run_length
+
+
+def _iter_outside_fence_lines(
+    plan_text: str,
+) -> Iterator[tuple[str, tuple[int, str] | None]]:
+    """Yield plan lines outside fenced code blocks with parsed ATX headings."""
+    in_code_block = False
+    fence_char = ""
+    fence_length = 0
+    for line in plan_text.splitlines(keepends=True):
+        stripped = line.strip()
+        if in_code_block:
+            if stripped.startswith(fence_char):
+                run_length = len(stripped) - len(stripped.lstrip(fence_char))
+                if run_length >= fence_length and not stripped[run_length:].strip():
+                    in_code_block = False
+                    fence_char = ""
+                    fence_length = 0
+            yield line, None
+            continue
+
+        opening = _parse_fence(stripped)
+        if opening is not None:
+            fence_char, fence_length = opening
+            in_code_block = True
+            yield line, None
+            continue
+
+        yield line, _parse_atx_heading(stripped)
+
+
 PROCESS_SCAFFOLDING_HEADERS: tuple[str, ...] = (
     "critique notes",
     "critique history",
     "review history",
     "round-by-round notes",
-    "rejected feedback",
     "adversarial review notes",
 )
 
@@ -1363,63 +1443,33 @@ PROCESS_SCAFFOLDING_HEADERS: tuple[str, ...] = (
 def sanitize_plan_text(plan_text: str) -> tuple[str, int]:
     """Strip ephemeral review debris headers/sections from a plan.
 
-    Uses a line-by-line state machine respecting markdown code blocks so code
-    or comments matching whitelisted headings are never stripped. When a
-    whitelisted process heading at level L (e.g. ``## Rejected Feedback`` or
-    ``# Critique notes — ...``) is encountered, lines are omitted until the
-    next heading of level <= L (or EOF).
+    Uses a shared Markdown scanner respecting fenced code blocks and ATX heading
+    levels. Whitelisted process headings such as ``## Critique History`` are
+    omitted until the next heading of level <= L (or EOF). ``## Rejected
+    Feedback`` remains in the plan for reviewer payloads.
 
     Returns:
         A tuple of ``(sanitized_text, bytes_saved)`` where bytes_saved is the
         difference in UTF-8 encoded byte count.
     """
-    lines = plan_text.splitlines(keepends=True)
     kept_lines: list[str] = []
-    in_code_block = False
-    fence_char = ""
     stripping_level: int | None = None
-
-    for line in lines:
-        stripped = line.strip()
-        # Track fenced code blocks (``` or ~~~)
-        if stripped.startswith(("```", "~~~")):
-            char = stripped[0]
-            if not in_code_block:
-                in_code_block = True
-                fence_char = char
-            elif fence_char == char:
-                in_code_block = False
-                fence_char = ""
-
-            if stripping_level is None:
-                kept_lines.append(line)
-            continue
-
-        if in_code_block:
-            if stripping_level is None:
-                kept_lines.append(line)
-            continue
-
-        # Check for markdown heading outside code blocks
-        if stripped.startswith("#"):
-            hashes, _, title = stripped.partition(" ")
-            if hashes and set(hashes) == {"#"}:
-                level = len(hashes)
-                clean_title = title.strip().lower()
-                if stripping_level is not None and level <= stripping_level:
+    for line, heading in _iter_outside_fence_lines(plan_text):
+        if heading is not None:
+            level, clean_title = heading
+            if stripping_level is not None:
+                if level <= stripping_level:
                     stripping_level = None
-
-                # Match if title starts with any whitelisted process prefix
-                # (e.g., "critique notes — ...", "critique history: ...", "rejected feedback")
-                if any(
-                    clean_title == prefix
-                    or clean_title.startswith(
-                        (f"{prefix}:", f"{prefix} —", f"{prefix} -")
-                    )
-                    for prefix in PROCESS_SCAFFOLDING_HEADERS
-                ):
-                    stripping_level = level
+                else:
                     continue
+
+            if any(
+                clean_title == prefix
+                or clean_title.startswith((f"{prefix}:", f"{prefix} —", f"{prefix} -"))
+                for prefix in PROCESS_SCAFFOLDING_HEADERS
+            ):
+                stripping_level = level
+                continue
 
         if stripping_level is None:
             kept_lines.append(line)
@@ -1428,6 +1478,19 @@ def sanitize_plan_text(plan_text: str) -> tuple[str, int]:
     orig_bytes = len(plan_text.encode("utf-8"))
     sanitized_bytes = len(sanitized.encode("utf-8"))
     return sanitized, max(0, orig_bytes - sanitized_bytes)
+
+
+def _rejected_feedback_policy_section(plan_text: str) -> str:
+    """Return policy text when the delivered plan text contains rejected feedback."""
+    for _line, heading in _iter_outside_fence_lines(plan_text):
+        if heading is None:
+            continue
+        _level, clean_title = heading
+        if clean_title == "rejected feedback" or clean_title.startswith(
+            ("rejected feedback:", "rejected feedback —", "rejected feedback -")
+        ):
+            return REJECTED_FEEDBACK_POLICY_SECTION
+    return ""
 
 
 def read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> str:
@@ -3750,6 +3813,7 @@ Take a clear, specific position on the brief's questions, with reasoning. Say
 "I don't know" where you don't. Do not restate the brief. Keep it under 600
 words.
 {focus_section}
+{rejected_feedback_section}
 ---
 {brief}
 """
@@ -3763,6 +3827,7 @@ Respond in plain prose only: you have no tools. For each point where another
 reviewer's position differs from or refines your own, say whether you agree,
 disagree, or would refine it, and why. Where you now concede or hold, say so
 explicitly. Do not restate the brief.
+{rejected_feedback_section}
 ---
 {brief}
 
@@ -3795,6 +3860,7 @@ still stands — one reviewer conceding while another stays silent is not
 agreement.
 
 Do not restate the brief.
+{rejected_feedback_section}
 ---
 {brief}
 
@@ -3945,19 +4011,33 @@ def _panel_round1_prompt(
         FOCUS_SECTION.format(hints=focus_hints.strip()) if focus_hints else ""
     )
     return PANEL_ROUND1_PROMPT.format(
-        n=n, tools=tools, focus_section=focus_section, brief=brief
+        n=n,
+        tools=tools,
+        focus_section=focus_section,
+        rejected_feedback_section=_rejected_feedback_policy_section(brief),
+        brief=brief,
     )
 
 
 def _panel_cross_prompt(brief: str, own: str, others: str, me: str) -> str:
-    return PANEL_CROSS_PROMPT.format(brief=brief, own=own, others=others, me=me)
+    return PANEL_CROSS_PROMPT.format(
+        brief=brief,
+        own=own,
+        others=others,
+        me=me,
+        rejected_feedback_section=_rejected_feedback_policy_section(brief),
+    )
 
 
 def _panel_summary_prompt(
     brief: str, answers: str, n: int, *, replies: str = ""
 ) -> str:
     return PANEL_SUMMARY_PROMPT.format(
-        brief=brief, answers=answers, n=n, replies=replies
+        brief=brief,
+        answers=answers,
+        n=n,
+        replies=replies,
+        rejected_feedback_section=_rejected_feedback_policy_section(brief),
     )
 
 
@@ -4654,8 +4734,17 @@ def _inline_brief(
     cited file is large. ``notices`` are stderr lines describing any trim.
     """
     artifacts = _collect_inlined_artifacts(brief, raw_brief=raw_brief)
-    if not artifacts or budget_bytes <= 0:
+    if not artifacts:
         return brief, []
+    if budget_bytes <= 0:
+        notices: list[str] = []
+        for path, content in artifacts:
+            omitted = len(content.encode("utf-8"))
+            notices.append(
+                f"[adversarial_review] {path}: not inlined — {omitted} bytes omitted "
+                "(no room left under the smallest panel backend's prompt limit)"
+            )
+        return brief, notices
     section = _INLINE_HEADER
     notices: list[str] = []
     for path, content in artifacts:
@@ -4689,6 +4778,23 @@ def _inline_brief(
     if section == _INLINE_HEADER:
         return brief, notices
     return brief.rstrip() + "\n" + section, notices
+
+
+def _panel_inline_budget(
+    smallest_limit: int,
+    base_prompt: str,
+    brief: str,
+) -> int:
+    """Reserve prompt budget for rejected-feedback policy that an artifact may add."""
+    reserve = (
+        0
+        if _rejected_feedback_policy_section(brief)
+        else len(REJECTED_FEEDBACK_POLICY_SECTION.encode("utf-8"))
+    )
+    return max(
+        0,
+        smallest_limit - len(base_prompt.encode("utf-8")) - reserve - 1,
+    )
 
 
 def run_panel(
@@ -4868,9 +4974,11 @@ def run_panel(
     # limit, so citing a file can never knock that panelist out of the round.
     # One byte is reserved for the newline joining the section to the brief.
     inline_budget = (
-        min(_prompt_limit(slot[0]) for slot in spawnable)
-        - len(base_prompt.encode("utf-8"))
-        - 1
+        _panel_inline_budget(
+            min(_prompt_limit(slot[0]) for slot in spawnable),
+            base_prompt,
+            brief,
+        )
         if spawnable
         else 0
     )

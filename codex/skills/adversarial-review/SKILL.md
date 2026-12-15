@@ -248,10 +248,10 @@ loop:
                    trailing "## Rejected Feedback" header in
                    current_plan stating what was suggested and why —
                    never quote entire critique paragraphs or debate at
-                   length. The reviewer is called statelessly each
-                   round, so without this it will just repeat the same
-                   rejected suggestion instead of engaging with your
-                   reasoning.
+                   length. This explicit section lets the stateless
+                   reviewer know the point was already considered and
+                   rejected, and that it should not be re-raised without
+                   new evidence that changes the stated reason.
     prior_critique = critique
     round += 1
 
@@ -277,23 +277,25 @@ rejected) does not count as new.
 Round-by-round narration inline in the plan while the loop is running —
 "Rejected feedback" notes, "changed in round N" framing, per-round "critique
 point X" cross-references — is legitimate working scratch: the reviewer is
-called statelessly each round, so without some record it will just repeat what
-you already addressed. But before the plan is shown as final or saved to disk
+called statelessly each round, so without a record it may repeat what you
+already addressed. But before the plan is shown as final or saved to disk
 (converged or capped), do one cleanup pass: move all of it out of the plan into
 a separate critique-notes file, written to `<current_plan without its
 extension>-critique-notes.md` (e.g.
 `~/.agent-toolkit/data/grill/<topic-slug>-plan-critique-notes.md`) — a
 round-by-round record of what was raised each round, what changed in response,
-and the rejected-feedback rationale. `adversarial_review.py` automatically
-strips recognized ephemeral process headers (`## Critique History`, `## Review
-History`, `## Round-by-Round Notes`, `## Rejected Feedback`) before sending
-payloads to backends to conserve payload bandwidth, but the saved plan file
-itself must still be cleaned up manually. Then rewrite each affected step in
-the plan itself to state the final decision plainly, as if it had been correct
-from the start, and drop any trailing per-round changelog section. Downstream
-tooling (`work_tracker.py` `related_files`, a future executor session,
-`grill.py show`'s `plan_path`) reads the plan file as *the* plan — the critique
-history is a companion artifact, not inline noise in it.
+and the rejected-feedback rationale. `adversarial_review.py` preserves a real
+`## Rejected Feedback` section in review payloads and adds a no-repeat policy;
+it still strips recognized ephemeral process history headers (`## Critique
+Notes`, `## Critique History`, `## Review History`, `## Round-by-Round Notes`,
+`## Adversarial Review Notes`) before sending payloads to backends to conserve
+payload bandwidth, but the saved plan file itself must still be cleaned up
+manually. Then rewrite each affected step in the plan itself to state the final
+decision plainly, as if it had been correct from the start, and drop any
+trailing per-round changelog section. Downstream tooling (`work_tracker.py`
+`related_files`, a future executor session, `grill.py show`'s `plan_path`)
+reads the plan file as *the* plan — the critique history is a companion
+artifact, not inline noise in it.
 
 ## On convergence
 

@@ -1679,12 +1679,23 @@ class CmdReviewTests(unittest.TestCase):
         # --prompt-only prints the prompt review_plan would send, so it strips
         # the same plan debris. The stripped token must be gone and the real
         # content must still be there.
-        plan = "# Plan\n## Rejected Feedback\nOld note.\n## Step\nGo."
+        plan = (
+            "# Plan\n"
+            "## Rejected Feedback\n"
+            "Old note.\n"
+            "## Critique History\n"
+            "Round 1 repeated old note.\n"
+            "## Step\n"
+            "Go."
+        )
         out = io.StringIO()
         with patch("shutil.which", return_value=None), patch("sys.stdout", out):
             adversarial_review.cmd_review(ns(plan=plan, prompt_only=True))
         printed = out.getvalue()
-        self.assertNotIn("Old note.", printed)
+        self.assertIn("Old note.", printed)
+        self.assertIn("Do not re-raise", printed)
+        self.assertIn("new evidence", printed)
+        self.assertNotIn("Round 1 repeated old note.", printed)
         self.assertIn("Go.", printed)
 
 
@@ -1833,7 +1844,7 @@ class ReviewPlanTests(unittest.TestCase):
         ):
             adversarial_review.review_plan(
                 adversarial_review.ReviewRequest(
-                    plan_text="# Plan\n## Rejected Feedback\nold\n## Step\ngo"
+                    plan_text="# Plan\n## Critique History\nold\n## Step\ngo"
                 )
             )
         self.assertEqual(err.getvalue(), "")
@@ -1850,7 +1861,7 @@ class ReviewPlanTests(unittest.TestCase):
         ):
             result = adversarial_review.review_plan(
                 adversarial_review.ReviewRequest(
-                    plan_text="# Plan\n## Rejected Feedback\nold\n## Step\ngo"
+                    plan_text="# Plan\n## Critique History\nold\n## Step\ngo"
                 )
             )
         self.assertEqual(len(result.notices), 1)
@@ -3199,6 +3210,10 @@ class BackendTimeoutDefaultSubprocessTest(unittest.TestCase):
 
 
 class SanitizePlanTextTests(unittest.TestCase):
+    @pytest.mark.regression(
+        "rejected-feedback-preserved-in-review-payload",
+        "AssertionError: 'Rejected Feedback' not found",
+    )
     def test_90_strips_whitelisted_headings_and_content(self) -> None:
         plan = (
             "# Main Plan\n"
@@ -3207,12 +3222,17 @@ class SanitizePlanTextTests(unittest.TestCase):
             "We decided not to use SQLite.\n"
             "### Sub-note\n"
             "Details on why SQLite was rejected.\n\n"
+            "## Critique History\n"
+            "Round 1 repeated SQLite.\n\n"
             "## Implementation Steps\n"
             "1. Do the work.\n"
         )
         sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
-        self.assertNotIn("Rejected Feedback", sanitized)
-        self.assertNotIn("SQLite", sanitized)
+        self.assertIn("Rejected Feedback", sanitized)
+        self.assertIn("We decided not to use SQLite.", sanitized)
+        self.assertIn("Details on why SQLite was rejected.", sanitized)
+        self.assertNotIn("Critique History", sanitized)
+        self.assertNotIn("Round 1 repeated SQLite.", sanitized)
         self.assertIn("# Main Plan", sanitized)
         self.assertIn("## Implementation Steps", sanitized)
         self.assertIn("1. Do the work.", sanitized)
@@ -3267,7 +3287,7 @@ class SanitizePlanTextTests(unittest.TestCase):
         self.assertGreater(bytes_saved, 0)
 
     def test_94_cmd_review_logs_stripped_bytes_notice(self) -> None:
-        plan = "# Plan\n## Rejected Feedback\nOld note.\n## Step\nGo."
+        plan = "# Plan\n## Critique History\nOld note.\n## Step\nGo."
         err = io.StringIO()
         out = io.StringIO()
         with (
@@ -3304,20 +3324,92 @@ class SanitizePlanTextTests(unittest.TestCase):
         self.assertGreater(bytes_saved, 0)
 
     def test_96_preserves_a_numbered_line_that_is_not_a_heading(self) -> None:
-        # "#1 ..." is a numbered item, not a level-1 heading (set("#1") is not
-        # {"#"}), so its title must never be read as a process heading. The
-        # real heading in the same run is the positive control.
-        numbered = "#1 rejected feedback\n"
+        # "#1 ..." is a numbered item, not a level-1 heading, so it must neither
+        # be stripped nor trigger rejected-feedback policy.
+        numbered = "#1 Critique History\n"
         sanitized, bytes_saved = adversarial_review.sanitize_plan_text(
             "# Plan\n" + numbered
         )
         self.assertIn(numbered, sanitized)
         self.assertEqual(bytes_saved, 0)
+        policy_plan = "# Plan\n#1 Rejected Feedback\nKeep me.\n"
+        policy_prompt = adversarial_review.build_prompt(policy_plan, None)
+        self.assertIn("#1 Rejected Feedback", policy_prompt)
+        self.assertNotIn("Do not re-raise", policy_prompt)
         stripped, stripped_bytes = adversarial_review.sanitize_plan_text(
-            "## Rejected Feedback\nOld.\n"
+            "## Critique History\nOld.\n"
         )
         self.assertNotIn("Old.", stripped)
         self.assertGreater(stripped_bytes, 0)
+
+    def test_97_nested_history_heading_does_not_raise_strip_level(self) -> None:
+        plan = (
+            "# Plan\n"
+            "## Critique History\n"
+            "Round 1.\n"
+            "### Review History\n"
+            "Nested round details.\n"
+            "### Ordinary Finding\n"
+            "This must stay stripped.\n"
+            "## Implementation\n"
+            "Ship it.\n"
+        )
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
+        self.assertNotIn("Round 1.", sanitized)
+        self.assertNotIn("Nested round details.", sanitized)
+        self.assertNotIn("This must stay stripped.", sanitized)
+        self.assertIn("## Implementation", sanitized)
+        self.assertIn("Ship it.", sanitized)
+        self.assertGreater(bytes_saved, 0)
+
+    def test_98_longer_fence_does_not_close_on_inner_fence_run(self) -> None:
+        plan = (
+            "# Plan\n"
+            "````markdown\n"
+            "```python\n"
+            "## Rejected Feedback\n"
+            "Example only.\n"
+            "``` \n"
+            "## Critique History\n"
+            "Must remain inside the outer fence.\n"
+            "````\n"
+            "## Critique History\n"
+            "Must be stripped outside the fence.\n"
+            "## Implementation\n"
+            "Ship it.\n"
+        )
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
+        self.assertIn("## Rejected Feedback", sanitized)
+        self.assertIn("Example only.", sanitized)
+        self.assertIn("Must remain inside the outer fence.", sanitized)
+        self.assertNotIn("Must be stripped outside the fence.", sanitized)
+        self.assertNotIn("## Critique History\nMust be stripped", sanitized)
+        self.assertNotIn("Must be stripped outside the fence.", sanitized)
+        self.assertIn("## Implementation", sanitized)
+        self.assertGreater(bytes_saved, 0)
+
+    def test_99_tab_is_not_an_atx_heading_separator(self) -> None:
+        plan = "# Plan\n##\tCritique History\nKeep me.\n## Implementation\nShip it.\n"
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
+        self.assertIn("##\tCritique History", sanitized)
+        self.assertIn("Keep me.", sanitized)
+        self.assertIn("## Implementation", sanitized)
+        self.assertEqual(bytes_saved, 0)
+
+    def test_100_inline_backtick_run_is_not_a_fence(self) -> None:
+        plan = (
+            "# Plan\n"
+            "```## Rejected Feedback```\n"
+            "## Critique History\n"
+            "Round 1.\n"
+            "## Implementation\n"
+            "Ship it.\n"
+        )
+        sanitized, bytes_saved = adversarial_review.sanitize_plan_text(plan)
+        self.assertIn("```## Rejected Feedback```", sanitized)
+        self.assertNotIn("Round 1.", sanitized)
+        self.assertIn("## Implementation", sanitized)
+        self.assertGreater(bytes_saved, 0)
 
 
 class DataDirSelfEnsureTests(unittest.TestCase):
@@ -5306,6 +5398,55 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("No findings", prompt)
         self.assertIn("+x = 1", prompt)
         self.assertNotIn("reviewing a plan", prompt)
+
+    def test_rejected_feedback_policy_is_absent_from_diff_prompts(self) -> None:
+        prompt = adversarial_review.build_prompt(
+            "## Rejected Feedback\nUse SQLite.\n", None, diff=True
+        )
+        self.assertNotIn("Do not re-raise", prompt)
+
+    def test_rejected_feedback_policy_is_present_in_plan_and_image_prompts(
+        self,
+    ) -> None:
+        plan = "## Rejected Feedback\nUse SQLite.\n"
+        plan_prompt = adversarial_review.build_prompt(plan, None)
+        image_prompt = adversarial_review.build_prompt(
+            plan, None, images=("rubric.png",)
+        )
+        self.assertIn("Do not re-raise", plan_prompt)
+        self.assertIn("Do not re-raise", image_prompt)
+
+    def test_rejected_feedback_policy_requires_real_outside_fence_heading(
+        self,
+    ) -> None:
+        plans = (
+            "## Rejected Feedback (round 2)\nUse SQLite.\n",
+            "## Rejected Alternatives\nUse SQLite.\n",
+            "####### Rejected Feedback\nUse SQLite.\n",
+            "```markdown\n## Rejected Feedback\nUse SQLite.\n```\n",
+            "## Critique History\n### Rejected Feedback\nUse SQLite.\n",
+            "# Plan\nNo rejected feedback here.\n",
+        )
+        for plan in plans:
+            with self.subTest(plan=plan):
+                prompt = adversarial_review.build_prompt(plan, None)
+                self.assertNotIn("Do not re-raise", prompt)
+
+    def test_rejected_feedback_policy_accepts_supported_suffixes_text_only(
+        self,
+    ) -> None:
+        for heading in (
+            "## Rejected Feedback:",
+            "## Rejected Feedback -",
+            "## Rejected Feedback —",
+        ):
+            with self.subTest(heading=heading):
+                prompt = adversarial_review.build_prompt(
+                    f"# Plan\n{heading}\nUse SQLite.\n",
+                    None,
+                    grounded=False,
+                )
+                self.assertIn("Do not re-raise", prompt)
 
     def test_build_prompt_diff_asks_for_weak_tests(self) -> None:
         # The diff reviewer looks for tests that cannot fail; a plan review

@@ -19,6 +19,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Every copy must carry all of these markers. Keep in sync with
 # claude/commands/adversarial-review.md (the canonical copy).
 REQUIRED_MARKERS = (
+    # rejected feedback remains a review-payload constraint, not debris
+    "considered and rejected",
+    "preserves a real `## Rejected Feedback` section",
     # rounds sharing a run id rotate across backends and their model pools
     "Rounds rotate across backends and their model pools on their own",
     # naming a backend or pinning a pool index opts out of that rotation
