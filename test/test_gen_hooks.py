@@ -77,6 +77,26 @@ class CompileHooksTests(unittest.TestCase):
         output_rel_paths = {p.relative_to(REPO_ROOT) for p in outputs}
         self.assertEqual(output_rel_paths, expected_rel_paths)
 
+    def test_claude_settings_render_the_stale_cache_prompt_hook(self) -> None:
+        """Both Claude seeds run the stale-cache check on every prompt, with a
+        10 s timeout, and links.toml installs the script it runs."""
+        import tomllib
+
+        dests = {
+            link["dest"]
+            for link in tomllib.loads((REPO_ROOT / "links.toml").read_text())["link"]
+        }
+        outputs = gh.compile_hooks(REPO_ROOT)
+        for rel in ("claude/settings.json", "claude/settings.work.json"):
+            groups = json.loads(outputs[REPO_ROOT / rel])["hooks"]["UserPromptSubmit"]
+            self.assertEqual(len(groups), 1, rel)
+            (hook,) = groups[0]["hooks"]
+            self.assertEqual(hook["type"], "command", rel)
+            self.assertEqual(hook["timeout"], 10, rel)
+            script = hook["command"].split()[-1]
+            self.assertTrue(script.endswith("/stale_cache_check.py"), rel)
+            self.assertIn(script, dests, rel)
+
     def test_claude_settings_preserves_non_hook_fields(self) -> None:
         """Compiling claude settings must preserve permissions, model, theme, etc."""
         outputs = gh.compile_hooks(REPO_ROOT)

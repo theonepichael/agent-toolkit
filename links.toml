@@ -370,6 +370,10 @@ src = "agent-scripts/notify.py"
 dest = "~/.agent-toolkit/scripts/notify.py"
 
 [[link]]
+src = "agent-scripts/stale_cache_check.py"
+dest = "~/.agent-toolkit/scripts/stale_cache_check.py"
+
+[[link]]
 src = "agent-scripts/analyze_sessions.py"
 dest = "~/.agent-toolkit/scripts/analyze_sessions.py"
 

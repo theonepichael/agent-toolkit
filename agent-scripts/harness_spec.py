@@ -611,6 +611,14 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
             "timeoutSec": 45,
         },
     },
+    # Claude only: Copilot's userPromptSubmitted cannot block a prompt.
+    "UserPromptSubmit": {
+        "claude": {
+            "type": "command",
+            "command": "python3 ~/.agent-toolkit/scripts/stale_cache_check.py",
+            "timeout": 10,
+        },
+    },
     "Notification": {
         "claude": {
             "type": "command",

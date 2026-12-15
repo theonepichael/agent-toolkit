@@ -2,7 +2,7 @@
 """gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy.
 
 Compiles lifecycle hooks (PreToolUse, PostToolUse, SessionStart, Stop,
-Notification) from the central declarative manifest in harness_spec.py into
+Notification, UserPromptSubmit) from the central declarative manifest in harness_spec.py into
 per-harness configuration files: copilot/hooks/*.json, agy/hooks.json, and
 claude/settings*.json.
 
@@ -242,6 +242,20 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
                         {
                             "type": stop_claude["type"],
                             "command": stop_claude["command"],
+                        }
+                    ]
+                }
+            ]
+
+        if "claude" in manifest.get("UserPromptSubmit", {}):
+            prompt_claude = manifest["UserPromptSubmit"]["claude"]
+            hooks_dict["UserPromptSubmit"] = [
+                {
+                    "hooks": [
+                        {
+                            "type": prompt_claude["type"],
+                            "command": prompt_claude["command"],
+                            "timeout": prompt_claude["timeout"],
                         }
                     ]
                 }

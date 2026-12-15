@@ -2,12 +2,12 @@
 
 ## Boundary / responsibility
 
-`agent-scripts/gen_hooks.py` is the code generator that compiles lifecycle hook configurations (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`, `Notification`) from a central declarative manifest in `agent-scripts/harness_spec.py` into harness-specific configuration artifacts. Prior to this generator, hook configurations were independently hand-authored across `claude/settings.json`, `claude/settings.work.json`, `copilot/hooks/*.json`, `agy/hooks.json`, and `pi/extensions/`. This manual separation caused asymmetric safety enforcement (such as divergent tool matchers, uncoordinated timeout values, and Copilot lagging behind Claude on concurrent session-start checks) and required repeated manual interventions to prevent premature commits. `gen_hooks.py` establishes single-source parity while respecting each harness's distinct configuration schema.
+`agent-scripts/gen_hooks.py` is the code generator that compiles lifecycle hook configurations (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`, `Notification`, `UserPromptSubmit`) from a central declarative manifest in `agent-scripts/harness_spec.py` into harness-specific configuration artifacts. Prior to this generator, hook configurations were independently hand-authored across `claude/settings.json`, `claude/settings.work.json`, `copilot/hooks/*.json`, `agy/hooks.json`, and `pi/extensions/`. This manual separation caused asymmetric safety enforcement (such as divergent tool matchers, uncoordinated timeout values, and Copilot lagging behind Claude on concurrent session-start checks) and required repeated manual interventions to prevent premature commits. `gen_hooks.py` establishes single-source parity while respecting each harness's distinct configuration schema.
 
 ## Key interfaces
 
 - `harness_spec.py` declarative definitions:
-  - `LIFECYCLE_HOOKS`: central dictionary mapping canonical hook types (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`, `Notification`) to their per-harness schemas and command payloads.
+  - `LIFECYCLE_HOOKS`: central dictionary mapping canonical hook types (`PreToolUse`, `PostToolUse`, `SessionStart`, `Stop`, `Notification`, `UserPromptSubmit`) to their per-harness schemas and command payloads.
   - Integration with `HarnessSpec` and `FEATURE_MATRIX` for lifecycle hook verification.
 - `agent-scripts/gen_hooks.py` CLI interface:
   - Default execution: compiles and updates all target files (`copilot/hooks/pre-tool-use.json`, `copilot/hooks/post-tool-use.json`, `copilot/hooks/session-start.json`, `copilot/hooks/agent-stop.json`, `agy/hooks.json`, and the `hooks` section in `claude/settings.json` and `claude/settings.work.json`).
