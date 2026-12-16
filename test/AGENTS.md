@@ -18,6 +18,9 @@ runs. It:
   `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_PARAMETERS`) so
   harnesses like Copilot CLI do not leak settings like `safe.bareRepository=explicit`
   into test git queries.
+- scrubs inherited `WORK_TRACKER_*` variables, except
+  `WORK_TRACKER_RECAP_DISABLE`, so a setting exported by the calling shell
+  (agents export `WORK_TRACKER_AGENT=1`) cannot change what a test sees.
 
 
 The path guard resolves every path argument the way the kernel would —

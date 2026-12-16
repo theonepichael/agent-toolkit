@@ -558,6 +558,11 @@ def install_sandbox_home() -> Path:
     # so a test that leans on one passes here and fails there.
     for key in [key for key in os.environ if key.startswith("HERDR_")]:
         del os.environ[key]
+    # Agents export WORK_TRACKER_AGENT=1, which hides output the tracker tests
+    # assert on. bootstrap() documents a caller's recap kill-switch as kept.
+    for key in [key for key in os.environ if key.startswith("WORK_TRACKER_")]:
+        if key != "WORK_TRACKER_RECAP_DISABLE":
+            del os.environ[key]
     scrub_git_config_env()
     scrub_retired_env()  # rename-transition: remove after the clean-break renames
     atexit.register(shutil.rmtree, str(sandbox), ignore_errors=True)

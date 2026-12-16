@@ -123,6 +123,39 @@ def test_sandbox_scrubs_inherited_state_paths(tmp_path):
     assert result.stdout.strip() == "None None None"
 
 
+@pytest.mark.allow_real_subprocess  # runs a probe that only prints its own env
+def test_sandbox_scrubs_inherited_work_tracker_env(tmp_path):
+    """Tracker settings exported by the calling shell must not reach a test.
+
+    Agents export WORK_TRACKER_AGENT=1, which hides output the tracker tests
+    assert on. The recap kill-switch is the exception: bootstrap documents an
+    explicit value as the caller's opt-out.
+    """
+    probe = tmp_path / "probe.py"
+    probe.write_text(
+        "import os\n"
+        "import test_bootstrap\n"
+        "test_bootstrap.bootstrap()\n"
+        "print({k: v for k, v in os.environ.items()"
+        " if k.startswith('WORK_TRACKER_')})\n"
+    )
+    env = dict(
+        os.environ,
+        WORK_TRACKER_AGENT="1",
+        WORK_TRACKER_RECAP_TIMEOUT_SECONDS="1",
+        WORK_TRACKER_RECAP_DISABLE="0",
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent / "agent-scripts"),
+    )
+    result = subprocess.run(
+        [sys.executable, str(probe)],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=True,
+    )
+    assert result.stdout.strip() == "{'WORK_TRACKER_RECAP_DISABLE': '0'}"
+
+
 def test_tmp_path_writes_allowed_without_marker(tmp_path):
     target = tmp_path / "normal_test_file.txt"
     target.write_text("allowed")
