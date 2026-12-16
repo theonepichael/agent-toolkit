@@ -1396,6 +1396,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `containment_available() -> bool` — Whether OS containment can actually be established on this host.
   - `containment_preflight(backend: str, mode: str = 'text-only', target_dir: Path | None = None) -> str | None` — Run the real containment wrapper with ``true`` before backend dispatch.
   - `daemon_listening(backend: str) -> bool` — Whether a daemon belonging to ``backend`` currently holds a listening socket.
+  - `isolated_command_env(backend: str, *, mode: str = 'text-only', target_dir: Path | None = None) -> dict[str, str]` — Return runtime environment overrides required for ``build_isolated_command``.
   - `build_isolated_command(backend: str, prompt: str, *, model: str | None = None, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None, expose_ro_extra: list[str] | None = None, codex_effort: str | None = None) -> list[str]` — Build the only command any caller may run for ``backend``.
   - `eligibility_report(mode: str = 'text-only', target_dir: Path | None = None) -> dict[str, dict[str, object]]` — Per-backend presence and contract eligibility, with a reason when not.
   - `classification_text(exc: BaseException) -> str` — The text a marker classifier should match a backend failure against.

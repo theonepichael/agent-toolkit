@@ -264,9 +264,12 @@ Env vars
   ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS  override the timeout for copilot calls only
                                      Unset/blank/non-integer/zero/negative
                                      falls back to ADVERSARIAL_REVIEW_TIMEOUT_SECONDS
-                                     (opencode to max(that, 450) — its measured
-                                     real-plan latency is 200-270s; the flat
-                                     default timed out on every real critique;
+                                     (opencode to max(that, 450) in text-only or
+                                     max(that, 600) in grounded — measured
+                                     text-only latency is 200-270s while
+                                     progressing grounded runs exceeded 450s;
+                                     the flat default timed out on real
+                                     critiques;
                                      codex to max(that, 600) — a review at its
                                      default high effort has taken 270s;
                                      agy/copilot grounded
@@ -896,12 +899,18 @@ def _default_timeout_for(backend: str, mode: str | None) -> int:
     """Return the fallback (no-env-override) timeout for ``backend`` in ``mode``.
 
     ``mode=None`` means text-only (e.g. a runner called directly, not through
-    :func:`review_plan`). opencode, codex, and pi keep their measured-latency
-    floors (pi's in every mode); agy/copilot get the grounded floor only when
-    grounded, else the flat global default.
+    :func:`review_plan`). codex and pi keep their measured-latency floors
+    (pi's in every mode); opencode keeps 450 in text-only and raises to 600
+    only in ``grounded`` mode, while agy/copilot get the 600 grounded floor
+    over the flat global default.
     """
     if backend == "opencode":
-        return max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS)
+        floor = (
+            _GROUNDED_TIMEOUT_SECONDS
+            if mode == "grounded"
+            else _OPENCODE_TIMEOUT_SECONDS
+        )
+        return max(BACKEND_TIMEOUT_SECONDS, floor)
     if backend == "codex":
         return max(BACKEND_TIMEOUT_SECONDS, _CODEX_TIMEOUT_SECONDS)
     if backend == "pi":
@@ -2168,6 +2177,7 @@ def _run_command(
     *,
     retries: int = 0,
     stall_seconds: float | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int, str, str]:
     """Run ``cmd`` as a subprocess, capturing its output.
 
@@ -2176,8 +2186,8 @@ def _run_command(
     *this* module's global at call time, matching pre-extraction behavior for
     anything that patches it. ``timeout`` defaults to
     :data:`BACKEND_TIMEOUT_SECONDS` when not given (``None``); callers with a
-    resolved per-backend override pass their own value. ``retries`` and
-    ``stall_seconds`` are passed straight through to
+    resolved per-backend override pass their own value. ``retries``,
+    ``stall_seconds``, and ``extra_env`` are passed straight through to
     :func:`llm_backends._run_command` — see its docstring (the opencode runner
     sets ``stall_seconds=90`` for output-stall detection).
     """
@@ -2186,6 +2196,7 @@ def _run_command(
         timeout if timeout is not None else BACKEND_TIMEOUT_SECONDS,
         retries=retries,
         stall_seconds=stall_seconds,
+        **({"extra_env": extra_env} if extra_env else {}),
     )
 
 
@@ -2340,12 +2351,15 @@ def run_opencode(
         cmd = llm_backends.build_isolated_command(
             "opencode", prompt, model=model, **extra
         )
+        extra_env = llm_backends.isolated_command_env(
+            "opencode", mode=mode or "text-only", target_dir=target_dir
+        )
         # Builds its own command, so it enters the shared logging path here.
         # The budget is resolved once so the logged record names the value this
         # attempt actually runs with.
         timeout = _resolve_timeout(
             "ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS",
-            default=max(BACKEND_TIMEOUT_SECONDS, _OPENCODE_TIMEOUT_SECONDS),
+            default=_default_timeout_for("opencode", mode),
         )
         with llm_backends._track_backend_call(
             "opencode",
@@ -2365,6 +2379,7 @@ def run_opencode(
                 # the full timeout only fails slower. A slow-but-progressing run is
                 # left to the overall timeout without a retry.
                 stall_seconds=90,
+                **({"extra_env": extra_env} if extra_env else {}),
             )
             events = _opencode_json_events(stdout)
             allowed = {"read", "grep", "glob"} if mode == "grounded" else None

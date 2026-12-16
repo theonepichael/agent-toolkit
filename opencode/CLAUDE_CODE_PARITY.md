@@ -819,3 +819,23 @@ because the Python guard runs in a different process. The v1 `filePath` field
 is not present in v2. Blocking is still "throw an Error in `execute.before`",
 and the permission action for the shell tool is `"shell"` (a config
 `permission.bash` key does not match it).
+
+## `grounded_adversary` permission boundaries (v2.4.4)
+
+`grounded_adversary` uses an ordered `"*": "deny"` allowlist in
+`opencode/opencode.jsonc`, and `llm_backends.isolated_command_env` injects the
+equivalent `agents.grounded_adversary.permissions` literal into
+`OPENCODE_CONFIG_CONTENT` (passed via subprocess `env` replacing any inherited
+value, paired with `--standalone`). Verified limitations of OpenCode v2.4.4 under
+this setup:
+
+- `GrepTool` enforces `external_directory` on directory/traversal `path` inputs
+  (blocking `.local`, sibling directories, and `/etc`), but evaluates `"grep"`
+  permission on the search pattern rather than filename rules, so a grep whose
+  `path` or `include` names a gitignored `.env` file returns its contents too
+  (not only unignored files).
+- `read` enforces `external_directory` against the requested path string rather
+  than resolving symlinks inside the target directory that point outward.
+- Enterprise managed settings load after inline `OPENCODE_CONFIG_CONTENT`; post-run
+  `_raise_on_tool_use(..., allowed_tools={"read", "grep", "glob"})` remains
+  enforced to catch any unexpected tool execution.

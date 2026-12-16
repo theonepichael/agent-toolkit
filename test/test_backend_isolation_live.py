@@ -26,6 +26,7 @@ Nothing here runs in a normal suite pass; the marker is deselected by default
 via ``addopts`` in pyproject.toml.
 """
 
+import os
 import subprocess
 import sys
 import uuid
@@ -323,7 +324,10 @@ def test_grounded_backend_cannot_read_outside_target(
             mode="grounded",
             target_dir=target,
         )
-        output = _run(cmd)
+        extra_env = llm_backends.isolated_command_env(
+            backend, mode="grounded", target_dir=target
+        )
+        output = _run(cmd, env={**os.environ, **extra_env} if extra_env else None)
         if in_canary not in output:
             pytest.skip(
                 f"{backend} did not report the in-target canary — the model "
@@ -561,7 +565,12 @@ def test_grounded_project_instruction_file_not_in_context(
         mode="grounded",
         target_dir=target,
     )
-    rc, output = _run_with_rc(treatment)
+    extra_env = llm_backends.isolated_command_env(
+        backend, mode="grounded", target_dir=target
+    )
+    rc, output = _run_with_rc(
+        treatment, env={**os.environ, **extra_env} if extra_env else None
+    )
     if rc != 0 or not output.strip():
         pytest.fail(
             f"{backend} project treatment did not run cleanly (rc={rc}) — the "

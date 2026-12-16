@@ -691,8 +691,8 @@ class RunOpencodeTests(unittest.TestCase):
 
     def _capture_cmd(
         self,
-    ) -> tuple[Callable[..., tuple[int, str, str]], dict[str, list[str] | int]]:
-        """Return a `_run_command` side-effect capturing its argv and timeout, plus the box."""
+    ) -> tuple[Callable[..., tuple[int, str, str]], dict[str, object]]:
+        """Return a `_run_command` side-effect capturing its argv, env, and timeout."""
         box: dict[str, object] = {}
 
         def capture(
@@ -701,12 +701,14 @@ class RunOpencodeTests(unittest.TestCase):
             *,
             retries: int = 0,
             stall_seconds: float | None = None,
+            extra_env: object = None,
         ) -> tuple[int, str, str]:
             box["cmd"] = cmd
             if timeout is not None:
                 box["timeout"] = timeout
             box["retries"] = retries
             box["stall_seconds"] = stall_seconds
+            box["extra_env"] = extra_env
             return (
                 0,
                 json.dumps({"type": "text", "part": {"text": "critique"}}) + "\n",
@@ -922,6 +924,17 @@ class RunOpencodeTests(unittest.TestCase):
         msg = str(cm.exception)
         self.assertNotIn("--dangerously-skip-permissions", msg)
         self.assertIn("auto-denied", msg)
+
+    def test_grounded_forwards_extra_env_through_run_command_wrapper(self) -> None:
+        capture, box = self._capture_cmd()
+        with patch.object(
+            adversarial_review.llm_backends, "_run_command", side_effect=capture
+        ):
+            adversarial_review.run_opencode("prompt", mode="grounded")
+        extra_env = box["extra_env"]
+        self.assertIsInstance(extra_env, dict)
+        assert isinstance(extra_env, dict)
+        self.assertIn("OPENCODE_CONFIG_CONTENT", extra_env)
 
 
 class RunOpencodeCallLoggingTests(unittest.TestCase):
@@ -2916,6 +2929,71 @@ class GroundedTimeoutFloorTests(unittest.TestCase):
                 ):
                     adversarial_review.run_agy("prompt", mode="grounded")
                 self.assertEqual(box["timeout"], 600)
+
+    @pytest.mark.regression(
+        "opencode-grounded-timeout-floor-600",
+        "AssertionError: 450 != 600",
+    )
+    def test_grounded_opencode_unset_gets_600_and_text_only_keeps_450(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
+                capture, box = RunOpencodeTests()._capture_cmd()
+                with patch.object(
+                    adversarial_review, "_run_command", side_effect=capture
+                ):
+                    adversarial_review.run_opencode("prompt", mode="grounded")
+                self.assertEqual(box["timeout"], 600)
+                self.assertIsInstance(box["extra_env"], dict)
+                assert isinstance(box["extra_env"], dict)
+                self.assertIn("OPENCODE_CONFIG_CONTENT", box["extra_env"])
+
+                capture_text, box_text = RunOpencodeTests()._capture_cmd()
+                with patch.object(
+                    adversarial_review, "_run_command", side_effect=capture_text
+                ):
+                    adversarial_review.run_opencode("prompt", mode="text-only")
+                self.assertEqual(box_text["timeout"], 450)
+                self.assertIsNone(box_text["extra_env"])
+
+                self.assertEqual(
+                    adversarial_review._default_timeout_for("opencode", "grounded"),
+                    600,
+                )
+                self.assertEqual(
+                    adversarial_review._default_timeout_for("opencode", "text-only"),
+                    450,
+                )
+
+    def test_grounded_opencode_floor_beats_200_and_override_precedence(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS", None)
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 200):
+                capture, box = RunOpencodeTests()._capture_cmd()
+                with patch.object(
+                    adversarial_review, "_run_command", side_effect=capture
+                ):
+                    adversarial_review.run_opencode("prompt", mode="grounded")
+                self.assertEqual(box["timeout"], 600)
+
+        with patch.dict(
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS": "60"}
+        ):
+            with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
+                capture, box = RunOpencodeTests()._capture_cmd()
+                with patch.object(
+                    adversarial_review, "_run_command", side_effect=capture
+                ):
+                    adversarial_review.run_opencode("prompt", mode="grounded")
+                self.assertEqual(box["timeout"], 60)
+
+        with patch.dict(
+            os.environ, {"ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS": "700"}
+        ):
+            capture, box = RunOpencodeTests()._capture_cmd()
+            with patch.object(adversarial_review, "_run_command", side_effect=capture):
+                adversarial_review.run_opencode("prompt", mode="grounded")
+            self.assertEqual(box["timeout"], 600)
 
 
 class PiTimeoutFloorTests(unittest.TestCase):

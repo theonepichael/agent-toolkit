@@ -1397,6 +1397,68 @@ class RunOpencodeTests(_ContainmentStubbed):
         self.assertNotIn("--dangerously-skip-permissions", msg)
         self.assertIn("auto-denied", msg)
 
+    @pytest.mark.regression(
+        "opencode-grounded-tool-use-missing-name-rejected",
+        "AssertionError: BackendToolUseError not raised",
+    )
+    def test_grounded_missing_tool_name_raises(self) -> None:
+        missing_with_text = (
+            json.dumps(
+                {"type": "tool_use", "part": {"state": {"status": "completed"}}}
+            )
+            + "\n"
+            + json.dumps({"type": "text", "part": {"text": "leaked response"}})
+        )
+        mixed = (
+            json.dumps(
+                {
+                    "type": "tool_use",
+                    "part": {"tool": "read", "state": {"status": "completed"}},
+                }
+            )
+            + "\n"
+            + json.dumps(
+                {
+                    "type": "tool_use",
+                    "part": {"tool": "", "state": {"status": "completed"}},
+                }
+            )
+            + "\n"
+            + json.dumps({"type": "text", "part": {"text": "leaked"}})
+        )
+        for stdout in (missing_with_text + "\n", mixed + "\n"):
+            with (
+                self._run_command_returning(stdout),
+                self.assertRaises(llm_backends.BackendToolUseError) as cm,
+            ):
+                llm_backends.run_opencode("prompt", model=None, timeout=60, mode="grounded")
+            self.assertIn("unknown tools", str(cm.exception))
+
+    def test_grounded_forwards_standalone_and_extra_env(self) -> None:
+        target = Path("/tmp/grounded-sample")
+        stdout = '{"type": "text", "part": {"text": "ok"}}\n'
+        with patch.object(
+            llm_backends, "_run_command", return_value=(0, stdout, "")
+        ) as mock_run:
+            result = llm_backends.run_opencode(
+                "prompt", model=None, timeout=60, mode="grounded", target_dir=target
+            )
+        self.assertEqual(result, "ok")
+        argv = mock_run.call_args[0][0]
+        self.assertIn("--standalone", argv)
+        self.assertFalse(any("OPENCODE_CONFIG_CONTENT" in tok for tok in argv))
+        extra_env = mock_run.call_args.kwargs.get("extra_env")
+        self.assertIsInstance(extra_env, dict)
+        assert isinstance(extra_env, dict)
+        self.assertIn("OPENCODE_CONFIG_CONTENT", extra_env)
+
+        with patch.object(
+            llm_backends, "_run_command", return_value=(0, stdout, "")
+        ) as mock_text:
+            llm_backends.run_opencode("prompt", model=None, timeout=60, mode="text-only")
+        self.assertNotIn("--standalone", mock_text.call_args[0][0])
+        self.assertIsNone(mock_text.call_args.kwargs.get("extra_env"))
+
 
 class ToolCallLeakDetectionTests(unittest.TestCase):
     """Direct tests of _raise_on_emitted_tool_call's shape coverage and the
@@ -4050,6 +4112,180 @@ class BackendErrorDetailTests(unittest.TestCase):
             self.assertRaises(llm_backends.BackendModelPolicyError),
         ):
             llm_backends.run_copilot("prompt", model="opencode-go/hy3", timeout=60)
+
+
+class OpencodeGroundedConfigAndSeedTests(_ContainmentStubbed):
+    """Grounded opencode agent seed permissions, runtime OPENCODE_CONFIG_CONTENT
+    normalization/scoping, and env forwarding via _run_command."""
+
+    @pytest.mark.regression(
+        "opencode-grounded-adversary-allowlist-permission",
+        "AssertionError: 'tools' unexpectedly found in {'description': ...}",
+    )
+    def test_seed_grounded_adversary_uses_allowlist_permission_no_tools(self) -> None:
+        seed_path = (
+            Path(__file__).resolve().parent.parent / "opencode" / "opencode.jsonc"
+        )
+        data = json.loads(seed_path.read_text(encoding="utf-8"))
+        ga = data["agent"]["grounded_adversary"]
+        self.assertNotIn("tools", ga)
+        perm = ga["permission"]
+        self.assertIsInstance(perm, dict)
+        self.assertEqual(
+            list(perm.items()),
+            [
+                ("*", "deny"),
+                (
+                    "read",
+                    {
+                        "*": "allow",
+                        "*.env": "deny",
+                        "*.env.*": "deny",
+                        "*.env.example": "allow",
+                    },
+                ),
+                ("grep", "allow"),
+                ("glob", "allow"),
+            ],
+        )
+        self.assertEqual(
+            list(perm["read"].items()),
+            [
+                ("*", "allow"),
+                ("*.env", "deny"),
+                ("*.env.*", "deny"),
+                ("*.env.example", "allow"),
+            ],
+        )
+
+    def test_isolated_command_env_scopes_external_directory_and_omits_metachars(
+        self,
+    ) -> None:
+        self.assertEqual(
+            llm_backends.isolated_command_env("opencode", mode="text-only"), {}
+        )
+        self.assertEqual(
+            llm_backends.isolated_command_env("codex", mode="grounded"), {}
+        )
+        expected_base = [
+            {"action": "*", "resource": "*", "effect": "deny"},
+            {"action": "read", "resource": "*", "effect": "allow"},
+            {"action": "read", "resource": "*.env", "effect": "deny"},
+            {"action": "read", "resource": "*.env.*", "effect": "deny"},
+            {"action": "read", "resource": "*.env.example", "effect": "allow"},
+            {"action": "grep", "resource": "*", "effect": "allow"},
+            {"action": "glob", "resource": "*", "effect": "allow"},
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td).resolve() / "home"
+            proj_ok = fake_home / "Workspace" / "proj[1]"
+            proj_ok.mkdir(parents=True)
+            with patch.object(Path, "home", return_value=fake_home):
+                env_dict = llm_backends.isolated_command_env(
+                    "opencode", mode="grounded", target_dir=proj_ok
+                )
+                cfg = json.loads(env_dict["OPENCODE_CONFIG_CONTENT"])
+                self.assertEqual(
+                    cfg,
+                    {
+                        "agents": {
+                            "grounded_adversary": {
+                                "mode": "all",
+                                "hidden": False,
+                                "permissions": [
+                                    *expected_base,
+                                    {
+                                        "action": "external_directory",
+                                        "resource": str(proj_ok),
+                                        "effect": "allow",
+                                    },
+                                    {
+                                        "action": "external_directory",
+                                        "resource": f"{proj_ok}/**",
+                                        "effect": "allow",
+                                    },
+                                ],
+                            }
+                        }
+                    },
+                )
+
+                for omitted in (
+                    fake_home,
+                    Path("/"),
+                    Path("/tmp/proj*"),
+                    Path("/var/tmp"),
+                    fake_home / "proj*",
+                    fake_home / "proj?",
+                    fake_home / r"parent\review",
+                    fake_home / "proj{env:HOME}",
+                    fake_home / "proj{x}",
+                ):
+                    out_env = llm_backends.isolated_command_env(
+                        "opencode", mode="grounded", target_dir=omitted
+                    )
+                    out_perms = json.loads(out_env["OPENCODE_CONFIG_CONTENT"])[
+                        "agents"
+                    ]["grounded_adversary"]["permissions"]
+                    self.assertEqual(out_perms, expected_base)
+
+    def test_isolated_command_env_replaces_inherited_config(self) -> None:
+        inherited = json.dumps(
+            {
+                "provider": {"mock": {"options": {"apiKey": "sk-secret"}}},
+                "agents": {
+                    "grounded_adversary": {
+                        "mode": "subagent",
+                        "permissions": [
+                            {"action": "*", "resource": "*", "effect": "allow"}
+                        ],
+                    }
+                },
+            }
+        )
+        with patch.dict(os.environ, {"OPENCODE_CONFIG_CONTENT": inherited}):
+            env_dict = llm_backends.isolated_command_env(
+                "opencode", mode="grounded", target_dir=Path("/tmp/non-home-target")
+            )
+            cmd = llm_backends.build_isolated_command(
+                "opencode", "p", mode="grounded", target_dir=Path("/tmp/non-home-target")
+            )
+        raw = env_dict["OPENCODE_CONFIG_CONTENT"]
+        cfg = json.loads(raw)
+        self.assertEqual(list(cfg.keys()), ["agents"])
+        self.assertNotIn("provider", cfg)
+        self.assertNotIn("sk-secret", raw)
+        ga = cfg["agents"]["grounded_adversary"]
+        self.assertEqual(ga["mode"], "all")
+        self.assertFalse(ga["hidden"])
+        self.assertEqual(
+            ga["permissions"],
+            [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "read", "resource": "*", "effect": "allow"},
+                {"action": "read", "resource": "*.env", "effect": "deny"},
+                {"action": "read", "resource": "*.env.*", "effect": "deny"},
+                {"action": "read", "resource": "*.env.example", "effect": "allow"},
+                {"action": "grep", "resource": "*", "effect": "allow"},
+                {"action": "glob", "resource": "*", "effect": "allow"},
+            ],
+        )
+        self.assertIn("--standalone", cmd)
+        self.assertFalse(any("OPENCODE_CONFIG_CONTENT" in tok for tok in cmd))
+
+    @pytest.mark.allow_real_subprocess
+    def test_run_command_forwards_extra_env(self) -> None:
+        code = (
+            "import json, os, sys; "
+            'print(json.dumps({"val": os.environ.get("TEST_EXTRA"), "argv": sys.argv}))'
+        )
+        rc, stdout, _ = llm_backends._run_command(
+            py(code), timeout=15, extra_env={"TEST_EXTRA": "forwarded-secret"}
+        )
+        self.assertEqual(rc, 0)
+        payload = json.loads(stdout)
+        self.assertEqual(payload["val"], "forwarded-secret")
+        self.assertFalse(any("forwarded-secret" in tok for tok in payload["argv"]))
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -404,6 +404,86 @@ def _effective_spec(spec: dict[str, object], mode: str) -> dict[str, object]:
     return spec
 
 
+def _opencode_grounded_permissions(
+    target_dir: Path | None,
+) -> list[dict[str, str]]:
+    """Build ordered allowlist permission rules for ``grounded_adversary``.
+
+    Notes on upstream OpenCode v2.4.4 behavior (verified live):
+    - ``GrepTool`` enforces ``external_directory`` on directory/traversal ``path``
+      inputs, while evaluating ``"grep"`` permission on search pattern rather than
+      filename rules (so a grep targeting or matching a gitignored ``.env`` inside
+      the target directory still returns its contents).
+    - ``read`` checks ``external_directory`` on the requested path, not resolved
+      symlinks inside the target directory.
+    - Enterprise managed settings load after inline ``OPENCODE_CONFIG_CONTENT``;
+      post-run ``_raise_on_tool_use`` remains active as defense-in-depth.
+    """
+    rules: list[dict[str, str]] = [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "read", "resource": "*", "effect": "allow"},
+        {"action": "read", "resource": "*.env", "effect": "deny"},
+        {"action": "read", "resource": "*.env.*", "effect": "deny"},
+        {"action": "read", "resource": "*.env.example", "effect": "allow"},
+        {"action": "grep", "resource": "*", "effect": "allow"},
+        {"action": "glob", "resource": "*", "effect": "allow"},
+    ]
+    resolved_target = (target_dir or Path.cwd()).resolve()
+    real_home = Path.home().resolve()
+    target_str = str(resolved_target)
+    # Leave out external_directory outside $HOME or on OpenCode glob/variable chars:
+    # omitting narrows reach cleanly without introducing an error path.
+    if (
+        resolved_target != real_home
+        and resolved_target.is_relative_to(real_home)
+        and not any(ch in target_str for ch in ("*", "?", "\\", "{", "}"))
+    ):
+        rules.append(
+            {
+                "action": "external_directory",
+                "resource": target_str,
+                "effect": "allow",
+            }
+        )
+        rules.append(
+            {
+                "action": "external_directory",
+                "resource": f"{target_str}/**",
+                "effect": "allow",
+            }
+        )
+    return rules
+
+
+def isolated_command_env(
+    backend: str,
+    *,
+    mode: str = "text-only",
+    target_dir: Path | None = None,
+) -> dict[str, str]:
+    """Return runtime environment overrides required for ``build_isolated_command``.
+
+    Only ``opencode`` in ``mode="grounded"`` requires runtime environment injection
+    (transmitting the ``OPENCODE_CONFIG_CONTENT`` policy via subprocess ``env``
+    rather than outer ``unshare`` argv). Returns ``{}`` for all other modes and
+    backends.
+    """
+    if backend != "opencode" or mode != "grounded":
+        return {}
+    # Always replaces an inherited OPENCODE_CONFIG_CONTENT so caller settings
+    # cannot widen grounded_adversary's tools; keeps on-disk model and prompt.
+    payload = {
+        "agents": {
+            "grounded_adversary": {
+                "mode": "all",
+                "hidden": False,
+                "permissions": _opencode_grounded_permissions(target_dir),
+            }
+        }
+    }
+    return {"OPENCODE_CONFIG_CONTENT": json.dumps(payload, separators=(",", ":"))}
+
+
 def build_isolated_command(
     backend: str,
     prompt: str,
@@ -624,6 +704,7 @@ def build_isolated_command(
         cmd = [
             "opencode",
             "run",
+            "--standalone",
             "--auto",
             "--format",
             "json",
@@ -2112,6 +2193,7 @@ def _run_command(
     *,
     retries: int = 0,
     stall_seconds: float | None = None,
+    extra_env: Mapping[str, str] | None = None,
 ) -> tuple[int, str, str]:
     """Run ``cmd`` as a subprocess, capturing its output.
 
@@ -2180,6 +2262,8 @@ def _run_command(
     attempts_made = 0
     # Sanitize environment: omit variables > 32KB to protect total ARG_MAX budget
     env = {k: v for k, v in os.environ.items() if len(k) + len(v) <= 32768}
+    if extra_env:
+        env.update(extra_env)
     while attempts_made < max_attempts:
         attempts_made += 1
         with cli_common.timing_span("backend_attempt", attempt=attempts_made) as timing:
@@ -2991,14 +3075,20 @@ def _raise_on_tool_use(
     tool_uses = _opencode_tool_use_events(events)
     if not tool_uses:
         return
-    tools = sorted(
-        {str(tool) for e in tool_uses if (tool := _safe_get(e, "part", "tool"))}
+    named_tools = sorted(
+        {str(tool) for event in tool_uses if (tool := _safe_get(event, "part", "tool"))}
     )
+    has_unknown = any(not _safe_get(event, "part", "tool") for event in tool_uses)
     if allowed_tools is not None:
-        disallowed = [t for t in tools if t not in allowed_tools]
-        if not disallowed:
+        disallowed = [t for t in named_tools if t not in allowed_tools]
+        if not disallowed and not has_unknown:
             return
-        tools = disallowed
+        tools = [*disallowed, *(["unknown tools"] if has_unknown else [])]
+    else:
+        tools = [
+            *named_tools,
+            *(["unknown tools"] if has_unknown and named_tools else []),
+        ]
     names = ", ".join(tools) if tools else "unknown tools"
     raise BackendToolUseError(
         f"{context} used tools instead of returning text: {names}"
@@ -3121,10 +3211,17 @@ def run_opencode(
     if target_dir is not None:
         kwargs["target_dir"] = target_dir
     cmd = build_isolated_command("opencode", prompt, model=model, **kwargs)
+    extra_env = isolated_command_env("opencode", mode=mode, target_dir=target_dir)
     with _track_backend_call(
         "opencode", model, prompt, mode=mode or "text-only", timeout_seconds=timeout
     ):
-        _, stdout, stderr = _run_command(cmd, timeout, retries=1, stall_seconds=90)
+        _, stdout, stderr = _run_command(
+            cmd,
+            timeout,
+            retries=1,
+            stall_seconds=90,
+            **({"extra_env": extra_env} if extra_env else {}),
+        )
         events = _opencode_json_events(stdout)
         allowed = {"read", "grep", "glob"} if mode == "grounded" else None
         _raise_on_tool_use(events, context="opencode", allowed_tools=allowed)
