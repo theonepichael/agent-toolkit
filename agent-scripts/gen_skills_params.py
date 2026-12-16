@@ -594,7 +594,8 @@ _REVIEW_DIFF_DESCRIPTION = (
     "finding fix or reject-with-reason, apply simplifications in round 1, "
     "fix, re-verify, max 2 rounds, and print "
     "a triage table for the commit gate; falls back to a fresh same-model "
-    "subagent when no backend is available. Use when the user says 'review the "
+    "subagent only when the reviewer reports no backend or every eligible one "
+    "failed. Use when the user says 'review the "
     "diff', 'review my changes', 'review before commit', or when backlog-item "
     "delegates its review step."
 )
@@ -604,7 +605,8 @@ _REVIEW_DIFF_PI_DESCRIPTION = (
     "finding fix or reject-with-reason, apply simplifications in round 1, "
     "fix, re-verify, max 2 rounds, and print "
     "a triage table for the commit gate; falls back to a fresh same-model "
-    "subagent when no backend is available. Use when the user says 'review the "
+    "subagent only when the reviewer reports no backend or every eligible one "
+    "failed. Use when the user says 'review the "
     "diff', 'review my changes', 'review before commit', or when backlog-item "
     "delegates its review step."
 )

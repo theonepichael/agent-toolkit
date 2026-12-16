@@ -162,9 +162,11 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
 - Public classes:
   - `class ReviewRequest` — One review request for :func:`review_plan`.
   - `class ReviewResult` — A successful critique: the backend used, its response, and diagnostics.
+  - `class ReviewOutcome(StrEnum)` — Why ``review`` produced no critique: the closed set behind its last line.
+  - `class ReviewExit(SystemExit)` — The exit :func:`die` raises, carrying why for :func:`cmd_review`.
 - Public functions:
   - `build_prompt(plan_text: str, focus_hints: str | None, *, grounded: bool = True, diff: bool = False, images: tuple[str, ...] = (), spec_text: str | None = None) -> str` — Build the critique prompt, optionally inserting plan-specific focus hints.
-  - `die(msg: str) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.
+  - `die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.
   - `sanitize_plan_text(plan_text: str) -> tuple[str, int]` — Strip ephemeral review debris headers/sections from a plan.
   - `read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> str` — Return the staged diff (``git diff --cached``) of the repo at ``target_dir``.
   - `resolve_plan_text(arg: str) -> str` — Resolve a CLI argument to plan text: a file's contents, or the arg itself.
@@ -189,7 +191,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
   - `notes_status(artifact: Path) -> str` — Classify the artifact's critique-notes binding (see check-notes).
   - `ensure_data_dir() -> None` — Create the shared artifact directory if it is missing.
 - Subcommand handlers: `cmd_detect`, `cmd_probe`, `cmd_review`, `cmd_panel`, `cmd_panel_worker`, `cmd_bind_notes`, `cmd_check_notes`
-- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_concurrency.py`, `test/test_adversarial_review_panel.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_concurrency.py`, `test/test_adversarial_review_panel.py`, `test/test_gen_skills.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`
 
 ### `agent-scripts/agent_toolkit_paths.py`
 
@@ -2439,7 +2441,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/retro.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/retro.md` (claude)
-- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (adversarial_review.py review --diff), then triage each finding fix or reject-with-reason, apply simplifications in round 1, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent when no backend is available. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
+- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (adversarial_review.py review --diff), then triage each finding fix or reject-with-reason, apply simplifications in round 1, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent only when the reviewer reports no backend or every eligible one failed. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
   - Generated from: `templates/review_diff.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/review-diff.md` (claude)

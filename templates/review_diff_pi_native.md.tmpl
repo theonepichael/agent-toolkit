@@ -41,7 +41,7 @@ backend never rotates in.
 
 Read its output straight from the tool result.
 
-Refused as too large ("ruled out by payload size")? Split the diff, never
+Refused as too large (`reason=payload-size`)? Split the diff, never
 drop hand-written code: first leave out generated copies whose source
 (template, params) is in the review — pass `diffPaths: [".", ":!<glob>"]` —
 but keep one rendered copy per changed template, so the rendering itself is
@@ -51,7 +51,24 @@ group. Rotation is scoped to each group's id, so every group's first round
 starts at the top of the priority order; a group's next round must reuse
 that group's id to rotate.
 
-It throws or fails (no backend installed, or every backend failed)? Fall back:
+It returns a review? Never fall back. It throws? The last line of the error
+classifies the failure, and only one of these two, as a complete line, permits
+a fallback:
+
+```
+[adversarial_review] fallback=eligible-exhausted
+[adversarial_review] fallback=no-backend
+```
+
+Exactly one such line → fall back, below. Anything else is not permission: a
+`reason=<outcome>` line, no outcome line, more than one, a value not listed
+here, a timeout, a usage error, or a vendor's own words. Then do what the
+`next:` line above it says when that is yours to do (split the diff, correct an
+argument), and rerun once per distinct reason. Still no review, or the step is
+not yours? The reviewer is "no review ran: <outcome, or what happened>" — go to
+step 5.
+
+Fall back:
 call the `adversarial_review` tool with `action: "review"`, `diff: true`,
 `promptOnly: true`, `dir: "<worktree>"` (keeping any
 `diffPaths` and `spec`, omitting `runId` and `authorModel` — a prompt-only call

@@ -340,6 +340,20 @@ a realistic example — suppressed by --quiet. The run still proceeds with the
 backend's default model. See README.md's "What you supply vs. what the
 toolkit creates" section for the full supplied-vs-created contract.
 
+Failure contract (review): every exit-1 failure ends with two stderr lines, a
+  recovery step and then one machine-readable outcome:
+    [adversarial_review] next: <what the calling agent should do>
+    [adversarial_review] fallback=<outcome>   or   reason=<outcome>
+  Only ``fallback=eligible-exhausted`` (every eligible backend was dispatched
+  and failed) and ``fallback=no-backend`` (none installed, or no forced one is)
+  let a caller use its own fallback reviewer. ``reason=<outcome>`` names any
+  other failure, and ``reason=unclassified`` one nothing classified. A backend
+  that was held back (payload size, quota cooldown, quarantine) outranks real
+  failures elsewhere, because it could still answer. The outcomes are
+  :class:`ReviewOutcome`. Marker-like text inside vendor or error detail is
+  redacted. Usage errors (exit 2) and a migration-lock refusal (exit 75) print
+  no outcome line, so they never permit a fallback.
+
 Exit codes: 0 success; 1 any failure (no backend available, all backends failed,
 bad --focus-file, unknown subcommand, --diff with an empty staged diff or a
 plan argument, neither a plan nor --diff, --spec without --diff or naming a
@@ -362,8 +376,10 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from types import FrameType
 from typing import NoReturn, TextIO
@@ -488,27 +504,115 @@ class ReviewResult:
     failed_slots: tuple[tuple[str, str | None], ...] = ()
 
 
+class ReviewOutcome(StrEnum):
+    """Why ``review`` produced no critique: the closed set behind its last line.
+
+    Only the two :data:`FALLBACK_OUTCOMES` let a caller with its own fallback
+    reviewer use it. Every member needs a recovery step in
+    :data:`_OUTCOME_ADVICE`; a failure nobody classified is ``UNCLASSIFIED``,
+    which never permits a fallback.
+    """
+
+    ELIGIBLE_EXHAUSTED = "eligible-exhausted"
+    NO_BACKEND = "no-backend"
+    INVALID_REQUEST = "invalid-request"
+    EMPTY_DIFF = "empty-diff"
+    GIT_FAILED = "git-failed"
+    CONFIG_ERROR = "config-error"
+    RUN_STATE = "run-state"
+    ROUND_CAP = "round-cap"
+    OUTPUT_LOCKED = "output-locked"
+    PAYLOAD_SIZE = "payload-size"
+    QUOTA_COOLDOWN = "quota-cooldown"
+    QUARANTINED = "quarantined"
+    ISOLATION = "isolation"
+    IMAGE_CAPABILITY = "image-capability"
+    AUTHOR_FAMILY = "author-family"
+    EXCLUDED = "excluded"
+    INTERRUPTED = "interrupted"
+    UNCLASSIFIED = "unclassified"
+
+
+FALLBACK_OUTCOMES = frozenset(
+    {ReviewOutcome.ELIGIBLE_EXHAUSTED, ReviewOutcome.NO_BACKEND}
+)
+
+_FALLBACK_ADVICE = (
+    "review-diff may use its same-model fallback now; any other caller follows "
+    "its own steps for a failed review"
+)
+_OUTCOME_ADVICE: dict[ReviewOutcome, str] = {
+    ReviewOutcome.ELIGIBLE_EXHAUSTED: _FALLBACK_ADVICE,
+    ReviewOutcome.NO_BACKEND: _FALLBACK_ADVICE,
+    ReviewOutcome.INVALID_REQUEST: "correct the argument named above and rerun",
+    ReviewOutcome.EMPTY_DIFF: "stage the intended changes, or widen --diff-path, "
+    "and rerun",
+    ReviewOutcome.GIT_FAILED: "point --dir at the git worktree under review and rerun",
+    ReviewOutcome.CONFIG_ERROR: "correct the setting named above and rerun",
+    ReviewOutcome.RUN_STATE: "repair the run-counter directory as described above "
+    "and rerun",
+    ReviewOutcome.ROUND_CAP: "stop reviewing this run and report the last critique",
+    ReviewOutcome.OUTPUT_LOCKED: "rerun with stdout in its own file (mktemp)",
+    ReviewOutcome.PAYLOAD_SIZE: "split the input and rerun each part: --diff-path "
+    "groups for a diff, a trimmed plan otherwise",
+    ReviewOutcome.QUOTA_COOLDOWN: "report that no review ran; do not wait, the "
+    "user can rerun once the cooldown expires",
+    ReviewOutcome.QUARANTINED: "rerun in a fresh process; the quarantine does not "
+    "outlive this one",
+    ReviewOutcome.ISOLATION: "fix the isolation problem named above, or report that "
+    "no review ran; never loosen the backend's permissions",
+    ReviewOutcome.IMAGE_CAPABILITY: "install or name a backend that accepts images",
+    ReviewOutcome.AUTHOR_FAMILY: "ask the user to configure a model of another "
+    "family, or report that no review ran",
+    ReviewOutcome.EXCLUDED: "drop an --exclude-backend and rerun",
+    ReviewOutcome.INTERRUPTED: "rerun if the interruption was not deliberate",
+    ReviewOutcome.UNCLASSIFIED: "report the error above; no review ran",
+}
+
+
+class ReviewExit(SystemExit):
+    """The exit :func:`die` raises, carrying why for :func:`cmd_review`."""
+
+    def __init__(self, code: int, outcome: ReviewOutcome) -> None:
+        super().__init__(code)
+        self.outcome = outcome
+
+
 class ReviewError(Exception):
     """Facade-level failure: configuration or request shape, not a backend.
 
     Deliberately *not* an ``llm_backends.BackendError`` subclass — a caller
     handling ``BackendError`` must never mistake a config error for a backend
-    outage. Raised before any backend runs.
+    outage. Raised before any backend runs. ``outcome`` classifies it for the
+    CLI; each subclass sets its own default.
     """
+
+    outcome = ReviewOutcome.CONFIG_ERROR
+
+    def __init__(self, message: str, *, outcome: ReviewOutcome | None = None) -> None:
+        super().__init__(message)
+        if outcome is not None:
+            self.outcome = outcome
 
 
 class NoBackendAvailableError(ReviewError):
     """No reviewer of a non-author family is available.
 
-    Three causes, all exit 1 before any runner runs: no backend is
-    installed/on PATH and none was forced; no installed backend meets the
-    review mode's isolation contract; or ``--author-model`` excluded every
-    candidate because each one's model resolves to the author's family.
+    All causes exit 1 before any runner runs, and ``outcome`` tells them apart:
+    no backend is installed/on PATH and none was forced; ``--exclude-backend``
+    dropped every installed one; none accepts images; none meets the review
+    mode's isolation contract; or ``--author-model`` excluded every candidate
+    because each one's model resolves to the author's family. Only the first
+    permits a fallback, so a raise that names no outcome is ``UNCLASSIFIED``.
     """
+
+    outcome = ReviewOutcome.UNCLASSIFIED
 
 
 class UnknownBackendError(ReviewError):
     """The forced ``--backend`` is not present on PATH."""
+
+    outcome = ReviewOutcome.NO_BACKEND
 
 
 class ModelIndexConfigError(ReviewError):
@@ -525,9 +629,13 @@ class ImageInputError(ReviewError):
     :func:`review_plan` before any backend runs.
     """
 
+    outcome = ReviewOutcome.INVALID_REQUEST
+
 
 class ImageSupportError(ReviewError):
     """A forced backend cannot accept image input (no headless image flag)."""
+
+    outcome = ReviewOutcome.IMAGE_CAPABILITY
 
 
 _UNSET = object()
@@ -660,8 +768,10 @@ class AllBackendsFailedError(BackendError):
         notices: tuple[str, ...] = (),
         failed_backends: tuple[str, ...] = (),
         failed_slots: tuple[tuple[str, str | None], ...] = (),
+        outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED,
     ) -> None:
         super().__init__(message)
+        self.outcome = outcome
         self.failures = tuple(failures)
         self.errors = tuple(errors)
         self.size_rule_out = size_rule_out
@@ -1395,10 +1505,34 @@ def build_prompt(
     )
 
 
-def die(msg: str) -> NoReturn:
-    """Print an error to stderr, prefixed for this script, and exit with status 1."""
-    print(f"[adversarial_review] {msg}", file=sys.stderr)
-    sys.exit(1)
+_OUTCOME_MARKER_RE = re.compile(
+    r"fallback\s*=|(?<=\[adversarial_review\])\s*reason\s*=", re.IGNORECASE
+)
+
+
+def _strip_outcome_markers(text: str) -> str:
+    """Redact marker-like text so only :func:`_print_outcome` can emit one."""
+    return _OUTCOME_MARKER_RE.sub("[redacted marker] ", text)
+
+
+def _print_outcome(outcome: ReviewOutcome) -> None:
+    """Print the recovery step, then the one line that classifies the failure."""
+    key = "fallback" if outcome in FALLBACK_OUTCOMES else "reason"
+    print(
+        f"[adversarial_review] next: {_OUTCOME_ADVICE[outcome]}\n"
+        f"[adversarial_review] {key}={outcome}",
+        file=sys.stderr,
+    )
+
+
+def die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoReturn:
+    """Print an error to stderr, prefixed for this script, and exit with status 1.
+
+    ``outcome`` is printed by :func:`cmd_review` alone; the other subcommands
+    have no fallback contract.
+    """
+    print(f"[adversarial_review] {_strip_outcome_markers(msg)}", file=sys.stderr)
+    raise ReviewExit(1, outcome)
 
 
 def _parse_atx_heading(stripped: str) -> tuple[int, str] | None:
@@ -1535,13 +1669,18 @@ def read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> st
     if proc is None:
         die(
             f"--diff: could not run git in {target_dir} (git could not be started "
-            f"or timed out, or its output could not be decoded)"
+            f"or timed out, or its output could not be decoded)",
+            outcome=ReviewOutcome.GIT_FAILED,
         )
     if proc.returncode != 0:
-        die(f"--diff: git diff --cached failed in {target_dir}: {proc.stderr.strip()}")
+        die(
+            f"--diff: git diff --cached failed in {target_dir}: {proc.stderr.strip()}",
+            outcome=ReviewOutcome.GIT_FAILED,
+        )
     if not proc.stdout.strip():
         die(
-            f"--diff: the staged diff is empty in {target_dir} — stage the changes first"
+            f"--diff: the staged diff is empty in {target_dir} — stage the changes first",
+            outcome=ReviewOutcome.EMPTY_DIFF,
         )
     return proc.stdout
 
@@ -1629,22 +1768,30 @@ def _runs_dir() -> Path:
         new_kind = _entry_kind(new)
         old_kind = _entry_kind(old)
     except OSError as exc:
-        die(f"could not inspect {data_dir}: {exc}")
+        die(f"could not inspect {data_dir}: {exc}", outcome=ReviewOutcome.RUN_STATE)
     if old_kind == "absent":
         if new_kind == "other":
-            die(f"{new} exists but is not a directory; fix it by hand.")
+            die(
+                f"{new} exists but is not a directory; fix it by hand.",
+                outcome=ReviewOutcome.RUN_STATE,
+            )
         return new
     if new_kind != "absent":
         die(
             f"both {old} and {new} exist; merge or remove one by hand "
-            "(install.sh will not move it)."
+            "(install.sh will not move it).",
+            outcome=ReviewOutcome.RUN_STATE,
         )
     if old_kind == "other":
         die(
             f"{old} is not a directory, so install.sh cannot move it to {new}; "
-            "fix it by hand."
+            "fix it by hand.",
+            outcome=ReviewOutcome.RUN_STATE,
         )
-    die(f"run counters are still at {old}; run install.sh to move them to {new}.")
+    die(
+        f"run counters are still at {old}; run install.sh to move them to {new}.",
+        outcome=ReviewOutcome.RUN_STATE,
+    )
 
 
 def _ensure_runs_dir() -> Path:
@@ -1897,7 +2044,7 @@ def _refuse_if_cap_reached(key: str) -> None:
     path = _run_state_path(key)
     state = _load_state_for_key(path, key)
     if would_exceed_cap(round_count_for(state)):
-        die(_ROUND_CAP_MESSAGE)
+        die(_ROUND_CAP_MESSAGE, outcome=ReviewOutcome.ROUND_CAP)
 
 
 def _write_round_state(
@@ -2588,7 +2735,8 @@ def _refuse_routing_mode_author(author_model: str | None) -> None:
         "model id, so no reviewer's family would have been excluded: pass the "
         "model this session actually runs as — for a Copilot `--model auto` "
         "session that is what ~/.agent-toolkit/scripts/copilot_author_model.py "
-        "prints (and drop --author-model when it prints nothing)"
+        "prints (and drop --author-model when it prints nothing)",
+        outcome=ReviewOutcome.INVALID_REQUEST,
     )
 
 
@@ -3050,12 +3198,14 @@ def review_plan(
     if request.rotation_history is not None and request.model_index is not None:
         raise ReviewError(
             "backend rotation and --model-index are mutually exclusive: an "
-            "index pins the pool entry, so it opts out of rotation"
+            "index pins the pool entry, so it opts out of rotation",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     if images and request.diff:
         raise ReviewError(
             "images and --diff are mutually exclusive: image review is "
-            "text-only, a diff review is grounded code review"
+            "text-only, a diff review is grounded code review",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     mode = "text-only" if (request.text_only or images) else "grounded"
 
@@ -3083,11 +3233,8 @@ def review_plan(
             # (see the per-candidate check below).
             raise UnknownBackendError(f"{candidates[0]} not found on PATH")
     else:
-        candidates = [
-            b
-            for b in available_backends()
-            if b in BACKEND_RUNNERS and b not in request.exclude_backends
-        ]
+        installed = [b for b in available_backends() if b in BACKEND_RUNNERS]
+        candidates = [b for b in installed if b not in request.exclude_backends]
         if not candidates:
             excluded = (
                 f" (excluded: {', '.join(request.exclude_backends)})"
@@ -3098,7 +3245,10 @@ def review_plan(
                 "no backend available"
                 + excluded
                 + " — install one of: "
-                + ", ".join(BACKEND_PRIORITY)
+                + ", ".join(BACKEND_PRIORITY),
+                outcome=(
+                    ReviewOutcome.EXCLUDED if installed else ReviewOutcome.NO_BACKEND
+                ),
             )
 
     notices: list[str] = []
@@ -3116,7 +3266,8 @@ def review_plan(
             raise NoBackendAvailableError(
                 "no image-capable backend available — "
                 + "; ".join(f"{b}: no headless image flag" for b in image_dropped)
-                + " (not falling back to text-only)"
+                + " (not falling back to text-only)",
+                outcome=ReviewOutcome.IMAGE_CAPABILITY,
             )
         for b in image_dropped:
             notices.append(
@@ -3149,7 +3300,8 @@ def review_plan(
         # selected mode's isolation requirements fails with the reason.
         reason = report.get(pre_filter[0], {}).get("reason", "unknown")
         raise ReviewError(
-            f"{pre_filter[0]} is not eligible for {mode} review — {reason}"
+            f"{pre_filter[0]} is not eligible for {mode} review — {reason}",
+            outcome=ReviewOutcome.ISOLATION,
         )
     if not candidates:
         retry = " — retry with --text-only" if mode == "grounded" else ""
@@ -3157,7 +3309,8 @@ def review_plan(
             f"{b}: {report.get(b, {}).get('reason', 'unknown')}" for b in pre_filter
         ] + [f"{b}: no headless image flag" for b in image_dropped]
         raise NoBackendAvailableError(
-            f"no backend is eligible for {mode} review — " + "; ".join(reasons) + retry
+            f"no backend is eligible for {mode} review — " + "; ".join(reasons) + retry,
+            outcome=ReviewOutcome.ISOLATION,
         )
     for b in dropped:
         notices.append(
@@ -3205,6 +3358,9 @@ def review_plan(
     failed_backends: list[str] = []
     round_failed_slots: list[tuple[str, str | None]] = []
     quota_cooled: list[str] = []
+    # The two facts the final outcome needs that no list above records.
+    dispatched = False
+    pool_quarantined = False
 
     # A diff is code, not a plan: its context lines can look like the
     # review-debris headings sanitize_plan_text strips, so leave it whole.
@@ -3248,13 +3404,15 @@ def review_plan(
             failures=tuple(failures),
             errors=tuple(caught),
             size_rule_out=True,
+            outcome=ReviewOutcome.PAYLOAD_SIZE,
             prompt_bytes=prompt_bytes,
             notices=tuple(notices),
         )
 
     for candidate_index, backend in enumerate(candidates, 1):
-        if request.backend and len(candidates) > 1 and not shutil.which(backend):
-            # List-mode entry missing on PATH: a list is a fallback order,
+        if request.backend and not shutil.which(backend):
+            # (A single forced name was already checked above, so this is a list
+            # even when the filters left one entry of it.) List-mode entry missing on PATH: a list is a fallback order,
             # so a missing install is a skipped candidate with a notice
             # naming it — not the strict single-name config error. Still
             # recorded as that candidate's failure so exhaustion reports
@@ -3289,6 +3447,7 @@ def review_plan(
             reason = f"{backend}: every pool model quarantined"
             failures.append(reason)
             passed_over.append(reason)
+            pool_quarantined = True
             continue
         if not attempts:
             # Family exclusion emptied this candidate's list: nothing was
@@ -3305,6 +3464,7 @@ def review_plan(
             model = attempts[0][1] if attempts else None
             reason = f"{backend}: quota cooldown ({remaining}s remaining)"
             passed_over.append(reason)
+            failures.append(reason)
             if verbose:
                 notices.append(f"[adversarial_review] {reason}")
             _log_quota_cooldown_skip(
@@ -3362,6 +3522,8 @@ def review_plan(
                         images=list(resolved_images) if resolved_images else None,
                     )
             except BackendError as exc:
+                if not isinstance(exc, llm_backends.BackendPayloadSizeError):
+                    dispatched = True
                 if isinstance(exc, llm_backends.BackendQuotaError):
                     reason = f"{backend}: quota exhausted"
                     passed_over.append(reason)
@@ -3525,6 +3687,7 @@ def review_plan(
             notices=tuple(notices),
             failed_backends=tuple(),
             failed_slots=tuple(),
+            outcome=ReviewOutcome.QUOTA_COOLDOWN,
         )
 
     # "No reviewer of another family exists" is its own condition, and it is
@@ -3543,7 +3706,8 @@ def review_plan(
     ):
         raise NoBackendAvailableError(
             f"every configured model is the author's family: {author_family} — "
-            + "; ".join(family_excluded)
+            + "; ".join(family_excluded),
+            outcome=ReviewOutcome.AUTHOR_FAMILY,
         )
     family_note = _family_failure_note(family_excluded, author_family)
     if family_note is not None:
@@ -3560,11 +3724,33 @@ def review_plan(
             failures=tuple(failures),
             errors=tuple(caught),
             size_rule_out=True,
+            outcome=ReviewOutcome.PAYLOAD_SIZE,
             prompt_bytes=prompt_bytes,
             notices=tuple(notices),
         )
+    # First match wins. A held-back candidate (the first three) outranks a real
+    # failure elsewhere: it could still answer, so the caller must not fall back
+    # yet. An ineligible one never could, so it explains the result only when
+    # nothing was dispatched. With none of these, nothing was installed.
+    outcome = next(
+        (
+            candidate_outcome
+            for candidate_outcome, applies in (
+                (ReviewOutcome.PAYLOAD_SIZE, size_rule_outs),
+                (ReviewOutcome.QUOTA_COOLDOWN, quota_cooled),
+                (ReviewOutcome.QUARANTINED, pool_quarantined),
+                (ReviewOutcome.ELIGIBLE_EXHAUSTED, dispatched),
+                (ReviewOutcome.ISOLATION, dropped),
+                (ReviewOutcome.IMAGE_CAPABILITY, image_dropped),
+                (ReviewOutcome.AUTHOR_FAMILY, family_excluded),
+            )
+            if applies
+        ),
+        ReviewOutcome.NO_BACKEND,
+    )
     raise AllBackendsFailedError(
-        "all backends failed — " + "; ".join(failures),
+        ("all backends failed — " if dispatched else "no backend could be tried — ")
+        + "; ".join(failures),
         failures=tuple(failures),
         errors=tuple(caught),
         size_rule_out=False,
@@ -3572,6 +3758,7 @@ def review_plan(
         notices=tuple(notices),
         failed_backends=tuple(failed_backends),
         failed_slots=tuple(round_failed_slots),
+        outcome=outcome,
     )
 
 
@@ -3613,7 +3800,7 @@ def _lock_output_file(stream: TextIO) -> int | None:
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        die(_OUTPUT_LOCK_REFUSAL)
+        die(_OUTPUT_LOCK_REFUSAL, outcome=ReviewOutcome.OUTPUT_LOCKED)
     except OSError:
         # A filesystem without flock support: no detection, same as before.
         return None
@@ -3668,8 +3855,8 @@ def _trim_foreign_tail(fd: int) -> None:
         return
 
 
-def cmd_review(args: argparse.Namespace) -> None:
-    """Handle ``review``: get one critique from the priority-selected backend,
+def _run_review(args: argparse.Namespace) -> None:
+    """Run ``review``: get one critique from the priority-selected backend,
     rotated per run key (see :func:`slot_rotation_order`).
 
     Thin argv adapter over :func:`review_plan`: resolves the plan and focus
@@ -3687,27 +3874,38 @@ def cmd_review(args: argparse.Namespace) -> None:
     images = tuple(getattr(args, "image", None) or ())
     plan_arg = getattr(args, "plan", None)
     if diff and plan_arg is not None:
-        die("--diff reviews the staged diff; do not also pass a plan")
+        die(
+            "--diff reviews the staged diff; do not also pass a plan",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     if not diff and plan_arg is None:
-        die("review needs a <plan-file-or-text> argument, or --diff")
+        die(
+            "review needs a <plan-file-or-text> argument, or --diff",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     exclude = tuple(getattr(args, "exclude_backend", None) or ())
     unknown = [b for b in exclude if b not in BACKEND_PRIORITY]
     if unknown:
         # A typo must not silently let the author's own harness review it.
         die(
             f"--exclude-backend: unknown backend {', '.join(unknown)} "
-            f"(known: {', '.join(BACKEND_PRIORITY)})"
+            f"(known: {', '.join(BACKEND_PRIORITY)})",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     if exclude and args.backend:
         die(
-            "--exclude-backend applies only to priority-order selection; drop --backend"
+            "--exclude-backend applies only to priority-order selection; drop --backend",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     diff_paths = getattr(args, "diff_path", None)
     if diff_paths and not diff:
-        die("--diff-path only applies with --diff")
+        die(
+            "--diff-path only applies with --diff",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     spec_arg = getattr(args, "spec", None)
     if spec_arg is not None and not diff:
-        die("--spec only applies with --diff")
+        die("--spec only applies with --diff", outcome=ReviewOutcome.INVALID_REQUEST)
     with cli_common.timing_span("prepare"):
         if diff:
             target = getattr(args, "dir", None)
@@ -3718,18 +3916,30 @@ def cmd_review(args: argparse.Namespace) -> None:
         if spec_arg is not None:
             spec_path = Path(spec_arg).expanduser()
             if not spec_path.is_file():
-                die(f"--spec not found: {spec_path}")
+                die(
+                    f"--spec not found: {spec_path}",
+                    outcome=ReviewOutcome.INVALID_REQUEST,
+                )
             try:
                 spec_text = spec_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                die(f"--spec unreadable: {spec_path}: {exc}")
+                die(
+                    f"--spec unreadable: {spec_path}: {exc}",
+                    outcome=ReviewOutcome.INVALID_REQUEST,
+                )
             if not spec_text.strip():
-                die(f"--spec is empty: {spec_path}")
+                die(
+                    f"--spec is empty: {spec_path}",
+                    outcome=ReviewOutcome.INVALID_REQUEST,
+                )
         focus_hints = None
         if args.focus_file:
             focus_path = Path(args.focus_file).expanduser()
             if not focus_path.is_file():
-                die(f"--focus-file not found: {focus_path}")
+                die(
+                    f"--focus-file not found: {focus_path}",
+                    outcome=ReviewOutcome.INVALID_REQUEST,
+                )
             raw_focus = focus_path.read_text(encoding="utf-8")
             raw_bytes = raw_focus.encode("utf-8")
             if len(raw_bytes) > MAX_FOCUS_FILE_BYTES:
@@ -3751,7 +3961,10 @@ def cmd_review(args: argparse.Namespace) -> None:
         # The facade's own diff+images check never runs on this path, so the
         # mutual exclusion is re-asserted here.
         if images and diff:
-            die("--image is a text-only visual review; do not combine it with --diff")
+            die(
+                "--image is a text-only visual review; do not combine it with --diff",
+                outcome=ReviewOutcome.INVALID_REQUEST,
+            )
         if not diff:
             plan_text, _ = sanitize_plan_text(plan_text)
         print(
@@ -3808,15 +4021,15 @@ def cmd_review(args: argparse.Namespace) -> None:
         result = review_plan(request, verbose=verbose, quiet=quiet)
     except AllBackendsFailedError as exc:
         for notice in exc.notices:
-            print(notice, file=sys.stderr)
+            print(_strip_outcome_markers(notice), file=sys.stderr)
         # Every candidate failed, so no round is consumed and no backend is
         # recorded as serving — but the retry should not re-pay the backends
         # (or the pool models) that were actually dispatched and could not
         # answer.
         _record_failures_best_effort(key, exc.failed_backends, exc.failed_slots)
-        die(str(exc))
+        die(str(exc), outcome=exc.outcome)
     except ReviewError as exc:
-        die(str(exc))
+        die(str(exc), outcome=exc.outcome)
     # Record a successful review against the cap now that one was produced —
     # unless another process disturbed this run's output file: the warning
     # tells the caller to rerun the round, so it must not spend one. A
@@ -3845,7 +4058,7 @@ def cmd_review(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
     for notice in result.notices:
-        print(notice, file=sys.stderr)
+        print(_strip_outcome_markers(notice), file=sys.stderr)
     print(f"Adversarial review via {result.backend_label}:")
     print(result.response_text)
     if tampered and output_lock is not None:
@@ -3943,6 +4156,35 @@ _BACKEND_NAME_WORDS = ("codex", "agy", "pi", "opencode", "copilot")
 _BACKEND_NAME_RE = re.compile(
     r"\b(" + "|".join(_BACKEND_NAME_WORDS) + r")\b", re.IGNORECASE
 )
+
+
+def cmd_review(args: argparse.Namespace) -> None:
+    """Handle ``review``, ending every failure with one classified outcome line.
+
+    The single place the orchestration marker is printed. Anything not
+    classified below it, including an unexpected exception, comes out as
+    ``reason=unclassified`` so a caller can never read it as permission to
+    fall back.
+    """
+    try:
+        try:
+            _run_review(args)
+        except llm_backends.IsolationError as exc:
+            die(str(exc), outcome=ReviewOutcome.ISOLATION)
+        except migration_lock.MigrationLockBusy:
+            raise  # owns its own exit code and message
+        except Exception:  # noqa: BLE001 — classified and reported, never hidden
+            die(traceback.format_exc())
+    except ReviewExit as exc:
+        _print_outcome(exc.outcome)
+        raise
+    except SystemExit as exc:
+        if exc.code:
+            signalled = isinstance(exc.code, int) and exc.code > 128
+            _print_outcome(
+                ReviewOutcome.INTERRUPTED if signalled else ReviewOutcome.UNCLASSIFIED
+            )
+        raise
 
 
 def _redact_backend_identity(text: str) -> str:
@@ -5932,7 +6174,11 @@ def main() -> None:
     with llm_backends.call_attribution(
         f"adversarial_review:{args.cmd}", getattr(args, "run_id", None)
     ):
-        _dispatch_command(parser, args)
+        try:
+            _dispatch_command(parser, args)
+        except migration_lock.MigrationLockBusy as exc:
+            print(f"[adversarial_review] {exc}", file=sys.stderr)
+            sys.exit(migration_lock.REFUSAL_EXIT_CODE)
 
 
 def _dispatch_command(

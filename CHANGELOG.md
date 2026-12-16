@@ -33,6 +33,16 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
   `~/.agent-toolkit/personal-instructions.md`**, or the next direct run links
   the bare core and drops your personal rules.
 
+- **`review-diff` falls back only when the reviewer says it may.** Any nonzero
+  exit used to license the same-model reviewer, including a bad argument, an
+  oversized diff or a quota cooldown. `adversarial_review.py review` now ends
+  every exit-1 failure with a recovery step (`next:`) and one outcome line:
+  `fallback=eligible-exhausted` and `fallback=no-backend` permit the fallback,
+  `reason=<outcome>` does not, and neither does a missing line. **Two cases that
+  used to fall back no longer do:** every candidate is the author's own model
+  family, and every eligible backend is in quota cooldown. Both now report
+  `no review ran`.
+
 - **Codex's permission rules are compiled from the one matrix.**
   `gen_permissions.py` now renders `codex/rules/agent-toolkit.rules` from
   `permission_matrix.py`, beside the Claude, opencode and Pi seeds, and

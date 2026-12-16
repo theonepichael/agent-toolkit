@@ -402,7 +402,7 @@ class CapabilityFixtureTests(unittest.TestCase):
             text = rendered[path]
             self.assertNotIn("{{", text, path)
             if skill == "review-diff":
-                self.assertIn("ruled out by payload size", text, path)
+                self.assertIn("reason=payload-size", text, path)
                 self.assertIn(
                     gs.CAPABILITY_TABLE[harness]["subagent_tool"], text, path
                 )
@@ -540,6 +540,22 @@ class CapabilityFixtureTests(unittest.TestCase):
                 self.assertIn("`approach:`", audit)
                 self.assertIn("phase 1", audit)
                 self.assertNotIn("would-apply", audit)
+
+    def test_review_diff_falls_back_only_on_the_cli_markers(self) -> None:
+        # The markers are data shared with the CLI: every copy must list
+        # exactly the outcomes the script lets a caller fall back on.
+        import adversarial_review
+
+        expected = sorted(
+            f"[adversarial_review] fallback={o}"
+            for o in adversarial_review.FALLBACK_OUTCOMES
+        )
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["review-diff"]:
+            text = rendered[gs.OUTPUT_PATHS[("review-diff", harness)]]
+            lines = [x for x in text.splitlines() if "] fallback=" in x]
+            with self.subTest(harness=harness):
+                self.assertEqual(sorted(lines), expected)
 
     def test_review_diff_carries_the_spec_through_every_path(self) -> None:
         # A spec dropped from the fallback would leave a backend outage with a

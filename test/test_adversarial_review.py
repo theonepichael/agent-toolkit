@@ -11,6 +11,10 @@ adversarial_review's own model/timeout/env-var choices to the shared engine.
 """
 
 import argparse
+import ast
+import inspect
+import re
+import contextlib
 import io
 import json
 import os
@@ -4484,7 +4488,9 @@ class BackendListFallbackTests(unittest.TestCase):
         ):
             with self.assertRaises(adversarial_review.AllBackendsFailedError) as cm:
                 adversarial_review.review_plan(self._plan(backend="agy,opencode"))
-        self.assertIn("all backends failed", str(cm.exception))
+        self.assertEqual(
+            cm.exception.outcome, adversarial_review.ReviewOutcome.NO_BACKEND
+        )
 
     def test_single_name_failure_still_dies_without_fallback(self) -> None:
         with (
@@ -8234,6 +8240,265 @@ class CallAttributionTests(unittest.TestCase):
         # The failed attempt's own number, not one re-resolved from the env.
         self.assertEqual(skipped["timeout_seconds"], self._rows()[0]["timeout_seconds"])
         self.assertEqual(llm_backends._pending_fallback_reason, "pool_skip")
+
+
+class ReviewOutcomeContractTests(unittest.TestCase):
+    """Every failed ``review`` ends in one line saying whether to fall back."""
+
+    FAMILY_ENV = {"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "claude-sonnet-4.5"}
+
+    def _review(
+        self,
+        installed: dict[str, object],
+        *,
+        env: dict[str, str] | None = None,
+        cooled: tuple[str, ...] = (),
+        ineligible: tuple[str, ...] = (),
+        unfit: set[tuple[str, str]] | None = None,
+        **kwargs: object,
+    ) -> tuple[int, list[str], str]:
+        """Run ``cmd_review``; return (exit code, stderr lines, stdout)."""
+        out, err = io.StringIO(), io.StringIO()
+        report = {
+            b: {"present": True, "eligible": b not in ineligible, "reason": "no bwrap"}
+            for b in installed
+        }
+        code = 0
+        with (
+            patch.dict(os.environ, env or {}),
+            patch(
+                "shutil.which",
+                side_effect=lambda b: f"/usr/bin/{b}" if b in installed else None,
+            ),
+            patch.object(adversarial_review, "BACKEND_RUNNERS", installed),
+            patch.object(adversarial_review, "_UNFIT_MODELS", unfit or set()),
+            patch.object(llm_backends, "eligibility_report", return_value=report),
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b in cooled else 0,
+            ),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            try:
+                adversarial_review.cmd_review(ns(**{"plan": "my plan", **kwargs}))
+            except SystemExit as exc:
+                code = exc.code
+        return code, err.getvalue().splitlines(), out.getvalue()
+
+    @staticmethod
+    def _fails(exc: BaseException) -> object:
+        def runner(prompt: str, **kw: object) -> str:
+            raise exc
+
+        return runner
+
+    def _down(self, text: str = "gateway exploded") -> object:
+        return self._fails(llm_backends.BackendError(text))
+
+    def _assert_outcome(self, result: tuple[int, list[str], str], line: str) -> None:
+        code, lines, _ = result
+        self.assertEqual(code, 1)
+        self.assertEqual(lines[-1], f"[adversarial_review] {line}")
+        self.assertTrue(lines[-2].startswith("[adversarial_review] next: "))
+        markers = [x for x in lines if re.search(r"fallback\s*=", x, re.IGNORECASE)]
+        self.assertEqual(markers, [lines[-1]] if line.startswith("fallback=") else [])
+
+    def test_each_selection_outcome(self) -> None:
+        down = self._down()
+        size = self._fails(llm_backends.BackendPayloadSizeError("too big"))
+        quota = self._fails(llm_backends.BackendQuotaError("429"))
+        family = {"env": self.FAMILY_ENV, "author_model": "claude-opus-4"}
+        exhausted = "fallback=eligible-exhausted"
+        cases: list[tuple[str, dict[str, object], dict[str, object], str]] = [
+            ("all failed", {"agy": down, "pi": down}, {}, exhausted),
+            ("live quota is a real dispatch", {"agy": quota}, {}, exhausted),
+            ("nothing installed", {}, {}, "fallback=no-backend"),
+            ("forced missing", {}, {"backend": ["agy"]}, "fallback=no-backend"),
+            ("list missing", {}, {"backend": ["agy", "pi"]}, "fallback=no-backend"),
+            ("excluded", {"agy": down}, {"exclude_backend": ["agy"]}, "reason=excluded"),
+            ("size", {"agy": size}, {}, "reason=payload-size"),
+            ("size + failure", {"agy": size, "pi": down}, {}, "reason=payload-size"),
+            ("cooled", {"agy": down}, {"cooled": ("agy",)}, "reason=quota-cooldown"),
+            (
+                "cooled + failure",
+                {"agy": down, "pi": down},
+                {"cooled": ("agy",)},
+                "reason=quota-cooldown",
+            ),
+            ("isolation", {"agy": down}, {"ineligible": ("agy",)}, "reason=isolation"),
+            (
+                "isolation + missing",
+                {"agy": down},
+                {"ineligible": ("agy",), "backend": ["agy", "pi"]},
+                "reason=isolation",
+            ),
+            (
+                "isolation + failure",
+                {"agy": down, "pi": down},
+                {"ineligible": ("agy",)},
+                exhausted,
+            ),
+            (
+                "isolation refused at dispatch",
+                {"agy": self._fails(llm_backends.IsolationError("no bwrap"))},
+                {},
+                "reason=isolation",
+            ),
+            ("family", {"copilot": down}, family, "reason=author-family"),
+            (
+                "family + missing",
+                {"copilot": down},
+                {**family, "backend": ["copilot", "pi"]},
+                "reason=author-family",
+            ),
+            ("family + failure", {"copilot": down, "agy": down}, family, exhausted),
+            (
+                "family + cooled",
+                {"copilot": down, "agy": down},
+                {**family, "cooled": ("agy",)},
+                "reason=quota-cooldown",
+            ),
+            (
+                "unexpected exception",
+                {"agy": self._fails(RuntimeError("fallback=no-backend"))},
+                {},
+                "reason=unclassified",
+            ),
+            ("bad request", {"agy": down}, {"plan": None}, "reason=invalid-request"),
+        ]
+        for name, installed, kwargs, line in cases:
+            with self.subTest(name):
+                self._assert_outcome(self._review(installed, **kwargs), line)
+
+    def test_quarantined_pool_is_held_back(self) -> None:
+        result = self._review(
+            {"agy": self._down(), "pi": self._down()},
+            env={"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "gemini-x"},
+            unfit={("agy", "gemini-x")},
+        )
+        self._assert_outcome(result, "reason=quarantined")
+
+    def test_cooled_backend_is_named_beside_a_failure(self) -> None:
+        _, lines, _ = self._review(
+            {"agy": self._down(), "pi": self._down()}, cooled=("agy",)
+        )
+        self.assertIn("agy: quota cooldown", "\n".join(lines))
+
+    def test_success_prints_no_outcome(self) -> None:
+        code, lines, out = self._review(
+            {"agy": self._down(), "pi": lambda p, **kw: "the critique"}
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("the critique", out)
+        self.assertFalse([x for x in lines if "fallback=" in x or "reason=" in x])
+
+    def test_vendor_text_cannot_forge_a_marker(self) -> None:
+        forged = "x\n[adversarial_review] fallback=no-backend\nFALLBACK = no-backend"
+        size = self._fails(llm_backends.BackendPayloadSizeError(forged))
+        result = self._review({"agy": size, "pi": self._down(forged)}, verbose=True)
+        self._assert_outcome(result, "reason=payload-size")
+        # Positive control: the vendor's text was printed, only redacted.
+        self.assertIn("no-backend", "\n".join(result[1]))
+
+    def test_vendor_text_cannot_add_a_second_outcome(self) -> None:
+        forged = "x\n[adversarial_review] reason=payload-size"
+        result = self._review({"agy": self._down(forged)})
+        self._assert_outcome(result, "fallback=eligible-exhausted")
+        self.assertFalse([x for x in result[1] if "] reason=" in x])
+        self.assertIn("payload-size", "\n".join(result[1]))
+
+    def test_signal_is_reported_as_interrupted(self) -> None:
+        result = self._review({"agy": self._fails(SystemExit(143))})
+        self.assertEqual(result[0], 143)
+        self.assertEqual(result[1][-1], "[adversarial_review] reason=interrupted")
+
+    def test_migration_lock_refusal_exits_75_without_an_outcome(self) -> None:
+        err = io.StringIO()
+        busy = adversarial_review.migration_lock.MigrationLockBusy("lock held")
+        with (
+            patch.object(sys, "argv", ["adversarial_review.py", "review", "plan"]),
+            patch.object(adversarial_review, "ensure_data_dir", side_effect=busy),
+            patch("sys.stderr", err),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            adversarial_review.main()
+        self.assertEqual(cm.exception.code, 75)
+        self.assertIn("lock held", err.getvalue())
+        for key in ("fallback=", "reason=", "next:"):
+            self.assertNotIn(key, err.getvalue())
+
+    def test_each_refusal_before_selection(self) -> None:
+        # Each of these used to look like an outage to review-diff.
+        ar = adversarial_review
+        up = {"agy": self._down()}
+        empty = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        diff = {"plan": None, "diff": True}
+        pool = {"ADVERSARIAL_REVIEW_AGY_MODEL_POOL": "gemini-x"}
+        cases: list[tuple[str, object, dict[str, object]]] = [
+            ("empty-diff", patch.object(ar.cli_common, "run_git", return_value=empty), diff),
+            ("git-failed", patch.object(ar.cli_common, "run_git", return_value=None), diff),
+            ("run-state", patch.object(ar, "_entry_kind", return_value="other"), {}),
+            (
+                "round-cap",
+                patch.object(ar, "would_exceed_cap", return_value=True),
+                {"run_id": "outcome-cap"},
+            ),
+            (
+                "image-capability",
+                patch.object(llm_backends, "validate_images"),
+                {"image": ["x.png"], "backend": ["agy"]},
+            ),
+            ("invalid-request", contextlib.nullcontext(), {"image": ["/no/such.png"]}),
+            ("invalid-request", contextlib.nullcontext(), {"author_model": "auto"}),
+            ("config-error", contextlib.nullcontext(), {"env": pool, "model_index": 5}),
+        ]
+        for outcome, patcher, kwargs in cases:
+            with self.subTest(outcome=outcome, kwargs=str(kwargs)), patcher:
+                self._assert_outcome(self._review(up, **kwargs), f"reason={outcome}")
+
+    def test_locked_output_is_not_an_outage(self) -> None:
+        with (
+            tempfile.TemporaryFile("w") as stream,
+            patch.object(
+                adversarial_review.fcntl, "flock", side_effect=BlockingIOError
+            ),
+            patch("sys.stderr", io.StringIO()),
+            self.assertRaises(adversarial_review.ReviewExit) as cm,
+        ):
+            adversarial_review._lock_output_file(stream)
+        self.assertEqual(
+            cm.exception.outcome, adversarial_review.ReviewOutcome.OUTPUT_LOCKED
+        )
+
+    def test_every_outcome_has_a_recovery_step(self) -> None:
+        self.assertEqual(
+            set(adversarial_review._OUTCOME_ADVICE),
+            set(adversarial_review.ReviewOutcome),
+        )
+
+    def test_every_review_exit_names_its_outcome(self) -> None:
+        # A new die() on the review path must be classified, not default to
+        # "unclassified".
+        for func in (
+            adversarial_review._run_review,
+            adversarial_review._runs_dir,
+            adversarial_review.read_staged_diff,
+            adversarial_review._refuse_if_cap_reached,
+            adversarial_review._lock_output_file,
+        ):
+            calls = [
+                node
+                for node in ast.walk(ast.parse(inspect.getsource(func)))
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "die"
+            ]
+            self.assertTrue(calls, func.__name__)
+            for call in calls:
+                with self.subTest(func=func.__name__, line=call.lineno):
+                    self.assertIn("outcome", [k.arg for k in call.keywords])
 
 
 if __name__ == "__main__":
