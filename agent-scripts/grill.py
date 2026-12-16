@@ -14,8 +14,10 @@ Flags
 
 Service API
   Beyond argv, this module exposes a directly-callable session service for
-  the decision lifecycle: ``open_session``/``all_sessions`` (unlocked
-  reads), ``ask_decision``/``record_decision``/``revise_decision``/
+  the decision lifecycle: ``open_session``/``scan_sessions``/``all_sessions``
+  (unlocked reads; ``scan_sessions`` classifies every ``*.json`` entry in the
+  store by name and shape so a non-session file parked there is separated from
+  a damaged session), ``ask_decision``/``record_decision``/``revise_decision``/
   ``record_verdict`` (mutations — each takes the session slug, acquires
   ``session_lock``, and reloads from disk inside the lock, never trusting a
   caller-supplied snapshot), and ``frontier_of`` (pure). The service raises
@@ -33,6 +35,7 @@ Requires Python 3.12+.
 import argparse
 import fcntl
 import json
+import os
 import re
 import sys
 from collections.abc import Callable, Iterator
@@ -290,10 +293,14 @@ def open_session(slug: str, *, data_dir: Path | None = None) -> Session:
         raise SessionNotFoundError(f"invalid session slug '{slug}'")
     path = session_path(slug, data_dir)
     try:
-        raw = path.read_text()
+        raw = path.read_text(encoding="utf-8")
     except FileNotFoundError as e:
         raise SessionNotFoundError(
             f"no grill session '{slug}' at {path} — create one with 'new'"
+        ) from e
+    except UnicodeDecodeError as e:
+        raise SessionFileError(
+            f"session file corrupted at {path}; fix or restore from backup. ({e})"
         ) from e
     except OSError as e:
         raise SessionFileError(f"session file at {path} is unreadable ({e})") from e
@@ -373,43 +380,123 @@ def save_session(session: Session, data_dir: Path | None = None) -> None:
     )
 
 
-def all_session_slugs(data_dir: Path | None = None) -> list[str]:
-    """Return every session slug on disk, sorted, or ``[]`` if none exist."""
+class StoreScan(TypedDict):
+    """Result of classifying a session store's ``*.json`` entries.
+
+    ``sessions`` are ``(path, session)`` pairs for the readable sessions,
+    ordered by file stem (the file name is a session's identity, never the
+    ``slug`` field inside it). ``damaged`` are candidates that exist but
+    failed to load as a session, with the reason; ``non_sessions`` are entries
+    that are not sessions, with the reason. Both excluded lists are sorted by
+    path.
+    """
+
+    sessions: list[tuple[Path, Session]]
+    damaged: list[tuple[Path, str]]
+    non_sessions: list[tuple[Path, str]]
+
+
+def _classify_store_entry(path: Path) -> tuple[str, Session | str]:
+    """Classify one ``*.json`` entry in the session store.
+
+    Returns ``("session", Session)``, ``("damaged", reason)`` or
+    ``("non_session", reason)``. A file that cannot be read or parsed is
+    damaged; a parseable value that is not a JSON object, or an object with
+    no ``decisions`` key, is a non-session; anything else is loaded through
+    :func:`open_session` (success → session, ``GrillSessionError`` → damaged).
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return "damaged", f"unreadable ({exc})"
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        return "damaged", f"invalid JSON ({exc})"
+    if not isinstance(data, dict):
+        return "non_session", f"not a JSON object (found {type(data).__name__})"
+    if "decisions" not in data:
+        return "non_session", "object has no decisions key"
+    try:
+        return "session", open_session(path.stem, data_dir=path.parent)
+    except GrillSessionError as exc:
+        return "damaged", str(exc)
+
+
+def scan_sessions(*, data_dir: Path | None = None) -> StoreScan:
+    """Classify every ``*.json`` entry in the session store by name and shape.
+
+    Reads each entry to classify it, then loads a candidate a second time
+    through :func:`open_session`; prints nothing. Callers surface exclusions
+    with :func:`warn_store_scan`. A file that cannot be read or parsed is
+    damaged; a parseable JSON value that is not an object, or an object with no
+    ``decisions`` key, is a non-session; any other object is a session
+    candidate loaded through :func:`open_session` (success is a session, a
+    ``GrillSessionError`` is damaged). Sessions are ordered by file stem.
+    """
     base = data_dir if data_dir is not None else _data_dir()
+    scan: StoreScan = {"sessions": [], "damaged": [], "non_sessions": []}
     if not base.exists():
-        return []
-    return sorted(p.stem for p in base.glob("*.json"))
+        return scan
+    for path in sorted(base.glob("*.json")):
+        kind, payload = _classify_store_entry(path)
+        if kind == "session":
+            scan["sessions"].append((path, cast(Session, payload)))
+        elif kind == "damaged":
+            scan["damaged"].append((path, cast(str, payload)))
+        else:
+            scan["non_sessions"].append((path, cast(str, payload)))
+    scan["sessions"].sort(key=lambda entry: entry[0].stem)
+    return scan
+
+
+def warn_store_scan(scan: StoreScan) -> None:
+    """Print one stderr diagnostic per entry :func:`scan_sessions` excluded."""
+    for path, reason in scan["damaged"]:
+        print(f"skipping unreadable grill session: {path} ({reason})", file=sys.stderr)
+    for path, reason in scan["non_sessions"]:
+        print(f"warning: ignoring non-session file {path} ({reason})", file=sys.stderr)
+
+
+def all_session_slugs(data_dir: Path | None = None) -> list[str]:
+    """Return every session-candidate slug on disk, sorted, or ``[]`` if none.
+
+    Candidates are the entries :func:`scan_sessions` classified as readable
+    sessions or damaged sessions whose file name is a session slug; a
+    non-session file parked in the store is not a session slug and is never
+    returned. Slugs are file stems, never the ``slug`` field inside a session.
+    Warnings for excluded entries go to stderr.
+    """
+    scan = scan_sessions(data_dir=data_dir)
+    warn_store_scan(scan)
+    session_slugs = [path.stem for path, _ in scan["sessions"]]
+    damaged_slugs = [path.stem for path, _ in scan["damaged"] if ID_RE.match(path.stem)]
+    return sorted(session_slugs + damaged_slugs)
 
 
 def all_sessions(*, data_dir: Path | None = None) -> list[Session]:
-    """Bulk-load every readable session, sorted by slug.
+    """Bulk-load every readable session, sorted by file name.
 
-    The formalized read API other modules consume (candidate 8's
-    ``decision_registry`` loads its input through this instead of re-reading
-    grill's on-disk JSON directly). Tolerant by design, matching
-    ``cmd_pending_plan``'s bulk scan: a file that raises
-    ``GrillSessionError`` (corrupt, wrong schema version, unreadable) is
-    skipped with a one-line stderr warning so corruption is visible rather
-    than silent — never fatal to the batch.
+    The formalized read API other modules consume, tolerant by design,
+    matching ``cmd_pending_plan``'s bulk scan: a file that fails to load as a
+    session (corrupt, wrong schema version, unreadable) is skipped with a
+    one-line stderr warning so corruption is visible rather than silent —
+    never fatal to the batch. Classification goes through
+    :func:`scan_sessions` (which the decision registry's CLI guard calls
+    directly), so a non-session ``*.json`` file is warned about and skipped
+    rather than counted as a broken session.
 
     Args:
         data_dir: Directory holding the session files; ``None`` uses the
             current layout's session store.
 
     Returns:
-        Every readable session, sorted by slug; ``[]`` when the directory
+        Every readable session, sorted by file stem; ``[]`` when the directory
         does not exist.
     """
-    base = data_dir if data_dir is not None else _data_dir()
-    if not base.exists():
-        return []
-    sessions: list[Session] = []
-    for path in sorted(base.glob("*.json")):
-        try:
-            sessions.append(open_session(path.stem, data_dir=base))
-        except GrillSessionError as e:
-            print(f"skipping unreadable grill session: {path} ({e})", file=sys.stderr)
-    return sessions
+    scan = scan_sessions(data_dir=data_dir)
+    warn_store_scan(scan)
+    return [session for _, session in scan["sessions"]]
 
 
 @contextmanager
@@ -1117,9 +1204,8 @@ def cmd_new(args: argparse.Namespace) -> None:
 
     with _new_session_lock():
         slug = base
-        existing = set(all_session_slugs())
         for n in range(2, 100):
-            if slug not in existing:
+            if not os.path.lexists(session_path(slug)):
                 break
             slug = f"{base}-{n}"
         else:

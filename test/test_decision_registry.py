@@ -818,7 +818,7 @@ class PrintSearchResultsTests(unittest.TestCase):
 @pytest.mark.allow_real_subprocess  # invokes the real decision_registry.py CLI end to end
 class CliPassTests(TempDirTestCase):
     """Disk-level coverage of main(): sessions arrive through
-    grill.all_sessions(), and the strict-input guard is CLI-only behavior. The
+    grill.scan_sessions(), and the strict-input guard is CLI-only behavior. The
     service functions above are tested as a library; these keep the adapter
     itself under real integration test."""
 
@@ -880,6 +880,67 @@ class CliPassTests(TempDirTestCase):
         result = self.run_cli("--apply")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(self.registry_file(None).exists())
+
+    def test_non_session_json_list_does_not_block_apply_and_warns(self) -> None:
+        self.write_session(promoted())
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text('[{"probe": true}]')
+        result = self.run_cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads(self.registry_file(None).read_text())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["status"], "active")
+        self.assertEqual(records[0]["source_slug"], "s1")
+        probe_lines = [line for line in result.stderr.splitlines() if str(probe) in line]
+        self.assertEqual(len(probe_lines), 1)
+        self.assertIn("non-session", probe_lines[0])
+
+    def test_schema_version_only_object_does_not_block_apply(self) -> None:
+        self.write_session(promoted())
+        other = self.data_dir / "other-tool.json"
+        other.write_text(json.dumps({"schema_version": 1, "rows": []}))
+        result = self.run_cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads(self.registry_file(None).read_text())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["source_slug"], "s1")
+        other_lines = [line for line in result.stderr.splitlines() if str(other) in line]
+        self.assertEqual(len(other_lines), 1)
+        self.assertIn("non-session", other_lines[0])
+
+    def test_probe_only_store_supersedes_active_records(self) -> None:
+        self.write_registry(
+            None, [make_registry_record(source_slug="gone", source_decision_id="d1")]
+        )
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text('[{"probe": true}]')
+        result = self.run_cli("--apply")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        records = json.loads(self.registry_file(None).read_text())
+        self.assertEqual(records[0]["status"], "superseded")
+        probe_lines = [line for line in result.stderr.splitlines() if str(probe) in line]
+        self.assertEqual(len(probe_lines), 1)
+        self.assertIn("non-session", probe_lines[0])
+
+    def test_damaged_session_with_existing_registry_and_probe_still_refuses(self) -> None:
+        self.write_session(promoted("victim", "v1"))
+        self.write_session(promoted("keep", "k1"))
+        setup = self.run_cli("--apply")
+        self.assertEqual(setup.returncode, 0, setup.stderr)
+        registry_bytes = self.registry_file(None).read_bytes()
+        victim = self.data_dir / "victim.json"
+        victim.write_text(victim.read_text()[: len(victim.read_text()) // 2])
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text('[{"probe": true}]')
+        for args in ((), ("--apply",)):
+            result = self.run_cli(*args)
+            self.assertEqual(result.returncode, 1, f"{args} should be refused")
+            self.assertIn("1 of 2", result.stderr)
+            probe_lines = [line for line in result.stderr.splitlines() if str(probe) in line]
+            self.assertEqual(len(probe_lines), 1)
+            self.assertIn("non-session", probe_lines[0])
+            self.assertNotIn("Traceback", result.stderr)
+            self.assertEqual(self.registry_file(None).read_bytes(), registry_bytes)
 
     def test_help_description_matches_docstring_first_line(self) -> None:
         """The literal argparse description must stay identical to the docstring's

@@ -552,13 +552,13 @@ def test_registry_apply_reads_inside_the_scope_and_dry_run_outside(monkeypatch, 
     import decision_registry
 
     depths: list[int] = []
-    real = grill.all_sessions
+    real = grill.scan_sessions
 
     def spy(*a, **k):
         depths.append(migration_lock._depth())
         return real(*a, **k)
 
-    monkeypatch.setattr(grill, "all_sessions", spy)
+    monkeypatch.setattr(grill, "scan_sessions", spy)
     data = tmp_path / "grill"
     data.mkdir()
     monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data), "--apply"])

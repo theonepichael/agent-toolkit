@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+from pytest_shim import pytest
 import agent_toolkit_paths  # noqa: E402
 import grill  # noqa: E402
 import test_layouts  # noqa: E402
@@ -1404,6 +1405,208 @@ class ServiceApiTests(_GrillDataDirFixture, unittest.TestCase):
             [d["id"] for d in grill.frontier_of(session)], ["alpha"]
         )
         self.assertEqual(grill.frontier_of(session), grill.frontier(session))
+
+
+class StoreScanTests(_GrillDataDirFixture, unittest.TestCase):
+    """The shared name+shape classification of the grill session store."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+
+    def _session_dict(self, slug: str) -> dict:
+        return {
+            "schema_version": grill.SCHEMA_VERSION,
+            "slug": slug,
+            "topic": "topic",
+            "created": grill.now(),
+            "updated": grill.now(),
+            "plan_path": None,
+            "pending_execution": False,
+            "backlog_slug": None,
+            "decisions": [],
+        }
+
+    @pytest.mark.regression(
+        "grill-store-scan-classifies-stray-json",
+        "AttributeError: module 'grill' has no attribute 'scan_sessions'. Did you mean: 'all_sessions'?",
+    )
+    def test_scan_sessions_classifies_and_is_side_effect_free(self) -> None:
+        slug = self.new_session()
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text('[{"probe": true}]')
+        notes = self.data_dir / "notes.json"
+        notes.write_text('{"probe": true}')
+        broken = self.data_dir / "broken-session.json"
+        broken.write_text("{not json")
+        wrong_version = self.data_dir / "wrong-version.json"
+        wrong_version.write_text(json.dumps(self._session_dict("wrong-version") | {"schema_version": 2}))
+        markerless = self.data_dir / "markerless.json"
+        markerless.write_text(json.dumps({"slug": "markerless"}))
+        renamed = self.data_dir / "My Session.json"
+        renamed.write_text(json.dumps(self._session_dict("my-session")))
+        notes_upper = self.data_dir / "My Notes.json"
+        notes_upper.write_text('{"probe": true}')
+        other_tool = self.data_dir / "other-tool.json"
+        other_tool.write_text(json.dumps({"schema_version": 1, "rows": []}))
+        bad_bytes = self.data_dir / "bad-bytes.json"
+        bad_bytes.write_bytes(b"\xff\xfe not utf8")
+        dangling = self.data_dir / "dangling-session.json"
+        dangling.symlink_to(self.data_dir / "nowhere.json")
+
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            scan = grill.scan_sessions(data_dir=self.data_dir)
+        self.assertEqual(err.getvalue(), "", "scan_sessions must not write to stderr")
+
+        self.assertEqual([s["slug"] for _, s in scan["sessions"]], [slug])
+        self.assertEqual(
+            [p.name for p, _ in scan["damaged"]],
+            [
+                "My Session.json",
+                "bad-bytes.json",
+                "broken-session.json",
+                "dangling-session.json",
+                "wrong-version.json",
+            ],
+        )
+        self.assertEqual(
+            [p.name for p, _ in scan["non_sessions"]],
+            [
+                "My Notes.json",
+                "markerless.json",
+                "notes.json",
+                "other-tool.json",
+                "probe-results.json",
+            ],
+        )
+
+        warned = io.StringIO()
+        with patch("sys.stderr", warned):
+            grill.warn_store_scan(scan)
+        lines = warned.getvalue().splitlines()
+        probe_lines = [line for line in lines if str(probe) in line]
+        self.assertEqual(len(probe_lines), 1)
+        self.assertIn("non-session", probe_lines[0])
+        self.assertNotIn("skipping unreadable grill session", probe_lines[0])
+        broken_lines = [line for line in lines if str(broken) in line]
+        self.assertEqual(len(broken_lines), 1)
+        self.assertIn("skipping unreadable grill session", broken_lines[0])
+
+        out = io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", io.StringIO()):
+            grill.cmd_new(
+                ns(json=json.dumps({"topic": "Clash", "slug": "probe-results"}))
+            )
+            grill.cmd_new(
+                ns(json=json.dumps({"topic": "Clash", "slug": "dangling-session"}))
+            )
+        self.assertEqual(
+            out.getvalue().strip().splitlines(),
+            ["probe-results-2", "dangling-session-2"],
+        )
+        self.assertEqual(probe.read_text(), '[{"probe": true}]')
+        self.assertTrue(dangling.is_symlink())
+
+    def test_all_session_slugs_uses_file_name_identity(self) -> None:
+        session = self._session_dict("foo")
+        (self.data_dir / "foo.json").write_text(json.dumps(session))
+        (self.data_dir / "foo-backup.json").write_text(json.dumps(session))
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            scan = grill.scan_sessions(data_dir=self.data_dir)
+            slugs = grill.all_session_slugs(data_dir=self.data_dir)
+            sessions = grill.all_sessions(data_dir=self.data_dir)
+        self.assertEqual([p.stem for p, _ in scan["sessions"]], ["foo", "foo-backup"])
+        self.assertEqual(slugs, ["foo", "foo-backup"])
+        self.assertEqual(len(sessions), 2)
+        self.assertEqual(err.getvalue(), "")
+
+    def test_schema_version_object_without_decisions_is_non_session(self) -> None:
+        (self.data_dir / "other-tool.json").write_text(
+            json.dumps({"schema_version": 1, "rows": []})
+        )
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            scan = grill.scan_sessions(data_dir=self.data_dir)
+            slugs = grill.all_session_slugs(data_dir=self.data_dir)
+            sessions = grill.all_sessions(data_dir=self.data_dir)
+        self.assertEqual([p.name for p, _ in scan["non_sessions"]], ["other-tool.json"])
+        self.assertEqual(scan["sessions"], [])
+        self.assertEqual(slugs, [])
+        self.assertEqual(sessions, [])
+        self.assertIn("other-tool.json", err.getvalue())
+
+    def test_all_sessions_warns_and_skips_non_session_file(self) -> None:
+        slug = self.new_session()
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text("[{\"probe\": true}]")
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            sessions = grill.all_sessions(data_dir=self.data_dir)
+        self.assertEqual([s["slug"] for s in sessions], [slug])
+        self.assertIn(str(probe), err.getvalue())
+        self.assertNotIn("skipping unreadable grill session", err.getvalue())
+
+    def test_all_session_slugs_excludes_non_sessions_but_keeps_damaged(self) -> None:
+        slug = self.new_session()
+        (self.data_dir / "probe-results.json").write_text("[{\"probe\": true}]")
+        (self.data_dir / "broken-session.json").write_text("{not json")
+        (self.data_dir / "My Session.json").write_text(
+            json.dumps(self._session_dict("my-session"))
+        )
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            slugs = grill.all_session_slugs(data_dir=self.data_dir)
+        self.assertEqual(slugs, sorted([slug, "broken-session"]))
+        self.assertIn("probe-results.json", err.getvalue())
+        self.assertIn("My Session.json", err.getvalue())
+
+    def test_cmd_list_ignores_stray_json_list(self) -> None:
+        slug = self.new_session()
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text("[{\"probe\": true}]")
+        out = io.StringIO()
+        err = io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", err):
+            grill.cmd_list(ns())
+        lines = out.getvalue().strip().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith(slug))
+        self.assertIn(str(probe), err.getvalue())
+
+    def test_resolve_slug_substring_ignores_stray_json_list(self) -> None:
+        with patch("sys.stderr", io.StringIO()):
+            grill.cmd_new(ns(json=json.dumps({"topic": "Probe work", "slug": "probe-work"})))
+        probe = self.data_dir / "probe-results.json"
+        probe.write_text("[{\"probe\": true}]")
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            resolved = grill._resolve_slug("probe", "show")
+        self.assertEqual(resolved, "probe-work")
+        self.assertIn(str(probe), err.getvalue())
+
+    def test_resolve_slug_miss_does_not_offer_non_session_name(self) -> None:
+        with patch("sys.stderr", io.StringIO()):
+            grill.cmd_new(ns(json=json.dumps({"topic": "Real work", "slug": "real-work"})))
+        (self.data_dir / "probe-results.json").write_text("[{\"probe\": true}]")
+        err = io.StringIO()
+        with patch("sys.stderr", err), self.assertRaises(SystemExit):
+            grill._resolve_slug("zzz", "show")
+        have_lines = [line for line in err.getvalue().splitlines() if "real-work" in line]
+        self.assertEqual(len(have_lines), 1)
+        self.assertIn("real-work", have_lines[0])
+        self.assertNotIn("probe-results", have_lines[0])
+
+    @pytest.mark.regression(
+        "grill-open-session-non-utf8-damaged",
+        "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+    )
+    def test_open_session_non_utf8_raises_session_file_error(self) -> None:
+        bad_utf8 = self.data_dir / "bad-utf8.json"
+        bad_utf8.write_bytes(b"\xff\xfe not utf8")
+        with self.assertRaises(grill.SessionFileError):
+            grill.open_session("bad-utf8", data_dir=self.data_dir)
 
 
 class ServiceDataDirInjectionTests(unittest.TestCase):

@@ -67,11 +67,12 @@ Service API
   store afresh, so a dry run followed by a write on the same list reports the
   same numbers as the write alone.
 
-  Session completeness is the CLI adapter's job: ``main()`` loads sessions via
-  ``grill.all_sessions()`` — which skips an unreadable session with a warning
-  rather than failing — and refuses to run at all when the count of loaded
-  sessions is below the count of session files on disk, because a skipped
-  session is indistinguishable from a deleted one to the supersede pass. A
+  Session completeness is the CLI adapter's job: ``main()`` classifies the
+  store with ``grill.scan_sessions()`` and refuses to run when it reports any
+  damaged session candidate, because a skipped session is indistinguishable
+  from a deleted one to the supersede pass; non-session ``*.json`` files
+  parked in the store (a probe-results list, say) are reported on stderr and
+  ignored instead of blocking the run. A
   library caller passes its own list and owns that guarantee: hand it a partial
   list and you can supersede registry records whose source sessions are fine.
   The old-directory refusal above is likewise CLI-only; a library caller that
@@ -183,8 +184,8 @@ BUCKETS = (AUTO_PROMOTE, NEEDS_REVIEW, PENDING_VERIFICATION, SCHEMA_ANOMALY)
 # ── data model ───────────────────────────────────────────────────────────────
 #
 # Grill's session shape is imported above rather than restated here:
-# ``grill.Session`` is the schema, and loading it through
-# ``grill.all_sessions()`` is what keeps this consumer from breaking when that
+# ``grill.Session`` is the schema, and loading sessions through
+# ``grill.scan_sessions()`` is what keeps this consumer from breaking when that
 # schema evolves. ``RegistryRecord`` stays defined here because this module owns
 # the decision registry format.
 
@@ -723,15 +724,14 @@ def _main() -> None:
         print_search_results(results, args.json, quiet=getattr(args, "quiet", False))
         return
 
-    # grill.all_sessions() is tolerant by design (a corrupt or wrong-version
-    # session is skipped with a warning), which is right for a read API and
-    # wrong for this pass unguarded: a skipped session looks exactly like a
-    # deleted one to the supersede pass, so --apply would flip still-valid
-    # records to "superseded" off a partial read. all_session_slugs() globs the
-    # same `*.json` in the same call (and the decision registry is a subdirectory,
-    # which that glob does not recurse into), so a count difference can only
-    # mean a file failed to open. Refuse both modes rather than preview a
-    # misleading report.
+    # grill.scan_sessions() classifies each *.json entry in the store by name
+    # and shape: readable sessions, damaged session candidates, and non-session
+    # files (a probe-results list parked there). A damaged candidate looks
+    # exactly like a deleted session to the supersede pass, so --apply would
+    # flip still-valid records to "superseded" off a partial read; refuse both
+    # modes rather than preview a misleading report. Non-sessions are warned
+    # about and left out of the counts, so they never block the run. The scan
+    # does not recurse into the decision_registry subdirectory.
     # --apply reads the sessions and the store and then writes the store, so
     # the whole operation runs inside one migration scope: nothing may move
     # between the read and the write. A dry run only reads and takes none.
@@ -741,11 +741,13 @@ def _main() -> None:
         data_dir = args.data_dir if args.data_dir is not None else _data_dir()
         # Inside the --apply lock scope, so it cannot race the install-time move.
         registry_dir = _registry_dir_or_exit(data_dir)
-        slugs = grill.all_session_slugs(data_dir)
-        sessions = grill.all_sessions(data_dir=data_dir)
-        if len(sessions) != len(slugs):
+        scan = grill.scan_sessions(data_dir=data_dir)
+        grill.warn_store_scan(scan)
+        sessions = [session for _, session in scan["sessions"]]
+        if scan["damaged"]:
+            damaged = len(scan["damaged"])
             print(
-                f"Error: {len(slugs) - len(sessions)} of {len(slugs)} grill session "
+                f"Error: {damaged} of {damaged + len(sessions)} grill session "
                 f"file(s) in {data_dir} could not be read; refusing to run.",
                 file=sys.stderr,
             )

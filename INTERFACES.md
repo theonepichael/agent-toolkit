@@ -912,6 +912,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `class Decision(TypedDict)` — One decision point within a grill session.
   - `class Session(TypedDict)` — A grill session as stored at ``<session store>/<slug>.json``.
   - `class DecisionPatch(TypedDict, total=False)` — Partial-update payload for the decision-mutation service functions.
+  - `class StoreScan(TypedDict)` — Result of classifying a session store's ``*.json`` entries.
 - Public functions:
   - `today() -> str` — Return today's date as an ISO-8601 string (``YYYY-MM-DD``).
   - `now() -> str` — Return the current local time as a full ISO-8601 timestamp.
@@ -924,8 +925,10 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `load_session(slug: str) -> Session` — Load one session by slug, rendering service errors for the CLI.
   - `ensure_data_dir(data_dir: Path | None = None) -> None` — Create the grill data directory if it is missing.
   - `save_session(session: Session, data_dir: Path | None = None) -> None` — Atomically persist ``session`` to its slug-derived path.
-  - `all_session_slugs(data_dir: Path | None = None) -> list[str]` — Return every session slug on disk, sorted, or ``[]`` if none exist.
-  - `all_sessions(*, data_dir: Path | None = None) -> list[Session]` — Bulk-load every readable session, sorted by slug.
+  - `scan_sessions(*, data_dir: Path | None = None) -> StoreScan` — Classify every ``*.json`` entry in the session store by name and shape.
+  - `warn_store_scan(scan: StoreScan) -> None` — Print one stderr diagnostic per entry :func:`scan_sessions` excluded.
+  - `all_session_slugs(data_dir: Path | None = None) -> list[str]` — Return every session-candidate slug on disk, sorted, or ``[]`` if none.
+  - `all_sessions(*, data_dir: Path | None = None) -> list[Session]` — Bulk-load every readable session, sorted by file name.
   - `session_lock(slug: str, *, data_dir: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over one session's read-modify-write cycle.
   - `resolve_session(arg: str | None, context: str) -> Session` — Resolve ``--session`` (see :func:`_resolve_slug`) and load it.
   - `find_decision(session: Session, decision_id: str, context: str) -> Decision` — Find a decision by id within a session (CLI contract: exits on miss).
