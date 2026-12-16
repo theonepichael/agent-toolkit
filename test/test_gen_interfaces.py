@@ -13,6 +13,8 @@ Nothing here imports or executes a harness module; every fixture is a string
 parsed with ast.parse, exactly as the generator does it.
 """
 
+from __future__ import annotations
+
 import ast
 import json
 import re
@@ -53,6 +55,11 @@ def subcommand(spec: gi.CliSpec, name: str) -> gi.Subcommand:
     raise AssertionError(
         f"no subcommand {name!r} in {[s.name for s in spec.subcommands]}"
     )
+
+
+def states_of(source: str) -> tuple[list[gi.DeclaredState], str | None]:
+    """Extract declared failure states from a source fixture."""
+    return gi.extract_declared_states(parse(source))
 
 
 class TextHelperTests(unittest.TestCase):
@@ -400,6 +407,36 @@ FLAT_HANDLER_FIXTURE = """
         parser.add_argument("--verbose", action="store_true")
 """
 
+CONVERTED_FIXTURE = """
+    import failure_contract
+
+
+    class Outcome(StrEnum):
+        GOOD = "good"
+        BAD = "bad"
+        INTERRUPTED = "interrupted"
+        UNCLASSIFIED = "unclassified"
+
+
+    _ADVICE = {
+        Outcome.GOOD: "nothing",
+        Outcome.BAD: "fix",
+        Outcome.INTERRUPTED: "rerun",
+        Outcome.UNCLASSIFIED: "report",
+    }
+    _FALLBACK = frozenset({Outcome.BAD})
+
+
+    def _run():
+        pass
+
+
+    def main():
+        failure_contract.run_command(
+            "fixture", _run, advice=_ADVICE, fallback_states=_FALLBACK
+        )
+"""
+
 
 class HandlerMatchingTests(unittest.TestCase):
     """Leaf-vs-group handler docstring matching (contract-fingerprint feature)."""
@@ -472,9 +509,17 @@ class FingerprintTests(unittest.TestCase):
         self.tree = parse(HANDLER_FIXTURE)
         self.docstrings, _ = gi.match_leaf_handlers(self.tree, self.cli)
 
-    def fp(self, exit_codes: list[int] | None = None) -> list[str]:
+    def fp(
+        self,
+        exit_codes: list[int] | None = None,
+        failure_states: list[gi.DeclaredState] | None = None,
+    ) -> list[str]:
         return gi.fingerprint_lines(
-            self.cli, self.docstrings, "module purpose text", exit_codes or [0, 1]
+            self.cli,
+            self.docstrings,
+            "module purpose text",
+            exit_codes or [0, 1],
+            failure_states or [],
         )
 
     def test_subcommand_help_text_contributes_a_line(self) -> None:
@@ -503,6 +548,36 @@ class FingerprintTests(unittest.TestCase):
         self.assertIn("0", exit_lines[0])
         self.assertIn("1", exit_lines[0])
         self.assertIn("3", exit_lines[0])
+
+    def test_failure_states_add_one_json_line(self) -> None:
+        states = [gi.DeclaredState("bad", True), gi.DeclaredState("ok", False)]
+        lines = self.fp(failure_states=states)
+        state_lines = [line for line in lines if "failure states" in line]
+        self.assertEqual(len(state_lines), 1)
+        self.assertIn('"bad"', state_lines[0])
+        self.assertIn("true", state_lines[0])
+
+    def test_renaming_a_state_changes_the_fingerprint(self) -> None:
+        a = self.fp(failure_states=[gi.DeclaredState("bad", False)])
+        b = self.fp(failure_states=[gi.DeclaredState("bad2", False)])
+        self.assertNotEqual(a, b)
+
+    def test_toggling_fallback_changes_the_fingerprint(self) -> None:
+        a = self.fp(failure_states=[gi.DeclaredState("bad", False)])
+        b = self.fp(failure_states=[gi.DeclaredState("bad", True)])
+        self.assertNotEqual(a, b)
+
+    def test_state_fingerprint_lines_omits_cli_lines(self) -> None:
+        # The no-CLI path for a converted script fingerprints only exit codes
+        # and states — a hand-rolled argv dispatch still gets state coverage.
+        lines = gi.state_fingerprint_lines(
+            [1, 3], [gi.DeclaredState("bad", True), gi.DeclaredState("ok", False)]
+        )
+        self.assertEqual(lines[0], "exit codes: 1, 3")
+        self.assertEqual(
+            json.loads(lines[1].partition(": ")[2]),
+            [["bad", True], ["ok", False]],
+        )
 
     def test_reformatting_help_text_does_not_change_the_fingerprint(self) -> None:
         cli_a = cli_of(HANDLER_FIXTURE)
@@ -701,6 +776,204 @@ class ModuleFactExtractionTests(unittest.TestCase):
     def test_raised_system_exit_counts_as_an_exit_code(self) -> None:
         tree = parse("def f():\n    raise SystemExit(2)\n")
         self.assertEqual(gi.extract_exit_codes(tree), [2])
+
+    def test_exit_codes_include_contract_constructors(self) -> None:
+        tree = parse(
+            """
+            import failure_contract
+
+            def f():
+                raise failure_contract.FailureExit(3, "x")
+                raise failure_contract.DeclaredResult(7)
+            """
+        )
+        self.assertEqual(gi.extract_exit_codes(tree), [3, 7])
+
+    def test_exit_codes_read_constructor_keyword_code(self) -> None:
+        tree = parse(
+            """
+            import failure_contract
+
+            def f():
+                raise failure_contract.FailureExit(code=4, state="x")
+            """
+        )
+        self.assertEqual(gi.extract_exit_codes(tree), [4])
+
+    def test_exit_codes_ignore_unrelated_same_name_constructor(self) -> None:
+        tree = parse(
+            """
+            import failure_contract
+
+            class FailureExit(Exception):
+                pass
+
+            def f():
+                raise FailureExit(9)
+                raise failure_contract.FailureExit(3, "x")
+            """
+        )
+        self.assertEqual(gi.extract_exit_codes(tree), [3])
+
+    def test_declared_states_reads_a_converted_script(self) -> None:
+        states, error = states_of(CONVERTED_FIXTURE)
+        self.assertIsNone(error)
+        self.assertEqual(
+            [(s.value, s.fallback) for s in states],
+            [
+                ("bad", True),
+                ("good", False),
+                ("interrupted", False),
+                ("unclassified", False),
+            ],
+        )
+
+    def test_declared_states_none_when_not_converted(self) -> None:
+        states, error = states_of("def f():\n    return 1\n")
+        self.assertEqual(states, [])
+        self.assertIsNone(error)
+
+    def test_declared_states_reads_a_shared_state(self) -> None:
+        states, error = states_of(
+            """
+            import failure_contract
+
+            _ADVICE = {
+                failure_contract.SharedState.USAGE: "correct the command",
+                failure_contract.SharedState.INTERRUPTED: "rerun",
+                failure_contract.SharedState.UNCLASSIFIED: "report",
+            }
+            _FALLBACK = frozenset({failure_contract.SharedState.USAGE})
+
+
+            def _run():
+                pass
+
+
+            def main():
+                failure_contract.run_command(
+                    "fixture", _run, advice=_ADVICE, fallback_states=_FALLBACK
+                )
+            """
+        )
+        self.assertIsNone(error)
+        self.assertEqual(
+            [(s.value, s.fallback) for s in states],
+            [
+                ("interrupted", False),
+                ("unclassified", False),
+                ("usage", True),
+            ],
+        )
+
+    def test_declared_states_errors(self) -> None:
+        cases = {
+            "from-import": CONVERTED_FIXTURE.replace(
+                "import failure_contract", "from failure_contract import run_command"
+            ).replace("failure_contract.", ""),
+            "aliased import": CONVERTED_FIXTURE.replace(
+                "import failure_contract", "import failure_contract as fc"
+            ).replace("failure_contract.", "fc."),
+            "advice is a call": CONVERTED_FIXTURE.replace(
+                "advice=_ADVICE", "advice=_build_advice()"
+            ),
+            "unresolvable key": CONVERTED_FIXTURE.replace(
+                'Outcome.GOOD: "nothing",', 'compute_key(): "nothing",'
+            ),
+            "empty advice": (
+                """
+                import failure_contract
+
+                _ADVICE = {}
+
+
+                def _run():
+                    pass
+
+
+                def main():
+                    failure_contract.run_command("fixture", _run, advice=_ADVICE)
+                """
+            ),
+            "self-referential advice": (
+                """
+                import failure_contract
+
+                _ADVICE = _ADVICE
+
+
+                def _run():
+                    pass
+
+
+                def main():
+                    failure_contract.run_command("fixture", _run, advice=_ADVICE)
+                """
+            ),
+            "run_command aliased": (
+                """
+                import failure_contract
+
+                invoke = failure_contract.run_command
+
+
+                def main():
+                    invoke("fixture", None, advice={})
+                """
+            ),
+            "more than one call": (
+                """
+                import failure_contract
+
+
+                class Outcome(StrEnum):
+                    INTERRUPTED = "interrupted"
+                    UNCLASSIFIED = "unclassified"
+
+
+                _ADVICE = {
+                    Outcome.INTERRUPTED: "rerun",
+                    Outcome.UNCLASSIFIED: "report",
+                }
+
+
+                def _run():
+                    pass
+
+
+                def main():
+                    failure_contract.run_command("fixture", _run, advice=_ADVICE)
+
+
+                def main2():
+                    failure_contract.run_command("fixture", _run, advice=_ADVICE)
+                """
+            ),
+            "**kwargs": CONVERTED_FIXTURE.replace(
+                "advice=_ADVICE, fallback_states=_FALLBACK", "**kwargs"
+            ),
+            "advice assigned twice": (
+                """
+                import failure_contract
+
+                _ADVICE = {}
+                _ADVICE = {}
+
+
+                def _run():
+                    pass
+
+
+                def main():
+                    failure_contract.run_command("fixture", _run, advice=_ADVICE)
+                """
+            ),
+        }
+        for name, source in cases.items():
+            with self.subTest(name=name):
+                states, error = states_of(source)
+                self.assertEqual(states, [])
+                self.assertIsNotNone(error)
 
     def test_path_constants_follow_derivation_chains(self) -> None:
         tree = parse(
@@ -1077,6 +1350,20 @@ class RealSourceTests(unittest.TestCase):
             encoding="utf-8"
         )
         self.assertIsNone(gi.extract_cli(ast.parse(source), ""))
+
+    def test_adversarial_review_declares_its_states(self) -> None:
+        links = gi.load_link_table(REPO_ROOT)
+        module = gi.analyze_module(
+            REPO_ROOT / gi.SCRIPTS_DIR / "adversarial_review.py",
+            REPO_ROOT,
+            set(),
+            links,
+        )
+        self.assertIsNone(module.declared_states_error)
+        self.assertEqual(len(module.declared_states), 18)
+        fallback = sorted(s.value for s in module.declared_states if s.fallback)
+        self.assertEqual(fallback, ["eligible-exhausted", "no-backend"])
+        self.assertIn(1, module.exit_codes)
 
 
 DEV_STATUS_START_FIXTURE = """
@@ -1537,6 +1824,150 @@ class ContractFingerprintTests(unittest.TestCase):
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertIn("contract", result.stderr.lower())
             self.assertIn("update-fingerprints", result.stderr)
+
+    def _write_converted_repo(self, root: Path, bad_value: str = "bad") -> None:
+        scripts = root / gi.SCRIPTS_DIR
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / "foo.py").write_text(
+            textwrap.dedent(
+                f'''\
+                #!/usr/bin/env python3
+                """foo.py — test fixture."""
+                import argparse
+                import failure_contract
+
+
+                class Outcome(StrEnum):
+                    BAD = "{bad_value}"
+                    INTERRUPTED = "interrupted"
+                    UNCLASSIFIED = "unclassified"
+
+
+                _ADVICE = {{
+                    Outcome.BAD: "fix it",
+                    Outcome.INTERRUPTED: "rerun",
+                    Outcome.UNCLASSIFIED: "report it",
+                }}
+
+
+                def cmd_run(args) -> None:
+                    """Run it."""
+
+
+                def main() -> None:
+                    parser = argparse.ArgumentParser(prog="foo")
+                    sub = parser.add_subparsers(dest="command")
+                    run = sub.add_parser("run", help="run it")
+                    run.add_argument("--slow", action="store_true")
+                    failure_contract.run_command(
+                        "foo", lambda: None, advice=_ADVICE
+                    )
+
+
+                if __name__ == "__main__":
+                    main()
+                '''
+            ),
+            encoding="utf-8",
+        )
+        commands = root / "claude" / "commands"
+        commands.mkdir(parents=True, exist_ok=True)
+        (commands / "foo.md").write_text(
+            "Use `foo.py run --slow` to go.\n", encoding="utf-8"
+        )
+        for harness in ("copilot", "opencode", "agy"):
+            (root / harness).mkdir(exist_ok=True)
+
+    def _run_generator(self, root: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [
+                sys.executable,
+                str(REPO_ROOT / gi.SCRIPTS_DIR / "gen_interfaces.py"),
+                *args,
+                "--repo-root",
+                str(root),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    @pytest.mark.allow_real_subprocess
+    def test_state_rename_makes_check_exit_3_end_to_end(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_converted_repo(root)
+            update = self._run_generator(root, "--update-fingerprints")
+            self.assertEqual(update.returncode, 0, update.stderr)
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+            baseline = self._run_generator(root, "--check")
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+
+            self._write_converted_repo(root, bad_value="bad2")
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+            drifted = self._run_generator(root, "--check")
+            self.assertEqual(drifted.returncode, 3, drifted.stderr)
+            self.assertIn("failure states", drifted.stderr)
+            self.assertIn("update-fingerprints", drifted.stderr)
+
+            recorded = json.loads(
+                (root / gi.CONTRACT_FINGERPRINTS_PATH).read_text(encoding="utf-8")
+            )
+            self.assertTrue(
+                any("failure states" in line for line in recorded["foo.py"])
+            )
+
+            self._run_generator(root, "--update-fingerprints")
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+            restored = self._run_generator(root, "--check")
+            self.assertEqual(restored.returncode, 0, restored.stderr)
+
+    @pytest.mark.allow_real_subprocess
+    def test_unreadable_declaration_exits_3_and_preserves_baseline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_converted_repo(root)
+            self._run_generator(root, "--update-fingerprints")
+            before = (root / gi.CONTRACT_FINGERPRINTS_PATH).read_bytes()
+
+            source = scripts_path(root, "foo.py").read_text(encoding="utf-8")
+            scripts_path(root, "foo.py").write_text(
+                source.replace("advice=_ADVICE", "advice=_build()"), encoding="utf-8"
+            )
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+
+            check = self._run_generator(root, "--check")
+            self.assertEqual(check.returncode, 3, check.stderr)
+            self.assertIn("unreadable", check.stderr.lower())
+
+            update = self._run_generator(root, "--update-fingerprints")
+            self.assertEqual(update.returncode, 3, update.stderr)
+            after = (root / gi.CONTRACT_FINGERPRINTS_PATH).read_bytes()
+            self.assertEqual(before, after)
+
+    def test_check_fingerprints_fingerprints_a_doc_named_no_cli_module(self) -> None:
+        # A doc-named script with no argparse model is still fingerprinted
+        # through the state-only path, not silently dropped like a library.
+        module = gi.ModuleInterface(
+            relpath="agent-scripts/foo.py",
+            purpose="foo",
+            exit_codes=[1],
+            declared_states=[gi.DeclaredState("bad", False)],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = gi.check_contract_fingerprints(
+                Path(tmp), [module], {"foo.py": {}}
+            )
+        self.assertEqual(len(problems), 1)
+        self.assertEqual(problems[0].kind, "mismatch")
 
 
 class SkillMentionTests(unittest.TestCase):

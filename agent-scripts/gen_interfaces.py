@@ -57,7 +57,10 @@ without --check); 2 bad usage or unreadable input; 3 --check found a doc's
 shown command example drifted from its script's real CLI contract, or a
 script's recorded contract fingerprint no longer matches its live behavior
 (fix: edit the named doc(s), or run --update-fingerprints after reading the
-diff — never regenerate INTERFACES.md to fix this).
+diff — never regenerate INTERFACES.md to fix this), or a converted script's
+failure-state declaration cannot be read statically (fix the declaration in
+the script source); --update-fingerprints also exits 3 in that last case
+rather than overwriting the recorded baseline.
 
 Requires Python 3.12+.
 """
@@ -75,6 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import cli_common
+import failure_contract
 import harness_spec
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -185,6 +189,14 @@ LinkTable = dict[str, list[LinkTarget]]
 
 
 @dataclass
+class DeclaredState:
+    """One failure state a converted script declares, plus its fallback flag."""
+
+    value: str
+    fallback: bool = False
+
+
+@dataclass
 class ModuleInterface:
     """Everything statically known about one Python module."""
 
@@ -198,6 +210,8 @@ class ModuleInterface:
     env_vars: list[str] = field(default_factory=list)
     path_constants: list[str] = field(default_factory=list)
     exit_codes: list[int] = field(default_factory=list)
+    declared_states: list[DeclaredState] = field(default_factory=list)
+    declared_states_error: str | None = None
     internal_imports: list[str] = field(default_factory=list)
     exceptions: list[ApiSymbol] = field(default_factory=list)
     classes: list[ApiSymbol] = field(default_factory=list)
@@ -699,11 +713,17 @@ def match_leaf_handlers(
     return docstrings, unmatched
 
 
+def _failure_states_json(states: Sequence[DeclaredState]) -> str:
+    """Encode declared states unambiguously as a sorted JSON pair list."""
+    return json.dumps(sorted([state.value, state.fallback] for state in states))
+
+
 def fingerprint_lines(
     cli: CliSpec,
     leaf_docstrings: dict[tuple[str, ...], str],
     module_purpose: str,
     exit_codes: list[int],
+    failure_states: Sequence[DeclaredState] = (),
 ) -> list[str]:
     """Render a script's behavior-carrying CLI surface as sorted, diffable lines.
 
@@ -738,8 +758,26 @@ def fingerprint_lines(
     else:
         lines.append(f"module docstring: {inline(module_purpose)}")
 
-    lines.append("exit codes: " + ", ".join(str(code) for code in sorted(exit_codes)))
+    lines.extend(state_fingerprint_lines(exit_codes, failure_states))
     return sorted(lines)
+
+
+def state_fingerprint_lines(
+    exit_codes: Sequence[int], failure_states: Sequence[DeclaredState]
+) -> list[str]:
+    """Fingerprint a converted script's states and exit codes only (no CLI model)."""
+    lines = ["exit codes: " + ", ".join(str(code) for code in sorted(exit_codes))]
+    if failure_states:
+        lines.append("failure states: " + _failure_states_json(failure_states))
+    return sorted(lines)
+
+
+def render_declared_states(states: Sequence[DeclaredState]) -> list[str]:
+    """Render declared states as sorted Markdown labels, fallback states marked."""
+    return [
+        f"`{state.value}`" + (" (fallback)" if state.fallback else "")
+        for state in sorted(states, key=lambda s: (s.value, s.fallback))
+    ]
 
 
 # ── module-wide extraction ───────────────────────────────────────────────────
@@ -894,25 +932,265 @@ def extract_env_vars(tree: ast.Module) -> list[str]:
     return sorted(found)
 
 
+def _single_top_level_assignment(tree: ast.Module, name: str) -> ast.expr | None:
+    """The value ``name`` is assigned at top level, or None unless exactly once.
+
+    The narrow declaration form reads one name bound exactly once at module top
+    level; a name assigned zero times, or more than once, is unreadable rather
+    than guessed at.
+    """
+    value: ast.expr | None = None
+    count = 0
+    for node in tree.body:
+        targets: list[ast.Name] = []
+        assigned: ast.expr | None = None
+        if (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            targets = [node.target]
+            assigned = node.value
+        elif isinstance(node, ast.Assign):
+            targets = [t for t in node.targets if isinstance(t, ast.Name)]
+            assigned = node.value
+        for target in targets:
+            if target.id == name:
+                count += 1
+                value = assigned
+    return value if count == 1 else None
+
+
+def _local_enum_member_value(
+    tree: ast.Module, class_name: str, member: str
+) -> str | None:
+    """The string value of a member of a module-level StrEnum, or None."""
+    for node in tree.body:
+        if not isinstance(node, ast.ClassDef) or node.name != class_name:
+            continue
+        if not any(attr_path(base).split(".")[-1] == "StrEnum" for base in node.bases):
+            return None
+        for statement in node.body:
+            if (
+                isinstance(statement, ast.Assign)
+                and len(statement.targets) == 1
+                and isinstance(statement.targets[0], ast.Name)
+                and statement.targets[0].id == member
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                return statement.value.value
+    return None
+
+
+def _shared_state_value(member: str) -> str | None:
+    """The string value of a ``failure_contract.SharedState`` member, or None."""
+    try:
+        return failure_contract.SharedState[member].value
+    except KeyError:
+        return None
+
+
+def _resolve_enum_state(node: ast.expr, tree: ast.Module) -> str | None:
+    """Resolve an advice/fallback element to a state string, or None.
+
+    Only two forms count: a local ``StrEnum`` member (``Outcome.BAD``) and a
+    shared state (``failure_contract.SharedState.USAGE``). Anything else is
+    unreadable.
+    """
+    if not isinstance(node, ast.Attribute):
+        return None
+    if isinstance(node.value, ast.Attribute) and attr_path(node.value) == (
+        "failure_contract.SharedState"
+    ):
+        return _shared_state_value(node.attr)
+    if isinstance(node.value, ast.Name):
+        return _local_enum_member_value(tree, node.value.id, node.attr)
+    return None
+
+
+def _resolve_fallback(expr: ast.expr, tree: ast.Module) -> set[str] | None:
+    """Resolve ``frozenset({Enum.MEMBER, ...})`` to a set of state strings, or None."""
+    if not (
+        isinstance(expr, ast.Call)
+        and isinstance(expr.func, ast.Name)
+        and expr.func.id == "frozenset"
+    ):
+        return None
+    if len(expr.args) != 1 or expr.keywords or not isinstance(expr.args[0], ast.Set):
+        return None
+    states: set[str] = set()
+    for element in expr.args[0].elts:
+        state = _resolve_enum_state(element, tree)
+        if state is None:
+            return None
+        states.add(state)
+    return states
+
+
+def extract_declared_states(tree: ast.Module) -> tuple[list[DeclaredState], str | None]:
+    """Return a converted script's declared failure states, or an error string.
+
+    The one supported declaration form::
+
+        import failure_contract
+        _ADVICE = {SomeStrEnum.MEMBER: "...",
+                   failure_contract.SharedState.USAGE: "..."}
+        _FALLBACK = frozenset({SomeStrEnum.MEMBER})
+        failure_contract.run_command("x", f, advice=_ADVICE, fallback_states=_FALLBACK)
+
+    ``([], None)`` means the module does not adopt the wrapper; ``(states,
+    None)`` means it is converted and readable; ``([], error)`` means it is
+    converted but its declaration cannot be read statically — never a silent
+    empty state list for a converted script.
+    """
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module == "failure_contract":
+            return (
+                [],
+                "import failure_contract unaliased, not `from failure_contract import ...`",
+            )
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "failure_contract" and alias.asname:
+                    return (
+                        [],
+                        "import failure_contract unaliased, not `import failure_contract as ...`",
+                    )
+
+    refs = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and attr_path(node) == "failure_contract.run_command"
+    ]
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and attr_path(node.func) == "failure_contract.run_command"
+    ]
+    call_func_ids = {id(node.func) for node in calls}
+    if any(id(node) not in call_func_ids for node in refs):
+        return [], "failure_contract.run_command is referenced but not called directly"
+    if not calls:
+        return [], None
+    if len(calls) > 1:
+        return (
+            [],
+            "more than one failure_contract.run_command call is not yet supported",
+        )
+    call = calls[0]
+    if any(keyword.arg is None for keyword in call.keywords):
+        return (
+            [],
+            "the wrapper call unpacks **kwargs, which can hide advice/fallback_states",
+        )
+    kwargs = keyword_map(call)
+
+    advice_expr = kwargs.get("advice")
+    if advice_expr is None:
+        return [], "the wrapper call has no advice= argument"
+    if not isinstance(advice_expr, ast.Name):
+        return [], "advice= must be a module-level name, not an inline value"
+    advice_value = _single_top_level_assignment(tree, advice_expr.id)
+    if advice_value is None:
+        return (
+            [],
+            f"the advice mapping {advice_expr.id!r} is not assigned exactly once at top level",
+        )
+    if not isinstance(advice_value, ast.Dict):
+        return [], f"the advice mapping {advice_expr.id!r} is not a literal dict"
+    advice_keys: list[str] = []
+    for key in advice_value.keys:
+        if key is None:
+            return [], f"the advice mapping {advice_expr.id!r} unpacks **items"
+        state = _resolve_enum_state(key, tree)
+        if state is None:
+            return (
+                [],
+                f"an advice key in {advice_expr.id!r} is not a StrEnum member or shared state",
+            )
+        advice_keys.append(state)
+
+    fallback_expr = kwargs.get("fallback_states")
+    fallback: set[str] = set()
+    if fallback_expr is not None:
+        if not isinstance(fallback_expr, ast.Name):
+            return (
+                [],
+                "fallback_states= must be a module-level name, not an inline value",
+            )
+        fallback_value = _single_top_level_assignment(tree, fallback_expr.id)
+        if fallback_value is None:
+            return (
+                [],
+                f"the fallback set {fallback_expr.id!r} is not assigned exactly once at top level",
+            )
+        resolved = _resolve_fallback(fallback_value, tree)
+        if resolved is None:
+            return (
+                [],
+                f"the fallback set {fallback_expr.id!r} is not a frozenset of StrEnum members",
+            )
+        fallback = resolved
+
+    if not advice_keys:
+        return [], "the advice mapping is empty"
+
+    states_set = set(advice_keys)
+    states = [
+        DeclaredState(value=value, fallback=value in fallback)
+        for value in sorted(states_set)
+    ]
+    return states, None
+
+
+def _literal_code_arg(call: ast.Call) -> int | None:
+    """The literal integer code of a FailureExit/DeclaredResult call (positional or ``code=``)."""
+    if (
+        call.args
+        and isinstance(call.args[0], ast.Constant)
+        and isinstance(call.args[0].value, int)
+    ):
+        return call.args[0].value
+    for keyword in call.keywords:
+        if (
+            keyword.arg == "code"
+            and isinstance(keyword.value, ast.Constant)
+            and isinstance(keyword.value.value, int)
+        ):
+            return keyword.value.value
+    return None
+
+
 def extract_exit_codes(tree: ast.Module) -> list[int]:
-    """Collect the literal integer codes passed to ``sys.exit``/``SystemExit``.
+    """Collect the literal integer codes a module exits with.
 
     ``install.py`` raises ``SystemExit(2)`` rather than calling ``sys.exit``,
-    so both spellings count.
+    so both spellings count. A converted script classifies exits with
+    ``failure_contract.FailureExit``/``failure_contract.DeclaredResult``; their
+    literal code (first positional argument or ``code=`` keyword) counts too.
     """
     codes: set[int] = set()
     for node in ast.walk(tree):
-        if not (
-            isinstance(node, ast.Call)
-            and attr_path(node.func) in ("sys.exit", "SystemExit")
-        ):
+        if not isinstance(node, ast.Call):
             continue
-        if not node.args:
-            codes.add(0)
-        elif isinstance(node.args[0], ast.Constant) and isinstance(
-            node.args[0].value, int
+        name = attr_path(node.func)
+        if name in ("sys.exit", "SystemExit"):
+            if not node.args:
+                codes.add(0)
+            elif isinstance(node.args[0], ast.Constant) and isinstance(
+                node.args[0].value, int
+            ):
+                codes.add(node.args[0].value)
+        elif name in (
+            "failure_contract.FailureExit",
+            "failure_contract.DeclaredResult",
         ):
-            codes.add(node.args[0].value)
+            code = _literal_code_arg(node)
+            if code is not None:
+                codes.add(code)
     return sorted(codes)
 
 
@@ -1179,6 +1457,7 @@ def analyze_module(
     leaf_docstrings, unmatched_leaves = (
         match_leaf_handlers(tree, cli) if cli is not None else ({}, [])
     )
+    declared_states, declared_states_error = extract_declared_states(tree)
     return ModuleInterface(
         relpath=relpath,
         purpose=first_paragraph(module_doc) or "(no module docstring)",
@@ -1190,6 +1469,8 @@ def analyze_module(
         env_vars=extract_env_vars(tree),
         path_constants=extract_path_constants(tree),
         exit_codes=extract_exit_codes(tree),
+        declared_states=declared_states,
+        declared_states_error=declared_states_error,
         internal_imports=extract_internal_imports(tree, siblings - {path.stem}),
         exceptions=exceptions,
         classes=classes,
@@ -1270,6 +1551,15 @@ def render_module(module: ModuleInterface) -> list[str]:
         lines.append(
             "- Explicit exit codes: "
             + ", ".join(f"`{code}`" for code in module.exit_codes)
+        )
+    if module.declared_states_error:
+        lines.append(
+            f"- Failure states: (declaration unreadable: {module.declared_states_error})"
+        )
+    elif module.declared_states:
+        lines.append(
+            "- Failure states: "
+            + ", ".join(render_declared_states(module.declared_states))
         )
     if module.internal_imports:
         lines.append(
@@ -1780,44 +2070,65 @@ def check_contract_fingerprints(
 ) -> list[FingerprintProblem]:
     """Check every in-scope script's live fingerprint against the recorded one.
 
-    Scope is exactly ``coverage``'s keys — the same scripts
-    :func:`check_doc_drift` already found at least one doc invocation for,
-    never a separately maintained list. A script with an unmatched leaf
-    handler aborts before any fingerprint comparison for it, reported
-    distinctly from an ordinary mismatch (the fix is the extractor's naming
-    assumption, not a doc).
+    Scope is ``coverage``'s keys — the scripts :func:`check_doc_drift` found at
+    least one doc invocation for — never a separately maintained list. An
+    unreadable failure-state declaration is reported for every module, and a
+    script with an unmatched leaf handler aborts before any comparison, each
+    reported distinctly from an ordinary mismatch.
     """
     modules_by_name = {Path(module.relpath).name: module for module in modules}
     recorded = load_contract_fingerprints(repo_root)
     problems: list[FingerprintProblem] = []
+
+    for module in modules:
+        if not module.declared_states_error:
+            continue
+        problems.append(
+            FingerprintProblem(
+                script=Path(module.relpath).name,
+                kind="unreadable-declaration",
+                message=(
+                    f"[gen_interfaces] unreadable failure-state declaration for "
+                    f"`{Path(module.relpath).name}`: {module.declared_states_error} — "
+                    "fix the declaration in the script source, this is not a doc to re-read"
+                ),
+            )
+        )
+
     for script in sorted(coverage):
         module = modules_by_name.get(script)
-        if module is None or module.cli is None:
+        if module is None or module.declared_states_error:
             continue
         docs = sorted(coverage[script])
-        if module.unmatched_leaf_subcommands:
-            names = ", ".join(
-                " ".join(path) for path in module.unmatched_leaf_subcommands
-            )
-            problems.append(
-                FingerprintProblem(
-                    script=script,
-                    kind="unmatched-handler",
-                    message=(
-                        f"[gen_interfaces] contract-fingerprint extraction failed "
-                        f"for `{script}`: no cmd_<path> handler found for "
-                        f"subcommand(s) {names} — fix the extractor's naming "
-                        "assumption, this is not a doc to re-read"
-                    ),
+        if module.cli is None:
+            if not module.declared_states:
+                continue
+            live = state_fingerprint_lines(module.exit_codes, module.declared_states)
+        else:
+            if module.unmatched_leaf_subcommands:
+                names = ", ".join(
+                    " ".join(path) for path in module.unmatched_leaf_subcommands
                 )
+                problems.append(
+                    FingerprintProblem(
+                        script=script,
+                        kind="unmatched-handler",
+                        message=(
+                            f"[gen_interfaces] contract-fingerprint extraction failed "
+                            f"for `{script}`: no cmd_<path> handler found for "
+                            f"subcommand(s) {names} — fix the extractor's naming "
+                            "assumption, this is not a doc to re-read"
+                        ),
+                    )
+                )
+                continue
+            live = fingerprint_lines(
+                module.cli,
+                module.leaf_handler_docstrings,
+                module.purpose,
+                module.exit_codes,
+                module.declared_states,
             )
-            continue
-        live = fingerprint_lines(
-            module.cli,
-            module.leaf_handler_docstrings,
-            module.purpose,
-            module.exit_codes,
-        )
         stored = recorded.get(script)
         if stored == live:
             continue
@@ -1854,31 +2165,48 @@ def check_contract_fingerprints(
     return problems
 
 
+class _UnreadableDeclarationError(Exception):
+    """A converted script's failure-state declaration cannot be read statically."""
+
+
 def write_contract_fingerprints(repo_root: Path) -> dict[str, list[str]]:
     """Recompute and write ``contract_fingerprints.json`` for ``--update-fingerprints``.
 
-    Covers exactly the scripts :func:`check_doc_drift` finds a doc
-    invocation for (the same scope `--check` uses) — a script no longer
-    referenced by any doc drops out; one referenced for the first time is
-    added. A script with an unmatched leaf handler is skipped rather than
-    given an untrustworthy entry — `--check` keeps failing it with the
-    distinct unmatched-handler message until the extractor's assumption is
-    fixed.
+    Covers exactly the scripts :func:`check_doc_drift` finds a doc invocation
+    for, never a separately maintained list. A script with an unmatched leaf
+    handler is skipped; an unreadable failure-state declaration raises before
+    any write, so it never erases a recorded baseline.
     """
     links = load_link_table(repo_root)
     modules = load_repo_modules(repo_root, links)
+    for module in modules:
+        if module.declared_states_error:
+            raise _UnreadableDeclarationError(
+                f"unreadable failure-state declaration for "
+                f"`{Path(module.relpath).name}`: {module.declared_states_error} — "
+                "fix the declaration in the script source, not the docs"
+            )
     _, coverage = check_doc_drift(repo_root, modules)
     modules_by_name = {Path(module.relpath).name: module for module in modules}
     fingerprints: dict[str, list[str]] = {}
     for script in sorted(coverage):
         module = modules_by_name.get(script)
-        if module is None or module.cli is None or module.unmatched_leaf_subcommands:
+        if module is None:
+            continue
+        if module.cli is None:
+            if module.declared_states:
+                fingerprints[script] = state_fingerprint_lines(
+                    module.exit_codes, module.declared_states
+                )
+            continue
+        if module.unmatched_leaf_subcommands:
             continue
         fingerprints[script] = fingerprint_lines(
             module.cli,
             module.leaf_handler_docstrings,
             module.purpose,
             module.exit_codes,
+            module.declared_states,
         )
     path = repo_root / CONTRACT_FINGERPRINTS_PATH
     path.write_text(
@@ -2050,7 +2378,9 @@ def main() -> None:
         action="store_true",
         help=(
             "exit 3 (with a report on stderr) if a doc's shown command example "
-            "no longer matches its script, else exit 1 if the file on disk is stale"
+            "no longer matches its script, a script's contract fingerprint "
+            "drifted, or a converted script's failure-state declaration is "
+            "unreadable; else exit 1 if the file on disk is stale"
         ),
     )
     parser.add_argument(
@@ -2089,7 +2419,11 @@ def main() -> None:
     output = args.output or repo_root / OUTPUT_NAME
 
     if args.update_fingerprints:
-        written = write_contract_fingerprints(repo_root)
+        try:
+            written = write_contract_fingerprints(repo_root)
+        except _UnreadableDeclarationError as exc:
+            print(f"[gen_interfaces] {exc}", file=sys.stderr)
+            sys.exit(3)
         cli_common.qprint(
             f"[gen_interfaces] recorded contract fingerprints for {len(written)} "
             f"script(s) in {CONTRACT_FINGERPRINTS_PATH}",
@@ -2112,12 +2446,22 @@ def main() -> None:
                 )
             for fp_problem in fingerprint_problems:
                 print(fp_problem.message, file=sys.stderr)
-            print(
-                "[gen_interfaces] the script's real CLI contract is the source "
-                "of truth — update the doc(s) above, do not regenerate "
-                f"{output.name} to fix this",
-                file=sys.stderr,
+            has_doc_fix = bool(drift_problems) or any(
+                problem.kind == "mismatch" for problem in fingerprint_problems
             )
+            if has_doc_fix:
+                print(
+                    "[gen_interfaces] the script's real CLI contract is the source "
+                    "of truth — update the doc(s) above, do not regenerate "
+                    f"{output.name} to fix this",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    "[gen_interfaces] extraction failed — fix the script source, "
+                    "not the docs",
+                    file=sys.stderr,
+                )
             sys.exit(3)
         current = output.read_text(encoding="utf-8") if output.is_file() else ""
         if current == document:

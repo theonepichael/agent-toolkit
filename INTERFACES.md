@@ -150,6 +150,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`
+- Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `output-locked`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `unclassified`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
@@ -536,7 +537,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_footer(script: str, *, state: str, advice: str, fallback: bool) -> None` — Print the recovery step, then the one line that classifies the failure.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -645,19 +646,20 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
 - CLI (`argparse`): regenerate INTERFACES.md from the harness sources
   - `--quiet/-q`
   - `--verbose/-v`
-  - `--check` — exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, else exit 1 if the file on disk is stale
+  - `--check` — exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a converted script's failure-state declaration is unreadable; else exit 1 if the file on disk is stale
   - `--stdout` — print the document, write nothing
   - `--update-fingerprints` — recompute and record every in-scope script's contract fingerprint in contract_fingerprints.json, accepting its current behavior as the new baseline — run this only after re-reading the --check diff, never blind
   - `--repo-root` — repository root (default: inferred from this script's path)
   - `--output`
 - Explicit exit codes: `1`, `2`, `3`
-- Depends on: `cli_common.py`, `harness_spec.py`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`
 - Public classes:
   - `class CliArgument` — One ``add_argument`` call, reduced to what a reader needs.
   - `class Subcommand` — One ``add_parser`` call and the arguments attached to it.
   - `class CliSpec` — The argparse surface of a module.
   - `class ApiSymbol` — A public module-level function or class.
   - `class LinkTarget` — One ``links.toml`` destination for a repo file, plus the gates on it.
+  - `class DeclaredState` — One failure state a converted script declares, plus its fallback flag.
   - `class ModuleInterface` — Everything statically known about one Python module.
   - `class HelperSpec` — A module function that adds arguments to a parser passed as its first arg.
   - `class DocInvocation` — One doc's code-span example of running a target script.
@@ -684,9 +686,12 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
   - `extract_cli(tree: ast.Module, module_doc: str) -> CliSpec | None` — Extract the argparse surface, or ``None`` when the module has no CLI.
   - `leaf_subcommand_paths(subcommands: list[Subcommand]) -> set[tuple[str, ...]]` — Return the paths with no other subcommand nested under them.
   - `match_leaf_handlers(tree: ast.Module, cli: CliSpec) -> tuple[dict[tuple[str, ...], str], list[tuple[str, ...]]]` — Match every leaf subcommand to its ``cmd_<path>`` handler's docstring.
-  - `fingerprint_lines(cli: CliSpec, leaf_docstrings: dict[tuple[str, ...], str], module_purpose: str, exit_codes: list[int]) -> list[str]` — Render a script's behavior-carrying CLI surface as sorted, diffable lines.
+  - `fingerprint_lines(cli: CliSpec, leaf_docstrings: dict[tuple[str, ...], str], module_purpose: str, exit_codes: list[int], failure_states: Sequence[DeclaredState] = ()) -> list[str]` — Render a script's behavior-carrying CLI surface as sorted, diffable lines.
+  - `state_fingerprint_lines(exit_codes: Sequence[int], failure_states: Sequence[DeclaredState]) -> list[str]` — Fingerprint a converted script's states and exit codes only (no CLI model).
+  - `render_declared_states(states: Sequence[DeclaredState]) -> list[str]` — Render declared states as sorted Markdown labels, fallback states marked.
   - `extract_env_vars(tree: ast.Module) -> list[str]` — Collect the environment variable names the module reads.
-  - `extract_exit_codes(tree: ast.Module) -> list[int]` — Collect the literal integer codes passed to ``sys.exit``/``SystemExit``.
+  - `extract_declared_states(tree: ast.Module) -> tuple[list[DeclaredState], str | None]` — Return a converted script's declared failure states, or an error string.
+  - `extract_exit_codes(tree: ast.Module) -> list[int]` — Collect the literal integer codes a module exits with.
   - `extract_path_constants(tree: ast.Module) -> list[str]` — Collect module-level uppercase constants that name a filesystem location.
   - `extract_internal_imports(tree: ast.Module, siblings: set[str]) -> list[str]` — Collect imports that resolve to sibling modules in the same directory.
   - `extract_api(tree: ast.Module, cli: CliSpec | None) -> tuple[list[ApiSymbol], list[ApiSymbol], list[ApiSymbol], list[str]]` — Split module-level public definitions into exceptions/classes/functions.

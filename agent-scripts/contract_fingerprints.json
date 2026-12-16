@@ -36,6 +36,7 @@
     "arg review --text-only: \u2014 disable codebase exploration and run ungrounded text-only critique (default: False)",
     "arg review plan: (nargs: ?)",
     "exit codes: 1",
+    "failure states: [[\"author-family\", false], [\"config-error\", false], [\"eligible-exhausted\", true], [\"empty-diff\", false], [\"excluded\", false], [\"git-failed\", false], [\"image-capability\", false], [\"interrupted\", false], [\"invalid-request\", false], [\"isolation\", false], [\"no-backend\", true], [\"output-locked\", false], [\"payload-size\", false], [\"quarantined\", false], [\"quota-cooldown\", false], [\"round-cap\", false], [\"run-state\", false], [\"unclassified\", false]]",
     "handler bind-notes: Handle ``bind-notes``: stamp the notes file, print its path.",
     "handler check-notes: Handle ``check-notes``: print the binding status, always exit 0.",
     "handler detect: Handle ``detect``: print backend presence AND contract eligibility. Presence alone was misleading: an installed backend that cannot meet the isolation contract is never used, so reporting it as simply available invited the discovery to happen at the moment a critique was wanted rather than before. Each entry carries ``present``, ``eligible`` and, when ineligible, the ``reason``. ``--mode`` selects the contract view: ``text-only`` (default) or ``grounded`` (which also checks the per-mode read-reach override, so a backend that re-enables read tools under containment reports as unavailable for grounded mode when containment is unavailable, while staying eligible for text-only). The legacy boolean shape is preserved under each backend's ``present`` key so existing callers keep a one-line migration.",
@@ -156,7 +157,7 @@
     "module docstring: gen_adversarial_review.py \u2014 regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template."
   ],
   "gen_interfaces.py": [
-    "arg (top-level) --check: \u2014 exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, else exit 1 if the file on disk is stale",
+    "arg (top-level) --check: \u2014 exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a converted script's failure-state declaration is unreadable; else exit 1 if the file on disk is stale",
     "arg (top-level) --output: ",
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --repo-root: \u2014 repository root (default: inferred from this script's path)",
