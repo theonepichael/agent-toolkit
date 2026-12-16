@@ -2287,15 +2287,16 @@ worker_run_metrics.py — read-only worker-run metrics report.
   - `--json/-j` — emit output as JSON (a list of row objects)
   - `--quiet/-q`
   - `--verbose/-v`
-- Depends on: `agent_toolkit_paths.py`, `analyze_sessions.py`, `cli_common.py`, `herdr_queue_runner.py`
+- Depends on: `agent_toolkit_paths.py`, `analyze_sessions.py`, `cli_common.py`, `herdr_queue_runner.py`, `work_tracker_types.py`
 - Public classes:
   - `class Launch` — One resolved launch-log worker record.
+  - `class SendbackEvent` — One parsed ``sendback`` journal event and its classification.
   - `class SessionInfo` — Measured data for one joined worker session.
   - `class Row` — Aggregate metrics for one (model, harness) group.
 - Public functions:
   - `parse_launches(launch_records: list[dict[str, object]]) -> list[Launch]` — Resolve the launch log's worker records into :class:`Launch` objects.
   - `session_owners(launches: list[Launch]) -> dict[str, Launch]` — Canonical session id -> owning launch (the earliest one referencing it).
-  - `compute_report(launch_records: list[dict[str, object]], items: dict[str, dict[str, object]], done_ts: dict[str, str], sendbacks: list[tuple[str, str]] | None = None) -> list[dict[str, object]]` — Pure aggregation: launch records + store data -> per-(model, harness) rows.
+  - `compute_report(launch_records: list[dict[str, object]], items: dict[str, dict[str, object]], done_ts: dict[str, str], sendbacks: list[SendbackEvent] | None = None) -> list[dict[str, object]]` — Pure aggregation: launch records + store data -> per-(model, harness) rows.
   - `build_parser() -> argparse.ArgumentParser`
 - Tested by: `test/test_worker_run_metrics.py`
 

@@ -1158,5 +1158,11 @@
       "fingerprint": "Bash(python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority *)",
       "reason": "Permission rule as data: the exact compiled Claude deny entry for the operator-only authority grant/revoke is what the assertion proves exists, not its count."
     }
+  ],
+  "test/test_worker_run_metrics.py": [
+    {
+      "fingerprint": "\u2020 send-back classification incomplete: malformed events",
+      "reason": "Exact output contract: the spec pins this footnote text for a row with malformed send-back events."
+    }
   ]
 }

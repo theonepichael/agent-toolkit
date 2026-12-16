@@ -3,9 +3,17 @@
 
 Joins the launch ledger to worker sessions and the backlog store and prints,
 per model and harness, how worker runs actually behaved: items launched, items
-landed, send-back count (counted from ``sendback`` journal events, rendered
-``unmeasured`` only when the journal is unreadable),
-median time and median spend to first write, and total spend per landed item.
+landed, recorded send-back counts classified by fault (``SentBack`` and
+``WorkerSB``/``UnknownSB``, with per-fault, unknown and malformed counts in
+JSON; each renders ``unmeasured`` only when the journal is unreadable, and
+``SentBack`` carries ``†`` when malformed events make classification
+incomplete), first-pass landed items over landed (``FirstPass``), median time
+and median spend to first write, and total spend per landed item. A send-back
+event with an unparseable or missing timestamp, or with missing, non-string
+or out-of-enum ``fault``/``reason`` tags, counts as malformed
+(``sent_back_malformed``), never as a worker fault; legacy events with neither
+tag read as unknown. Send-back events with no usable slug get one stderr
+diagnostic line naming the count and first few journal line numbers.
 
 Spend units differ by harness and stay native — never converted or summed
 across harnesses: pi is the session's recorded native USD cost (``usage.cost
@@ -56,6 +64,7 @@ import agent_toolkit_paths
 import analyze_sessions
 import cli_common
 import herdr_queue_runner
+import work_tracker_types
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "reader"
@@ -85,6 +94,21 @@ class Launch:
     launch_model: str | None
     agy_db: str | None = None
     pane: str | None = None
+
+
+@dataclass(frozen=True)
+class SendbackEvent:
+    """One parsed ``sendback`` journal event and its classification.
+
+    ``klass`` is ``worker``, ``brief``, ``foreman``, ``unknown`` (a legacy event
+    with neither tag) or ``malformed`` (a producer contract error). ``ts`` stays
+    the raw journal value.
+    """
+
+    slug: str
+    ts: object
+    klass: str
+    line_no: int
 
 
 @dataclass
@@ -204,7 +228,7 @@ def _latest_done_ts(path: Path) -> dict[str, str]:
     """
     out: dict[str, str] = {}
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return {}
     for line in lines:
@@ -226,21 +250,48 @@ def _latest_done_ts(path: Path) -> dict[str, str]:
     return out
 
 
-def _sendback_events(path: Path) -> list[tuple[str, str]] | None:
-    """Every ``sendback`` journal event as ``(slug, ts)``; ``None`` if unreadable.
+def _classify_sendback(entry: dict[str, object]) -> str:
+    """Classify one parsed ``sendback`` event as a fault, unknown or malformed.
 
-    Each send-back is an independent event, so all are returned in order
-    (unlike :func:`_latest_done_ts`, which keeps only the last match).
-    ``None`` -- not an empty list -- distinguishes an unreadable journal from
-    a readable one with no send-backs, so the report renders ``unmeasured``
-    for the former and ``0`` for the latter.
+    A legacy event carries neither ``fault`` nor ``reason`` and reads as
+    ``unknown``. Any other event must carry both tags as in-enum strings and a
+    parseable ``ts``; a violation is a producer contract error (``malformed``).
+    """
+    has_fault = "fault" in entry
+    has_reason = "reason" in entry
+    if not has_fault and not has_reason:
+        return "malformed" if _parse_ts(entry.get("ts")) is None else "unknown"
+    if has_fault != has_reason:
+        return "malformed"
+    fault = entry.get("fault")
+    reason = entry.get("reason")
+    if not isinstance(fault, str) or fault not in work_tracker_types.SENDBACK_FAULTS:
+        return "malformed"
+    if not isinstance(reason, str) or reason not in work_tracker_types.SENDBACK_REASONS:
+        return "malformed"
+    if _parse_ts(entry.get("ts")) is None:
+        return "malformed"
+    return fault
+
+
+def _sendback_events(path: Path) -> tuple[list[SendbackEvent], list[int]] | None:
+    """Every parsed ``sendback`` journal event, classified; ``None`` if unreadable.
+
+    Returns the events carrying a usable string ``slug`` and the 1-based line
+    numbers of ``sendback`` events with no usable slug. Each send-back is an
+    independent event, so all are returned in order (unlike
+    :func:`_latest_done_ts`, which keeps only the last match). ``None`` -- not
+    an empty list -- distinguishes an unreadable journal from a readable one
+    with no send-backs, so the report renders ``unmeasured`` for the former
+    and ``0`` for the latter.
     """
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
     except OSError:
         return None
-    out: list[tuple[str, str]] = []
-    for line in lines:
+    out: list[SendbackEvent] = []
+    no_slug_lines: list[int] = []
+    for line_no, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
@@ -251,16 +302,28 @@ def _sendback_events(path: Path) -> list[tuple[str, str]] | None:
             continue
         if entry.get("cmd") != "sendback":
             continue
-        slug, ts = entry.get("slug"), entry.get("ts")
-        if isinstance(slug, str) and isinstance(ts, str):
-            out.append((slug, ts))
-    return out
+        slug = entry.get("slug")
+        if not isinstance(slug, str) or not slug.strip():
+            no_slug_lines.append(line_no)
+            continue
+        out.append(
+            SendbackEvent(
+                slug=slug,
+                ts=entry.get("ts"),
+                klass=_classify_sendback(entry),
+                line_no=line_no,
+            )
+        )
+    return out, no_slug_lines
 
 
 def _parse_ts(raw: object) -> datetime | None:
     if not isinstance(raw, str):
         return None
-    _, dt = analyze_sessions.normalize_timestamp(raw)
+    try:
+        _, dt = analyze_sessions.normalize_timestamp(raw)
+    except (ValueError, OverflowError):
+        return None
     return dt
 
 
@@ -424,7 +487,12 @@ class Row:
     model: str
     launched: int = 0
     landed: int = 0
-    sent_back: int = 0
+    sent_back_worker: int = 0
+    sent_back_brief: int = 0
+    sent_back_foreman: int = 0
+    sent_back_unknown: int = 0
+    sent_back_malformed: int = 0
+    first_pass_landed: int = 0
     unjoined: int = 0
     first_write_minutes: list[float] = field(default_factory=list)
     # Measurement units (sessions, plus session-less launches standing in for
@@ -485,7 +553,7 @@ def compute_report(
     launch_records: list[dict[str, object]],
     items: dict[str, dict[str, object]],
     done_ts: dict[str, str],
-    sendbacks: list[tuple[str, str]] | None = None,
+    sendbacks: list[SendbackEvent] | None = None,
 ) -> list[dict[str, object]]:
     """Pure aggregation: launch records + store data -> per-(model, harness) rows."""
     launches = parse_launches(launch_records)
@@ -625,29 +693,62 @@ def compute_report(
             key = (launch.harness, launch_model_key(launch))
             item_account[key][launch.slug].append((None, False))
 
-    # landed credit.
+    # landed credit. FirstPass is an item outcome grouped by the landing
+    # model: a landed item is first-pass when the journal holds no send-back
+    # event at all for its slug, whatever the class or attribution (a
+    # send-back can only be recorded while the item is in progress or in
+    # review, so no landing timestamp is needed; a reopened item keeps its
+    # earlier-cycle send-backs).
+    sent_back_slugs = None if sendbacks is None else {event.slug for event in sendbacks}
     for slug, landed in landing_launch.items():
         row = row_for(landed.harness, launch_model_key(landed))
         row.landed += 1
+        if sent_back_slugs is not None and slug not in sent_back_slugs:
+            row.first_pass_landed += 1
 
     # send-back credit: each event goes to the launch active when it was
     # received (the most recent launch for the slug at-or-before the event).
     # An event with no such launch is left unattributed, never credited to a
-    # future worker. ``sendbacks is None`` (unreadable journal) leaves the
-    # counts unknown.
+    # future worker. A malformed event whose timestamp is unusable is credited
+    # to the slug's most recent launch. ``sendbacks is None`` (unreadable
+    # journal) leaves the counts unknown.
     if sendbacks is not None:
-        for slug, ts_str in sendbacks:
-            ts = _parse_ts(ts_str)
-            if ts is None:
-                continue  # invalid event timestamp -> unattributed
+        for event in sendbacks:
+            slug = event.slug
             slug_launches = by_slug.get(slug)
             if not slug_launches:
                 continue
-            eligible = [ln for ln in slug_launches if ln.ts is not None and ln.ts <= ts]
-            if not eligible:
-                continue
-            chosen = max(eligible, key=lambda ln: (ln.ts, -ln.order))
-            row_for(chosen.harness, launch_model_key(chosen)).sent_back += 1
+            ts = _parse_ts(event.ts)
+            if ts is not None:
+                eligible = [
+                    ln for ln in slug_launches if ln.ts is not None and ln.ts <= ts
+                ]
+                if not eligible:
+                    continue
+                chosen = max(eligible, key=lambda ln: (ln.ts, -ln.order))
+            else:
+                chosen = max(
+                    slug_launches,
+                    key=lambda ln: (
+                        ln.ts is not None,
+                        ln.ts or datetime.min,
+                        -ln.order,
+                    ),
+                )
+            row = row_for(chosen.harness, launch_model_key(chosen))
+            klass = (
+                "malformed" if ts is None or event.klass == "malformed" else event.klass
+            )
+            if klass == "worker":
+                row.sent_back_worker += 1
+            elif klass == "brief":
+                row.sent_back_brief += 1
+            elif klass == "foreman":
+                row.sent_back_foreman += 1
+            elif klass == "unknown":
+                row.sent_back_unknown += 1
+            else:
+                row.sent_back_malformed += 1
 
     # assemble output rows
     out: list[dict[str, object]] = []
@@ -692,7 +793,31 @@ def compute_report(
                 "model": model,
                 "launched": row.launched,
                 "landed": landed,
-                "sent_back": None if sendbacks is None else row.sent_back,
+                "sent_back": (
+                    None
+                    if sendbacks is None
+                    else row.sent_back_worker
+                    + row.sent_back_brief
+                    + row.sent_back_foreman
+                    + row.sent_back_unknown
+                    + row.sent_back_malformed
+                ),
+                "sent_back_worker": (
+                    None if sendbacks is None else row.sent_back_worker
+                ),
+                "sent_back_brief": (None if sendbacks is None else row.sent_back_brief),
+                "sent_back_foreman": (
+                    None if sendbacks is None else row.sent_back_foreman
+                ),
+                "sent_back_unknown": (
+                    None if sendbacks is None else row.sent_back_unknown
+                ),
+                "sent_back_malformed": (
+                    None if sendbacks is None else row.sent_back_malformed
+                ),
+                "first_pass_landed": (
+                    None if sendbacks is None else row.first_pass_landed
+                ),
                 "unjoined": row.unjoined,
                 "first_write": {
                     "median_minutes": median_minutes,
@@ -728,6 +853,9 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
         "Launched",
         "Landed",
         "SentBack",
+        "WorkerSB",
+        "UnknownSB",
+        "FirstPass",
         "Unjoined",
         "MedTTFW",
         "MedSpendTTFW",
@@ -736,6 +864,7 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
     table: list[list[str]] = []
     any_incomplete = False
     any_partial_median = False
+    any_malformed = False
     for r in rows:
         fw = r["first_write"]
         sp = r["spend_per_landed"]
@@ -756,20 +885,42 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
         any_incomplete = any_incomplete or incomplete
         if incomplete:
             per_landed += "*"
+        sent_back_cell = "unmeasured" if r["sent_back"] is None else str(r["sent_back"])
+        if r["sent_back_malformed"]:
+            sent_back_cell += "†"
+            any_malformed = True
+        worker_cell = (
+            "unmeasured"
+            if r["sent_back_worker"] is None
+            else str(r["sent_back_worker"])
+        )
+        unknown_cell = (
+            "unmeasured"
+            if r["sent_back_unknown"] is None
+            else str(r["sent_back_unknown"])
+        )
+        first_pass_cell = (
+            "unmeasured"
+            if r["first_pass_landed"] is None
+            else f"{r['first_pass_landed']}/{r['landed']}"
+        )
         table.append(
             [
                 str(r["harness"]),
                 str(r["model"]),
                 str(r["launched"]),
                 str(r["landed"]),
-                "unmeasured" if r["sent_back"] is None else str(r["sent_back"]),
+                sent_back_cell,
+                worker_cell,
+                unknown_cell,
+                first_pass_cell,
                 str(r["unjoined"]),
                 med_ttfw,
                 med_spend,
                 per_landed,
             ]
         )
-    left_align = {0, 1, 2, 3, 4, 5}
+    left_align = set(range(9))
     widths = [
         max(len(h), *(len(row[i]) for row in table)) for i, h in enumerate(headers)
     ]
@@ -785,6 +936,12 @@ def _render_text(rows: list[dict[str, object]], *, quiet: bool, file: TextIO) ->
         cli_common.qprint(
             "* spend/first-write coverage incomplete (a session was skipped, "
             "partial, or unmeasurable)",
+            quiet=quiet,
+            file=file,
+        )
+    if any_malformed:
+        cli_common.qprint(
+            "† send-back classification incomplete: malformed events",
             quiet=quiet,
             file=file,
         )
@@ -820,8 +977,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     items = _read_backlog(work)
-    done_ts = _latest_done_ts(work / "journal.jsonl")
-    sendbacks = _sendback_events(work / "journal.jsonl")
+    journal_path = work / "journal.jsonl"
+    done_ts = _latest_done_ts(journal_path)
+    scan = _sendback_events(journal_path)
+    if scan is None:
+        sendbacks = None
+    else:
+        sendbacks, no_slug_lines = scan
+        if no_slug_lines:
+            shown = ", ".join(str(n) for n in no_slug_lines[:5])
+            suffix = (
+                f" (+{len(no_slug_lines) - 5} more)" if len(no_slug_lines) > 5 else ""
+            )
+            print(
+                f"worker_run_metrics: {len(no_slug_lines)} send-back event(s) "
+                f"with no usable slug (journal lines {shown}{suffix})",
+                file=sys.stderr,
+            )
 
     if verbose:
         cli_common.vprint(

@@ -749,10 +749,17 @@ When a foreman run ends or hands off, first report how its workers performed:
 python3 ~/.agent-toolkit/scripts/worker_run_metrics.py
 ```
 
-Show the operator its per-model rows (launched, landed, send-backs, spend per
-landed item, in each harness's native unit — see step 3's spend rule), then
-recommend which worker model to launch next run and why. Done when those rows
-are in front of the operator and copied into the handoff file below.
+Show the operator its per-model rows — launched, landed, `SentBack` (all
+recorded send-backs credited to the row), `WorkerSB` (worker-fault send-backs)
+and `UnknownSB` (legacy or untagged send-backs), `FirstPass` (first-pass landed
+items over landed: an item outcome grouped by the landing model, where any
+recorded send-back for the item, whatever its fault or attribution, disqualifies
+it), and spend per landed item in each harness's native unit (see step 3's spend
+rule). A `†` on `SentBack` means malformed events made the classification
+incomplete; the JSON rows also carry the per-fault and unknown/malformed counts.
+Send-back counts are the foreman's recorded decisions, not delivery outcomes.
+Then recommend which worker model to launch next run and why. Done when those
+rows are in front of the operator and copied into the handoff file below.
 
 When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `~/.agent-toolkit/data/foreman/<run>-handoff.md`.

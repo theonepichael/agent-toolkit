@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
@@ -231,6 +231,16 @@ class TestWorkerRunMetrics(unittest.TestCase):
             worker_run_metrics._pi_session_info = original
         self.assertEqual(len(rows), 1)
         self.assertIsNone(rows[0]["sent_back"])  # unreadable journal -> unmeasured
+        self.assertIsNone(rows[0]["sent_back_worker"])
+        self.assertIsNone(rows[0]["sent_back_malformed"])
+        self.assertIsNone(rows[0]["first_pass_landed"])
+        buf = io.StringIO()
+        worker_run_metrics._render_text(rows, quiet=False, file=buf)
+        lines = buf.getvalue().splitlines()
+        header = lines[0].split()
+        cells = lines[2].split()
+        for col in ("SentBack", "WorkerSB", "UnknownSB", "FirstPass"):
+            self.assertEqual(cells[header.index(col)], "unmeasured")
 
     def test_copilot_session_reports_native_aic_spend_from_fixture_events(self) -> None:
         session_id = "123e4567-e89b-12d3-a456-426614174001"
@@ -361,7 +371,11 @@ class TestWorkerRunMetrics(unittest.TestCase):
             self._launch("slug-sb", ts="2026-01-01T00:08:00Z", worker_session=session_b),
         ]
         # model A receives the send-back at 00:05, before B's launch at 00:08.
-        sendbacks = [("slug-sb", "2026-01-01T00:05:00Z")]
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-sb", "2026-01-01T00:05:00Z", "worker", 1
+            )
+        ]
         info = {
             session_a: worker_run_metrics.SessionInfo(
                 harness="pi", session_model="model-a", minutes_to_first_write=None,
@@ -382,7 +396,13 @@ class TestWorkerRunMetrics(unittest.TestCase):
             worker_run_metrics._pi_session_info = original
         by_model = {r["model"]: r for r in rows}
         self.assertEqual(by_model["model-a"]["sent_back"], 1)
+        self.assertEqual(by_model["model-a"]["sent_back_worker"], 1)
         self.assertEqual(by_model["model-b"]["sent_back"], 0)
+        # The send-back went to A, but the item landed on B: B's row still
+        # excludes it from FirstPass (an item outcome, not per-model blame).
+        self.assertEqual(by_model["model-b"]["landed"], 1)
+        self.assertEqual(by_model["model-a"]["first_pass_landed"], 0)
+        self.assertEqual(by_model["model-b"]["first_pass_landed"], 0)
 
     def test_sendback_unattributed_when_no_launch_at_or_before(self) -> None:
         session = "/sandbox/.pi/agent/sessions/x/a.jsonl"
@@ -391,7 +411,11 @@ class TestWorkerRunMetrics(unittest.TestCase):
         launches = [
             self._launch("slug-u", ts="2026-01-01T00:05:00Z", worker_session=session)
         ]
-        sendbacks = [("slug-u", "2026-01-01T00:00:00Z")]  # before every launch
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-u", "2026-01-01T00:00:00Z", "worker", 1
+            )
+        ]  # before every launch
         original = worker_run_metrics._pi_session_info
         worker_run_metrics._pi_session_info = lambda p: worker_run_metrics.SessionInfo(
             harness="pi", session_model="m", minutes_to_first_write=None,
@@ -403,15 +427,66 @@ class TestWorkerRunMetrics(unittest.TestCase):
         finally:
             worker_run_metrics._pi_session_info = original
         self.assertEqual(rows[0]["sent_back"], 0)
+        # FirstPass sees the event by slug whatever its attribution.
+        self.assertEqual(rows[0]["landed"], 1)
+        self.assertEqual(rows[0]["first_pass_landed"], 0)
 
-    def test_sendback_invalid_timestamp_unattributed(self) -> None:
-        session = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+    def test_sendback_malformed_unparseable_ts_credits_latest_launch(self) -> None:
+        session_a = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+        session_b = "/sandbox/.pi/agent/sessions/x/b.jsonl"
         items = {"slug-v": {"id": "slug-v", "status": "done"}}
         done_ts = {"slug-v": "2026-01-01T00:10:00Z"}
         launches = [
-            self._launch("slug-v", ts="2026-01-01T00:05:00Z", worker_session=session)
+            self._launch("slug-v", ts="2026-01-01T00:00:00Z", worker_session=session_a),
+            self._launch("slug-v", ts="2026-01-01T00:05:00Z", worker_session=session_b),
         ]
-        sendbacks = [("slug-v", "bad timestamp")]
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-v", "0001-01-01T00:00:00+01:00", "malformed", 1
+            )
+        ]
+        info = {
+            session_a: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-a", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+            session_b: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-b", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+        }
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: info[str(p)]
+        try:
+            rows = worker_run_metrics.compute_report(launches, items, done_ts, sendbacks)
+        finally:
+            worker_run_metrics._pi_session_info = original
+        by_model = {r["model"]: r for r in rows}
+        self.assertEqual(by_model["model-a"]["sent_back"], 0)
+        self.assertEqual(by_model["model-b"]["sent_back"], 1)
+        self.assertEqual(by_model["model-b"]["sent_back_malformed"], 1)
+        self.assertEqual(by_model["model-b"]["sent_back_worker"], 0)
+        self.assertEqual(by_model["model-b"]["first_pass_landed"], 0)
+
+    def test_first_pass_excludes_reopened_item_with_earlier_cycle_sendback(
+        self,
+    ) -> None:
+        session = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+        items = {"slug-r": {"id": "slug-r", "status": "done"}}
+        done_ts = {"slug-r": "2026-01-01T00:30:00Z"}
+        launches = [
+            self._launch("slug-r", ts="2026-01-01T00:00:00Z", worker_session=session),
+            self._launch("slug-r", ts="2026-01-01T00:20:00Z", worker_session=session),
+        ]
+        # The send-back belongs to an earlier cycle; no landing timestamp is
+        # needed because any recorded send-back for the slug disqualifies it.
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-r", "2026-01-01T00:01:00Z", "worker", 1
+            )
+        ]
         original = worker_run_metrics._pi_session_info
         worker_run_metrics._pi_session_info = lambda p: worker_run_metrics.SessionInfo(
             harness="pi", session_model="m", minutes_to_first_write=None,
@@ -422,7 +497,8 @@ class TestWorkerRunMetrics(unittest.TestCase):
             rows = worker_run_metrics.compute_report(launches, items, done_ts, sendbacks)
         finally:
             worker_run_metrics._pi_session_info = original
-        self.assertEqual(rows[0]["sent_back"], 0)
+        self.assertEqual(rows[0]["landed"], 1)
+        self.assertEqual(rows[0]["first_pass_landed"], 0)
 
     def test_sendback_events_only_counts_sendback_cmd(self) -> None:
         journal = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "journal.jsonl"
@@ -435,8 +511,463 @@ class TestWorkerRunMetrics(unittest.TestCase):
         journal.write_text(
             "\n".join(json.dumps(x) for x in lines) + "\nnot json\n"
         )
-        events = worker_run_metrics._sendback_events(journal)
-        self.assertEqual(events, [("s", "2026-01-01T00:02:00Z")])
+        result = worker_run_metrics._sendback_events(journal)
+        self.assertIsNotNone(result)
+        events, no_slug_lines = result
+        self.assertEqual(no_slug_lines, [])
+        self.assertEqual(
+            events,
+            [
+                worker_run_metrics.SendbackEvent(
+                    "s", "2026-01-01T00:02:00Z", "unknown", 2
+                )
+            ],
+        )
+
+    def test_sendback_events_classifies_faults_unknown_and_malformed(self) -> None:
+        journal = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "journal.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        ts = "2026-01-02T00:00:00Z"
+        lines: list[object] = [
+            {"cmd": "sendback", "slug": "legacy", "ts": ts},
+            {"cmd": "sendback", "slug": "w", "ts": ts, "fault": "worker", "reason": "weak-tests"},
+            {"cmd": "sendback", "slug": "b", "ts": ts, "fault": "brief", "reason": "other"},
+            {"cmd": "sendback", "slug": "f", "ts": ts, "fault": "foreman", "reason": "design"},
+            {"cmd": "sendback", "slug": "one-tag", "ts": ts, "fault": "worker"},
+            {"cmd": "sendback", "slug": "bad-fault", "ts": ts, "fault": "robot", "reason": "other"},
+            {"cmd": "sendback", "slug": "bad-reason", "ts": ts, "fault": "worker", "reason": "sloppy"},
+            {"cmd": "sendback", "slug": "non-str", "ts": ts, "fault": 3, "reason": "other"},
+            {"cmd": "sendback", "slug": "no-ts", "fault": "worker", "reason": "other"},
+            {"cmd": "sendback", "slug": "bad-ts", "ts": "nope", "fault": "worker", "reason": "other"},
+            {"cmd": "sendback", "slug": "legacy-no-ts"},
+            {"cmd": "sendback", "ts": ts, "fault": "worker", "reason": "other"},
+            {"cmd": "sendback", "slug": "  ", "ts": ts, "fault": "worker", "reason": "other"},
+            [1, 2, 3],
+            "not json",
+        ]
+        text = "\n".join(
+            entry if isinstance(entry, str) else json.dumps(entry) for entry in lines
+        )
+        journal.write_text(text + '\n{"cmd": "sendback", "slug": "torn')
+        result = worker_run_metrics._sendback_events(journal)
+        self.assertIsNotNone(result)
+        events, no_slug_lines = result
+        self.assertEqual(no_slug_lines, [12, 13])
+        self.assertEqual(
+            [(e.slug, e.klass, e.line_no) for e in events],
+            [
+                ("legacy", "unknown", 1),
+                ("w", "worker", 2),
+                ("b", "brief", 3),
+                ("f", "foreman", 4),
+                ("one-tag", "malformed", 5),
+                ("bad-fault", "malformed", 6),
+                ("bad-reason", "malformed", 7),
+                ("non-str", "malformed", 8),
+                ("no-ts", "malformed", 9),
+                ("bad-ts", "malformed", 10),
+                ("legacy-no-ts", "malformed", 11),
+            ],
+        )
+        self.assertEqual(events[0].ts, ts)
+        self.assertIsNone(events[8].ts)
+        self.assertIsNone(events[10].ts)
+
+    def test_sendback_overflowing_timestamp_is_malformed(self) -> None:
+        journal = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "journal.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "cmd": "sendback",
+            "slug": "overflow",
+            "ts": "0001-01-01T00:00:00+01:00",
+            "fault": "worker",
+            "reason": "other",
+        }
+        journal.write_text(json.dumps(entry) + "\n")
+        result = worker_run_metrics._sendback_events(journal)
+        self.assertIsNotNone(result)
+        events, _no_slug = result
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].klass, "malformed")
+
+    def test_malformed_parseable_and_unusable_ts_credit_rules(self) -> None:
+        session_a = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+        session_b = "/sandbox/.pi/agent/sessions/x/b.jsonl"
+        items = {"slug-v": {"id": "slug-v", "status": "done"}}
+        done_ts = {"slug-v": "2026-01-01T00:10:00Z"}
+        launches = [
+            self._launch("slug-v", ts="2026-01-01T00:00:00Z", worker_session=session_a),
+            self._launch("slug-v", ts="2026-01-01T00:05:00Z", worker_session=session_b),
+        ]
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-v", "2026-01-01T00:02:00Z", "malformed", 1
+            ),
+            worker_run_metrics.SendbackEvent(
+                "slug-v", "2026-01-01T00:06:00Z", "malformed", 2
+            ),
+            # Before every launch: unattributed, never a future worker.
+            worker_run_metrics.SendbackEvent(
+                "slug-v", "2024-01-01T00:00:00Z", "malformed", 3
+            ),
+            # Unusable ts with a fault tag: malformed, credited to the latest launch.
+            worker_run_metrics.SendbackEvent("slug-v", None, "worker", 4),
+        ]
+        info = {
+            session_a: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-a", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+            session_b: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-b", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+        }
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: info[str(p)]
+        try:
+            rows = worker_run_metrics.compute_report(launches, items, done_ts, sendbacks)
+        finally:
+            worker_run_metrics._pi_session_info = original
+        by_model = {r["model"]: r for r in rows}
+        self.assertEqual(by_model["model-a"]["sent_back"], 1)
+        self.assertEqual(by_model["model-a"]["sent_back_malformed"], 1)
+        self.assertEqual(by_model["model-b"]["sent_back"], 2)
+        self.assertEqual(by_model["model-b"]["sent_back_malformed"], 2)
+        self.assertEqual(by_model["model-b"]["sent_back_worker"], 0)
+        self.assertEqual(by_model["model-b"]["first_pass_landed"], 0)
+
+    def test_sendback_events_splits_only_on_newline(self) -> None:
+        journal = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "journal.jsonl"
+        journal.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "cmd": "sendback",
+            "slug": "u2028",
+            "ts": "2026-01-02T00:00:00Z",
+            "fault": "worker",
+            "reason": "other",
+            "feedback_text": "line one\u2028line two",
+        }
+        journal.write_text(json.dumps(entry, ensure_ascii=False) + "\n")
+        result = worker_run_metrics._sendback_events(journal)
+        self.assertIsNotNone(result)
+        events, _no_slug = result
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].slug, "u2028")
+        self.assertEqual(events[0].klass, "worker")
+
+    def test_sendback_classification_counts_sum_and_first_pass(self) -> None:
+        session_a = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+        session_b = "/sandbox/.pi/agent/sessions/x/b.jsonl"
+        slug_models = {
+            "done-worker": "model-a",
+            "done-legacy": "model-a",
+            "done-malformed": "model-a",
+            "done-clean": "model-a",
+            "done-brief": "model-b",
+            "done-foreman": "model-b",
+            "done-clean-b": "model-b",
+        }
+        items = {
+            slug: {
+                "id": slug,
+                "status": "done",
+                "completed_at": "2026-01-01T00:10:00Z",
+            }
+            for slug in slug_models
+        }
+        launches = [
+            self._launch(
+                slug,
+                ts="2026-01-01T00:00:00Z",
+                worker_session=session_a if model == "model-a" else session_b,
+                model=model,
+            )
+            for slug, model in slug_models.items()
+        ]
+        ts = "2026-01-01T00:05:00Z"
+        sendbacks = [
+            worker_run_metrics.SendbackEvent("done-worker", ts, "worker", 1),
+            worker_run_metrics.SendbackEvent("done-legacy", ts, "unknown", 2),
+            worker_run_metrics.SendbackEvent("done-malformed", ts, "malformed", 3),
+            worker_run_metrics.SendbackEvent("done-brief", ts, "brief", 4),
+            worker_run_metrics.SendbackEvent("done-foreman", ts, "foreman", 5),
+        ]
+        info = {
+            session_a: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-a", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+            session_b: worker_run_metrics.SessionInfo(
+                harness="pi", session_model="model-b", minutes_to_first_write=None,
+                spend_to_first_write=None, first_write_complete=True,
+                total_spend=None, total_spend_complete=True, readable=True,
+            ),
+        }
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: info[str(p)]
+        try:
+            rows = worker_run_metrics.compute_report(launches, items, {}, sendbacks)
+        finally:
+            worker_run_metrics._pi_session_info = original
+        by_model = {r["model"]: r for r in rows}
+        a, b = by_model["model-a"], by_model["model-b"]
+        self.assertEqual(
+            (a["landed"], a["sent_back"], a["sent_back_worker"], a["sent_back_brief"]),
+            (4, 3, 1, 0),
+        )
+        self.assertEqual(
+            (a["sent_back_foreman"], a["sent_back_unknown"], a["sent_back_malformed"]),
+            (0, 1, 1),
+        )
+        self.assertEqual(a["first_pass_landed"], 1)
+        self.assertEqual(a["sent_back"], 1 + 0 + 0 + 1 + 1)
+        self.assertEqual(
+            (b["landed"], b["sent_back"], b["sent_back_worker"], b["sent_back_brief"]),
+            (3, 2, 0, 1),
+        )
+        self.assertEqual(
+            (b["sent_back_foreman"], b["sent_back_unknown"], b["sent_back_malformed"]),
+            (1, 0, 0),
+        )
+        self.assertEqual(b["first_pass_landed"], 1)
+        self.assertEqual(b["sent_back"], 0 + 1 + 1 + 0 + 0)
+
+    def test_footnotes_star_and_dagger_coexist_in_order(self) -> None:
+        session = "/sandbox/.pi/agent/sessions/x/a.jsonl"
+        items = {
+            "slug-m": {
+                "id": "slug-m",
+                "status": "done",
+                "completed_at": "2026-01-01T00:10:00Z",
+            }
+        }
+        launches = [
+            self._launch("slug-m", ts="2026-01-01T00:00:00Z", worker_session=session)
+        ]
+        sendbacks = [
+            worker_run_metrics.SendbackEvent(
+                "slug-m", "2026-01-01T00:05:00Z", "malformed", 1
+            )
+        ]
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: worker_run_metrics.SessionInfo(
+            harness="pi",
+            session_model="m",
+            minutes_to_first_write=5.0,
+            spend_to_first_write=0.05,
+            first_write_complete=True,
+            total_spend=0.20,
+            total_spend_complete=False,
+            readable=True,
+            first_write_minutes_complete=False,
+        )
+        try:
+            rows = worker_run_metrics.compute_report(launches, items, {}, sendbacks)
+        finally:
+            worker_run_metrics._pi_session_info = original
+        buf = io.StringIO()
+        worker_run_metrics._render_text(rows, quiet=False, file=buf)
+        lines = buf.getvalue().splitlines()
+        header = lines[0].split()
+        cells = lines[2].split()
+        self.assertEqual(cells[header.index("SentBack")], "1\u2020")
+        self.assertEqual(cells[header.index("MedTTFW")], "5.0m*")
+        self.assertTrue(cells[header.index("SpendPerLanded")].endswith("*"))
+        self.assertTrue(lines[-2].startswith("*"))
+        self.assertTrue(lines[-1].startswith("\u2020"))
+
+    def test_end_to_end_sendback_table_markers_and_stderr(self) -> None:
+        sessions = {
+            "sb-worker": ("a1.jsonl", "model-a"),
+            "sb-clean": ("a2.jsonl", "model-a"),
+            "sb-legacy": ("a3.jsonl", "model-a"),
+            "sb-malformed": ("a4.jsonl", "model-a"),
+            "sb-brief": ("b1.jsonl", "model-b"),
+            "sb-clean-b": ("b2.jsonl", "model-b"),
+        }
+        session_paths = {
+            slug: f"/sandbox/.pi/agent/sessions/x/{name}"
+            for slug, (name, _model) in sessions.items()
+        }
+        launch_text = "".join(
+            json.dumps(
+                self._launch(
+                    slug,
+                    ts="2026-01-01T00:00:00Z",
+                    worker_session=session_paths[slug],
+                    model=model,
+                )
+            )
+            + "\n"
+            for slug, (_name, model) in sessions.items()
+        )
+        self._write_file(".agent-toolkit/data/launch_log.jsonl", launch_text)
+        self._write_file(
+            ".agent-toolkit/data/backlog/items.json",
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "items": [
+                        {
+                            "id": slug,
+                            "status": "done",
+                            "completed_at": "2026-01-01T00:10:00Z",
+                        }
+                        for slug in sessions
+                    ],
+                }
+            ),
+        )
+        ts = "2026-01-01T00:05:00Z"
+        journal_lines = [
+            json.dumps({"cmd": "sendback", "kind": "backlog", "slug": "sb-legacy", "ts": ts}),
+            "not json in the interior",
+            json.dumps(
+                {
+                    "cmd": "sendback",
+                    "slug": "sb-worker",
+                    "ts": ts,
+                    "fault": "worker",
+                    "reason": "weak-tests",
+                }
+            ),
+            json.dumps(
+                {
+                    "cmd": "sendback",
+                    "slug": "sb-malformed",
+                    "ts": ts,
+                    "fault": "robot",
+                    "reason": "other",
+                }
+            ),
+            json.dumps(
+                {
+                    "cmd": "sendback",
+                    "slug": "sb-brief",
+                    "ts": ts,
+                    "fault": "brief",
+                    "reason": "other",
+                }
+            ),
+            json.dumps(
+                {
+                    "cmd": "sendback",
+                    "ts": ts,
+                    "fault": "worker",
+                    "reason": "other",
+                }
+            ),
+        ]
+        journal_bytes = (
+            "\n".join(journal_lines) + '\n{"cmd": "sendback", "slug": "torn'
+        ).encode("utf-8")
+        journal_bytes = (
+            journal_bytes.replace(
+                b"not json in the interior", b"not json \xff in the interior"
+            )
+            + b"\xff"
+        )
+        journal_path = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "journal.jsonl"
+        journal_path.parent.mkdir(parents=True, exist_ok=True)
+        journal_path.write_bytes(journal_bytes)
+        info = {
+            session_paths[slug]: worker_run_metrics.SessionInfo(
+                harness="pi",
+                session_model=model,
+                minutes_to_first_write=None,
+                spend_to_first_write=None,
+                first_write_complete=True,
+                total_spend=0.0,
+                total_spend_complete=True,
+                readable=True,
+            )
+            for slug, (_name, model) in sessions.items()
+        }
+        original = worker_run_metrics._pi_session_info
+        worker_run_metrics._pi_session_info = lambda p: info[str(p)]
+        try:
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                rc = worker_run_metrics.main([])
+            self.assertEqual(rc, 0)
+            lines = stdout.getvalue().splitlines()
+            self.assertEqual(
+                lines[0].split(),
+                [
+                    "Harness",
+                    "Model",
+                    "Launched",
+                    "Landed",
+                    "SentBack",
+                    "WorkerSB",
+                    "UnknownSB",
+                    "FirstPass",
+                    "Unjoined",
+                    "MedTTFW",
+                    "MedSpendTTFW",
+                    "SpendPerLanded",
+                ],
+            )
+            rows = {line.split()[1]: line.split() for line in lines[2:] if line.startswith("pi")}
+            self.assertEqual(
+                rows["model-a"][2:9],
+                ["4", "4", "3†", "1", "1", "1/4", "0"],
+            )
+            self.assertEqual(
+                rows["model-b"][2:9],
+                ["2", "2", "1", "0", "0", "1/2", "0"],
+            )
+            self.assertEqual(
+                lines[-1], "† send-back classification incomplete: malformed events"
+            )
+            stderr_lines = stderr.getvalue().strip().splitlines()
+            self.assertEqual(len(stderr_lines), 1)
+            self.assertTrue(stderr_lines[0].startswith("worker_run_metrics:"))
+            self.assertRegex(stderr_lines[0], r"\b1\b.*\b6\b")
+            # --quiet must not suppress the stderr line; JSON carries the class
+            # counts too.
+            stdout_json = io.StringIO()
+            stderr_json = io.StringIO()
+            with redirect_stdout(stdout_json), redirect_stderr(stderr_json):
+                rc = worker_run_metrics.main(["--json", "--quiet"])
+            self.assertEqual(rc, 0)
+            json_rows = {r["model"]: r for r in json.loads(stdout_json.getvalue())}
+            a = json_rows["model-a"]
+            self.assertEqual(
+                (
+                    a["sent_back"],
+                    a["sent_back_worker"],
+                    a["sent_back_brief"],
+                    a["sent_back_foreman"],
+                    a["sent_back_unknown"],
+                    a["sent_back_malformed"],
+                    a["first_pass_landed"],
+                ),
+                (3, 1, 0, 0, 1, 1, 1),
+            )
+            b = json_rows["model-b"]
+            self.assertEqual(
+                (
+                    b["sent_back"],
+                    b["sent_back_worker"],
+                    b["sent_back_brief"],
+                    b["sent_back_foreman"],
+                    b["sent_back_unknown"],
+                    b["sent_back_malformed"],
+                    b["first_pass_landed"],
+                ),
+                (1, 0, 1, 0, 0, 0, 1),
+            )
+            self.assertEqual(
+                stderr_json.getvalue().strip().splitlines(), stderr_lines
+            )
+        finally:
+            worker_run_metrics._pi_session_info = original
 
     def test_sendback_events_unreadable_returns_none(self) -> None:
         journal = self.sandbox / ".agent-toolkit" / "data" / "backlog" / "missing.jsonl"
@@ -1106,9 +1637,9 @@ class TestCopilotFirstWrite(unittest.TestCase):
         worker_run_metrics._render_text(rows, quiet=False, file=buf)
         lines = buf.getvalue().splitlines()
         self_header = lines[0].split()
-        # MedTTFW is the seventh header and its cell never contains a space, so
-        # token position is stable even though later cells ("unmeasured (AIC)")
-        # do.
+        # MedTTFW's cell never contains a space, so token position is stable
+        # even though later cells ("unmeasured (AIC)") do; look it up by name
+        # because columns can be added.
         return lines[2].split()[self_header.index("MedTTFW")]
 
     def test_copilot_first_write_is_joined_from_events_jsonl(self) -> None:
