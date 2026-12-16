@@ -1101,6 +1101,14 @@
     {
       "fingerprint": "git-call: git init -q",
       "reason": "Fixture setup, not a checkout probe: _build_fixture builds the throwaway repository it audits (git init / git add / git commit) in a directory the call happens just created, ignores the results, and runs them through its injected run_command seam (default subprocess.run) which unit tests replace wholesale. Routing them through cli_common.run_git would delete that seam and the tests asserting it, for a repo with no index lock, no credential surface and no user data."
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; harness_discovery_check.py has not adopted the failure contract."
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; harness_discovery_check.py has not adopted the failure contract."
     }
   ],
   "agent-scripts/settings_seed.py": [
@@ -1113,6 +1121,10 @@
     {
       "fingerprint": "os.rename in run_transforms",
       "reason": "Store-directory moves (os.rename(old, new) on whole directories) inside migration_lock.exclusive — not a file-content publish."
+    },
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
   "test/test_pi_extension_links.py": [
@@ -1163,6 +1175,740 @@
     {
       "fingerprint": "\u2020 send-back classification incomplete: malformed events",
       "reason": "Exact output contract: the spec pins this footnote text for a row with malformed send-back events."
+    }
+  ],
+  "agent-scripts/adversarial_review.py": [
+    {
+      "fingerprint": "sys.exit in _handle_termination",
+      "reason": "Signal-handler exit (128 + signum)."
+    },
+    {
+      "fingerprint": "sys.exit in cmd_probe",
+      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in run_panel._terminate",
+      "reason": "Signal-handler exit (128 + signum)."
+    },
+    {
+      "fingerprint": "sys.exit in cmd_panel_worker",
+      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _dispatch_command",
+      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_panel_worker",
+      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_bind_notes",
+      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    }
+  ],
+  "agent-scripts/agy_workspace_trust.py": [
+    {
+      "fingerprint": "raise SystemExit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/analyze_sessions.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/bundle_drift_check.py": [
+    {
+      "fingerprint": "sys.exit in cmd_mark",
+      "reason": "Legacy exit site frozen by the ratchet; bundle_drift_check.py has not adopted the failure contract."
+    }
+  ],
+  "agent-scripts/ci_status.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/copilot_author_model.py": [
+    {
+      "fingerprint": "raise SystemExit in error",
+      "reason": "Legacy exit site frozen by the ratchet; classified when copilot_author_model.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/decision_registry.py": [
+    {
+      "fingerprint": "sys.exit in _registry_dir_or_exit",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _registry_dir_or_exit",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    },
+    {
+      "fingerprint": "sys.exit in _main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/gen_adversarial_review.py": [
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_adversarial_review.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_adversarial_review.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/gen_hooks.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/gen_interfaces.py": [
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_interfaces.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_interfaces.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_interfaces.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_interfaces.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/gen_keybinds.py": [
+    {
+      "fingerprint": "raise SystemExit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/gen_permissions.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/gen_shell_completion.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/gen_skills.py": [
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/grill.py": [
+    {
+      "fingerprint": "sys.exit in die",
+      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_session",
+      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    }
+  ],
+  "agent-scripts/guard_rails_report.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/guidance_audit.py": [
+    {
+      "fingerprint": "sys.exit in _exit_unresolved_checkout",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_check",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_mark_reviewed",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_mark_reviewed",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_check",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_mark_reviewed",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_mark_reviewed",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_scaffold",
+      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/herdr_queue_runner.py": [
+    {
+      "fingerprint": "raise SystemExit in _answer_outcome",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in cmd_watch",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in cmd_answer",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in cmd_answer",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in cmd_handoff",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in cmd_probe",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "raise SystemExit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    },
+    {
+      "fingerprint": "raise SystemExit in _cmd_watch",
+      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/migration_lock.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/opencode_trust.py": [
+    {
+      "fingerprint": "raise SystemExit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/outlook_calendar.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/outlook_email.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/seed_hook_subset_guard.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/settings_seed_drift_check.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/standup.py": [
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; standup.py has not adopted the failure contract."
+    }
+  ],
+  "agent-scripts/ticket_artifacts.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/to_tickets_runner.py": [
+    {
+      "fingerprint": "sys.exit in cmd_run",
+      "reason": "Legacy exit site frozen by the ratchet; classified when to_tickets_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_run",
+      "reason": "Legacy exit site frozen by the ratchet; classified when to_tickets_runner.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    }
+  ],
+  "agent-scripts/toolkit_checkout.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/work_tracker_impl.py": [
+    {
+      "fingerprint": "sys.exit in _normalize_next_steps",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _handle_mutation_error",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "Module-level dispatch/SUBCOMMANDS drift guard: exits when the subcommand table and the SUBCOMMANDS constant disagree."
+    },
+    {
+      "fingerprint": "sys.exit in _list_field",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _reject_null_fields",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_worktree",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _handle_mutation_error",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_validate",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_reject",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_gate_set",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_gate_set",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_gate_set",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_verifier_check",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_slug_check",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_cited_by",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_cited_by",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_run",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _read_reason_file",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _read_reason_file",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _read_reason_file",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_show",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_pending_update",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _check_worktree_guard",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _parse_json_arg",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_worktree",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_ready",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_show",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_slug_check",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_cited_by",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_cited_by",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _read_reason_file",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_link",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_link",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_unlink",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_remove",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _dispatch_command",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _normalize_next_steps",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_ready",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Machine-id guard exit."
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Migration-lock refusal passthrough (exit 75)."
+    },
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _dispatch_command",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in _dispatch_command",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_integration_merge",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in cmd_out_of_scope_add",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_impl.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/work_tracker_storage.py": [
+    {
+      "fingerprint": "sys.exit in load_items",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_archive",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_pending",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_items",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_archive",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    },
+    {
+      "fingerprint": "sys.exit in load_pending",
+      "reason": "Legacy exit site frozen by the ratchet; classified when work_tracker_storage.py adopts the failure contract"
+    }
+  ],
+  "agent-scripts/worker_invariant_audit.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/worker_run_metrics.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/worktree.py": [
+    {
+      "fingerprint": "sys.exit in main",
+      "reason": "Legacy exit site frozen by the ratchet; classified when worktree.py adopts the failure contract"
     }
   ]
 }

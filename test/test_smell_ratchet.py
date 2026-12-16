@@ -30,10 +30,23 @@ the one shared writer those scripts are supposed to call, so a new hand-rolled
 copy needs an allowlist entry and a reason — that is what keeps a
 privately-implemented atomic write from reappearing beside the shared one.
 
+It also carries a third production-code rule: where a process may exit.
+Under ``agent-scripts/``, a ``sys.exit``, ``os._exit`` or ``raise SystemExit``
+is allowed only in ``failure_contract.py`` (the module the rule lets exit), as
+a ``failure_contract.DeclaredResult``/``FailureExit`` (whose raises spell their
+own names, so they are not hits), or in an allowlisted legacy site. The
+allowlist counts sites per file and fingerprint, so a second exit inside an
+allowlisted function still fails. The hook-protocol scripts
+(``guard_rails.py``, ``statusline.py``, ``sessionstart_checks.py``,
+``stale_cache_check.py``, ``notify.py``) and the ``test_*.py`` helpers are
+exempt: their exit code is a harness protocol or test machinery, not a
+failure an agent reads.
+
 The scanner excludes its own file (by exact resolved path) because its
 detector pattern strings and short-token assertions are not test subjects, and
-excludes ``agent-scripts/cli_common.py`` because that file *is* the atomic
-writer's (and the bounded git runner's) home.
+excludes ``agent-scripts/cli_common.py`` from the git and atomic-write rules
+because that file *is* the atomic writer's (and the bounded git runner's)
+home. The exit rule scans it: a new exit there must still be classified.
 The allowlist is ``.json``, which none of the scan globs selects.
 """
 
@@ -62,8 +75,9 @@ _SCAN_TARGETS = (
 # calls time.monotonic or asserts a long message; those rules are for tests).
 _GIT_SCAN_TARGETS = ("agent-scripts/*.py",)
 _GIT_SURFACE_PREFIX = "agent-scripts/"
-# The runner itself owns the one legitimate `["git", ...]`. Resolved against
-# REPO_ROOT at call time, so a test can point the discovery at a tmp tree.
+# The runner itself owns the one legitimate `["git", ...]`; the scan_surface
+# dispatch skips the git and atomic-write scans for it (the exit rule still
+# scans it).
 _GIT_RUNNER_REL = "agent-scripts/cli_common.py"
 
 # The atomic-write rule: every atomic whole-file publish in the shipped
@@ -76,9 +90,27 @@ _ATOMIC_WRITE_SCAN_TARGETS = (
     "uninstall_state.py",
 )
 _ATOMIC_WRITE_ROOT_FILES = ("install.py", "uninstall_state.py")
-# cli_common.py is the writer's home and is excluded from discovery entirely
-# (see _GIT_RUNNER_REL); that exclusion covers this rule too.
+# cli_common.py is the writer's home and stays out of this rule's discovery
+# (see _GIT_RUNNER_REL); the scan_surface dispatch applies that exclusion per
+# rule, since the exit rule below does scan cli_common.py.
 _ATOMIC_WRITE_FUNCS = ("replace", "rename")
+
+# The exit rule: every process exit under agent-scripts/ goes through the
+# failure module, is a declared result, or is an allowlisted legacy site.
+_EXIT_EXCLUDED_RELS = frozenset(
+    {
+        # failure_contract.py is the one place the rule lets exit: its home.
+        "agent-scripts/failure_contract.py",
+        # Hook-protocol scripts (see STYLE.md's "Logging & output"): their
+        # stdout/stderr/exit code is a harness protocol, so a footer there
+        # would corrupt the protocol. The list mirrors STYLE.md's exempt list.
+        "agent-scripts/guard_rails.py",
+        "agent-scripts/statusline.py",
+        "agent-scripts/sessionstart_checks.py",
+        "agent-scripts/stale_cache_check.py",
+        "agent-scripts/notify.py",
+    }
+)
 
 _SLEEP_MODULES = {"time", "asyncio"}
 _CLOCK_ATTRS = {"time", "monotonic", "perf_counter"}
@@ -447,6 +479,91 @@ def scan_atomic_write_file(path: Path) -> Counter[str]:
     return hits
 
 
+def _exit_fingerprint(node: ast.AST) -> str | None:
+    """Classify one exit site as ``sys.exit``/``os._exit``/``raise
+    SystemExit``, or ``None``.
+
+    Recognized: a literal ``sys.exit``/``os._exit`` call, and a ``raise
+    SystemExit`` (bare or with an argument). Only the exact pairs count —
+    ``sys._exit`` and ``os.exit`` are not the forms this rule claims, so an
+    ``exit()`` method on some local ``os`` adapter is not a hit.
+    ``failure_contract.FailureExit`` and ``failure_contract.DeclaredResult``
+    subclass ``SystemExit`` but spell their own names, so a raise of either is
+    not a hit — the rule's claim is exactly the three unclassified forms. A
+    call reached through an import alias (``from sys import exit``) is not
+    recognized; no such call exists here, and guessing at aliases is worse
+    than leaving them to review.
+    """
+    if isinstance(node, ast.Call):
+        func = node.func
+        if (
+            isinstance(func, ast.Attribute)
+            and isinstance(func.value, ast.Name)
+            and (
+                (func.value.id == "sys" and func.attr == "exit")
+                or (func.value.id == "os" and func.attr == "_exit")
+            )
+        ):
+            return f"{func.value.id}.{func.attr}"
+        return None
+    if isinstance(node, ast.Raise):
+        exc = node.exc
+        if exc is None:
+            # A bare `raise` re-raises the active exception; not an exit site.
+            return None
+        if isinstance(exc, ast.Name) and exc.id == "SystemExit":
+            return "raise SystemExit"
+        if (
+            isinstance(exc, ast.Call)
+            and isinstance(exc.func, ast.Name)
+            and exc.func.id == "SystemExit"
+        ):
+            return "raise SystemExit"
+    return None
+
+
+def scan_exit_file(path: Path) -> Counter[str]:
+    """Count exit-site fingerprints for one shipped script.
+
+    One fingerprint per site: ``sys.exit in <qualname>``,
+    ``raise SystemExit in <qualname>``, and so on, where ``<qualname>`` is the
+    enclosing function chain. Counting per enclosing function (rather than per
+    file) means a *second* exit added inside an allowlisted function still
+    changes the count and is reported.
+    """
+    hits: Counter[str] = Counter()
+    # tokenize.open, not read_text: a BOM or PEP 263 coding line is legal and
+    # would otherwise silently exempt the whole file from the rule.
+    try:
+        with tokenize.open(path) as handle:
+            tree = ast.parse(handle.read(), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
+        return hits
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[child] = node
+    for node in ast.walk(tree):
+        form = _exit_fingerprint(node)
+        if form is not None:
+            hits[f"{form} in {_enclosing_qualname(node, parents)}"] += 1
+    return hits
+
+
+def _exit_rule_applies(rel: str) -> bool:
+    """Whether the exit rule scans this agent-scripts file.
+
+    ``failure_contract.py`` (where an exit is allowed), the hook-protocol
+    scripts, and the ``test_*.py`` helper modules are out; ``cli_common.py``
+    and every other shipped script are in.
+    """
+    if rel in _EXIT_EXCLUDED_RELS:
+        return False
+    if rel.rsplit("/", 1)[-1].startswith("test_"):
+        return False
+    return True
+
+
 def scan_python_file(path: Path) -> Counter[str]:
     """Return a Counter of smell fingerprints for one Python test file."""
     hits: Counter[str] = Counter()
@@ -542,9 +659,9 @@ def scan_typescript_file(path: Path) -> Counter[str]:
 
 
 def collect_targets() -> dict[str, Path]:
-    """Map relative path -> Path for every scanned file (self and runner out)."""
+    """Map relative path -> Path for every scanned file (self out)."""
     targets: dict[str, Path] = {}
-    excluded = {_SELF, (REPO_ROOT / _GIT_RUNNER_REL).resolve()}
+    excluded = {_SELF}
     patterns = [pattern for pattern, _lang in _SCAN_TARGETS]
     patterns.extend(_GIT_SCAN_TARGETS)
     patterns.extend(_ATOMIC_WRITE_SCAN_TARGETS)
@@ -563,8 +680,15 @@ def scan_surface(targets: dict[str, Path] | None = None) -> dict[str, Counter[st
     result: dict[str, Counter[str]] = {}
     for rel, path in sorted(targets.items()):
         if rel.startswith(_GIT_SURFACE_PREFIX):
-            result[rel] = scan_git_file(path)
-            result[rel] += scan_atomic_write_file(path)
+            result[rel] = Counter()
+            if rel != _GIT_RUNNER_REL:
+                # cli_common.py is the git runner's (and atomic writer's) home:
+                # those two shared-helper rules exclude it from discovery,
+                # while the exit rule below scans it.
+                result[rel] = scan_git_file(path)
+                result[rel] += scan_atomic_write_file(path)
+            if _exit_rule_applies(rel):
+                result[rel] += scan_exit_file(path)
         elif rel in _ATOMIC_WRITE_ROOT_FILES:
             result[rel] = scan_atomic_write_file(path)
         elif rel.endswith(".ts"):
@@ -923,7 +1047,7 @@ def test_planted_git_argv_outside_the_runner_is_reported(
 
     targets = collect_targets()
     assert "agent-scripts/planted.py" in targets
-    assert "agent-scripts/cli_common.py" not in targets
+    assert "agent-scripts/cli_common.py" in targets  # the exit rule scans it
 
     hits = scan_surface(targets)
     unlisted, stale = diff(hits, {})
@@ -931,6 +1055,9 @@ def test_planted_git_argv_outside_the_runner_is_reported(
         "agent-scripts/planted.py" in line and "git-call: git -C … status" in line
         for line in unlisted
     ), unlisted
+    # The runner's own ["git", ...] is not a hit: cli_common.py stays out of
+    # the git rule's discovery even though it is in the scan surface now.
+    assert not any("cli_common.py" in line for line in unlisted), unlisted
     assert not stale
 
 
@@ -1068,7 +1195,7 @@ def test_planted_atomic_write_outside_the_writer_is_reported(
     assert "agent-scripts/planted.py" in targets
     assert "install.py" in targets
     assert "uninstall_state.py" in targets
-    assert "agent-scripts/cli_common.py" not in targets
+    assert "agent-scripts/cli_common.py" in targets  # the exit rule scans it
 
     hits = scan_surface(targets)
     unlisted, stale = diff(hits, {})
@@ -1092,6 +1219,9 @@ def test_planted_atomic_write_outside_the_writer_is_reported(
         "uninstall_state.py" in line and "'Path.replace in publish'" in line
         for line in unlisted
     ), unlisted
+    # The shared writer's own os.replace is not a hit: cli_common.py stays out
+    # of this rule's discovery even though it is in the scan surface now.
+    assert not any("cli_common.py" in line for line in unlisted), unlisted
     assert not stale
 
     # One allowlist entry for save's fingerprint still leaves its second call
@@ -1105,6 +1235,182 @@ def test_planted_atomic_write_outside_the_writer_is_reported(
     assert any(
         "agent-scripts/planted.py" in line
         and "1x 'os.replace in save'" in line
+        for line in partially_allowed
+    ), partially_allowed
+
+
+def test_exit_shapes_are_detected_in_every_form(tmp_path: Path) -> None:
+    planted = _plant(
+        "agent-scripts/planted.py",
+        "import os\n"
+        "import sys\n"
+        "from sys import exit as sys_exit\n"
+        "\n"
+        "\n"
+        "def sys_call():\n"
+        "    sys.exit(1)\n"
+        "\n"
+        "\n"
+        "def os_call():\n"
+        "    os._exit(2)\n"
+        "\n"
+        "\n"
+        "def raise_arg():\n"
+        "    raise SystemExit(3)\n"
+        "\n"
+        "\n"
+        "def raise_bare():\n"
+        "    raise SystemExit\n"
+        "\n"
+        "\n"
+        "class Runner:\n"
+        "    def run(self):\n"
+        "        sys.exit(4)\n"
+        "\n"
+        "\n"
+        "if True:\n"
+        "    def nested_in_if():\n"
+        "        raise SystemExit(5)\n"
+        "\n"
+        "\n"
+        "def not_a_hit(failure_contract, other):\n"
+        "    failure_contract.FailureExit(1, 'x')\n"
+        "    raise failure_contract.FailureExit(1, 'x')\n"
+        "    raise failure_contract.DeclaredResult(1)\n"
+        "    sys_exit(1)\n"
+        "    os.exit(1)\n"
+        "    sys._exit(1)\n"
+        "    other.exit(1)\n"
+        "    other._exit(1)\n"
+        "    'sys.exit(1) mentioned in a docstring'\n"
+        "    return None\n",
+        tmp_path,
+    )
+    hits = scan_exit_file(planted)
+    assert hits["sys.exit in sys_call"] == 1
+    assert hits["os._exit in os_call"] == 1
+    assert hits["raise SystemExit in raise_arg"] == 1
+    assert hits["raise SystemExit in raise_bare"] == 1
+    # Methods fingerprint by their own name (the enclosing-function chain).
+    assert hits["sys.exit in run"] == 1
+    assert hits["raise SystemExit in nested_in_if"] == 1
+    # The negative controls: the failure module's typed exits spell their own
+    # names, an aliased exit is not chased, and a non-`sys`/`os` attribute or
+    # a docstring mention is not a hit.
+    assert sum(hits.values()) == 6, hits
+
+    # A byte-order mark is legal in a Python file: it must not read as a
+    # SyntaxError skip and exempt the whole file from the rule.
+    bom = _plant(
+        "agent-scripts/bom.py", '\ufeffimport sys\nsys.exit(1)\n', tmp_path
+    )
+    assert scan_exit_file(bom)["sys.exit in <module>"] == 1
+
+
+def test_planted_exit_outside_the_contract_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new raw exit must be unlisted, not silent.
+
+    The offender goes through discovery and the allowlist diff, so this also
+    checks that the new rule is wired into both — a detector nothing calls
+    would pass a scan-only test.
+    """
+    _plant(
+        "agent-scripts/planted.py",
+        "import sys\n"
+        "\n"
+        "\n"
+        "def two_exits(mode):\n"
+        "    if mode:\n"
+        "        sys.exit(1)\n"
+        "    sys.exit(2)\n"
+        "\n"
+        "\n"
+        "def one_raise():\n"
+        "    raise SystemExit(3)\n",
+        tmp_path,
+    )
+    # The contract module is the one place an exit is allowed: excluded.
+    _plant(
+        "agent-scripts/failure_contract.py",
+        "import sys\n"
+        "\n"
+        "\n"
+        "def run() -> None:\n"
+        "    sys.exit(1)\n",
+        tmp_path,
+    )
+    # A hook-protocol script is exempt: its exit code is the protocol.
+    _plant(
+        "agent-scripts/guard_rails.py",
+        "import sys\n"
+        "\n"
+        "\n"
+        "def allow() -> None:\n"
+        "    sys.exit(0)\n",
+        tmp_path,
+    )
+    # cli_common.py is scanned by this rule (unlike the git/atomic rules).
+    _plant(
+        "agent-scripts/cli_common.py",
+        "import sys\n"
+        "\n"
+        "\n"
+        "def helper() -> None:\n"
+        "    sys.exit(1)\n",
+        tmp_path,
+    )
+    # A test helper module is out too: its exits are test machinery.
+    _plant(
+        "agent-scripts/test_planted_helper.py",
+        "import sys\n"
+        "\n"
+        "\n"
+        "def probe() -> None:\n"
+        "    sys.exit(1)\n",
+        tmp_path,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+
+    targets = collect_targets()
+    assert "agent-scripts/planted.py" in targets
+    assert "agent-scripts/cli_common.py" in targets
+
+    hits = scan_surface(targets)
+    unlisted, stale = diff(hits, {})
+    assert any(
+        "agent-scripts/planted.py" in line and "2x 'sys.exit in two_exits'" in line
+        for line in unlisted
+    ), unlisted
+    assert any(
+        "agent-scripts/planted.py" in line
+        and repr("raise SystemExit in one_raise") in line
+        for line in unlisted
+    ), unlisted
+    # cli_common.py is inside the exit surface, so its exit is flagged too.
+    assert any(
+        "agent-scripts/cli_common.py" in line and "'sys.exit in helper'" in line
+        for line in unlisted
+    ), unlisted
+    # The contract module, the hook script and the test helper are exempt:
+    # no exit hit at all.
+    assert not any("failure_contract.py" in line for line in unlisted), unlisted
+    assert not any("guard_rails.py" in line for line in unlisted), unlisted
+    assert not any("test_planted_helper.py" in line for line in unlisted), unlisted
+    assert not stale
+
+    # One allowlist entry for two_exits still leaves its second exit
+    # unlisted: a new copy cannot inherit an existing exemption.
+    one_entry = {
+        "agent-scripts/planted.py": [
+            {"fingerprint": "sys.exit in two_exits", "reason": "test fixture"}
+        ]
+    }
+    partially_allowed, _stale = diff(hits, one_entry)
+    assert any(
+        "agent-scripts/planted.py" in line
+        and "1x 'sys.exit in two_exits'" in line
         for line in partially_allowed
     ), partially_allowed
 
