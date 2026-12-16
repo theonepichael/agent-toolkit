@@ -247,6 +247,10 @@ src = "agent-scripts/cli_common.py"
 dest = "~/.agent-toolkit/scripts/cli_common.py"
 
 [[link]]
+src = "agent-scripts/failure_contract.py"
+dest = "~/.agent-toolkit/scripts/failure_contract.py"
+
+[[link]]
 src = "agent-scripts/fault_checkpoint.py"
 dest = "~/.agent-toolkit/scripts/fault_checkpoint.py"
 

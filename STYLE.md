@@ -33,6 +33,7 @@ Config & secrets
 
 Logging & output
 - Scripts should write normal results to stdout and diagnostics to stderr.
+- A script that adopts the failure-contract wrapper ends a failure's stderr with exactly one footer — `[<script>] next: <recovery step>` then `[<script>] reason=<state>` (or `fallback=<state>` for a script's declared fallback outcomes) — so the calling agent gets the recovery step. The shared module is `agent-scripts/failure_contract.py`; only its command wrapper prints a footer, at the CLI entry point, and imported helpers still raise rather than print or exit. A nonzero exit that is a declared answer raises `failure_contract.DeclaredResult` and prints no footer. Exempt, because their output/exit code is a harness hook or statusline protocol: `guard_rails.py`, `statusline.py`, `sessionstart_checks.py`, `stale_cache_check.py`, `notify.py`. (Other scripts a hook invokes — `work_tracker.py render`, `grill.py pending-plan`, the drift/transition checkers — are not exempt: a footer there is informational context, not a parsed protocol.)
 - Provide --quiet / --verbose toggles via `cli_common.add_verbosity_args` (agent-scripts/cli_common.py), which also supplies the `qprint` / `vprint` output helpers; gate non-essential stdout with `qprint(..., quiet=quiet)` and diagnostics with `vprint(..., verbose=verbose)`.
 - Keep prompts and secrets out of logs by default.
 

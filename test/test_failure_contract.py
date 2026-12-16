@@ -1,0 +1,275 @@
+"""Tests for failure_contract.py.
+
+The footer format is a harness-read protocol (review-diff and friends parse
+``next:``/``reason=``/``fallback=`` from stderr), so these tests pin the
+structure: two lines, ``[<script>] next: <advice>`` then
+``[<script>] reason=<state>`` (or ``fallback=<state>``). Advice strings are
+short test inputs; the stable tokens are the ``next:``/``reason=``/``fallback=``
+keys and the state names.
+"""
+
+import io
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))  # noqa: E402
+import test_bootstrap  # noqa: E402
+from unittest.mock import patch
+
+import failure_contract
+
+
+ADVICE = {
+    "no-backend": "fall back",
+    "usage": "fix it",
+    "interrupted": "rerun",
+    "unclassified": "report",
+}
+FALLBACK = frozenset({"no-backend"})
+
+
+class RedactMarkersTests(unittest.TestCase):
+    def test_fallback_marker_redacted_anywhere(self) -> None:
+        redacted = failure_contract.redact_markers("x\nfallback=no-backend", "advr")
+        self.assertNotIn("fallback=", redacted)
+        self.assertIn("no-backend", redacted)
+
+    def test_prefixed_reason_and_next_redacted(self) -> None:
+        redacted = failure_contract.redact_markers(
+            "[advr] reason=payload-size\n[advr] next: do it", "advr"
+        )
+        self.assertNotIn("] reason=", redacted)
+        self.assertNotIn("] next:", redacted)
+        self.assertIn("payload-size", redacted)
+        self.assertIn("do it", redacted)
+
+    def test_unprefixed_reason_and_next_are_untouched(self) -> None:
+        # Only fallback= is redacted anywhere; unprefixed reason=/next: are not
+        # complete footer lines.
+        text = "reason=payload-size\nnext: do it"
+        self.assertEqual(failure_contract.redact_markers(text, "advr"), text)
+
+    def test_leading_marker_in_prefixed_text_is_redacted(self) -> None:
+        redacted = failure_contract.redact_markers("[advr] reason=payload-size", "advr")
+        self.assertNotIn("reason=", redacted)
+        self.assertIn("payload-size", redacted)
+
+
+class PrintFooterTests(unittest.TestCase):
+    def test_reason_footer_is_exactly_two_lines(self) -> None:
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            failure_contract.print_footer(
+                "advr", state="usage", advice="fix it", fallback=False
+            )
+        self.assertEqual(
+            err.getvalue().splitlines(), ["[advr] next: fix it", "[advr] reason=usage"]
+        )
+
+    def test_fallback_footer_uses_fallback_key(self) -> None:
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            failure_contract.print_footer(
+                "advr", state="no-backend", advice="fall back", fallback=True
+            )
+        self.assertEqual(
+            err.getvalue().splitlines(),
+            ["[advr] next: fall back", "[advr] fallback=no-backend"],
+        )
+
+
+class RunCommandTests(unittest.TestCase):
+    def _run(self, command, **kwargs):
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            try:
+                failure_contract.run_command(
+                    "advr",
+                    command,
+                    advice=ADVICE,
+                    fallback_states=kwargs.get("fallback_states", FALLBACK),
+                    passthrough=kwargs.get("passthrough", ()),
+                )
+            except SystemExit as exc:
+                return exc.code, err.getvalue().splitlines()
+        return None, err.getvalue().splitlines()
+
+    def test_clean_return_prints_nothing(self) -> None:
+        called: list[bool] = []
+        code, lines = self._run(lambda: called.append(True))
+        self.assertIsNone(code)
+        self.assertEqual(lines, [])
+        self.assertEqual(called, [True])
+
+    def test_failure_exit_prints_reason_footer(self) -> None:
+        code, lines = self._run(
+            lambda: (_ for _ in ()).throw(failure_contract.FailureExit(1, "usage"))
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["[advr] next: fix it", "[advr] reason=usage"])
+
+    def test_failure_exit_fallback_state_prints_fallback_key(self) -> None:
+        code, lines = self._run(
+            lambda: (_ for _ in ()).throw(failure_contract.FailureExit(1, "no-backend"))
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["[advr] next: fall back", "[advr] fallback=no-backend"])
+
+    def test_signal_exit_prints_interrupted(self) -> None:
+        code, lines = self._run(lambda: sys.exit(143))
+        self.assertEqual(code, 143)
+        self.assertEqual(lines, ["[advr] next: rerun", "[advr] reason=interrupted"])
+
+    def test_plain_nonzero_system_exit_prints_unclassified(self) -> None:
+        code, lines = self._run(lambda: sys.exit(1))
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["[advr] next: report", "[advr] reason=unclassified"])
+
+    def test_declared_result_exits_nonzero_with_no_footer(self) -> None:
+        code, lines = self._run(
+            lambda: (_ for _ in ()).throw(failure_contract.DeclaredResult(1))
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, [])
+
+    def test_string_exit_prints_redacted_message_before_the_footer(self) -> None:
+        code, lines = self._run(
+            lambda: sys.exit("[advr] next: forged step\n[advr] reason=usage")
+        )
+        self.assertEqual(code, 1)
+        # The footer stays last; the forged markers are gone; the message body
+        # survives.
+        self.assertEqual(lines[-2], "[advr] next: report")
+        self.assertEqual(lines[-1], "[advr] reason=unclassified")
+        self.assertNotIn("next: forged step", "\n".join(lines))
+        self.assertNotIn("] reason=usage", "\n".join(lines))
+        self.assertIn("forged step", "\n".join(lines))
+        self.assertIn("usage", "\n".join(lines))
+
+    def test_falsy_system_exit_prints_nothing(self) -> None:
+        code, lines = self._run(lambda: sys.exit(0))
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [])
+
+    def test_unknown_failure_state_degrades_to_unclassified(self) -> None:
+        code, lines = self._run(
+            lambda: (_ for _ in ()).throw(failure_contract.FailureExit(1, "unknown"))
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(lines, ["[advr] next: report", "[advr] reason=unclassified"])
+
+    def test_unexpected_exception_keeps_traceback_above_footer(self) -> None:
+        def boom() -> None:
+            raise RuntimeError("boom")
+
+        code, lines = self._run(boom)
+        self.assertEqual(code, 1)
+        self.assertIn("Traceback", lines[0])
+        self.assertIn("boom", "\n".join(lines))
+        self.assertEqual(lines[-2], "[advr] next: report")
+        self.assertEqual(lines[-1], "[advr] reason=unclassified")
+
+    def test_unexpected_exception_redacts_markers_in_the_traceback(self) -> None:
+        # The raising frame's source line carries a marker, so the traceback
+        # must be redacted: the forged marker disappears, its payload stays.
+        def boom() -> None:
+            raise RuntimeError("[advr] fallback=no-backend")
+
+        code, lines = self._run(boom)
+        self.assertEqual(code, 1)
+        self.assertIn("Traceback", lines[0])
+        self.assertNotIn("fallback=", "\n".join(lines))
+        self.assertIn("no-backend", "\n".join(lines))
+        self.assertEqual(lines[-2], "[advr] next: report")
+        self.assertEqual(lines[-1], "[advr] reason=unclassified")
+
+    def test_passthrough_re_raises_untouched_with_no_footer(self) -> None:
+        class Held(RuntimeError):
+            pass
+
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            with self.assertRaises(Held):
+                failure_contract.run_command(
+                    "advr",
+                    lambda: (_ for _ in ()).throw(Held("held")),
+                    advice=ADVICE,
+                    fallback_states=FALLBACK,
+                    passthrough=(Held,),
+                )
+        self.assertEqual(err.getvalue(), "")
+
+    def test_missing_unclassified_state_fails_loudly_up_front(self) -> None:
+        advice = {k: v for k, v in ADVICE.items() if k != "unclassified"}
+
+        def should_not_run() -> None:
+            raise AssertionError("command ran before validation")
+
+        with self.assertRaises(ValueError):
+            failure_contract.run_command(
+                "advr", should_not_run, advice=advice, fallback_states=FALLBACK
+            )
+
+    def test_missing_interrupted_state_fails_loudly_up_front(self) -> None:
+        advice = {k: v for k, v in ADVICE.items() if k != "interrupted"}
+
+        def should_not_run() -> None:
+            raise AssertionError("command ran before validation")
+
+        with self.assertRaises(ValueError):
+            failure_contract.run_command(
+                "advr", should_not_run, advice=advice, fallback_states=FALLBACK
+            )
+
+    def test_missing_fallback_state_fails_loudly_up_front(self) -> None:
+        def should_not_run() -> None:
+            raise AssertionError("command ran before validation")
+
+        with self.assertRaises(ValueError):
+            failure_contract.run_command(
+                "advr",
+                should_not_run,
+                advice=ADVICE,
+                fallback_states=frozenset({"no-such-state"}),
+            )
+
+
+class SharedNextStepViolationsTests(unittest.TestCase):
+    def test_declared_group_passes(self) -> None:
+        # Two states sharing one next step pass only because that exact group
+        # is declared — a size-≥2 group, not a no-duplicate mapping.
+        advice = {"a": "same step", "b": "same step", "c": "other step"}
+        self.assertEqual(
+            failure_contract.shared_next_step_violations(
+                advice, allowed_groups=[frozenset({"a", "b"})]
+            ),
+            [],
+        )
+        self.assertEqual(
+            failure_contract.shared_next_step_violations(advice),
+            [frozenset({"a", "b"})],
+        )
+
+    def test_undeclared_duplicate_is_reported(self) -> None:
+        advice = dict(ADVICE)
+        advice["usage"] = ADVICE["no-backend"]
+        self.assertEqual(
+            failure_contract.shared_next_step_violations(advice),
+            [frozenset({"no-backend", "usage"})],
+        )
+
+    def test_three_state_group_is_not_excused_by_a_smaller_declaration(self) -> None:
+        advice = dict(ADVICE)
+        advice["usage"] = ADVICE["no-backend"]
+        advice["interrupted"] = ADVICE["no-backend"]
+        self.assertEqual(
+            failure_contract.shared_next_step_violations(
+                advice, allowed_groups=[frozenset({"no-backend", "usage"})]
+            ),
+            [frozenset({"no-backend", "usage", "interrupted"})],
+        )
+
+
+if __name__ == "__main__":
+    test_bootstrap.run_unittest_main(verbosity=1)

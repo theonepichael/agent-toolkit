@@ -40,6 +40,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "analyze_sessions.py",
         "ci_status.py",
         "cli_common.py",
+        "failure_contract.py",
         "fault_checkpoint.py",
         "migration_lock.py",
         "dev_status.py",  # rename-transition: remove after the clean-break renames
@@ -151,7 +152,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 63, f"expected 63 script links, got {len(script_links)}"
+    assert len(script_links) == 64, f"expected 64 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

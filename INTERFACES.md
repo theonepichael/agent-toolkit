@@ -46,6 +46,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`copilot_author_model.py`](#agentscriptscopilotauthormodelpy) | copilot_author_model.py — the model a Copilot CLI session is routed to. |
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
 | [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py — forwarder to work_tracker.py, removed once every machine is switched. |
+| [`failure_contract.py`](#agentscriptsfailurecontractpy) | Shared failure-state contract for agent-run scripts. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
 | [`foreman_authority.py`](#agentscriptsforemanauthoritypy) | The operator's written grant for an unattended foreman run. |
 | [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its park ledger. |
@@ -149,7 +150,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
   - `class NoBackendAvailableError(ReviewError)` — No reviewer of a non-author family is available.
@@ -163,7 +164,6 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
   - `class ReviewRequest` — One review request for :func:`review_plan`.
   - `class ReviewResult` — A successful critique: the backend used, its response, and diagnostics.
   - `class ReviewOutcome(StrEnum)` — Why ``review`` produced no critique: the closed set behind its last line.
-  - `class ReviewExit(SystemExit)` — The exit :func:`die` raises, carrying why for :func:`cmd_review`.
 - Public functions:
   - `build_prompt(plan_text: str, focus_hints: str | None, *, grounded: bool = True, diff: bool = False, images: tuple[str, ...] = (), spec_text: str | None = None) -> str` — Build the critique prompt, optionally inserting plan-specific focus hints.
   - `die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.
@@ -518,6 +518,25 @@ dev_status.py — forwarder to work_tracker.py, removed once every machine is sw
 - CLI: none (library module).
 - Depends on: `work_tracker_impl.py`
 - Tested by: nothing
+
+### `agent-scripts/failure_contract.py`
+
+Shared failure-state contract for agent-run scripts.
+
+- Installed at: `~/.agent-toolkit/scripts/failure_contract.py` (all harnesses)
+- Entrypoint: not executable, no shebang
+- CLI: none (library module).
+- Explicit exit codes: `1`
+- Public classes:
+  - `class SharedState(StrEnum)` — States shared across converted scripts, each with one canonical meaning.
+  - `class FailureExit(SystemExit)` — Exit carrying a classified failure state; the wrapper prints its footer.
+  - `class DeclaredResult(SystemExit)` — A nonzero exit that is an answer, not a failure: re-raised with no footer.
+- Public functions:
+  - `redact_markers(text: str, script: str) -> str` — Redact marker-like text so only :func:`print_footer` can emit a marker.
+  - `print_footer(script: str, *, state: str, advice: str, fallback: bool) -> None` — Print the recovery step, then the one line that classifies the failure.
+  - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
+  - `run_command(script: str, command: Callable[[], None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
+- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 

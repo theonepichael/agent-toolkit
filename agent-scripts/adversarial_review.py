@@ -377,7 +377,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import traceback
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -387,6 +386,7 @@ from typing import NoReturn, TextIO
 
 import agent_toolkit_paths
 import cli_common
+import failure_contract
 import llm_backends
 import migration_lock
 import rename_transition  # rename-transition: remove after the clean-break renames
@@ -569,14 +569,6 @@ _OUTCOME_ADVICE: dict[ReviewOutcome, str] = {
     ReviewOutcome.INTERRUPTED: "rerun if the interruption was not deliberate",
     ReviewOutcome.UNCLASSIFIED: "report the error above; no review ran",
 }
-
-
-class ReviewExit(SystemExit):
-    """The exit :func:`die` raises, carrying why for :func:`cmd_review`."""
-
-    def __init__(self, code: int, outcome: ReviewOutcome) -> None:
-        super().__init__(code)
-        self.outcome = outcome
 
 
 class ReviewError(Exception):
@@ -1505,34 +1497,19 @@ def build_prompt(
     )
 
 
-_OUTCOME_MARKER_RE = re.compile(
-    r"fallback\s*=|(?<=\[adversarial_review\])\s*reason\s*=", re.IGNORECASE
-)
-
-
-def _strip_outcome_markers(text: str) -> str:
-    """Redact marker-like text so only :func:`_print_outcome` can emit one."""
-    return _OUTCOME_MARKER_RE.sub("[redacted marker] ", text)
-
-
-def _print_outcome(outcome: ReviewOutcome) -> None:
-    """Print the recovery step, then the one line that classifies the failure."""
-    key = "fallback" if outcome in FALLBACK_OUTCOMES else "reason"
-    print(
-        f"[adversarial_review] next: {_OUTCOME_ADVICE[outcome]}\n"
-        f"[adversarial_review] {key}={outcome}",
-        file=sys.stderr,
-    )
-
-
 def die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoReturn:
     """Print an error to stderr, prefixed for this script, and exit with status 1.
 
-    ``outcome`` is printed by :func:`cmd_review` alone; the other subcommands
-    have no fallback contract.
+    ``outcome`` is printed by :func:`failure_contract.run_command`, which wraps
+    ``cmd_review``; the other subcommands have no fallback contract.
     """
-    print(f"[adversarial_review] {_strip_outcome_markers(msg)}", file=sys.stderr)
-    raise ReviewExit(1, outcome)
+    print(
+        failure_contract.redact_markers(
+            f"[adversarial_review] {msg}", "adversarial_review"
+        ),
+        file=sys.stderr,
+    )
+    raise failure_contract.FailureExit(1, outcome)
 
 
 def _parse_atx_heading(stripped: str) -> tuple[int, str] | None:
@@ -3956,8 +3933,12 @@ def _run_review(args: argparse.Namespace) -> None:
                 )
                 actual_truncated_bytes = len(truncated.encode("utf-8"))
                 print(
-                    f"[adversarial_review] warning: --focus-file '{args.focus_file}' "
-                    f"exceeds {MAX_FOCUS_FILE_BYTES} bytes; truncated to {actual_truncated_bytes} bytes",
+                    failure_contract.redact_markers(
+                        f"[adversarial_review] warning: --focus-file '{args.focus_file}' "
+                        f"exceeds {MAX_FOCUS_FILE_BYTES} bytes; truncated to "
+                        f"{actual_truncated_bytes} bytes",
+                        "adversarial_review",
+                    ),
                     file=sys.stderr,
                 )
                 focus_hints = truncated
@@ -4029,7 +4010,10 @@ def _run_review(args: argparse.Namespace) -> None:
         result = review_plan(request, verbose=verbose, quiet=quiet)
     except AllBackendsFailedError as exc:
         for notice in exc.notices:
-            print(_strip_outcome_markers(notice), file=sys.stderr)
+            print(
+                failure_contract.redact_markers(notice, "adversarial_review"),
+                file=sys.stderr,
+            )
         # Every candidate failed, so no round is consumed and no backend is
         # recorded as serving — but the retry should not re-pay the backends
         # (or the pool models) that were actually dispatched and could not
@@ -4066,7 +4050,10 @@ def _run_review(args: argparse.Namespace) -> None:
                 file=sys.stderr,
             )
     for notice in result.notices:
-        print(_strip_outcome_markers(notice), file=sys.stderr)
+        print(
+            failure_contract.redact_markers(notice, "adversarial_review"),
+            file=sys.stderr,
+        )
     print(f"Adversarial review via {result.backend_label}:")
     print(result.response_text)
     if tampered and output_lock is not None:
@@ -4169,30 +4156,27 @@ _BACKEND_NAME_RE = re.compile(
 def cmd_review(args: argparse.Namespace) -> None:
     """Handle ``review``, ending every failure with one classified outcome line.
 
-    The single place the orchestration marker is printed. Anything not
-    classified below it, including an unexpected exception, comes out as
-    ``reason=unclassified`` so a caller can never read it as permission to
-    fall back.
+    Runs one review and classifies each failure (via ``die``, which raises
+    ``failure_contract.FailureExit``); :func:`failure_contract.run_command`
+    wraps this command at the CLI boundary and prints the single orchestration
+    marker. Anything not classified below it, including an unexpected
+    exception, comes out as ``reason=unclassified`` so a caller can never read
+    it as permission to fall back.
     """
-    try:
+
+    def _run() -> None:
         try:
             _run_review(args)
         except llm_backends.IsolationError as exc:
             die(str(exc), outcome=ReviewOutcome.ISOLATION)
-        except migration_lock.MigrationLockBusy:
-            raise  # owns its own exit code and message
-        except Exception:  # noqa: BLE001 — classified and reported, never hidden
-            die(traceback.format_exc())
-    except ReviewExit as exc:
-        _print_outcome(exc.outcome)
-        raise
-    except SystemExit as exc:
-        if exc.code:
-            signalled = isinstance(exc.code, int) and exc.code > 128
-            _print_outcome(
-                ReviewOutcome.INTERRUPTED if signalled else ReviewOutcome.UNCLASSIFIED
-            )
-        raise
+
+    failure_contract.run_command(
+        "adversarial_review",
+        _run,
+        advice=_OUTCOME_ADVICE,
+        fallback_states=FALLBACK_OUTCOMES,
+        passthrough=(migration_lock.MigrationLockBusy,),
+    )
 
 
 def _redact_backend_identity(text: str) -> str:
