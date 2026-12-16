@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
+import { formatScriptFailure } from "./script-lib/script-output";
 
 // Wraps agent-scripts/work_tracker.py. Numeric slugs are refused on
 // mutating actions: two earlier designs both risked silently mutating the
@@ -780,7 +781,7 @@ export default function (pi: ExtensionAPI) {
       // stdout names the candidates to keep -- rather than throwing, so a
       // caller can read which files to retain.
       if (result.code !== 0 && typed.action !== "cited_by") {
-        throw new Error(result.stderr || result.stdout || `work_tracker.py exited ${result.code}`);
+        throw new Error(formatScriptFailure(result, "work_tracker.py"));
       }
 
       const text = result.stderr ? `${result.stdout}\n\n${result.stderr}` : result.stdout;

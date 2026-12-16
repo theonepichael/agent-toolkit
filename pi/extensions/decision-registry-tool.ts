@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
+import { formatScriptFailure } from "./script-lib/script-output";
 
 // Wraps agent-scripts/decision_registry.py, following the pattern set by
 // work-tracker-tool.ts.
@@ -139,9 +140,7 @@ export default function (pi: ExtensionAPI) {
       });
 
       if (result.code !== 0) {
-        throw new Error(
-          result.stderr || result.stdout || `decision_registry.py exited ${result.code}`,
-        );
+        throw new Error(formatScriptFailure(result, "decision_registry.py"));
       }
 
       const text = result.stderr ? `${result.stdout}\n\n${result.stderr}` : result.stdout;

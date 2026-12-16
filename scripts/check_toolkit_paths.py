@@ -254,6 +254,10 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "no-toolkit-data",
         "calls the locked Python CLI; writes no toolkit data itself",
     ),
+    "pi/extensions/script-lib/script-output.ts": (
+        "no-toolkit-data",
+        "touches no toolkit data paths",
+    ),
 }
 
 KINDS = ("writer", "reader", "none", "harness-owned", "infrastructure")

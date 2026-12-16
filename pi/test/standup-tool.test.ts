@@ -90,3 +90,37 @@ describe("standupExtension execute", () => {
     expect(capturedOptions.cwd).toBe("/launch/dir");
   });
 });
+
+describe("standupExtension failure output", () => {
+  test("a failed run shows stdout then stderr, and keeps the fallbacks", async () => {
+    let toolDef: any;
+    let result = { code: 0, stdout: "", stderr: "" };
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async () => result,
+    } as any;
+    standupExtension(mockPi);
+
+    const run = () => toolDef.execute("c", { action: "fetch" }, undefined, undefined, undefined);
+
+    const stdout = "standup sources\n";
+    const stderr = "[standup] next: pass a valid ISO date\n[standup] reason=usage\n";
+    result = { code: 1, stdout, stderr };
+    await expect(run()).rejects.toThrow(new Error(`${stdout}\n\n${stderr}`));
+
+    result = { code: 2, stdout: "partial stdout", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("partial stdout"));
+
+    result = { code: 2, stdout: "", stderr: "only stderr" };
+    await expect(run()).rejects.toThrow(new Error("only stderr"));
+
+    result = { code: 2, stdout: "", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("standup.py exited 2"));
+
+    result = { code: 0, stdout: "ok", stderr: "warning" };
+    const success = await run();
+    expect(success.content[0].text).toBe("ok\n\nwarning");
+  });
+});

@@ -4,6 +4,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { getEffectiveCwd } from "./cwd";
+import { formatScriptFailure } from "./script-lib/script-output";
 
 // Wraps agent-scripts/adversarial_review.py, following the pattern set by
 // work-tracker-tool.ts.
@@ -537,9 +538,7 @@ export default function (pi: ExtensionAPI) {
         result.code === 1 && probeCounts !== null && probeCounts.unavailable > 0;
 
       if (result.code !== 0 && !probeReportExit) {
-        throw new Error(
-          result.stderr || result.stdout || `adversarial_review.py exited ${result.code}`,
-        );
+        throw new Error(formatScriptFailure(result, "adversarial_review.py"));
       }
 
       const text = result.stderr ? `${result.stdout}\n\n${result.stderr}` : result.stdout;

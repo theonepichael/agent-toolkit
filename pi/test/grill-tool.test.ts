@@ -268,3 +268,37 @@ describe("grillExtension execute", () => {
     expect(capturedOptions.cwd).toBe("/launch/dir");
   });
 });
+
+describe("grillExtension failure output", () => {
+  test("a failed run shows stdout then stderr, and keeps the fallbacks", async () => {
+    let toolDef: any;
+    let result = { code: 0, stdout: "", stderr: "" };
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async () => result,
+    } as any;
+    grillExtension(mockPi);
+
+    const run = () => toolDef.execute("c", { action: "list" }, undefined, undefined, undefined);
+
+    const stdout = "grill sessions dashboard\n";
+    const stderr = "[grill] next: pass a valid session name\n[grill] reason=unknown-session\n";
+    result = { code: 1, stdout, stderr };
+    await expect(run()).rejects.toThrow(new Error(`${stdout}\n\n${stderr}`));
+
+    result = { code: 2, stdout: "partial stdout", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("partial stdout"));
+
+    result = { code: 2, stdout: "", stderr: "only stderr" };
+    await expect(run()).rejects.toThrow(new Error("only stderr"));
+
+    result = { code: 2, stdout: "", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("grill.py exited 2"));
+
+    result = { code: 0, stdout: "ok", stderr: "warning" };
+    const success = await run();
+    expect(success.content[0].text).toBe("ok\n\nwarning");
+  });
+});

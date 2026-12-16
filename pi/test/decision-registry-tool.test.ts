@@ -160,3 +160,37 @@ describe("decisionRegistryExtension execute", () => {
     expect(capturedOptions.cwd).toBe("/launch/dir");
   });
 });
+
+describe("decisionRegistryExtension failure output", () => {
+  test("a failed run shows stdout then stderr, and keeps the fallbacks", async () => {
+    let toolDef: any;
+    let result = { code: 0, stdout: "", stderr: "" };
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async () => result,
+    } as any;
+    decisionRegistryExtension(mockPi);
+
+    const run = () => toolDef.execute("c", { action: "run" }, undefined, undefined, undefined);
+
+    const stdout = "decision registry report\n";
+    const stderr = "[decision_registry] next: pass --query\n[decision_registry] reason=usage\n";
+    result = { code: 1, stdout, stderr };
+    await expect(run()).rejects.toThrow(new Error(`${stdout}\n\n${stderr}`));
+
+    result = { code: 2, stdout: "partial stdout", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("partial stdout"));
+
+    result = { code: 2, stdout: "", stderr: "only stderr" };
+    await expect(run()).rejects.toThrow(new Error("only stderr"));
+
+    result = { code: 2, stdout: "", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("decision_registry.py exited 2"));
+
+    result = { code: 0, stdout: "ok", stderr: "warning" };
+    const success = await run();
+    expect(success.content[0].text).toBe("ok\n\nwarning");
+  });
+});

@@ -1029,6 +1029,20 @@ src = "pi/extensions/cwd.ts"
 dest = "~/.pi/agent/extensions/cwd.ts"
 harness = "pi"
 
+# Shared helper modules for the Pi tool wrappers (stream formatting and the
+# failure-contract footer matcher). One `dir = true` row: the installer expands
+# it into one symlink per file under ~/.pi/agent/extensions/script-lib on the
+# next install run, so a new helper here needs the installer re-run to appear.
+# These are not top-level extensions/*.ts links because pi loads every *.ts
+# directly in extensions/ as its own extension, and these helpers export no
+# factory function; a bare subdirectory with no index.ts, index.js or
+# package.json is skipped by pi's one-level discovery scan.
+[[link]]
+src = "pi/extensions/script-lib"
+dest = "~/.pi/agent/extensions/script-lib"
+harness = "pi"
+dir = true
+
 [[link]]
 src = "pi/skills"
 dest = "~/.pi/agent/skills"

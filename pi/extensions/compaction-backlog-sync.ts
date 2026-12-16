@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, SessionCompactEvent } from "@earendil-works/pi-coding-agent";
+import { stripCompleteFooter } from "./script-lib/script-output";
 
 // Wraps agent-scripts/work_tracker.py's `update`, following the
 // pi.exec/WORK_TRACKER_AGENT pattern set by work-tracker-tool.ts. See
@@ -119,7 +120,9 @@ export default function (pi: ExtensionAPI) {
       );
       if (listResult.code !== 0) {
         ctx.ui.notify(
-          listResult.stderr || listResult.stdout || "work_tracker.py list failed",
+          stripCompleteFooter(listResult.stderr) ||
+            listResult.stdout ||
+            "work_tracker.py list failed",
           "error",
         );
         return;
@@ -148,7 +151,9 @@ export default function (pi: ExtensionAPI) {
       );
       if (showResult.code !== 0) {
         ctx.ui.notify(
-          showResult.stderr || showResult.stdout || "work_tracker.py show failed",
+          stripCompleteFooter(showResult.stderr) ||
+            showResult.stdout ||
+            "work_tracker.py show failed",
           "error",
         );
         return;
@@ -180,7 +185,9 @@ export default function (pi: ExtensionAPI) {
       );
       if (updateResult.code !== 0) {
         ctx.ui.notify(
-          updateResult.stderr || updateResult.stdout || "work_tracker.py update failed",
+          stripCompleteFooter(updateResult.stderr) ||
+            updateResult.stdout ||
+            "work_tracker.py update failed",
           "error",
         );
         return;

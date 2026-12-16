@@ -841,3 +841,39 @@ describe("probe execute", () => {
     ).rejects.toThrow();
   });
 });
+
+describe("adversarialReviewExtension failure output", () => {
+  test("a failed run shows stdout then stderr, and keeps the fallbacks", async () => {
+    let toolDef: any;
+    let result = { code: 0, stdout: "", stderr: "" };
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async () => result,
+    } as any;
+    adversarialReviewExtension(mockPi);
+
+    const ctx = { cwd: "/x", sessionManager: { getBranch: () => [] } } as any;
+    const run = () => toolDef.execute("c", { action: "detect" }, undefined, undefined, ctx);
+
+    const stdout = "detected backends dashboard\n";
+    const stderr =
+      "[adversarial_review] next: pass --backend codex,agy\n[adversarial_review] reason=no-backend\n";
+    result = { code: 1, stdout, stderr };
+    await expect(run()).rejects.toThrow(new Error(`${stdout}\n\n${stderr}`));
+
+    result = { code: 2, stdout: "partial stdout", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("partial stdout"));
+
+    result = { code: 2, stdout: "", stderr: "only stderr" };
+    await expect(run()).rejects.toThrow(new Error("only stderr"));
+
+    result = { code: 2, stdout: "", stderr: "" };
+    await expect(run()).rejects.toThrow(new Error("adversarial_review.py exited 2"));
+
+    result = { code: 0, stdout: "ok", stderr: "warning" };
+    const success = await run();
+    expect(success.content[0].text).toBe("ok\n\nwarning");
+  });
+});
