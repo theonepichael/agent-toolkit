@@ -71,6 +71,15 @@ describe("parseBacklogListRaw", () => {
       { slug: "foo", status: "in-progress", summary: "ok" },
     ]);
   });
+
+  test("a row with fewer than three columns throws", () => {
+    expect(() => parseBacklogListRaw("# rev=1\nfoo\tin-progress\n")).toThrow(/expected 3/);
+    expect(() => parseBacklogListRaw("# rev=1\nfoo\tin-progress\n")).toThrow(/got 2/);
+  });
+
+  test("a row with more than three columns throws", () => {
+    expect(() => parseBacklogListRaw("foo\tin-progress\tDo it\textra\n")).toThrow(/got 4/);
+  });
 });
 
 describe("buildMergedNextSteps", () => {
@@ -121,7 +130,11 @@ const LIST_OK: ExecResult = {
   stdout: "# rev=1\nfoo\tin-progress\tDo the thing\n",
   stderr: "",
 };
-const SHOW_OK: ExecResult = { code: 0, stdout: JSON.stringify({ next_steps: "old" }), stderr: "" };
+const SHOW_OK: ExecResult = {
+  code: 0,
+  stdout: JSON.stringify({ id: "foo", next_steps: "old" }),
+  stderr: "",
+};
 const UPDATE_OK: ExecResult = { code: 0, stdout: "ok", stderr: "" };
 
 const FOOTER_NEXT = "[work_tracker] next: do the thing";
@@ -131,6 +144,9 @@ const FOOTER_TAIL = `${FOOTER_NEXT}\n${FOOTER_REASON}\n`;
 function setup(results: { list?: ExecResult; show?: ExecResult; update?: ExecResult }) {
   let handler: ((args: string, ctx: any) => Promise<void>) | undefined;
   const notifications: Array<{ text: string; level: string }> = [];
+  const execs: string[] = [];
+  const uiCalls: string[] = [];
+  let updatePatch: { next_steps?: string } | undefined;
   const mockPi = {
     on: () => {},
     registerCommand: (name: string, def: any) => {
@@ -140,9 +156,13 @@ function setup(results: { list?: ExecResult; show?: ExecResult; update?: ExecRes
     },
     exec: async (_cmd: string, argv: string[]) => {
       const sub = argv[3];
+      execs.push(sub);
       if (sub === "list") return results.list ?? LIST_OK;
       if (sub === "show") return results.show ?? SHOW_OK;
-      if (sub === "update") return results.update ?? UPDATE_OK;
+      if (sub === "update") {
+        updatePatch = JSON.parse(argv[5]) as { next_steps?: string };
+        return results.update ?? UPDATE_OK;
+      }
       throw new Error(`unexpected exec: ${argv.join(" ")}`);
     },
   } as any;
@@ -156,15 +176,21 @@ function setup(results: { list?: ExecResult; show?: ExecResult; update?: ExecRes
     },
     ui: {
       notify: (text: string, level: string) => notifications.push({ text, level }),
-      select: async (_q: string, labels: string[]) => labels[0],
-      confirm: async () => true,
+      select: async (_q: string, labels: string[]) => {
+        uiCalls.push("select");
+        return labels[0];
+      },
+      confirm: async () => {
+        uiCalls.push("confirm");
+        return true;
+      },
     },
   };
   const run = async () => {
     if (!handler) throw new Error("backlog-sync handler not registered");
     await handler("", ctx);
   };
-  return { run, notifications };
+  return { run, notifications, execs, uiCalls, getUpdatePatch: () => updatePatch };
 }
 
 type Site = "list" | "show" | "update";
@@ -252,5 +278,129 @@ describe("backlog-sync failure notices", () => {
 
   test("update notice follows the footer contract", async () => {
     await checkNoticeContract("update", "work_tracker.py update failed");
+  });
+});
+
+describe("backlog-sync input validation", () => {
+  async function runValidControl(results: { list?: ExecResult; show?: ExecResult } = {}) {
+    const scenario = setup(results);
+    await scenario.run();
+    expect(scenario.execs).toEqual(["list", "show", "update"]);
+    expect(scenario.uiCalls).toEqual(["select", "confirm"]);
+    expect(scenario.notifications.map((n) => n.level)).toEqual(["info"]);
+    expect(scenario.notifications[0]?.text).toContain("foo");
+    return scenario.getUpdatePatch()?.next_steps ?? "";
+  }
+
+  test("malformed list row is bad input and stops before show; valid and empty lists keep prior behavior", async () => {
+    const malformedCases: Array<[string, string, number]> = [
+      ["# rev=1\nfoo\tin-progress\n", "foo\tin-progress", 2],
+      ["# rev=1\nfoo\tin-progress\tDo it\textra\n", "foo\tin-progress\tDo it\textra", 4],
+    ];
+    for (const [stdout, row, got] of malformedCases) {
+      const bad = setup({ list: { code: 0, stdout, stderr: "" } });
+      await bad.run();
+      expect(bad.notifications).toHaveLength(1);
+      expect(bad.notifications[0]?.level).toBe("error");
+      expect(bad.notifications[0]?.text).toContain("bad input");
+      expect(bad.notifications[0]?.text).toContain("list --raw");
+      expect(bad.notifications[0]?.text).toContain(row);
+      expect(bad.notifications[0]?.text).toContain(`got ${got}`);
+      expect(bad.execs).toEqual(["list"]);
+      expect(bad.uiCalls).toEqual([]);
+    }
+
+    const nextSteps = await runValidControl();
+    expect(nextSteps.includes("old")).toBe(true);
+    expect(nextSteps.includes("did the thing")).toBe(true);
+
+    const emptySummary = await runValidControl({
+      list: { code: 0, stdout: "# rev=1\nfoo\tin-progress\t\n", stderr: "" },
+    });
+    expect(emptySummary.includes("did the thing")).toBe(true);
+
+    const empty = setup({ list: { code: 0, stdout: "# rev=1\n", stderr: "" } });
+    await empty.run();
+    expect(empty.notifications).toHaveLength(1);
+    expect(empty.notifications[0]?.level).toBe("warning");
+    expect(empty.execs).toEqual(["list"]);
+    expect(empty.uiCalls).toEqual([]);
+  });
+
+  async function assertShowBadInput(show: ExecResult, expectedToken: string) {
+    const bad = setup({ show });
+    await bad.run();
+    expect(bad.notifications).toHaveLength(1);
+    expect(bad.notifications[0]?.level).toBe("error");
+    expect(bad.notifications[0]?.text).toContain("bad input");
+    expect(bad.notifications[0]?.text).toContain("show");
+    expect(bad.notifications[0]?.text).toContain(expectedToken);
+    expect(bad.execs).toEqual(["list", "show"]);
+    expect(bad.uiCalls).toEqual(["select"]);
+  }
+
+  test("unparseable show JSON is bad input and issues no update", async () => {
+    await assertShowBadInput({ code: 0, stdout: "not json at all", stderr: "" }, "JSON");
+    await assertShowBadInput(
+      {
+        code: 0,
+        stdout: `# rev=1\n${JSON.stringify({ id: "foo", next_steps: "old" })}`,
+        stderr: "",
+      },
+      "JSON",
+    );
+    const nextSteps = await runValidControl();
+    expect(nextSteps.includes("old")).toBe(true);
+    expect(nextSteps.includes("did the thing")).toBe(true);
+
+    const emptyNextSteps = await runValidControl({
+      show: { code: 0, stdout: JSON.stringify({ id: "foo", next_steps: "" }), stderr: "" },
+    });
+    expect(emptyNextSteps.includes("did the thing")).toBe(true);
+    expect(emptyNextSteps.startsWith("From compaction")).toBe(true);
+  });
+
+  test("non-object show JSON is bad input and issues no update", async () => {
+    for (const stdout of ["null", "[1,2]", "42", "true"]) {
+      await assertShowBadInput({ code: 0, stdout, stderr: "" }, "object");
+    }
+    await runValidControl();
+  });
+
+  test("show response missing next_steps is bad input and issues no update", async () => {
+    await assertShowBadInput(
+      { code: 0, stdout: JSON.stringify({ id: "foo" }), stderr: "" },
+      "next_steps",
+    );
+    await runValidControl();
+  });
+
+  test("show response with wrong or missing id is bad input and issues no update", async () => {
+    await assertShowBadInput(
+      { code: 0, stdout: JSON.stringify({ id: "bar", next_steps: "old" }), stderr: "" },
+      "id",
+    );
+    await assertShowBadInput(
+      { code: 0, stdout: JSON.stringify({ next_steps: "old" }), stderr: "" },
+      "id",
+    );
+    const deepId = `${"[".repeat(12000)}${"]".repeat(12000)}`;
+    await assertShowBadInput(
+      { code: 0, stdout: `{"id":${deepId},"next_steps":"old"}`, stderr: "" },
+      "id",
+    );
+    await runValidControl();
+  });
+
+  test("show response with non-string next_steps is bad input and issues no update", async () => {
+    await assertShowBadInput(
+      { code: 0, stdout: JSON.stringify({ id: "foo", next_steps: ["old"] }), stderr: "" },
+      "next_steps",
+    );
+    await assertShowBadInput(
+      { code: 0, stdout: JSON.stringify({ id: "foo", next_steps: 5 }), stderr: "" },
+      "next_steps",
+    );
+    await runValidControl();
   });
 });

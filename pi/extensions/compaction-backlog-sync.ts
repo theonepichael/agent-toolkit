@@ -48,15 +48,26 @@ export interface BacklogListRow {
 
 /**
  * Parse `work_tracker.py list --status in-progress --raw` stdout into rows.
- * Skips the leading `# rev=N` comment line.
+ * Skips the leading `# rev=N` comment line and blank lines. Each remaining
+ * line must have exactly three tab-separated columns; anything else is
+ * rejected as bad input instead of filling missing columns with blanks.
+ * The producer does not escape tabs or newlines in `summary`: a tab yields a
+ * four-column row (rejected here); a newline splits the row, where a blank or
+ * `#`-prefixed continuation is skipped, a three-column continuation can look
+ * like a fabricated row, and any other continuation is rejected for its
+ * column count.
  */
 export function parseBacklogListRaw(stdout: string): BacklogListRow[] {
   return stdout
     .split("\n")
     .filter((line) => line.trim() !== "" && !line.startsWith("#"))
     .map((line) => {
-      const [slug, status, summary] = line.split("\t");
-      return { slug: slug ?? "", status: status ?? "", summary: summary ?? "" };
+      const columns = line.split("\t");
+      if (columns.length !== 3) {
+        throw new Error(`expected 3 tab-separated columns, got ${columns.length}: ${line}`);
+      }
+      const [slug, status, summary] = columns as [string, string, string];
+      return { slug, status, summary };
     })
     .filter((row) => row.slug !== "");
 }
@@ -81,7 +92,38 @@ export function buildMergedNextSteps(
 }
 
 interface WorkTrackerItem {
-  next_steps?: string;
+  id: string;
+  next_steps: string;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Parse `work_tracker.py show <slug>` stdout as the chosen backlog item's
+ * record: a JSON object whose `id` matches the chosen slug and whose
+ * `next_steps` is a string. `# rev=N` and other diagnostics go to stderr, so
+ * stdout is pure JSON; any leading text is a format change and rejected.
+ */
+function parseShowItem(stdout: string, expectedSlug: string): WorkTrackerItem {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error("unparseable JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("expected a JSON object");
+  }
+  const record = parsed as Record<string, unknown>;
+  if (typeof record.id !== "string" || record.id !== expectedSlug) {
+    throw new Error(`id does not match ${expectedSlug}`);
+  }
+  if (typeof record.next_steps !== "string") {
+    throw new Error("next_steps must be a string");
+  }
+  return { id: expectedSlug, next_steps: record.next_steps };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -127,7 +169,13 @@ export default function (pi: ExtensionAPI) {
         );
         return;
       }
-      const rows = parseBacklogListRaw(listResult.stdout);
+      let rows: BacklogListRow[];
+      try {
+        rows = parseBacklogListRaw(listResult.stdout);
+      } catch (error) {
+        ctx.ui.notify(`bad input from work_tracker.py list --raw: ${errorMessage(error)}`, "error");
+        return;
+      }
       if (rows.length === 0) {
         ctx.ui.notify("No IN PROGRESS backlog items to sync into", "warning");
         return;
@@ -158,13 +206,18 @@ export default function (pi: ExtensionAPI) {
         );
         return;
       }
-      const jsonStart = showResult.stdout.indexOf("{");
-      const item = JSON.parse(showResult.stdout.slice(jsonStart)) as WorkTrackerItem;
-      const mergedNextSteps = buildMergedNextSteps(item.next_steps ?? "", latestData);
+      let item: WorkTrackerItem;
+      try {
+        item = parseShowItem(showResult.stdout, chosen.slug);
+      } catch (error) {
+        ctx.ui.notify(`bad input from work_tracker.py show: ${errorMessage(error)}`, "error");
+        return;
+      }
+      const mergedNextSteps = buildMergedNextSteps(item.next_steps, latestData);
 
       const confirmed = await ctx.ui.confirm(
         `Update ${chosen.slug}?`,
-        `Current next_steps:\n${item.next_steps ?? "(empty)"}\n\nNew next_steps:\n${mergedNextSteps}`,
+        `Current next_steps:\n${item.next_steps}\n\nNew next_steps:\n${mergedNextSteps}`,
       );
       if (!confirmed) {
         ctx.ui.notify("Cancelled", "info");
