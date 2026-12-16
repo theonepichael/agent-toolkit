@@ -253,21 +253,23 @@ describe("assertFields", () => {
     ).toThrow("does not accept: slug");
   });
 
-  test("sendback requires slug, feedback, and round", () => {
-    expect(() =>
-      assertFields("sendback", { action: "sendback", slug: "abc", feedback: "/f/x.md" }),
-    ).toThrow("requires: round");
-    expect(() => assertFields("sendback", { action: "sendback", slug: "abc", round: 2 })).toThrow(
-      "requires: feedback",
-    );
-    expect(() =>
-      assertFields("sendback", {
-        action: "sendback",
-        slug: "abc",
-        feedback: "/f/x.md",
-        round: 2,
-      }),
-    ).not.toThrow();
+  test("sendback requires slug, feedback, round, reason, and fault", () => {
+    const full = {
+      action: "sendback",
+      slug: "abc",
+      feedback: "/f/x.md",
+      round: 2,
+      reason: "other",
+      fault: "worker",
+    } as const;
+    expect(() => assertFields("sendback", full)).not.toThrow();
+    for (const missing of ["feedback", "round", "reason", "fault"] as const) {
+      const partial: Record<string, unknown> = { ...full };
+      delete partial[missing];
+      expect(() => assertFields("sendback", partial as typeof full)).toThrow(
+        new RegExp(`requires: .*${missing}`),
+      );
+    }
   });
 });
 
@@ -331,15 +333,17 @@ describe("buildArgv", () => {
     ]);
   });
 
-  test("sendback passes feedback and round as flags", () => {
-    expect(
-      buildArgv("sendback", {
-        action: "sendback",
-        slug: "abc",
-        feedback: "/f/x.md",
-        round: 2,
-      }),
-    ).toEqual(["sendback", "abc", "--feedback", "/f/x.md", "--round", "2"]);
+  test("sendback passes feedback, round, reason and fault as flags", () => {
+    const argv = buildArgv("sendback", {
+      action: "sendback",
+      slug: "abc",
+      feedback: "/f/x.md",
+      round: 2,
+      reason: "over-built",
+      fault: "worker",
+    });
+    expect(argv.slice(0, 6)).toEqual(["sendback", "abc", "--feedback", "/f/x.md", "--round", "2"]);
+    expect(argv.slice(6)).toEqual(["--reason", "over-built", "--fault", "worker"]);
   });
 
   test("flag-carrying actions", () => {

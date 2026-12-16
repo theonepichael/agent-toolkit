@@ -547,8 +547,20 @@ durably — this is what lets `worker_run_metrics.py` measure rework — before
 delivering the feedback:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py sendback <slug> --feedback ~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md --round <n>
+python3 ~/.agent-toolkit/scripts/work_tracker.py sendback <slug> --feedback ~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md --round <n> --reason <code> --fault <who>
 ```
+
+The record keeps the first 8000 characters of the feedback file's text, so
+keep the file itself when the feedback is longer. Both flags are required:
+
+- `--reason` is what was wrong: `over-built`, `weak-tests`, `reuse-existing`,
+  `wrong-behavior`, `design`, `report-rules`, `docs-sync` or `other` (also the
+  code for a round that exists because the brief changed).
+- `--fault` is whose miss it was: `worker` when the diff missed what the brief
+  asked, `brief` when the round exists because you changed or clarified the
+  brief, `foreman` when the miss was yours (a check that covered only part of
+  the change, a note sent before it was recorded). A `brief` or `foreman`
+  send-back is recorded rework that is not the worker's.
 
 A non-zero exit here means the send-back was **not** durably recorded: report it
 and stop — do not drive the worker. No feedback is ever delivered without a

@@ -3934,17 +3934,20 @@ def cmd_sendback(args: argparse.Namespace) -> None:
     """Handle ``sendback``: append a durable rework event without changing state.
 
     Records one ``sendback`` journal entry for an in-progress or in-review
-    item -- the feedback file path and the round number -- so
-    ``worker_run_metrics.py`` can count rework per model/harness instead of
-    reporting it as unmeasured. The item's status, claim, and gate are
-    untouched (no ``items.json`` write, no rev bump). A failed journal append
-    is an error (non-zero exit), never a silent "recorded".
+    item -- the feedback file path and text, the round number, the reason and
+    whose fault it was -- so ``worker_run_metrics.py`` can count rework per
+    model/harness by cause instead of reporting it as unmeasured. The item's
+    status, claim, and gate are untouched (no ``items.json`` write, no rev
+    bump). A failed journal append is an error (non-zero exit), never a silent
+    "recorded".
     """
     try:
         res = sendback_item(
             args.id,
             args.feedback,
             args.round,
+            args.reason,
+            args.fault,
             if_rev=args.if_rev,
             verbose=getattr(args, "verbose", False),
         )
@@ -3952,7 +3955,8 @@ def cmd_sendback(args: argparse.Namespace) -> None:
         _handle_mutation_error("sendback", exc)
 
     cli_common.qprint(
-        f"[sendback] recorded {res.slug}: {res.feedback} (round {res.round_num})",
+        f"[sendback] recorded {res.slug}: {res.feedback} "
+        f"(round {res.round_num}, {res.reason}, {res.fault} fault)",
         quiet=getattr(args, "quiet", False),
     )
 
@@ -5477,8 +5481,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "sendback",
-        help="record a durable send-back event (feedback path + round) without "
-        "changing the item's status/claim/gate",
+        help="record a durable send-back event (feedback file text, round, "
+        "reason and fault) without changing the item's status/claim/gate",
         parents=[verbosity_parent],
     )
     _add_id_arg(p)
@@ -5486,7 +5490,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--feedback",
         required=True,
         metavar="<path>",
-        help="the feedback file path",
+        help="the feedback file path; its text is stored in the journal event",
     )
     p.add_argument(
         "--round",
@@ -5494,6 +5498,21 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         metavar="<n>",
         help="the send-back round number (an integer >= 1)",
+    )
+    p.add_argument(
+        "--reason",
+        required=True,
+        choices=work_tracker_types.SENDBACK_REASONS,
+        metavar="<code>",
+        help="what was wrong: " + ", ".join(work_tracker_types.SENDBACK_REASONS),
+    )
+    p.add_argument(
+        "--fault",
+        required=True,
+        choices=work_tracker_types.SENDBACK_FAULTS,
+        metavar="<who>",
+        help="whose miss it was: the worker, a changed brief, or the foreman "
+        "(" + ", ".join(work_tracker_types.SENDBACK_FAULTS) + ")",
     )
     _add_if_rev_arg(p)
 

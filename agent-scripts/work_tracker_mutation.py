@@ -215,6 +215,8 @@ class SendbackResult:
     feedback: str
     round_num: int
     rev: int
+    reason: str
+    fault: str
 
 
 # ── Typed Requests ────────────────────────────────────────────────────────────
@@ -2940,10 +2942,40 @@ def reject_item(
         )
 
 
+SENDBACK_FEEDBACK_MAX_CHARS: Final = 8000
+"""Most feedback characters a ``sendback`` event stores."""
+
+
+def _read_sendback_feedback(clean_path: str) -> tuple[str, bool]:
+    """Read a send-back's feedback file: ``(text, truncated)``.
+
+    Reads a bounded prefix of a regular file (never a FIFO or directory), so a
+    huge or endless path cannot stall the backlog lock the caller takes next.
+    Undecodable bytes become the replacement character in the stored text. An
+    unreadable, non-regular or blank file raises ``ValidationError``.
+    """
+    cap = SENDBACK_FEEDBACK_MAX_CHARS
+    try:
+        raw = cli_common.read_regular_file_head(
+            Path(clean_path).expanduser(), 4 * cap + 4
+        )
+    except (OSError, RuntimeError) as exc:
+        # RuntimeError: ``~user`` for a user that does not exist.
+        raise ValidationError(
+            f"[sendback] feedback file unreadable: {clean_path} ({exc})"
+        ) from exc
+    text = raw.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise ValidationError(f"[sendback] feedback file is empty: {clean_path}")
+    return text[:cap], len(text) > cap
+
+
 def sendback_item(
     slug_or_id: str,
     feedback_path: str,
     round_num: int,
+    reason: str,
+    fault: str,
     *,
     if_rev: int | None = None,
     verbose: bool = False,
@@ -2951,8 +2983,10 @@ def sendback_item(
 ) -> SendbackResult:
     """Append one durable ``sendback`` journal event for a rework feedback round.
 
-    The item's status, claim, and gate are untouched -- this is a journal
-    append only, no ``items.json`` write and no rev bump. Only an
+    The event records why (``reason``), whose miss it was (``fault``), the
+    feedback file's path, and the feedback text itself (capped), so the reason
+    outlives the file. The item's status, claim, and gate are untouched -- this
+    is a journal append only, no ``items.json`` write and no rev bump. Only an
     ``in-progress`` or ``in-review`` item may be sent back; an unknown item or
     any other status is refused. A failed append raises, so the caller never
     reports a send-back it did not durably record.
@@ -2962,6 +2996,17 @@ def sendback_item(
         raise ValidationError("[sendback] --feedback is required and cannot be empty")
     if isinstance(round_num, bool) or not isinstance(round_num, int) or round_num < 1:
         raise ValidationError("[sendback] --round must be an integer >= 1")
+    if reason not in work_tracker_types.SENDBACK_REASONS:
+        raise ValidationError(
+            f"[sendback] --reason must be one of "
+            f"{', '.join(work_tracker_types.SENDBACK_REASONS)}"
+        )
+    if fault not in work_tracker_types.SENDBACK_FAULTS:
+        raise ValidationError(
+            f"[sendback] --fault must be one of "
+            f"{', '.join(work_tracker_types.SENDBACK_FAULTS)}"
+        )
+    feedback_text, truncated = _read_sendback_feedback(clean_path)
 
     paths = _storage_bundle(items_path)
     with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
@@ -2994,6 +3039,10 @@ def sendback_item(
             summary=cast(str, item.get("summary", "")),
             feedback=clean_path,
             round=round_num,
+            reason=reason,
+            fault=fault,
+            feedback_text=feedback_text,
+            feedback_truncated=True if truncated else None,
         )
         appended = work_tracker_storage.append_journal_event(
             entry, journal_file=paths["journal_path"], verbose=verbose
@@ -3009,6 +3058,8 @@ def sendback_item(
         feedback=clean_path,
         round_num=round_num,
         rev=current_rev,
+        reason=reason,
+        fault=fault,
     )
 
 

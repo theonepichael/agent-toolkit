@@ -98,7 +98,8 @@ export type Field =
   | "allow"
   | "older_than"
   | "dry_run"
-  | "round";
+  | "round"
+  | "fault";
 
 interface ActionFields {
   readonly allowed: readonly Field[];
@@ -127,7 +128,10 @@ const ACTION_FIELDS: Record<Action, ActionFields> = {
   review: { allowed: ["slug"], required: ["slug"] },
   approve: { allowed: ["slug"], required: ["slug"] },
   reject: { allowed: ["slug", "feedback"], required: ["slug", "feedback"] },
-  sendback: { allowed: ["slug", "feedback", "round"], required: ["slug", "feedback", "round"] },
+  sendback: {
+    allowed: ["slug", "feedback", "round", "reason", "fault"],
+    required: ["slug", "feedback", "round", "reason", "fault"],
+  },
   gate_set: { allowed: ["slug", "patch"], required: ["slug", "patch"] },
   gate_pass: {
     allowed: ["slug", "patch", "verifier_token_file"],
@@ -238,6 +242,7 @@ export interface WorkTrackerParams {
   paths?: string[];
   timeout?: number;
   round?: number;
+  fault?: "worker" | "brief" | "foreman";
   cwd?: string;
   skipBootstrap?: boolean;
   repo?: string;
@@ -366,6 +371,10 @@ export function buildArgv(action: Action, params: WorkTrackerParams): string[] {
         params.feedback!,
         "--round",
         String(params.round!),
+        "--reason",
+        params.reason!,
+        "--fault",
+        params.fault!,
       ];
     case "gate_set":
       return ["gate-set", params.slug!, patchJson()];
@@ -546,7 +555,13 @@ export default function (pi: ExtensionAPI) {
             "and pending_update accepts both, with null clearing either.",
         }),
       ),
-      feedback: Type.Optional(Type.String({ description: "reject: rejection feedback text." })),
+      feedback: Type.Optional(
+        Type.String({
+          description:
+            "reject: rejection feedback text. sendback: path to the feedback file " +
+            "(its text is stored in the journal event).",
+        }),
+      ),
       status: Type.Optional(Type.String({ description: "list: filter by status." })),
       raw: Type.Optional(Type.Boolean({ description: "list: machine-readable TSV output." })),
       prefix: Type.Optional(
@@ -679,7 +694,20 @@ export default function (pi: ExtensionAPI) {
       ),
       refresh: Type.Optional(Type.Boolean({ description: "recap: bypass the freshness cache." })),
       backend: Type.Optional(Type.String({ description: "recap: force this backend." })),
-      reason: Type.Optional(Type.String({ description: "obe: why the item's need went away." })),
+      reason: Type.Optional(
+        Type.String({
+          description:
+            "obe: why the item's need went away. sendback: what was wrong, one of " +
+            "over-built, weak-tests, reuse-existing, wrong-behavior, design, " +
+            "report-rules, docs-sync, other.",
+        }),
+      ),
+      fault: Type.Optional(
+        StringEnum(["worker", "brief", "foreman"] as const, {
+          description:
+            "sendback: whose miss it was -- the worker, a changed brief, or the foreman.",
+        }),
+      ),
       supersededBy: Type.Optional(
         Type.String({
           description:

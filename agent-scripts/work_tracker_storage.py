@@ -828,6 +828,9 @@ def journal_entry(
     detail: str | None = None,
     diagnostic: bool | None = None,
     round: int | None = None,
+    fault: str | None = None,
+    feedback_text: str | None = None,
+    feedback_truncated: bool | None = None,
 ) -> dict[str, object]:
     """Build one journal entry: a fixed envelope plus structured optionals."""
     entry: dict[str, object] = {
@@ -861,6 +864,12 @@ def journal_entry(
         entry["diagnostic"] = diagnostic
     if round is not None:
         entry["round"] = round
+    if fault is not None:
+        entry["fault"] = fault
+    if feedback_text is not None:
+        entry["feedback_text"] = feedback_text
+    if feedback_truncated is not None:
+        entry["feedback_truncated"] = feedback_truncated
     return entry
 
 

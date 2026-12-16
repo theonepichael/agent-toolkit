@@ -93,6 +93,10 @@
       "reason": "Constructed subprocess argv for the sendback action."
     },
     {
+      "fingerprint": "--reason\", \"over-built\", \"--fault\", \"worker",
+      "reason": "Constructed subprocess argv for the sendback action (reason and fault flags)."
+    },
+    {
       "fingerprint": "start\", \"abc\", \"--force\", \"--allow-main\",",
       "reason": "Constructed subprocess argv for the start action (force + allow-main)."
     },

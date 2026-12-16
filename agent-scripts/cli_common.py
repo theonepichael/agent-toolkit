@@ -893,6 +893,31 @@ def read_regular_file_tail(path: Path, max_bytes: int) -> bytes:
     return data[newline + 1 :] if newline != -1 else b""
 
 
+def read_regular_file_head(path: Path, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes`` from the start of a regular file.
+
+    Unlike :func:`read_regular_file_tail`, every failure raises: a path that
+    cannot be opened, or is not a regular file (a FIFO or device would block or
+    never end), raises ``OSError`` instead of reading as empty. The open is
+    non-blocking so a FIFO is refused rather than waited on.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"not a regular file: {path}")
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 OnError = Literal["log", "silent", "raise"]
 
 

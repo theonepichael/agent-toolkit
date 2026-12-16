@@ -8554,7 +8554,16 @@ class SendbackTestCase(BacklogFixture):
             if line.strip()
         ]
 
+    def _feedback(self, text="Cut the extra helper.\n", name="fb.md", raw=None):
+        """Write a real feedback file under the sandbox and return its path."""
+        path = Path(self.tmpdir) / "foreman" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw if raw is not None else text.encode("utf-8"))
+        return str(path)
+
     def _run(self, **kwargs):
+        kwargs.setdefault("reason", "over-built")
+        kwargs.setdefault("fault", "worker")
         out, err = io.StringIO(), io.StringIO()
         code = 0
         with patch("sys.stdout", out), patch("sys.stderr", err):
@@ -8568,33 +8577,88 @@ class SendbackTestCase(BacklogFixture):
         "sendback-journals-path-and-round",
         "module 'dev_status_impl' has no attribute 'cmd_sendback'",
     )
-    def test_sendback_in_progress_journals_path_and_round(self):
+    def test_sendback_in_progress_journals_path_round_reason_fault_text(self):
         self.write_items([make_item("sb-item", status="in-progress")])
+        path = self._feedback("Drop the unrequested retry loop.\n", "sb-item-1.md")
         out, err, code = self._run(
-            id="sb-item", feedback="/f/sb-item-feedback-2.md", round=2
+            id="sb-item", feedback=path, round=2, reason="over-built", fault="worker"
         )
         self.assertEqual(code, 0)
-        entries = self._journal_lines()
-        self.assertEqual(entries[-1]["cmd"], "sendback")
-        self.assertEqual(entries[-1]["kind"], "backlog")
-        self.assertEqual(entries[-1]["slug"], "sb-item")
-        self.assertEqual(entries[-1]["feedback"], "/f/sb-item-feedback-2.md")
-        self.assertEqual(entries[-1]["round"], 2)
+        entry = self._journal_lines()[-1]
+        self.assertEqual(entry["cmd"], "sendback")
+        self.assertEqual(entry["kind"], "backlog")
+        self.assertEqual(entry["slug"], "sb-item")
+        self.assertEqual(entry["feedback"], path)
+        self.assertEqual(entry["round"], 2)
+        self.assertEqual(entry["reason"], "over-built")
+        self.assertEqual(entry["fault"], "worker")
+        self.assertEqual(entry["feedback_text"], "Drop the unrequested retry loop.\n")
+        self.assertNotIn("feedback_truncated", entry)
         item = self._item_by_id("sb-item")
         self.assertEqual(item["status"], "in-progress")
         self.assertNotIn("claimed_by", item)
 
+    def test_sendback_text_survives_feedback_file_deletion(self):
+        self.write_items([make_item("sb-gone", status="in-progress")])
+        path = self._feedback("Add a regression test.\n", "sb-gone-1.md")
+        self._run(id="sb-gone", feedback=path, round=1)
+        Path(path).unlink()
+        self.assertEqual(
+            self._journal_lines()[-1]["feedback_text"], "Add a regression test.\n"
+        )
+
+    def test_sendback_other_faults_are_recorded(self):
+        self.write_items([make_item("sb-fault", status="in-progress")])
+        for fault in ("brief", "foreman"):
+            out, err, code = self._run(
+                id="sb-fault", feedback=self._feedback(), round=1, fault=fault
+            )
+            self.assertEqual(code, 0)
+            self.assertEqual(self._journal_lines()[-1]["fault"], fault)
+
+    def test_sendback_text_over_cap_is_truncated_and_flagged(self):
+        self.write_items([make_item("sb-cap", status="in-progress")])
+        exact = self._feedback("x" * 8000, "exact.md")
+        self._run(id="sb-cap", feedback=exact, round=1)
+        entry = self._journal_lines()[-1]
+        self.assertEqual(len(entry["feedback_text"]), 8000)
+        self.assertNotIn("feedback_truncated", entry)
+        over = self._feedback("y" * 8001, "over.md")
+        self._run(id="sb-cap", feedback=over, round=2)
+        entry = self._journal_lines()[-1]
+        self.assertEqual(entry["feedback_text"], "y" * 8000)
+        self.assertIs(entry["feedback_truncated"], True)
+
+    def test_sendback_non_utf8_feedback_is_replaced_not_refused(self):
+        self.write_items([make_item("sb-bytes", status="in-progress")])
+        path = self._feedback(raw=b"bad \xff byte\n", name="bytes.md")
+        out, err, code = self._run(id="sb-bytes", feedback=path, round=1)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self._journal_lines()[-1]["feedback_text"], "bad \ufffd byte\n"
+        )
+
+    def test_sendback_multiline_quoted_text_is_one_journal_line(self):
+        self.write_items([make_item("sb-line", status="in-progress")])
+        text = 'line one\n"quoted"\nline three \U0001f600\n'
+        self._run(id="sb-line", feedback=self._feedback(text), round=1)
+        lines = [ln for ln in self.journal_file.read_text().splitlines() if ln]
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0])["feedback_text"], text)
+
     def test_sendback_in_review_succeeds(self):
         self.write_items([make_item("sb-review", status="in-review")])
         out, err, code = self._run(
-            id="sb-review", feedback="/f/sb-review-feedback-1.md", round=1
+            id="sb-review", feedback=self._feedback(), round=1
         )
         self.assertEqual(code, 0)
         self.assertEqual(self._journal_lines()[-1]["cmd"], "sendback")
 
     def test_sendback_done_refused(self):
         self.write_items([make_item("sb-done", status="done")])
-        out, err, code = self._run(id="sb-done", feedback="/f/x.md", round=1)
+        out, err, code = self._run(
+            id="sb-done", feedback=self._feedback(), round=1
+        )
         self.assertNotEqual(code, 0)
         self.assertEqual(self._journal_lines(), [])
 
@@ -8603,17 +8667,21 @@ class SendbackTestCase(BacklogFixture):
         # derived, not stored) -- the allowlist is exactly {in-progress,
         # in-review}.
         self.write_items([make_item("sb-open", status="open")])
-        out, err, code = self._run(id="sb-open", feedback="/f/x.md", round=1)
+        out, err, code = self._run(
+            id="sb-open", feedback=self._feedback(), round=1
+        )
         self.assertNotEqual(code, 0)
         self.assertEqual(self._journal_lines(), [])
 
     def test_sendback_unknown_slug_refused(self):
         self.write_items([make_item("sb-known", status="in-progress")])
-        out, err, code = self._run(id="sb-unknown", feedback="/f/x.md", round=1)
+        out, err, code = self._run(
+            id="sb-unknown", feedback=self._feedback(), round=1
+        )
         self.assertNotEqual(code, 0)
         self.assertEqual(self._journal_lines(), [])
 
-    def test_sendback_empty_feedback_refused(self):
+    def test_sendback_empty_feedback_path_refused(self):
         self.write_items([make_item("sb-empty", status="in-progress")])
         out, err, code = self._run(id="sb-empty", feedback="", round=1)
         self.assertNotEqual(code, 0)
@@ -8621,7 +8689,9 @@ class SendbackTestCase(BacklogFixture):
 
     def test_sendback_invalid_round_refused(self):
         self.write_items([make_item("sb-round", status="in-progress")])
-        out, err, code = self._run(id="sb-round", feedback="/f/x.md", round=0)
+        out, err, code = self._run(
+            id="sb-round", feedback=self._feedback(), round=0
+        )
         self.assertNotEqual(code, 0)
         self.assertEqual(self._journal_lines(), [])
 
@@ -8630,8 +8700,82 @@ class SendbackTestCase(BacklogFixture):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         # A directory where journal.jsonl should be forces the append to fail.
         self.journal_file.mkdir(exist_ok=True)
-        out, err, code = self._run(id="sb-append", feedback="/f/x.md", round=1)
+        out, err, code = self._run(
+            id="sb-append", feedback=self._feedback(), round=1
+        )
         self.assertNotEqual(code, 0)
+
+    def test_sendback_bad_reason_or_fault_refused(self):
+        self.write_items([make_item("sb-enum", status="in-progress")])
+        path = self._feedback()
+        for bad in ({"reason": "nope"}, {"fault": "nobody"}, {"reason": ""}):
+            out, err, code = self._run(id="sb-enum", feedback=path, round=1, **bad)
+            self.assertNotEqual(code, 0, bad)
+        self.assertEqual(self._journal_lines(), [])
+
+    def test_sendback_unusable_feedback_file_refused_without_journal(self):
+        self.write_items([make_item("sb-file", status="in-progress")])
+        fifo = Path(self.tmpdir) / "foreman" / "pipe.md"
+        fifo.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(fifo)
+        cases = {
+            "missing": str(Path(self.tmpdir) / "foreman" / "absent.md"),
+            "empty": self._feedback("", "empty.md"),
+            "blank": self._feedback("  \n\t\n", "blank.md"),
+            "directory": str(fifo.parent),
+            "fifo": str(fifo),
+        }
+        for label, path in cases.items():
+            result: list[int] = []
+            worker = threading.Thread(
+                target=lambda p=path: result.append(
+                    self._run(id="sb-file", feedback=p, round=1)[2]
+                ),
+                daemon=True,
+            )
+            worker.start()
+            worker.join(5)
+            if worker.is_alive():
+                # A blocking open of the FIFO: release it so the suite moves on.
+                os.close(os.open(fifo, os.O_RDWR | os.O_NONBLOCK))
+                worker.join(5)
+                self.fail(f"{label}: sendback blocked on the feedback path")
+            self.assertNotEqual(result[0], 0, label)
+        self.assertEqual(self._journal_lines(), [])
+
+    def test_sendback_unknown_home_alias_refused(self):
+        self.write_items([make_item("sb-home", status="in-progress")])
+        out, err, code = self._run(
+            id="sb-home", feedback="~no-such-user-xyz/feedback.md", round=1
+        )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self._journal_lines(), [])
+
+    def test_sendback_tilde_path_is_expanded_for_reading_and_kept_as_given(self):
+        self.write_items([make_item("sb-tilde", status="in-progress")])
+        home = Path.home()
+        path = home / "tilde-feedback.md"
+        path.write_text("From home.\n", encoding="utf-8")
+        out, err, code = self._run(
+            id="sb-tilde", feedback="~/tilde-feedback.md", round=1
+        )
+        self.assertEqual(code, 0)
+        entry = self._journal_lines()[-1]
+        self.assertEqual(entry["feedback"], "~/tilde-feedback.md")
+        self.assertEqual(entry["feedback_text"], "From home.\n")
+
+    def test_sendback_cli_requires_reason_and_fault(self):
+        parser = work_tracker.build_parser()
+        base = ["sendback", "some-item", "--feedback", "/f/x.md", "--round", "1"]
+        for extra in ([], ["--reason", "other"], ["--fault", "worker"]):
+            with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+                parser.parse_args(base + extra)
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(base + ["--reason", "nope", "--fault", "worker"])
+        args = parser.parse_args(
+            base + ["--reason", "weak-tests", "--fault", "brief"]
+        )
+        self.assertEqual((args.reason, args.fault), ("weak-tests", "brief"))
 
 
 class BackendHealthWarningTestCase(BacklogFixture):

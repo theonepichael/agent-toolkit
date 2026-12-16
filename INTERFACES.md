@@ -439,6 +439,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `get_logger(name: str, *, verbose: bool = False, quiet: bool = False) -> logging.Logger` — Return a stderr-only diagnostic logger, a structured complement to vprint.
   - `parse_utc_timestamp(value: object) -> datetime | None` — Parse an ISO timestamp and normalize it to an aware UTC datetime.
   - `read_regular_file_tail(path: Path, max_bytes: int) -> bytes` — Read at most ``max_bytes`` from a regular file without blocking.
+  - `read_regular_file_head(path: Path, max_bytes: int) -> bytes` — Read at most ``max_bytes`` from the start of a regular file.
   - `append_jsonl(path: Path, record: dict[str, object], *, on_error: OnError = 'log', mode: int = 438, max_bytes: int | None = None) -> None` — Append one JSON record to ``path`` as a single JSONL line, opt-in failure reporting.
   - `atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``data``.
   - `atomic_write_text(path: Path, text: str, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``text``.
@@ -1919,9 +1920,11 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
   - `reject <slug|N> <feedback> [--if-rev <N>]` — reject an in-review item, sending it back to in-progress
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
-  - `sendback <slug|N> --feedback <path> --round <n> [--if-rev <N>]` — record a durable send-back event (feedback path + round) without changing the item's status/claim/gate
-    - `--feedback` — the feedback file path (required)
+  - `sendback <slug|N> --feedback <path> --round <n> --reason <code> --fault <who> [--if-rev <N>]` — record a durable send-back event (feedback file text, round, reason and fault) without changing the item's status/claim/gate
+    - `--feedback` — the feedback file path; its text is stored in the journal event (required)
     - `--round` — the send-back round number (an integer >= 1) (required)
+    - `--reason` (choices computed at runtime; required)
+    - `--fault` (choices computed at runtime; required)
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
   - `gate-set <slug|N> '{"required": true, "criteria": ["..."]}' [--if-rev <N>]` — classify an item's judgment-verification gate
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
@@ -2120,7 +2123,7 @@ Typed mutation service and transaction manager for work_tracker (Candidate 12).
   - `review_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Submit (or re-submit) an item for review.
   - `approve_item(slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Accept an in-review item, marking it done.
   - `reject_item(slug_or_id: str, feedback: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Send an in-review item back to in-progress with feedback.
-  - `sendback_item(slug_or_id: str, feedback_path: str, round_num: int, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> SendbackResult` — Append one durable ``sendback`` journal event for a rework feedback round.
+  - `sendback_item(slug_or_id: str, feedback_path: str, round_num: int, reason: str, fault: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> SendbackResult` — Append one durable ``sendback`` journal event for a rework feedback round.
   - `reopen_item(slug_or_id: str, *, if_rev: int | None = None, force: bool = False, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Return an in-progress, done, or obe item to ``open``, releasing its claim.
   - `block_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Add a blocker to a backlog item.
   - `unblock_item(slug_or_id: str, blocker_slug_or_id: str, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Remove a blocker from a backlog item.
@@ -2210,7 +2213,7 @@ Backlog persistence, lock coordination, and journal primitives.
   - `load_out_of_scope_index(path: Path | None = None) -> dict[str, dict[str, object]]` — Load the out-of-scope concept index, or ``{}`` if it doesn't exist yet.
   - `save_out_of_scope_index(index: dict[str, dict[str, object]], path: Path | None = None) -> None` — Atomically persist the out-of-scope concept index.
   - `out_of_scope_md_path(slug: str, out_of_scope_dir: Path | None = None) -> Path` — Path to a concept's freeform-reason markdown file.
-  - `journal_entry(cmd: str, kind: str, rev: int, *, slug: str | None = None, summary: str | None = None, from_status: str | None = None, to_status: str | None = None, fields: list[str] | None = None, feedback: str | None = None, reason: str | None = None, count: int | None = None, wait_seconds: float | None = None, detail: str | None = None, diagnostic: bool | None = None, round: int | None = None) -> dict[str, object]` — Build one journal entry: a fixed envelope plus structured optionals.
+  - `journal_entry(cmd: str, kind: str, rev: int, *, slug: str | None = None, summary: str | None = None, from_status: str | None = None, to_status: str | None = None, fields: list[str] | None = None, feedback: str | None = None, reason: str | None = None, count: int | None = None, wait_seconds: float | None = None, detail: str | None = None, diagnostic: bool | None = None, round: int | None = None, fault: str | None = None, feedback_text: str | None = None, feedback_truncated: bool | None = None) -> dict[str, object]` — Build one journal entry: a fixed envelope plus structured optionals.
   - `append_journal_event(entry: dict[str, object], *, journal_file: Path | None = None, data_dir: Path | None = None, verbose: bool = False) -> bool` — Append one event to the journal, durably.
   - `parse_journal_ts(raw: object) -> datetime | None` — Parse a journal entry's ``ts`` field into an aware UTC ``datetime``.
   - `read_journal_entries(within_hours: float | None = None, *, journal_file: Path | None = None, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.

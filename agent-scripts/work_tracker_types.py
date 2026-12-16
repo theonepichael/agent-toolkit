@@ -22,6 +22,21 @@ whose need went away without this item doing the work."""
 TERMINAL_STATUSES: frozenset[str] = frozenset({"done", "obe"})
 """Statuses that close an item: shipped (``done``) or no longer needed (``obe``)."""
 
+SENDBACK_REASONS: tuple[str, ...] = (
+    "over-built",
+    "weak-tests",
+    "reuse-existing",
+    "wrong-behavior",
+    "design",
+    "report-rules",
+    "docs-sync",
+    "other",
+)
+"""What was wrong with a send-back's diff, recorded with every ``sendback``."""
+
+SENDBACK_FAULTS: tuple[str, ...] = ("worker", "brief", "foreman")
+"""Whose miss a send-back was: the worker's, a changed brief, or the foreman's."""
+
 
 class Gate(TypedDict):
     """A judgment-step verification checkpoint on a backlog item.
