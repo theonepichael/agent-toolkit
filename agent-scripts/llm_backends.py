@@ -413,8 +413,12 @@ def build_isolated_command(
     target_dir: Path | None = None,
     images: list[str] | None = None,
     expose_ro_extra: list[str] | None = None,
+    codex_effort: str | None = None,
 ) -> list[str]:
     """Build the only command any caller may run for ``backend``.
+
+    ``codex_effort`` sets codex's reasoning effort. ``--ignore-user-config``
+    drops the user's own setting, so without it codex uses the model's default.
 
     In ``mode="grounded"``, code exploration tools are allowed
     read-only access to ``target_dir`` (or cwd), while file writes are strictly
@@ -480,6 +484,9 @@ def build_isolated_command(
                 "(auth.json) or API-key auth"
             )
         _sweep_stale_codex_homes()
+        effort_argv = (
+            ["-c", f"model_reasoning_effort={codex_effort}"] if codex_effort else []
+        )
         if mode == "grounded":
             # containment ∘ shim ∘ codex. The shadow CODEX_HOME drops the
             # global instruction files codex has no flag for; resolve the
@@ -517,6 +524,7 @@ def build_isolated_command(
                 cmd += ["-C", str(target_dir)]
             if model:
                 cmd += ["-m", model]
+            cmd += effort_argv
             cmd.append(prompt)
             cmd = _wrap_codex_in_shim(cmd, auth_json=auth_json, tmp_root="/tmp")
             if contained:
@@ -544,6 +552,7 @@ def build_isolated_command(
         ]
         if model:
             cmd += ["-m", model]
+        cmd += effort_argv
         if img_argv:
             cmd += img_argv
         cmd.append(prompt)
@@ -2685,6 +2694,7 @@ def run_codex(
     mode: str = "text-only",
     target_dir: Path | None = None,
     images: list[str] | None = None,
+    effort: str | None = None,
 ) -> str:
     """Run Codex CLI non-interactively and return its critique text.
 
@@ -2697,7 +2707,8 @@ def run_codex(
     target, since ``-s read-only`` alone does not (measured 2026-09-30: a
     grounded codex read a canary outside ``-C``). In ``mode="text-only"``
     (default), shell_tool is disabled and the project instruction file is
-    dropped via ``-c project_doc_max_bytes=0``.
+    dropped via ``-c project_doc_max_bytes=0``. ``effort`` sets the reasoning
+    effort; ``None`` leaves the model's own default.
 
     Raises:
         BackendError: If the process exits nonzero, fails to produce output,
@@ -2711,6 +2722,8 @@ def run_codex(
         kwargs["target_dir"] = target_dir
     if images is not None:
         kwargs["images"] = images
+    if effort is not None:
+        kwargs["codex_effort"] = effort
     cmd = build_isolated_command("codex", prompt, model=model, **kwargs)
     with _track_backend_call(
         "codex", model, prompt, mode=mode or "text-only", timeout_seconds=timeout

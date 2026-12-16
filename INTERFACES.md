@@ -145,7 +145,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--text-only` (default: False)
   - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
   - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
-- Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
+- Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_EFFORT`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`
@@ -1374,7 +1374,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `containment_available() -> bool` — Whether OS containment can actually be established on this host.
   - `containment_preflight(backend: str, mode: str = 'text-only', target_dir: Path | None = None) -> str | None` — Run the real containment wrapper with ``true`` before backend dispatch.
   - `daemon_listening(backend: str) -> bool` — Whether a daemon belonging to ``backend`` currently holds a listening socket.
-  - `build_isolated_command(backend: str, prompt: str, *, model: str | None = None, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None, expose_ro_extra: list[str] | None = None) -> list[str]` — Build the only command any caller may run for ``backend``.
+  - `build_isolated_command(backend: str, prompt: str, *, model: str | None = None, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None, expose_ro_extra: list[str] | None = None, codex_effort: str | None = None) -> list[str]` — Build the only command any caller may run for ``backend``.
   - `eligibility_report(mode: str = 'text-only', target_dir: Path | None = None) -> dict[str, dict[str, object]]` — Per-backend presence and contract eligibility, with a reason when not.
   - `classification_text(exc: BaseException) -> str` — The text a marker classifier should match a backend failure against.
   - `call_attribution(caller: str, run_id: str | None = None) -> Iterator[None]` — Attribute the backend calls made inside this scope to ``caller``.
@@ -1388,7 +1388,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `resolve_backend(mode: str = 'text-only') -> str | None` — Return the highest-priority eligible backend, or ``None`` if none is.
   - `run_with_fallback(runner: 'Callable[[str], str]', *, backends: list[str] | None = None) -> tuple[str, str]` — Try each eligible backend in turn; return ``(backend, output)``.
   - `run_backend_command(cmd: list[str], timeout: float, backend: str | None = None) -> str` — Run a backend CLI command and return its critique/prose text.
-  - `run_codex(prompt: str, *, model: str | None = None, timeout: float = 120, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Codex CLI non-interactively and return its critique text.
+  - `run_codex(prompt: str, *, model: str | None = None, timeout: float = 120, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None, effort: str | None = None) -> str` — Run Codex CLI non-interactively and return its critique text.
   - `run_agy(prompt: str, *, model: str, timeout: float, mode: str = 'text-only', target_dir: Path | None = None) -> str` — Run the ``agy`` backend with the given model and return its text output.
   - `run_copilot(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its text output.
   - `run_pi(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Pi's headless mode and return its text output.

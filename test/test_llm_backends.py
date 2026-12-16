@@ -2306,6 +2306,35 @@ class CodexBackendTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("-s") + 1], "read-only")
         self.assertIn(f"SB_TARGET_DIR={target}", argv)
 
+    def test_run_codex_effort_reaches_argv_in_both_modes_only_when_set(self) -> None:
+        stdout = (
+            '{"type":"item.completed","item":{"type":"agent_message",'
+            '"text":"ok"}}\n'
+        )
+        for mode in ("text-only", "grounded"):
+            for effort in ("medium", None):
+                with (
+                    self.subTest(mode=mode, effort=effort),
+                    patch.object(
+                        llm_backends, "_run_command", return_value=(0, stdout, "")
+                    ) as mock_run,
+                ):
+                    llm_backends.run_codex(
+                        "prompt",
+                        model=None,
+                        timeout=60,
+                        mode=mode,
+                        target_dir=Path("/test/target"),
+                        effort=effort,
+                    )
+                    argv = mock_run.call_args[0][0]
+                    settings = [a for a in argv if a.startswith("model_reasoning_")]
+                    if effort is None:
+                        self.assertEqual(settings, [])
+                    else:
+                        self.assertEqual(settings, ["model_reasoning_effort=medium"])
+                        self.assertEqual(argv[argv.index(settings[0]) - 1], "-c")
+
     def test_run_codex_forwards_images(self) -> None:
         stdout = (
             '{"type":"item.completed","item":{"type":"agent_message",'

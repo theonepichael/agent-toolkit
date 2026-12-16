@@ -192,6 +192,8 @@ Flags
 Env vars
   AGENT_TOOLKIT_TIMING=1           opt-in timing JSONL under $XDG_STATE_HOME/agent-toolkit
                                     (default ~/.local/state); no prompts or argv
+  ADVERSARIAL_REVIEW_CODEX_EFFORT       Codex reasoning effort (default "high"); the
+                                    effort in Codex's own config.toml is ignored
   ADVERSARIAL_REVIEW_CODEX_MODEL        force the Codex CLI model (default: unset)
   ADVERSARIAL_REVIEW_CODEX_MODEL_POOL   comma-separated Codex model pool
                                     (default: unset). An unindexed review
@@ -265,10 +267,9 @@ Env vars
                                      (opencode to max(that, 450) — its measured
                                      real-plan latency is 200-270s; the flat
                                      default timed out on every real critique;
-                                     codex to max(that, 180) — its measured
-                                     adversarial-review success p99 is 119.6s
-                                     against the flat 120s default, truncating
-                                     real successes; agy/copilot grounded
+                                     codex to max(that, 600) — a review at its
+                                     default high effort has taken 270s;
+                                     agy/copilot grounded
                                      reviews to max(that, 600) — a grounded
                                      review reads the codebase and large specs
                                      timed out at the flat 120s default; pi to
@@ -797,13 +798,12 @@ _OPENCODE_TIMEOUT_SECONDS = 450  # ~1.7x the measured 200-270s mean; absorbs
 # pool variance. A floor, not a hard default: an explicit per-backend
 # override still wins, and a higher explicit global default applies.
 
-# codex's adversarial-review success-latency FLOOR (2026-09-23): backend_calls.jsonl
-# (2026-08-31..09-24, n=42) measured p95 114s / p99 119.6s against the flat
-# 120s default -- a distribution truncated by the cap -- and 18 calls timed out
-# at ~120s (2,161s). ~1.5x the measured p99; converts near-misses into real
-# successes. Same floor-not-default contract as _OPENCODE_TIMEOUT_SECONDS:
-# an explicit override wins, and a higher global default still applies.
-_CODEX_TIMEOUT_SECONDS = 180
+# codex's adversarial-review success-latency FLOOR: at DEFAULT_CODEX_EFFORT,
+# two live grounded reviews of 16-18 KB prompts took 114s and 270s (2026-12-16),
+# so this is the hard ceiling, as for pi. (The earlier 180s floor was measured at
+# the model's default low effort.) Same floor-not-default contract as
+# _OPENCODE_TIMEOUT_SECONDS: an explicit override wins.
+_CODEX_TIMEOUT_SECONDS = 600
 
 # pi's adversarial-review timeout FLOOR (2026-12-08): pi was the only review
 # backend with no floor -- its calls resolved to the flat 120s global -- and
@@ -2235,6 +2235,10 @@ def _filter_runner_kwargs(func: object, **kwargs: object) -> dict[str, object]:
 
 DEFAULT_AGY_MODEL = "gemini-4-neon-high"
 
+# codex reviews run with --ignore-user-config, so without an explicit effort
+# they get the model's own default, which is low for the sol and terra models.
+DEFAULT_CODEX_EFFORT = "high"
+
 
 def run_codex(
     prompt: str,
@@ -2251,7 +2255,11 @@ def run_codex(
         model_index,
     )
     extra = _filter_runner_kwargs(
-        llm_backends.run_codex, mode=mode, target_dir=target_dir, images=images
+        llm_backends.run_codex,
+        mode=mode,
+        target_dir=target_dir,
+        images=images,
+        effort=_env_stripped("ADVERSARIAL_REVIEW_CODEX_EFFORT") or DEFAULT_CODEX_EFFORT,
     )
     return llm_backends.run_codex(
         prompt,

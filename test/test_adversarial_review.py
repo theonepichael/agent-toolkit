@@ -2678,12 +2678,9 @@ class OpencodeTimeoutFloorTests(unittest.TestCase):
 
 
 class CodexTimeoutFloorTests(unittest.TestCase):
-    """codex's adversarial-review success-latency FLOOR (E-05, 2026-09-23):
-
-    backend_calls.jsonl (2026-08-31..09-24, n=42) measured p95 114s / p99
-    119.6s against the flat 120s default -- a distribution truncated by the
-    cap -- and 18 calls timed out at ~120s (2,161s). So codex's unset
-    fallback must be max(global, 180), not the raw 120s global, exactly like
+    """codex's adversarial-review success-latency FLOOR: a live review at the
+    default high effort took 270s (2026-12-16), so codex's unset
+    fallback must be max(global, 600), not the raw 120s global, exactly like
     opencode's 450s floor. An explicit override still wins, and a higher
     explicit global still applies."""
 
@@ -2701,36 +2698,52 @@ class CodexTimeoutFloorTests(unittest.TestCase):
             timeout=120,
             mode="text-only",
             target_dir=None,
+            effort=None,
         ):
             box["prompt"] = prompt
             box["timeout"] = timeout
             box["model"] = model
             box["mode"] = mode
             box["target_dir"] = target_dir
+            box["effort"] = effort
             return "codex critique"
 
         return fake_run_codex, box
 
-    def test_codex_unset_gets_180_floor_not_global_120(self) -> None:
+    def test_codex_effort_defaults_to_high_and_env_overrides(self) -> None:
+        # codex reviews run with --ignore-user-config, so an unset effort is
+        # the model's own default (low for the sol/terra models), not the
+        # user's config.toml value.
+        var = "ADVERSARIAL_REVIEW_CODEX_EFFORT"
+        for value, expected in ((None, "high"), ("  ", "high"), ("medium", "medium")):
+            with self.subTest(value=value), patch.dict(os.environ, {}, clear=False):
+                os.environ.pop(var, None)
+                if value is not None:
+                    os.environ[var] = value
+                fake, box = self._capture_llm_backends_codex()
+                with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
+                    adversarial_review.run_codex("prompt")
+                self.assertEqual(box["effort"], expected)
+
+    def test_codex_unset_gets_600_floor_not_global_120(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS", None)
             with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 120):
                 fake, box = self._capture_llm_backends_codex()
                 with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
                     adversarial_review.run_codex("prompt")
-                self.assertEqual(box["timeout"], 180)
+                self.assertEqual(box["timeout"], 600)
 
     def test_codex_floor_beats_lower_explicit_global(self) -> None:
         """A raised global default (e.g. 150s) still must not drop codex
-        below its measured-latency floor -- a 150s budget would still sit
-        under the 119.6s p99 tail without headroom."""
+        below its measured-latency floor."""
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS", None)
             with patch.object(adversarial_review, "BACKEND_TIMEOUT_SECONDS", 150):
                 fake, box = self._capture_llm_backends_codex()
                 with patch.object(adversarial_review.llm_backends, "run_codex", side_effect=fake):
                     adversarial_review.run_codex("prompt")
-                self.assertEqual(box["timeout"], 180)
+                self.assertEqual(box["timeout"], 600)
 
     def test_codex_explicit_override_wins_over_floor(self) -> None:
         with patch.dict(os.environ, {"ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS": "90"}):
