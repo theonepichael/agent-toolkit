@@ -355,8 +355,10 @@ Failure contract (review): every exit-1 failure ends with two stderr lines, a
   that was held back (payload size, quota cooldown, quarantine) outranks real
   failures elsewhere, because it could still answer. The outcomes are
   :class:`ReviewOutcome`. Marker-like text inside vendor or error detail is
-  redacted. Usage errors (exit 2) and a migration-lock refusal (exit 75) print
-  no outcome line, so they never permit a fallback.
+  redacted. Usage errors (exit 2) print no outcome line; a migration-lock
+  refusal (exit 75) prints a ``reason=migration-lock`` or
+  ``reason=lock-unusable`` footer (never ``fallback=``), so neither permits a
+  fallback.
 
 Exit codes: 0 success; 1 any failure (no backend available, all backends failed,
 bad --focus-file, unknown subcommand, --diff with an empty staged diff or a
@@ -6184,8 +6186,9 @@ def main() -> None:
         try:
             _dispatch_command(parser, args)
         except migration_lock.MigrationLockBusy as exc:
-            print(f"[adversarial_review] {exc}", file=sys.stderr)
-            sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+            failure_contract.print_migration_lock_refusal(
+                "adversarial_review", str(exc), state=exc.state
+            )
 
 
 def _dispatch_command(

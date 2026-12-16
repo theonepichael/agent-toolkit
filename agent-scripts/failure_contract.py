@@ -7,15 +7,17 @@ A converted script ends a failure's stderr with exactly one footer:
 
 so an agent reading the failure gets the recovery step, and nothing a script
 prints before that footer can be read as one. Only the command wrapper
-(:func:`run_command`) prints a footer; imported helpers raise rather than
-print or exit, and no library function starts printing or exiting on import.
+(:func:`run_command`) and :func:`print_migration_lock_refusal` print a footer;
+every other imported helper raises rather than printing or exiting, and no
+other library function starts printing or exiting on import.
 
 Flags: none (library module).
 Env vars: none.
 Files read/written: none.
-Exit codes: none of its own — the wrapper re-raises the command's exit code,
-or exits 1 with ``reason=unclassified`` on an unexpected exception; it never
-changes a declared exit code.
+Exit codes: none of its own except 75 — the wrapper re-raises the command's
+exit code, or exits 1 with ``reason=unclassified`` on an unexpected exception;
+it never changes a declared exit code. :func:`print_migration_lock_refusal`
+exits 75 with ``reason=migration-lock`` or ``reason=lock-unusable``.
 """
 
 from __future__ import annotations
@@ -25,9 +27,13 @@ import sys
 import traceback
 from collections.abc import Callable, Mapping, Sequence, Set
 from enum import StrEnum
+from typing import NoReturn
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+REFUSAL_EXIT_CODE = 75
+"""EX_TEMPFAIL: what a CLI exits with when a write is refused by the migration lock."""
 
 
 class SharedState(StrEnum):
@@ -80,6 +86,29 @@ def print_footer(script: str, *, state: str, advice: str, fallback: bool) -> Non
     )
 
 
+_LOCK_ADVICE: dict[SharedState, str] = {
+    SharedState.MIGRATION_LOCK: (
+        "stop, report the refusal, and rerun once the migration ends"
+    ),
+    SharedState.LOCK_UNUSABLE: (
+        "stop and report that the lock file cannot be opened or locked (its path "
+        "is in the message above); waiting will not fix it, and never delete or "
+        "edit the lock"
+    ),
+}
+
+
+def print_migration_lock_refusal(
+    script: str, message: str, *, state: SharedState, prefix: str | None = None
+) -> NoReturn:
+    """Print a migration-lock refusal (message line + footer) and exit 75."""
+    tag = prefix if prefix is not None else script
+    advice = _LOCK_ADVICE[state]  # KeyError before any output on a bad state
+    print(redact_markers(f"[{tag}] {message}", script), file=sys.stderr)
+    print_footer(script, state=state, advice=advice, fallback=False)
+    raise SystemExit(REFUSAL_EXIT_CODE)
+
+
 def shared_next_step_violations(
     advice: Mapping[str, str],
     *,
@@ -115,7 +144,9 @@ def run_command(
 ) -> None:
     """Run ``command``, printing exactly one failure footer on its failure.
 
-    The single place a footer is printed. ``command`` classifies a failure by
+    One of the two places a footer is printed (the other is
+    :func:`print_migration_lock_refusal`, the migration-lock refusal path).
+    ``command`` classifies a failure by
     raising :class:`FailureExit` (the state travels on it); a
     :class:`DeclaredResult` is a nonzero exit that is an answer and prints no
     footer; an unexpected exception becomes ``unclassified`` with its traceback

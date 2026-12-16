@@ -47,7 +47,11 @@ If you are that agent, these rules apply to every step below:
   `~/.agent-toolkit/data/` and the state directory (`~/.local/state/agent-toolkit/`)
   change only through `install.sh` and the toolkit's own scripts.
 - **Exit code 75 from any toolkit script means stop.** The migration lock
-  refused the write and nothing was written; report it, don't retry in a loop.
+  refused the write and nothing was written. The footer's reason names the
+  case: `migration-lock` (a migration holds the lock — report it and rerun once
+  it ends) or `lock-unusable` (the lock file cannot be opened or locked —
+  report it and stop, since waiting will not fix it; never delete or edit the
+  lock). Don't retry in a loop.
 - **Don't roll back after a data upgrade.** Once step 5's install has run for
   a release whose `CHANGELOG.md` section lists a data upgrade, the reset in
   "Rolling back" is no longer safe. Stop and ask instead.

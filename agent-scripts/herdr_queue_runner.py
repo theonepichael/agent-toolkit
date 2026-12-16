@@ -209,6 +209,7 @@ import agent_toolkit_paths  # noqa: E402
 import agy_workspace_trust  # noqa: E402
 import analyze_sessions  # noqa: E402
 import cli_common  # noqa: E402
+import failure_contract  # noqa: E402
 import foreman_authority  # noqa: E402
 import foreman_queue  # noqa: E402
 import guard_rails  # noqa: E402
@@ -6356,8 +6357,9 @@ def main() -> None:
         print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     except migration_lock.MigrationLockBusy as exc:
-        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
-        raise SystemExit(migration_lock.REFUSAL_EXIT_CODE) from exc
+        failure_contract.print_migration_lock_refusal(
+            "herdr_queue_runner", str(exc), state=exc.state
+        )
 
 
 if __name__ == "__main__":

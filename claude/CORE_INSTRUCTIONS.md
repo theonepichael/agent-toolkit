@@ -345,7 +345,8 @@ always apply:
   you meant.
 - Exit code 75 from any toolkit script means the migration lock refused the
   write and nothing was written. Never work around it — no hand-edits to the
-  stores, no retry loop; see the lifecycle doc.
+  stores, no retry loop; the footer's reason names the case (`migration-lock`
+  = held, `lock-unusable` = unusable) and says what to do.
 
 If the item's work touched a real project repo and left actual file
 changes, offer to commit — and if the repo has a remote, offer to push too

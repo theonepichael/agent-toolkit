@@ -167,6 +167,9 @@ def test_enforce_mode_refuses_and_names_the_lock(tmp_path, monkeypatch):
     finally:
         stop(holder)
     assert str(migration_lock.lock_path()) in str(ctx.value)
+    assert (
+        ctx.value.state == migration_lock.failure_contract.SharedState.MIGRATION_LOCK
+    )
 
 
 @pytest.mark.allow_real_subprocess  # SIGKILLs an exclusive holder (fault harness)
@@ -238,6 +241,26 @@ def test_enforce_mode_refuses_when_the_lock_cannot_be_opened(isolated_state):
     finally:
         lock_dir.chmod(0o755)
     assert str(migration_lock.lock_path()) in str(ctx.value)
+    assert (
+        ctx.value.state == migration_lock.failure_contract.SharedState.LOCK_UNUSABLE
+    )
+    # The unusable message carries the instruction the footer's next: line also
+    # gives: waiting will not fix it, and the lock must never be deleted/edited.
+    assert "never delete or edit the lock" in str(ctx.value)
+
+
+@pytest.mark.allow_real_subprocess  # an exclusive holder in a child process
+def test_enforce_mode_exclusive_nonblocking_refuses_held(tmp_path, monkeypatch):
+    holder = spawn_holder(tmp_path, "exclusive")
+    try:
+        with pytest.raises(migration_lock.MigrationLockBusy) as ctx:
+            with migration_lock.exclusive("migrator", blocking=False):
+                pytest.fail("must not run")
+    finally:
+        stop(holder)
+    assert (
+        ctx.value.state == migration_lock.failure_contract.SharedState.MIGRATION_LOCK
+    )
 
 
 # ── mixed modes and threads ──────────────────────────────────────────────────

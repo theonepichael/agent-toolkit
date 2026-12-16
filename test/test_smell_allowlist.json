@@ -1205,10 +1205,6 @@
     {
       "fingerprint": "sys.exit in cmd_bind_notes",
       "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
     }
   ],
   "agent-scripts/agy_workspace_trust.py": [
@@ -1261,10 +1257,6 @@
     {
       "fingerprint": "sys.exit in _main",
       "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
     },
     {
       "fingerprint": "sys.exit in _main",
@@ -1365,10 +1357,6 @@
     {
       "fingerprint": "sys.exit in load_session",
       "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
     }
   ],
   "agent-scripts/guard_rails_report.py": [
@@ -1461,10 +1449,6 @@
       "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
     },
     {
-      "fingerprint": "raise SystemExit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
-    },
-    {
       "fingerprint": "raise SystemExit in _cmd_watch",
       "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
     }
@@ -1525,10 +1509,6 @@
     {
       "fingerprint": "sys.exit in cmd_run",
       "reason": "Legacy exit site frozen by the ratchet; classified when to_tickets_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
     }
   ],
   "agent-scripts/toolkit_checkout.py": [
@@ -1841,10 +1821,6 @@
     {
       "fingerprint": "sys.exit in main",
       "reason": "Machine-id guard exit."
-    },
-    {
-      "fingerprint": "sys.exit in main",
-      "reason": "Migration-lock refusal passthrough (exit 75)."
     },
     {
       "fingerprint": "sys.exit in main",

@@ -8,7 +8,8 @@ releases it when a holder dies; there is no lease or expiry.
 
 Stage 0b (this release): ``ENFORCE`` is True. A writer that is blocked, or
 that cannot open or lock the file, raises ``MigrationLockBusy`` (CLIs exit
-75), and telemetry writers skip their append and record a
+75 with a footer naming ``migration-lock`` or ``lock-unusable``), and
+telemetry writers skip their append and record a
 ``refused-telemetry`` observation instead. Stage 0a shipped it False: the
 same cases recorded a ``would-block`` observation and proceeded without the
 lock. Rolling back 0b is flipping this one constant back.
@@ -57,6 +58,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import cli_common
+import failure_contract
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "infrastructure"
@@ -65,13 +67,15 @@ LOCK_RELPATH = Path("agent-toolkit") / "migration.lock"
 OBSERVATIONS_RELPATH = Path("agent-toolkit") / "migration-observations.jsonl"
 ENFORCE: bool = True
 """Stage 0b: refuse. False is stage 0a's observe-only mode."""
-REFUSAL_EXIT_CODE = 75
-"""EX_TEMPFAIL: what a CLI exits with when a write is refused (ENFORCE only)."""
 MAX_HOLD_SECONDS = 600
 
 
 class MigrationLockBusy(RuntimeError):
     """A write was refused: the migration lock is held or unusable (ENFORCE only)."""
+
+    def __init__(self, message: str, *, state: failure_contract.SharedState) -> None:
+        super().__init__(message)
+        self.state = state
 
 
 class LockOrderError(RuntimeError):
@@ -214,7 +218,9 @@ def shared(site: str, *, quiet: bool = False) -> Iterator[None]:
                 if ENFORCE:
                     raise MigrationLockBusy(
                         f"{site}: the migration lock {lock_path()} is held "
-                        "exclusively (a migration is running); retry when it finishes"
+                        "exclusively (a migration is running); rerun once the "
+                        "migration ends",
+                        state=failure_contract.SharedState.MIGRATION_LOCK,
                     ) from None
                 observe(
                     site,
@@ -229,7 +235,9 @@ def shared(site: str, *, quiet: bool = False) -> Iterator[None]:
                         os.close(fd)
                 if ENFORCE:
                     raise MigrationLockBusy(
-                        f"{site}: cannot use the migration lock {lock_path()}: {exc}"
+                        f"{site}: cannot use the migration lock {lock_path()}: {exc} "
+                        "— waiting will not fix it; never delete or edit the lock",
+                        state=failure_contract.SharedState.LOCK_UNUSABLE,
                     ) from exc
                 observe(site, "lock-error", str(exc), quiet=quiet)
                 _state.mode = "shared-unlocked"
@@ -281,7 +289,8 @@ def exclusive(site: str, *, blocking: bool = True) -> Iterator[None]:
                 except BlockingIOError:
                     raise MigrationLockBusy(
                         f"{site}: the migration lock {lock_path()} is held by a "
-                        "writer or another migration; retry when it is free"
+                        "writer or another migration; rerun once it is free",
+                        state=failure_contract.SharedState.MIGRATION_LOCK,
                     ) from None
         except BaseException:
             if fd != -1:

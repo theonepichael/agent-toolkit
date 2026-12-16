@@ -826,4 +826,35 @@ describe("workTrackerExtension failure output", () => {
     const success = await run();
     expect(success.content[0].text).toBe("ok\n\nwarning");
   });
+
+  test("cited_by exit 2 and 75 are errors, not answers", async () => {
+    let toolDef: any;
+    let result = { code: 0, stdout: "", stderr: "" };
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async () => result,
+    } as any;
+    workTrackerExtension(mockPi);
+
+    const run = () =>
+      toolDef.execute(
+        "c",
+        { action: "cited_by", paths: ["/evidence/a.txt"] },
+        undefined,
+        undefined,
+        undefined,
+      );
+
+    const storeErr = "[cited-by] store unreadable; delete nothing.\n";
+    result = { code: 2, stdout: "", stderr: storeErr };
+    await expect(run()).rejects.toThrow(new Error(storeErr));
+
+    const lockErr =
+      "[work_tracker] next: stop, report the refusal, and rerun once the migration ends\n" +
+      "[work_tracker] reason=migration-lock\n";
+    result = { code: 75, stdout: "", stderr: lockErr };
+    await expect(run()).rejects.toThrow(new Error(lockErr));
+  });
 });

@@ -185,10 +185,12 @@ similar) and ask.
 Exit code 75 from any toolkit script (`work_tracker.py`, `grill.py`,
 `adversarial_review.py`, `to_tickets_runner.py`, `decision_registry.py`, ...)
 means the machine-wide migration lock refused the write — nothing was
-written. Run `python3 ~/.agent-toolkit/scripts/migration_lock.py status`: if a
-toolkit-home migration holds it exclusively, tell the user and retry once it
-finishes; if the lock file itself is unusable, report that and stop. Never
-work around the refusal — no hand-edits to the stores, no retry loop.
+written. The footer's last line names the case: `reason=migration-lock` means a
+toolkit-home migration holds it exclusively — report it and rerun once it
+ends; `reason=lock-unusable` means the lock file cannot be opened or locked —
+report it and stop, since waiting will not fix it, and never delete or edit the
+lock. Never work around the refusal — no hand-edits to the stores, no retry
+loop.
 
 ## What `start` enforces
 

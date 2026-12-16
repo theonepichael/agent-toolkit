@@ -45,7 +45,8 @@ Files read/written
 
 Exit codes
   0 success. 1 on any batch/schema/cycle/unknown-slug/stale-state/
-  collision error (message on stderr).
+  collision error (message on stderr). 75 a write was refused by the
+  migration lock; the footer names ``migration-lock`` or ``lock-unusable``.
 
 Requires Python 3.12+, standard library only.
 """
@@ -64,6 +65,7 @@ from typing import NotRequired, TypedDict, cast
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_toolkit_paths  # noqa: E402 — must follow the sys.path.insert above
 import cli_common  # noqa: E402
+import failure_contract  # noqa: E402
 import migration_lock  # noqa: E402
 import work_tracker  # noqa: E402
 import work_tracker_mutation  # noqa: E402
@@ -436,12 +438,14 @@ def _main() -> None:
 
 
 def main() -> None:
-    """Run the CLI; a write refused by the migration lock exits 75 with one line."""
+    """Run the CLI; a write refused by the migration lock exits 75 with a footer
+    naming ``migration-lock`` or ``lock-unusable``."""
     try:
         _main()
     except migration_lock.MigrationLockBusy as exc:
-        print(f"[to-tickets] {exc}", file=sys.stderr)
-        sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+        failure_contract.print_migration_lock_refusal(
+            "to_tickets_runner", str(exc), state=exc.state, prefix="to-tickets"
+        )
 
 
 if __name__ == "__main__":

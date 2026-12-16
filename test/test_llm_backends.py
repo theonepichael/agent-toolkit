@@ -1738,7 +1738,10 @@ class LogBackendCallTests(_LogPathRedirected):
             patch.object(
                 migration_lock,
                 "shared",
-                side_effect=migration_lock.MigrationLockBusy("lock held"),
+                side_effect=migration_lock.MigrationLockBusy(
+                    "lock held",
+                    state=migration_lock.failure_contract.SharedState.MIGRATION_LOCK,
+                ),
             ),
             patch.object(
                 migration_lock, "observations_path", side_effect=OSError("no store")

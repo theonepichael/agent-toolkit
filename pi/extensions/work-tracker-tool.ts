@@ -734,8 +734,8 @@ export default function (pi: ExtensionAPI) {
           description:
             "cited_by: candidate path(s) to check for citations in related_files " +
             "(files or directories; exit 0 no citation by an open item -- done and obe " +
-            "items are closed --, 1 at least one, " +
-            "2 could not complete).",
+            "items are closed --, 1 at least one, 2 store unreadable, " +
+            "75 migration-lock refusal; 2 and 75 surface as errors).",
         }),
       ),
       timeout: Type.Optional(
@@ -776,11 +776,10 @@ export default function (pi: ExtensionAPI) {
         { signal, ...(cwd ? { cwd } : {}) },
       );
 
-      // `cited-by`'s exit code is its result (0 none cited / 1 cited by a
-      // non-terminal item / 2 could not complete), not an error: return the report --
-      // stdout names the candidates to keep -- rather than throwing, so a
-      // caller can read which files to retain.
-      if (result.code !== 0 && typed.action !== "cited_by") {
+      // `cited-by`'s exit 0/1 are its result (0 none cited / 1 cited by a
+      // non-terminal item); exit 2 (store unreadable) and 75 (migration-lock
+      // refusal) are errors, so only exit 1 returns instead of throwing.
+      if (result.code !== 0 && !(typed.action === "cited_by" && result.code === 1)) {
         throw new Error(formatScriptFailure(result, "work_tracker.py"));
       }
 

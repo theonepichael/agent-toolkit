@@ -94,6 +94,7 @@ from typing import TextIO, TypedDict, cast
 
 import agent_toolkit_paths
 import cli_common
+import failure_contract
 import grill
 import migration_lock
 from grill import Decision, Session, is_open
@@ -765,12 +766,14 @@ def _main() -> None:
 
 
 def main() -> None:
-    """Run the CLI; a write refused by the migration lock exits 75 with one line."""
+    """Run the CLI; a write refused by the migration lock exits 75 with a footer
+    naming ``migration-lock`` or ``lock-unusable``."""
     try:
         _main()
     except migration_lock.MigrationLockBusy as exc:
-        print(f"[decision_registry] {exc}", file=sys.stderr)
-        sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+        failure_contract.print_migration_lock_refusal(
+            "decision_registry", str(exc), state=exc.state
+        )
 
 
 if __name__ == "__main__":

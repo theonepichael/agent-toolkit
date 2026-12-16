@@ -46,6 +46,7 @@ from typing import NoReturn, NotRequired, TypedDict, cast
 
 import agent_toolkit_paths
 import cli_common
+import failure_contract
 import migration_lock
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -1738,12 +1739,14 @@ def _main() -> None:
 
 
 def main() -> None:
-    """Run the CLI; a write refused by the migration lock exits 75 with one line."""
+    """Run the CLI; a write refused by the migration lock exits 75 with a footer
+    naming ``migration-lock`` or ``lock-unusable``."""
     try:
         _main()
     except migration_lock.MigrationLockBusy as exc:
-        print(f"[grill] {exc}", file=sys.stderr)
-        sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+        failure_contract.print_migration_lock_refusal(
+            "grill", str(exc), state=exc.state
+        )
 
 
 if __name__ == "__main__":

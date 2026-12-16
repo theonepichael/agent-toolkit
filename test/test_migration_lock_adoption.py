@@ -126,7 +126,10 @@ def test_backlog_lock_is_usable_after_the_migration_scope_is_refused(tmp_path, m
     (d / "_machine_id").write_text("0ee2ec8d")
 
     def refuse(site):
-        raise migration_lock.MigrationLockBusy("refused for test")
+        raise migration_lock.MigrationLockBusy(
+            "refused for test",
+            state=migration_lock.failure_contract.SharedState.MIGRATION_LOCK,
+        )
 
     with monkeypatch.context() as m:
         m.setattr(migration_lock, "shared", refuse)
@@ -167,7 +170,10 @@ def test_backlog_lock_is_usable_after_the_store_flock_fails(tmp_path, monkeypatc
 
 def test_out_of_scope_lock_is_usable_after_the_migration_scope_is_refused(tmp_path, monkeypatch):
     def refuse(site):
-        raise migration_lock.MigrationLockBusy("refused for test")
+        raise migration_lock.MigrationLockBusy(
+            "refused for test",
+            state=migration_lock.failure_contract.SharedState.MIGRATION_LOCK,
+        )
 
     with monkeypatch.context() as m:
         m.setattr(migration_lock, "shared", refuse)
@@ -380,6 +386,16 @@ def outcomes() -> list[tuple[str, str]]:
     return [(r["site"], r["outcome"]) for r in map(json.loads, p.read_text().splitlines())]
 
 
+def assert_lock_footer(err: str, script: str, state: str) -> None:
+    """The refusal's stderr ends with exactly one failure-contract footer."""
+    lines = err.splitlines()
+    assert lines[-2].startswith(f"[{script}] next: ")
+    assert lines[-1] == f"[{script}] reason={state}"
+    assert err.count("reason=") == 1
+    assert err.count("next:") == 1
+    assert "fallback=" not in err
+
+
 @pytest.mark.allow_real_subprocess  # exclusive holder child
 def test_enforce_dev_status_mutation_exits_75(exclusive_holder, monkeypatch, capsys):
     import work_tracker_impl
@@ -391,6 +407,8 @@ def test_enforce_dev_status_mutation_exits_75(exclusive_holder, monkeypatch, cap
     err = capsys.readouterr().err
     assert str(migration_lock.lock_path()) in err
     assert "Traceback" not in err
+    assert err.splitlines()[0].startswith("[add] ")
+    assert_lock_footer(err, "work_tracker", "migration-lock")
 
 
 @pytest.mark.allow_real_subprocess  # runs the forwarder's real CLI process
@@ -413,6 +431,7 @@ def test_enforce_forwarder_dev_status_exits_75(exclusive_holder):
     # The forwarder's own line still comes first: this ran through the alias,
     # not only through work_tracker.py.
     assert "is now work_tracker.py" in proc.stderr
+    assert "reason=migration-lock" in proc.stderr
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
@@ -423,7 +442,9 @@ def test_enforce_grill_write_exits_75(exclusive_holder, monkeypatch, capsys):
     with pytest.raises(SystemExit) as ctx:
         grill.main()
     assert ctx.value.code == 75
-    assert "[grill]" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert err.splitlines()[0].startswith("[grill] ")
+    assert_lock_footer(err, "grill", "migration-lock")
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
@@ -453,7 +474,7 @@ def test_enforce_adversarial_review_existing_data_dir_takes_no_scope(
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
-def test_enforce_registry_apply_exits_75_but_dry_run_works(exclusive_holder, monkeypatch, tmp_path):
+def test_enforce_registry_apply_exits_75_but_dry_run_works(exclusive_holder, monkeypatch, tmp_path, capsys):
     import decision_registry
 
     data = tmp_path / "grill"
@@ -462,6 +483,9 @@ def test_enforce_registry_apply_exits_75_but_dry_run_works(exclusive_holder, mon
     with pytest.raises(SystemExit) as ctx:
         decision_registry.main()
     assert ctx.value.code == 75
+    err = capsys.readouterr().err
+    assert err.splitlines()[0].startswith("[decision_registry] ")
+    assert_lock_footer(err, "decision_registry", "migration-lock")
     monkeypatch.setattr(sys, "argv", ["decision_registry.py", "--data-dir", str(data)])
     decision_registry.main()  # dry run takes no scope, so it still runs
 
@@ -483,7 +507,7 @@ def test_registry_apply_checks_the_old_store_inside_the_scope(
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
-def test_enforce_ticket_runner_exits_75(exclusive_holder, monkeypatch, tmp_path):
+def test_enforce_ticket_runner_exits_75(exclusive_holder, monkeypatch, tmp_path, capsys):
     import json
 
     import to_tickets_runner
@@ -494,6 +518,42 @@ def test_enforce_ticket_runner_exits_75(exclusive_holder, monkeypatch, tmp_path)
     with pytest.raises(SystemExit) as ctx:
         to_tickets_runner.main()
     assert ctx.value.code == 75
+    err = capsys.readouterr().err
+    assert err.splitlines()[0].startswith("[to-tickets] ")
+    assert_lock_footer(err, "to_tickets_runner", "migration-lock")
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_enforce_cited_by_lock_refusal_exits_75(exclusive_holder, monkeypatch, tmp_path, capsys):
+    import work_tracker_impl
+
+    monkeypatch.setattr(sys, "argv", ["work_tracker.py", "cited-by", str(tmp_path / "nope")])
+    with pytest.raises(SystemExit) as ctx:
+        work_tracker_impl.main()
+    assert ctx.value.code == 75
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.splitlines()[0].startswith("[cited-by] ")
+    assert_lock_footer(captured.err, "work_tracker", "migration-lock")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_lock_unusable_footer_end_to_end(tmp_path, monkeypatch, capsys):
+    import work_tracker_impl
+
+    lock_dir = tmp_path / "state" / "agent-toolkit"
+    lock_dir.mkdir(parents=True)
+    lock_dir.chmod(0o555)
+    try:
+        monkeypatch.setattr(sys, "argv", ["work_tracker.py", "add", '{"id": "blocked-item", "summary": "x"}'])
+        with pytest.raises(SystemExit) as ctx:
+            work_tracker_impl.main()
+    finally:
+        lock_dir.chmod(0o755)
+    assert ctx.value.code == 75
+    err = capsys.readouterr().err
+    assert err.splitlines()[0].startswith("[add] ")
+    assert_lock_footer(err, "work_tracker", "lock-unusable")
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
@@ -668,3 +728,5 @@ def test_enforce_foreman_authority_and_queue_writes_exit_75(
         err = capsys.readouterr().err
         assert str(migration_lock.lock_path()) in err
         assert "Traceback" not in err
+        assert err.splitlines()[0].startswith("[herdr_queue_runner] ")
+        assert_lock_footer(err, "herdr_queue_runner", "migration-lock")

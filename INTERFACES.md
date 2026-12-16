@@ -487,7 +487,7 @@ decision_registry.py — promote settled grill decisions into the decision regis
   - `--include-superseded` — with --search, also match superseded records
   - `--json` — with --search, emit matching records as a JSON list instead of plain text
 - Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `grill.py`, `migration_lock.py`
 - Exceptions:
   - `class RegistrySchemaError(ValueError)` — A decision registry file is unreadable, not the version-1 list shape, or a schema this pass doesn't understand.
 - Public classes:
@@ -535,6 +535,7 @@ Shared failure-state contract for agent-run scripts.
 - Public functions:
   - `redact_markers(text: str, script: str) -> str` — Redact marker-like text so only :func:`print_footer` can emit a marker.
   - `print_footer(script: str, *, state: str, advice: str, fallback: bool) -> None` — Print the recovery step, then the one line that classifies the failure.
+  - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
 - Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`
@@ -923,7 +924,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
     - `decision_id` (nargs: ?)
     - `--session/-s` — session slug or unique substring (default: most recent)
 - Explicit exit codes: `1`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `migration_lock.py`
 - Exceptions:
   - `class GrillSessionError(Exception)` — Base class for every typed session-service failure.
   - `class SessionNotFoundError(GrillSessionError)` — No readable session exists for the requested slug.
@@ -1229,7 +1230,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1439,7 +1440,7 @@ Machine-wide migration lock: writers share it, the toolkit-home migrator owns it
 - Filesystem constants:
   - `LOCK_RELPATH = Path('agent-toolkit') / 'migration.lock'`
   - `OBSERVATIONS_RELPATH = Path('agent-toolkit') / 'migration-observations.jsonl'`
-- Depends on: `cli_common.py`
+- Depends on: `cli_common.py`, `failure_contract.py`
 - Exceptions:
   - `class MigrationLockBusy(RuntimeError)` — A write was refused: the migration lock is held or unusable (ENFORCE only).
   - `class LockOrderError(RuntimeError)` — The migration lock was requested inside a store lock (a code bug).
@@ -1867,7 +1868,7 @@ to_tickets_runner.py — create a linked batch of work_tracker.py backlog items 
   - `run <batch_file>` — create every ticket in a batch file
     - `batch_file` — path to the batch JSON file
 - Explicit exit codes: `1`, `3`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`
 - Exceptions:
   - `class BatchError(Exception)` — A problem with the batch itself: bad schema, a cycle, an unknown slug.
   - `class SlugCollisionError(Exception)` — A drafted slug collides with an unrelated, pre-existing item.
@@ -1974,7 +1975,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
     - `--slug` — the landing item; its resolved slug joins the scan universe
     - `--repo` — git repository to scan (normalized to the worktree root) (required)
     - `--allow` — override exactly one finding with a recorded reason (repeatable; no blanket bypass)
-  - `cited-by <path>` — report items whose related_files cites each path (read-only; exit 0/1/2)
+  - `cited-by <path>` — report items whose related_files cites each path (read-only; exit 0/1/2, or 75 on a migration-lock refusal)
     - `paths` — candidate path(s) to check for citations (files or directories) (nargs: +)
   - `run <slug|N> [--if-rev <N>] [--timeout SECONDS] [--cwd PATH] -- <command...>` — execute a command and record it as run evidence for an item
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
@@ -2030,7 +2031,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `out-of-scope show <concept-slug>` — print a rejected concept's full record
 - Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class BacklogConfigError(RuntimeError)` — The backlog config file exists but cannot be trusted.
 - Public classes:

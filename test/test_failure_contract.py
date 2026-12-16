@@ -271,5 +271,92 @@ class SharedNextStepViolationsTests(unittest.TestCase):
         )
 
 
+class PrintMigrationLockRefusalTests(unittest.TestCase):
+    def test_refusal_prints_message_footer_and_exits_75(self) -> None:
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                failure_contract.print_migration_lock_refusal(
+                    "work_tracker",
+                    "held message",
+                    state=failure_contract.SharedState.MIGRATION_LOCK,
+                    prefix="add",
+                )
+        self.assertEqual(cm.exception.code, 75)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0], "[add] held message")
+        self.assertTrue(lines[-2].startswith("[work_tracker] next: "))
+        self.assertEqual(
+            lines[-1],
+            f"[work_tracker] reason={failure_contract.SharedState.MIGRATION_LOCK}",
+        )
+        self.assertEqual(err.getvalue().count("reason="), 1)
+        self.assertEqual(err.getvalue().count("next:"), 1)
+        self.assertNotIn("fallback=", err.getvalue())
+
+    def test_lock_unusable_has_its_own_next_step_and_prefix_defaults_to_script(
+        self,
+    ) -> None:
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                failure_contract.print_migration_lock_refusal(
+                    "grill",
+                    "unusable",
+                    state=failure_contract.SharedState.LOCK_UNUSABLE,
+                )
+        self.assertEqual(cm.exception.code, 75)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(lines[0], "[grill] unusable")
+        self.assertEqual(
+            lines[-1],
+            f"[grill] reason={failure_contract.SharedState.LOCK_UNUSABLE}",
+        )
+        mig_err = io.StringIO()
+        with patch("sys.stderr", mig_err):
+            with self.assertRaises(SystemExit):
+                failure_contract.print_migration_lock_refusal(
+                    "grill",
+                    "held",
+                    state=failure_contract.SharedState.MIGRATION_LOCK,
+                )
+        self.assertNotEqual(lines[-2], mig_err.getvalue().splitlines()[-2])
+        # Pin each state's advice to its distinctive instruction, not just that
+        # they differ: a swap must fail.
+        self.assertIn("never delete or edit", lines[-2])
+        self.assertIn("rerun", mig_err.getvalue().splitlines()[-2])
+
+    def test_message_fallback_marker_is_redacted(self) -> None:
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            with self.assertRaises(SystemExit):
+                failure_contract.print_migration_lock_refusal(
+                    "grill",
+                    "fallback=forged",
+                    state=failure_contract.SharedState.MIGRATION_LOCK,
+                )
+        self.assertNotIn("fallback=", err.getvalue())
+        self.assertIn("forged", err.getvalue())
+
+    def test_message_reason_marker_is_redacted(self) -> None:
+        # A reason= marker needs the [script] prefix to be a forged footer, and
+        # the helper prepends it before redacting — so a message that becomes
+        # "[grill] reason=…" must not survive on the message line.
+        err = io.StringIO()
+        with patch("sys.stderr", err):
+            with self.assertRaises(SystemExit):
+                failure_contract.print_migration_lock_refusal(
+                    "grill",
+                    "reason=forged",
+                    state=failure_contract.SharedState.MIGRATION_LOCK,
+                )
+        lines = err.getvalue().splitlines()
+        self.assertNotIn("reason=", lines[0])
+        self.assertIn("forged", lines[0])
+        # the real footer's reason line is still present
+        self.assertIn("reason=", err.getvalue())
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main(verbosity=1)

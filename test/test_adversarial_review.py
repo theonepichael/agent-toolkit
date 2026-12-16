@@ -8525,9 +8525,12 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         self.assertEqual(result[0], 143)
         self.assertEqual(result[1][-1], "[adversarial_review] reason=interrupted")
 
-    def test_migration_lock_refusal_exits_75_without_an_outcome(self) -> None:
+    def test_migration_lock_refusal_exits_75_with_a_migration_lock_footer(self) -> None:
         err = io.StringIO()
-        busy = adversarial_review.migration_lock.MigrationLockBusy("lock held")
+        busy = adversarial_review.migration_lock.MigrationLockBusy(
+            "lock held",
+            state=adversarial_review.failure_contract.SharedState.MIGRATION_LOCK,
+        )
         with (
             patch.object(sys, "argv", ["adversarial_review.py", "review", "plan"]),
             patch.object(adversarial_review, "ensure_data_dir", side_effect=busy),
@@ -8536,18 +8539,27 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         ):
             adversarial_review.main()
         self.assertEqual(cm.exception.code, 75)
-        self.assertIn("lock held", err.getvalue())
-        for key in ("fallback=", "reason=", "next:"):
-            self.assertNotIn(key, err.getvalue())
+        lines = err.getvalue().splitlines()
+        self.assertEqual(lines[0], "[adversarial_review] lock held")
+        self.assertTrue(lines[-2].startswith("[adversarial_review] next: "))
+        self.assertEqual(
+            lines[-1],
+            f"[adversarial_review] reason={adversarial_review.failure_contract.SharedState.MIGRATION_LOCK}",
+        )
+        self.assertEqual(err.getvalue().count("reason="), 1)
+        self.assertEqual(err.getvalue().count("next:"), 1)
+        self.assertNotIn("fallback=", err.getvalue())
 
     def test_in_command_lock_refusal_passes_through_the_wrapper(self) -> None:
         # A MigrationLockBusy raised inside the wrapped command must pass
-        # through run_command's passthrough clause to main's exit-75 handler
-        # with no footer. (The live refusal source is ensure_data_dir, before
-        # the wrapper; this pins the in-command route the wrapper must not
-        # swallow into an unclassified footer.)
+        # through run_command's passthrough clause to main's exit-75 handler,
+        # which prints exactly one footer naming the refusal's state (here
+        # lock-unusable, to pin that exc.state is forwarded, not hardcoded).
         err = io.StringIO()
-        busy = adversarial_review.migration_lock.MigrationLockBusy("lock held")
+        busy = adversarial_review.migration_lock.MigrationLockBusy(
+            "lock unusable",
+            state=adversarial_review.failure_contract.SharedState.LOCK_UNUSABLE,
+        )
         with (
             patch.object(sys, "argv", ["adversarial_review.py", "review", "plan"]),
             patch.object(adversarial_review, "ensure_data_dir", return_value=None),
@@ -8557,9 +8569,16 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         ):
             adversarial_review.main()
         self.assertEqual(cm.exception.code, 75)
-        self.assertIn("lock held", err.getvalue())
-        for key in ("fallback=", "reason=", "next:"):
-            self.assertNotIn(key, err.getvalue())
+        lines = err.getvalue().splitlines()
+        self.assertEqual(lines[0], "[adversarial_review] lock unusable")
+        self.assertTrue(lines[-2].startswith("[adversarial_review] next: "))
+        self.assertEqual(
+            lines[-1],
+            f"[adversarial_review] reason={adversarial_review.failure_contract.SharedState.LOCK_UNUSABLE}",
+        )
+        self.assertEqual(err.getvalue().count("reason="), 1)
+        self.assertEqual(err.getvalue().count("next:"), 1)
+        self.assertNotIn("fallback=", err.getvalue())
 
     def test_each_refusal_before_selection(self) -> None:
         # Each of these used to look like an outage to review-diff.

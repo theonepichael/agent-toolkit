@@ -8541,6 +8541,9 @@ class CitedByTestCase(BacklogFixture):
         self.items_file.write_text("{ not json")
         out, err, code = self._run(str(Path(self.tmpdir) / "foreman" / "x.txt"))
         self.assertEqual(code, 2)
+        # The refusal still says to delete nothing (a store failure is not a
+        # migration-lock refusal).
+        self.assertIn("delete nothing", err)
 
 class SendbackTestCase(BacklogFixture):
     """Tests for the `sendback` subcommand (durable rework journal event)."""

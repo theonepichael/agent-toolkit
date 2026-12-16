@@ -39,8 +39,9 @@ Exit codes
   0  success
   1  usage, validation, or state errors (the command's message says which)
   3  this machine's id is unavailable (see "Machine identity" above)
-  75 a write was refused because a toolkit migration holds the migration
-     lock (only once enforcement is switched on; see migration_lock.py)
+  75 a write was refused by the migration lock; the footer names the case
+     ``migration-lock`` (held) or ``lock-unusable`` (unusable) — see
+     migration_lock.py
 
 Requires Python 3.12+.
 """
@@ -66,6 +67,7 @@ from typing import NoReturn, TextIO, cast
 
 import agent_toolkit_paths
 import cli_common
+import failure_contract
 import llm_backends
 import migration_lock
 import rename_transition  # rename-transition: remove after the clean-break renames
@@ -4218,8 +4220,9 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
 
     Exit codes: ``0`` no non-terminal item cites any candidate (safe to
     delete all); ``1`` at least one non-terminal item does (stdout names the
-    candidates to keep); ``2`` the store cannot be loaded -- delete nothing. No machine
-    id is required and nothing is written.
+    candidates to keep); ``2`` the store cannot be loaded -- delete nothing;
+    ``75`` the migration lock refused the write. No machine id is required and
+    nothing is written.
     """
     candidates = [str(p) for p in getattr(args, "paths", None) or []]
     if not candidates:
@@ -4231,6 +4234,8 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
     try:
         with backlog_lock(require_identity=False):
             items = load_all_items()
+    except migration_lock.MigrationLockBusy:
+        raise
     except SystemExit:
         print("[cited-by] store unreadable; delete nothing.", file=sys.stderr)
         sys.exit(2)
@@ -5643,7 +5648,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "cited-by",
-        help="report items whose related_files cites each path (read-only; exit 0/1/2)",
+        help="report items whose related_files cites each path (read-only; exit 0/1/2, or 75 on a migration-lock refusal)",
         parents=[verbosity_parent],
     )
     p.add_argument(
@@ -6011,8 +6016,9 @@ def main() -> None:
             print(f"[{args.cmd}] {exc}", file=sys.stderr)
             sys.exit(MACHINE_ID_EXIT_CODE)
         except migration_lock.MigrationLockBusy as exc:
-            print(f"[{args.cmd}] {exc}", file=sys.stderr)
-            sys.exit(migration_lock.REFUSAL_EXIT_CODE)
+            failure_contract.print_migration_lock_refusal(
+                "work_tracker", str(exc), state=exc.state, prefix=args.cmd
+            )
         except BacklogConfigError as exc:
             print(f"[{args.cmd}] {exc}", file=sys.stderr)
             sys.exit(1)

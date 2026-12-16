@@ -695,7 +695,10 @@ class TestMigrationLockDuringIdentity:
         import migration_lock
 
         def busy() -> tuple[str, int, list[int]]:
-            raise migration_lock.MigrationLockBusy("migration lock held")
+            raise migration_lock.MigrationLockBusy(
+                "migration lock held",
+                state=migration_lock.failure_contract.SharedState.MIGRATION_LOCK,
+            )
 
         monkeypatch.setattr(guard_rails, "_session_identity", busy)
         repo = repo_pair["repo"]
