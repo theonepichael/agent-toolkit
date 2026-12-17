@@ -652,6 +652,28 @@ class FingerprintTests(unittest.TestCase):
         lines = self.fp()
         self.assertEqual(lines, sorted(lines))
 
+    def test_inherited_flag_is_only_on_the_inheriting_child(self) -> None:
+        cli = cli_of(
+            """
+            import argparse
+
+
+            def main() -> None:
+                parser = argparse.ArgumentParser(description="inherited flag")
+                parent = argparse.ArgumentParser(add_help=False)
+                parent.add_argument("--mode", help="pick a mode")
+                sub = parser.add_subparsers(dest="cmd")
+                add = sub.add_parser("add", parents=[parent])
+                add.add_argument("id")
+                sub.add_parser("plain")
+            """
+        )
+        lines = gi.fingerprint_lines(cli, {}, "x", [0])
+        self.assertIn("arg add --mode: — pick a mode", lines)
+        self.assertEqual(
+            [line for line in lines if line.startswith("arg plain ")], []
+        )
+
 
 class ModuleFactExtractionTests(unittest.TestCase):
     def test_env_vars_from_every_access_form(self) -> None:
@@ -1975,6 +1997,78 @@ class ContractFingerprintTests(unittest.TestCase):
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertIn("contract", result.stderr.lower())
             self.assertIn("update-fingerprints", result.stderr)
+
+    @pytest.mark.allow_real_subprocess
+    def test_dropped_inherited_link_is_reported_by_check(self) -> None:
+        source = '''\
+            #!/usr/bin/env python3
+            """foo.py — inherited-flag fixture."""
+            import argparse
+
+
+            def cmd_add(args) -> None:
+                """Add it."""
+
+
+            def main() -> None:
+                parser = argparse.ArgumentParser(prog="foo")
+                mode_parent = argparse.ArgumentParser(add_help=False)
+                mode_parent.add_argument(
+                    "--mode", choices=["alpha", "beta"], help="pick a mode"
+                )
+                sub = parser.add_subparsers(dest="command")
+                add = sub.add_parser("add", parents=[mode_parent])
+                add.add_argument("id")
+
+
+            if __name__ == "__main__":
+                main()
+            '''
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scripts = root / gi.SCRIPTS_DIR
+            scripts.mkdir(parents=True)
+            (scripts / "foo.py").write_text(
+                textwrap.dedent(source), encoding="utf-8"
+            )
+            commands = root / "claude" / "commands"
+            commands.mkdir(parents=True)
+            (commands / "foo.md").write_text(
+                "Use `foo.py add <id>` to go.\n", encoding="utf-8"
+            )
+            for harness in ("copilot", "opencode", "agy"):
+                (root / harness).mkdir(exist_ok=True)
+
+            update = self._run_generator(root, "--update-fingerprints")
+            self.assertEqual(update.returncode, 0, update.stderr)
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+            baseline = self._run_generator(root, "--check")
+            self.assertEqual(baseline.returncode, 0, baseline.stderr)
+
+            current = (scripts / "foo.py").read_text(encoding="utf-8")
+            self.assertIn('"add", parents=[mode_parent]', current)
+            (scripts / "foo.py").write_text(
+                current.replace(
+                    '"add", parents=[mode_parent]', '"add"'
+                ),
+                encoding="utf-8",
+            )
+            (root / "INTERFACES.md").write_text(
+                gi.build_document(root), encoding="utf-8"
+            )
+            drifted = self._run_generator(root, "--check")
+            self.assertEqual(drifted.returncode, 3, drifted.stderr)
+            self.assertIn("foo.py", drifted.stderr)
+            removed = [
+                line
+                for line in drifted.stderr.splitlines()
+                if line.startswith("-arg add --mode")
+            ]
+            self.assertEqual(len(removed), 1, drifted.stderr)
+            self.assertIn("choices: alpha, beta", removed[0])
+            self.assertNotIn("+arg add --mode", drifted.stderr)
 
     def _write_converted_repo(self, root: Path, bad_value: str = "bad") -> None:
         scripts = root / gi.SCRIPTS_DIR

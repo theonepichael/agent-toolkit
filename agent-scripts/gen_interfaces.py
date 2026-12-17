@@ -777,8 +777,9 @@ def fingerprint_lines(
     group's own help text is still meaningful), one line per argument
     (flag or positional, via :func:`render_notes` so ``choices=``/
     ``default=``/``required`` are covered, not just prose ``help=``), one
-    line per matched leaf handler's docstring, and one line for the sorted
-    exit codes. A flat CLI (no subcommands at all) fingerprints
+    line per argument inherited through ``parents=``, one line per matched
+    leaf handler's docstring, and one line for the sorted exit codes. A flat
+    CLI (no subcommands at all) fingerprints
     ``module_purpose`` in place of handler docstrings. Every field is
     canonicalized with :func:`inline`, so pure re-wrapping never changes
     the result; sorting the final list makes source order irrelevant too.
@@ -788,7 +789,7 @@ def fingerprint_lines(
         lines.append(
             f"subcommand {subcommand.name}: {inline(subcommand.help_text or '')}"
         )
-        for argument in subcommand.arguments:
+        for argument in (*subcommand.arguments, *subcommand.inherited_arguments):
             lines.append(
                 f"arg {subcommand.name} {argument.label}: "
                 f"{inline(render_notes(argument))}"
