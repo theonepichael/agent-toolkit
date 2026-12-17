@@ -494,7 +494,7 @@
     "arg worktree --skip-bootstrap: \u2014 Skip dependency bootstrapping (default: False)",
     "arg worktree item: \u2014 Backlog item slug, numeric position, or branch name (nargs: ?)",
     "exit codes: 1, 2",
-    "failure states: [[\"acceptance-frozen\", false], [\"claim-collision\", false], [\"committed-work\", false], [\"config\", false], [\"cycle\", false], [\"gate-setup\", false], [\"gate-unmet\", false], [\"git-failed\", false], [\"interrupted\", false], [\"invalid\", false], [\"item-state\", false], [\"machine-id\", false], [\"machine-id-unrepairable\", false], [\"main-checkout\", false], [\"merge-conflict\", false], [\"obe-blocker\", false], [\"push-failed\", false], [\"retry\", false], [\"revision-conflict\", false], [\"run-append-refused\", false], [\"sendback-unrecorded\", false], [\"store-unreadable\", false], [\"unclassified\", false], [\"usage\", false], [\"verifier\", false], [\"wrong-command\", false]]",
+    "failure states: [[\"acceptance-frozen\", false], [\"base-unresolvable\", false], [\"bootstrap-failed\", false], [\"claim-collision\", false], [\"committed-work\", false], [\"config\", false], [\"cycle\", false], [\"dest-exists\", false], [\"gate-setup\", false], [\"gate-unmet\", false], [\"git-failed\", false], [\"interrupted\", false], [\"invalid\", false], [\"item-state\", false], [\"machine-id\", false], [\"machine-id-unrepairable\", false], [\"main-checkout\", false], [\"marker-write-failed\", false], [\"merge-conflict\", false], [\"obe-blocker\", false], [\"push-failed\", false], [\"retry\", false], [\"revision-conflict\", false], [\"run-append-refused\", false], [\"sendback-unrecorded\", false], [\"store-unreadable\", false], [\"unclassified\", false], [\"usage\", false], [\"verifier\", false], [\"worktree-add-timeout\", false], [\"wrong-command\", false]]",
     "handler acceptance-set: Handle ``acceptance-set``: set or replace an item's contract acceptance. The payload must be a JSON object (``criteria`` + ``independent_verifier``). Setting acceptance implies a required gate covering it; when ``independent_verifier`` is true, a verifier token is generated, its sha256 stored on the item, and its 0600 plaintext written to ``<data dir>/verifier/<slug>.token`` \u2014 only that path is printed, never the token. Requires ``--if-rev`` even for slug ids.",
     "handler add: Handle ``add``: append a new backlog item. ``args.json`` must decode to an object with at least ``id`` and ``summary``; see :data:`BacklogItem` for the full field set.",
     "handler approve: Handle ``approve``: accept an in-review item, marking it done.",
@@ -604,7 +604,8 @@
     "arg (top-level) --skip-bootstrap: \u2014 Skip dependency bootstrapping (default: False)",
     "arg (top-level) --verbose/-v: ",
     "arg (top-level) item: \u2014 Backlog item slug, numeric position, or branch name (nargs: ?)",
-    "exit codes: 1",
+    "exit codes: 1, 2",
+    "failure states: [[\"base-unresolvable\", false], [\"bootstrap-failed\", false], [\"dest-exists\", false], [\"git-failed\", false], [\"interrupted\", false], [\"invalid\", false], [\"marker-write-failed\", false], [\"store-unreadable\", false], [\"unclassified\", false], [\"usage\", false], [\"worktree-add-timeout\", false]]",
     "module docstring: worktree.py \u2014 automated worktree creation and dependency bootstrapping."
   ]
 }

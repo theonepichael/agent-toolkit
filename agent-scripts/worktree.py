@@ -39,10 +39,13 @@ import subprocess
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
 import cli_common
+import failure_contract
 import work_tracker_storage
 import worktree_provenance
 
@@ -52,7 +55,76 @@ TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 
 class WorktreeError(Exception):
-    """Raised when worktree resolution, creation, or bootstrapping fails."""
+    """Raised when worktree resolution, creation, or bootstrapping fails.
+
+    ``state`` names the failure-contract state for the footer. The class
+    default ``invalid`` covers only "correct the input named above and rerun";
+    a raise whose recovery differs passes its own state.
+    """
+
+    state: str = "invalid"
+
+    def __init__(self, message: str, *, state: str | None = None) -> None:
+        super().__init__(message)
+        self.state = state if state is not None else type(self).state
+
+
+class WorktreeState(StrEnum):
+    """The failure states ``worktree.py`` can name in its footer.
+
+    One member per distinct next step; the advice lives in :data:`_ADVICE`.
+    ``interrupted`` and ``unclassified`` are the shared states every converted
+    script carries (``failure_contract.SharedState``).
+    """
+
+    INVALID = "invalid"
+    DEST_EXISTS = "dest-exists"
+    GIT_FAILED = "git-failed"
+    BASE_UNRESOLVABLE = "base-unresolvable"
+    WORKTREE_ADD_TIMEOUT = "worktree-add-timeout"
+    MARKER_WRITE_FAILED = "marker-write-failed"
+    BOOTSTRAP_FAILED = "bootstrap-failed"
+    STORE_UNREADABLE = "store-unreadable"
+
+
+_ADVICE: dict[WorktreeState | failure_contract.SharedState, str] = {
+    WorktreeState.INVALID: "correct the input named above and rerun",
+    WorktreeState.DEST_EXISTS: (
+        "the destination path already exists and is not this worktree — "
+        "inspect it, point --dest at a fresh path, and ask the user before "
+        "removing what is there"
+    ),
+    WorktreeState.GIT_FAILED: "fix the git error shown above, then rerun",
+    WorktreeState.BASE_UNRESOLVABLE: (
+        "the base to branch from does not resolve locally — correct --base "
+        "(or the item's integration_branch) first; create the local branch "
+        "(`git branch <base> origin/<base>`) only if it exists on the remote, "
+        "then rerun"
+    ),
+    WorktreeState.WORKTREE_ADD_TIMEOUT: (
+        "check `git -C <path> status`; drop an incomplete checkout with "
+        "`git -C <repo> worktree remove --force <path>`, then rerun"
+    ),
+    WorktreeState.MARKER_WRITE_FAILED: (
+        "the worktree was created but its provenance marker could not be "
+        "written — check the error above, verify the checkout, then rerun to write it"
+    ),
+    WorktreeState.BOOTSTRAP_FAILED: (
+        "the worktree was created but dependencies failed to install — fix the "
+        "bootstrap error shown above, then rerun (or pass --skip-bootstrap)"
+    ),
+    WorktreeState.STORE_UNREADABLE: (
+        "stop and report the file and error above; do not edit, recreate or "
+        "restore the store yourself"
+    ),
+    failure_contract.SharedState.USAGE: (
+        "run it with --help, correct the arguments, then rerun"
+    ),
+    failure_contract.SharedState.INTERRUPTED: (
+        "rerun if the interruption was not deliberate"
+    ),
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 
 BaseSource = Literal["--base", "integration_branch", "HEAD"]
@@ -358,7 +430,8 @@ def bootstrap_worktree(
         )
         if res.returncode != 0:
             raise WorktreeError(
-                f"Bootstrap script '{rel_display}' failed with exit code {res.returncode}"
+                f"Bootstrap script '{rel_display}' failed with exit code {res.returncode}",
+                state="bootstrap-failed",
             )
         return True, cmd, diagnostics
 
@@ -407,7 +480,8 @@ def bootstrap_worktree(
         )
         if res.returncode != 0:
             raise WorktreeError(
-                f"Bootstrap command '{' '.join(cmd)}' failed with exit code {res.returncode}"
+                f"Bootstrap command '{' '.join(cmd)}' failed with exit code {res.returncode}",
+                state="bootstrap-failed",
             )
         last_cmd = cmd
 
@@ -457,14 +531,23 @@ def _show_toplevel(target_dir: Path) -> Path | None:
 
 
 def _resolve_commit(repo: Path, ref: str) -> str | None:
-    """Resolve ref to a commit SHA in repo, locally (never fetches)."""
+    """Resolve ref to a commit SHA in repo, locally (never fetches).
+
+    Returns ``None`` when the ref does not resolve to a local commit. Raises
+    ``WorktreeError`` (state ``git-failed``) when git could not be run, so a
+    failed probe never reads as "not found".
+    """
     res = cli_common.run_git(
         ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], cwd=repo
     )
-    if res is None or res.returncode != 0:
+    if res is None:
+        raise WorktreeError(
+            f"Could not resolve '{ref}' in '{repo}': git could not be run or timed out.",
+            state="git-failed",
+        )
+    if res.returncode != 0:
         return None
-    sha = res.stdout.strip()
-    return sha or None
+    return res.stdout.strip() or None
 
 
 def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
@@ -484,7 +567,8 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
         if res_toplevel is None:
             raise WorktreeError(
                 f"Could not inspect '{config.worktree_path}': git could not be run "
-                f"there or timed out."
+                f"there or timed out.",
+                state="git-failed",
             )
         if (
             res_toplevel.returncode != 0
@@ -492,19 +576,24 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
             != config.worktree_path.resolve()
         ):
             raise WorktreeError(
-                f"Target directory '{config.worktree_path}' exists but is not a git worktree."
+                f"Target directory '{config.worktree_path}' exists but is not a git worktree.",
+                state="dest-exists",
             )
 
         # Check git common dir
         repo_common_path = _git_common_dir(config.repo)
         wt_common_path = _git_common_dir(config.worktree_path)
-        if (
-            repo_common_path is None
-            or wt_common_path is None
-            or repo_common_path != wt_common_path
-        ):
+        if repo_common_path is None or wt_common_path is None:
             raise WorktreeError(
-                f"Target directory '{config.worktree_path}' belongs to a different git repository."
+                f"Could not resolve the git common dir for "
+                f"'{config.worktree_path}' or '{config.repo}': git could not be "
+                f"run or timed out.",
+                state="git-failed",
+            )
+        if repo_common_path != wt_common_path:
+            raise WorktreeError(
+                f"Target directory '{config.worktree_path}' belongs to a different git repository.",
+                state="dest-exists",
             )
 
         # Check branch
@@ -514,12 +603,20 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
         if res_branch is None:
             raise WorktreeError(
                 f"Could not read the current branch of '{config.worktree_path}': "
-                f"git could not be run there or timed out."
+                f"git could not be run there or timed out.",
+                state="git-failed",
+            )
+        if res_branch.returncode != 0:
+            detail = res_branch.stderr.strip() or res_branch.stdout.strip()
+            raise WorktreeError(
+                f"Could not read the current branch of '{config.worktree_path}': {detail}",
+                state="git-failed",
             )
         current_branch = res_branch.stdout.strip()
         if current_branch != config.branch:
             raise WorktreeError(
-                f"Target worktree '{config.worktree_path}' is on branch '{current_branch}', not '{config.branch}'."
+                f"Target worktree '{config.worktree_path}' is on branch '{current_branch}', not '{config.branch}'.",
+                state="dest-exists",
             )
 
         reused = True
@@ -536,7 +633,8 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
             # exist. Abort before any mutation instead.
             raise WorktreeError(
                 f"Could not check whether branch '{config.branch}' exists in "
-                f"'{config.repo}': git could not be run or timed out."
+                f"'{config.repo}': git could not be run or timed out.",
+                state="git-failed",
             )
         branch_exists = res_branch_check.returncode == 0
 
@@ -564,13 +662,15 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
             if base_commit is None:
                 if config.base is None:
                     raise WorktreeError(
-                        f"Cannot resolve HEAD in '{config.repo}' to branch from."
+                        f"Cannot resolve HEAD in '{config.repo}' to branch from.",
+                        state="base-unresolvable",
                     )
                 raise WorktreeError(
                     f"Base '{config.base}' ({config.base_source}) does not resolve "
                     f"to a local commit in '{config.repo}'. If it exists only on a "
                     f"remote, create it locally first: git branch {config.base} "
-                    f"origin/{config.base}"
+                    f"origin/{config.base}",
+                    state="base-unresolvable",
                 )
             cmd.extend(["-b", config.branch, str(config.worktree_path)])
             # Pass the resolved SHA, not the ref: validation and use can't
@@ -592,11 +692,14 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
                 f"partly written: check "
                 f"`git -C {config.worktree_path} status` before reusing it, and "
                 f"drop it with `git -C {config.repo} worktree remove --force "
-                f"{config.worktree_path}` if it is incomplete."
+                f"{config.worktree_path}` if it is incomplete.",
+                state="worktree-add-timeout",
             )
         if res_add.returncode != 0:
             error_detail = res_add.stderr.strip() or res_add.stdout.strip()
-            raise WorktreeError(f"git worktree add failed: {error_detail}")
+            raise WorktreeError(
+                f"git worktree add failed: {error_detail}", state="git-failed"
+            )
         if base_used is not None:
             origin = "default" if config.base is None else base_source_used
             diagnostics.append(
@@ -609,10 +712,14 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
                 config.worktree_path, config.slug
             )
         except OSError as err:
-            raise WorktreeError(f"Failed to write provenance marker: {err}") from err
+            raise WorktreeError(
+                f"Failed to write provenance marker: {err}",
+                state="marker-write-failed",
+            ) from err
         if not stamped:
             raise WorktreeError(
-                f"Failed to write provenance marker for '{config.slug}' in '{config.worktree_path}'."
+                f"Failed to write provenance marker for '{config.slug}' in '{config.worktree_path}'.",
+                state="marker-write-failed",
             )
 
     bootstrap_executed = False
@@ -639,7 +746,8 @@ def create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult:
 
 def build_parser() -> argparse.ArgumentParser:
     """Build command-line parser for worktree.py."""
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="worktree",
         description="Automate worktree creation and dependency bootstrapping.",
     )
     cli_common.add_verbosity_args(parser)
@@ -694,8 +802,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    """CLI entrypoint for worktree.py."""
+def _main(argv: Sequence[str] | None = None) -> None:
+    """Body of the CLI entry: parse, resolve, create, and print the result.
+
+    Classifies failures by raising :class:`failure_contract.FailureExit`; the
+    wrapper (:func:`main`) is the only thing that prints a footer.
+    """
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -726,9 +838,23 @@ def main(argv: Sequence[str] | None = None) -> None:
                 print(json.dumps(result_payload(result), indent=2))
             else:
                 print(str(result.worktree_path))
-        except (work_tracker_storage.StoreLoadError, WorktreeError) as err:
-            print(f"[worktree] error: {err}", file=sys.stderr)
-            sys.exit(1)
+        except work_tracker_storage.StoreLoadError as err:
+            print(
+                failure_contract.redact_markers(f"[worktree] error: {err}", "worktree"),
+                file=sys.stderr,
+            )
+            raise failure_contract.FailureExit(1, WorktreeState.STORE_UNREADABLE)
+        except WorktreeError as err:
+            print(
+                failure_contract.redact_markers(f"[worktree] error: {err}", "worktree"),
+                file=sys.stderr,
+            )
+            raise failure_contract.FailureExit(1, err.state)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    """CLI entrypoint for worktree.py, under the failure-contract wrapper."""
+    failure_contract.run_command("worktree", partial(_main, argv), advice=_ADVICE)
 
 
 if __name__ == "__main__":

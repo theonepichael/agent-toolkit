@@ -148,6 +148,13 @@ class FooterCliTestCase(unittest.TestCase):
                 False,
             ),
             (
+                ["render"],
+                lambda: (self.data_dir / "items.json").write_text("{not json"),
+                1,
+                "store-unreadable",
+                True,
+            ),
+            (
                 ["verifier-check", "a", "--verifier-token-file", "/no/token"],
                 lambda: self._write_items([self._item("a")]),
                 1,
@@ -247,6 +254,38 @@ class FooterCliTestCase(unittest.TestCase):
         self.assertTrue(err.rstrip("\n").endswith("[work_tracker] reason=main-checkout"), err)
         self.assertEqual(err.count("reason="), 1)
         self.assertEqual(err.count("next:"), 1)
+
+    def test_worktree_passes_raise_state_through(self) -> None:
+        with patch.object(
+            worktree,
+            "resolve_worktree_config",
+            side_effect=worktree.WorktreeError("boom", state="dest-exists"),
+        ):
+            code, _out, err = self._run_main(
+                ["worktree", "--repo", "/x", "--branch", "y"]
+            )
+        self.assertEqual(code, 1)
+        self.assertTrue(
+            err.rstrip("\n").endswith("[work_tracker] reason=dest-exists"), err
+        )
+        self.assertEqual(err.count("reason="), 1)
+        self.assertEqual(err.count("next:"), 1)
+
+    def test_argparse_usage_errors_exit_2(self) -> None:
+        for argv in (
+            ["--no-such-flag"],
+            ["list", "--status", "bogus"],
+            ["pending", "add"],
+        ):
+            with self.subTest(argv=argv):
+                code, _out, err = self._run_main(argv)
+                self.assertEqual(code, 2)
+                self.assertTrue(
+                    err.rstrip("\n").endswith("[work_tracker] reason=usage"), err
+                )
+                self.assertEqual(err.count("reason="), 1)
+                self.assertEqual(err.count("next:"), 1)
+                self.assertIn("--help", err)
 
 
 class LoaderDamageTestCase(unittest.TestCase):

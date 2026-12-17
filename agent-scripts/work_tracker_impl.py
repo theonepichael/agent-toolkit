@@ -37,7 +37,13 @@ creates a missing one, and refuses to touch an unreadable one.
 
 Exit codes
   0  success
-  1  usage, validation, or state errors (the command's message says which)
+  1  state or validation errors, and the dispatch-level usage cases that
+     print help (no command, bare ``pending``/``out-of-scope``, ``run``
+     without a command) (the command's message says which)
+  2  argument (argparse) usage errors (``reason=usage``, see ``--help``), the
+     ``worktree`` with no item-or-``--repo``, ``cited-by`` with no paths, and
+     ``slug-check`` usage refusals; also ``cited-by`` on a damaged store and
+     ``slug-check``'s git and recording failures
   3  this machine's id is unavailable (see "Machine identity" above)
   75 a write was refused by the migration lock; the footer names the case
      ``migration-lock`` (held) or ``lock-unusable`` (unusable) — see
@@ -65,6 +71,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import NoReturn, TextIO, cast
 
@@ -78,6 +85,7 @@ import work_tracker_commands
 import work_tracker_formatting
 import work_tracker_storage
 import work_tracker_types
+import worktree
 from work_tracker_mutation import (
     BACKLOG_MUTABLE_FIELDS,
     PENDING_MUTABLE_FIELDS,
@@ -743,6 +751,11 @@ class TrackerState(StrEnum):
     SENDBACK_UNRECORDED = "sendback-unrecorded"
     MERGE_CONFLICT = "merge-conflict"
     GIT_FAILED = "git-failed"
+    DEST_EXISTS = "dest-exists"
+    BASE_UNRESOLVABLE = "base-unresolvable"
+    WORKTREE_ADD_TIMEOUT = "worktree-add-timeout"
+    MARKER_WRITE_FAILED = "marker-write-failed"
+    BOOTSTRAP_FAILED = "bootstrap-failed"
     USAGE = "usage"
     INTERRUPTED = "interrupted"
     UNCLASSIFIED = "unclassified"
@@ -816,6 +829,19 @@ _ADVICE: dict[TrackerState, str] = {
         "commit there, then rerun"
     ),
     TrackerState.GIT_FAILED: "fix the git error shown above, then rerun",
+    TrackerState.DEST_EXISTS: worktree._ADVICE[worktree.WorktreeState.DEST_EXISTS],
+    TrackerState.BASE_UNRESOLVABLE: worktree._ADVICE[
+        worktree.WorktreeState.BASE_UNRESOLVABLE
+    ],
+    TrackerState.WORKTREE_ADD_TIMEOUT: worktree._ADVICE[
+        worktree.WorktreeState.WORKTREE_ADD_TIMEOUT
+    ],
+    TrackerState.MARKER_WRITE_FAILED: worktree._ADVICE[
+        worktree.WorktreeState.MARKER_WRITE_FAILED
+    ],
+    TrackerState.BOOTSTRAP_FAILED: worktree._ADVICE[
+        worktree.WorktreeState.BOOTSTRAP_FAILED
+    ],
     TrackerState.USAGE: (
         "name the command (or subcommand/argument) you meant; --help lists them"
     ),
@@ -2592,7 +2618,6 @@ def cmd_recap(args: argparse.Namespace) -> None:
 
 def cmd_worktree(args: argparse.Namespace) -> None:
     """Handle ``worktree``: create or reuse a git worktree and bootstrap dependencies."""
-    import worktree
 
     if not args.item and not args.repo:
         _die_exit_2(
@@ -2624,7 +2649,7 @@ def cmd_worktree(args: argparse.Namespace) -> None:
         else:
             print(str(result.worktree_path))
     except worktree.WorktreeError as err:
-        _die(f"[worktree] error: {err}", state=TrackerState.INVALID)
+        _die(f"[worktree] error: {err}", state=err.state)
 
 
 def cmd_integration_merge(args: argparse.Namespace) -> None:
@@ -2633,8 +2658,6 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
     main checkout's HEAD."""
     import shutil
     import tempfile
-
-    import worktree
 
     items = load_items()
     pending = load_pending()
@@ -2983,9 +3006,7 @@ def confirm_resolution(
     )
 
 
-def _die(
-    msg: str, *, state: TrackerState = TrackerState.INVALID, code: int = 1
-) -> NoReturn:
+def _die(msg: str, *, state: str = TrackerState.INVALID, code: int = 1) -> NoReturn:
     """Print ``msg`` (redacted) to stderr and raise a classified failure exit.
 
     The one helper the subcommand handlers use for a direct refusal: it keeps
@@ -5313,7 +5334,7 @@ if __name__ == "__main__" and set(dispatch) != set(SUBCOMMANDS):
     sys.exit(1)
 
 
-class _CommandSeparatorParser(argparse.ArgumentParser):
+class _CommandSeparatorParser(failure_contract.ContractArgumentParser):
     """Subparser class that treats the first bare ``--`` as a hard split.
 
     Tokens after the first ``--`` belong to the subparser's ``command``
@@ -5360,7 +5381,8 @@ def build_parser() -> argparse.ArgumentParser:
     Extracted from :func:`main` so tests can exercise parsing (flag
     placement, mutual exclusion) without going through ``sys.argv``.
     """
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="work_tracker",
         description="deterministic backlog dashboard v2",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -5393,7 +5415,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(
         dest="cmd",
         metavar="{" + ",".join(SUBCOMMANDS) + "}",
-        parser_class=_CommandSeparatorParser,
+        parser_class=partial(_CommandSeparatorParser, script="work_tracker"),
     )
 
     sub.add_parser(
@@ -6096,22 +6118,31 @@ def main() -> None:
             cmd_internal_regen()
         return
 
-    parser = build_parser()
-    args = parser.parse_args()
-    # Every backend call this invocation makes is attributed to its subcommand
-    # at the single write site; a detached recap child sets its own (above).
-    with llm_backends.call_attribution(f"work_tracker:{args.cmd}"):
-        try:
-            failure_contract.run_command(
-                "work_tracker",
-                lambda: _dispatch_main(parser, args),
-                advice=_ADVICE,
-                passthrough=(migration_lock.MigrationLockBusy,),
-            )
-        except migration_lock.MigrationLockBusy as exc:
-            failure_contract.print_migration_lock_refusal(
-                "work_tracker", str(exc), state=exc.state, prefix=args.cmd
-            )
+    parsed: list[argparse.Namespace] = []
+
+    def _parse_and_dispatch() -> None:
+        parser = build_parser()
+        args = parser.parse_args()
+        parsed.append(args)
+        # Every backend call this invocation makes is attributed to its subcommand
+        # at the single write site; a detached recap child sets its own (above).
+        with llm_backends.call_attribution(f"work_tracker:{args.cmd}"):
+            _dispatch_main(parser, args)
+
+    try:
+        failure_contract.run_command(
+            "work_tracker",
+            _parse_and_dispatch,
+            advice=_ADVICE,
+            passthrough=(migration_lock.MigrationLockBusy,),
+        )
+    except migration_lock.MigrationLockBusy as exc:
+        failure_contract.print_migration_lock_refusal(
+            "work_tracker",
+            str(exc),
+            state=exc.state,
+            prefix=parsed[0].cmd if parsed else None,
+        )
 
 
 def _dispatch_main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:

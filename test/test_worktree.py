@@ -373,8 +373,9 @@ class TestWorktree:
             dest=dest,
             skip_bootstrap=True,
         )
-        with pytest.raises(worktree.WorktreeError, match="not a git worktree"):
+        with pytest.raises(worktree.WorktreeError, match="not a git worktree") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "dest-exists"
 
     def test_different_branch_worktree_raises_worktree_error(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path / "repo-diff")
@@ -392,8 +393,9 @@ class TestWorktree:
             worktree_path=config1.worktree_path,
             skip_bootstrap=True,
         )
-        with pytest.raises(worktree.WorktreeError, match="not 'branch-b'"):
+        with pytest.raises(worktree.WorktreeError, match="not 'branch-b'") as exc:
             worktree.create_and_bootstrap_worktree(config2)
+        assert exc.value.state == "dest-exists"
 
     def test_tier1_repo_bootstrap_script_executed(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path / "repo-t1")
@@ -438,8 +440,9 @@ class TestWorktree:
             repo=repo,
             branch="tier1-fail",
         )
-        with pytest.raises(worktree.WorktreeError, match="failed with exit code 42"):
+        with pytest.raises(worktree.WorktreeError, match="failed with exit code 42") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "bootstrap-failed"
 
     def test_tier2_lockfile_heuristics_with_stubs(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path / "repo-t2")
@@ -534,6 +537,29 @@ class TestWorktree:
         )
         assert res.returncode == 0, res.stderr
         assert res.stderr.strip() == ""
+
+    def test_cli_success_prints_no_footer(self, tmp_path: Path) -> None:
+        repo = _init_repo(tmp_path / "repo-no-footer")
+        script_path = REPO_ROOT / "agent-scripts" / "worktree.py"
+
+        res = subprocess.run(
+            [
+                sys.executable,
+                str(script_path),
+                "--repo",
+                str(repo),
+                "--branch",
+                "nofooter",
+                "--skip-bootstrap",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert res.returncode == 0, res.stderr
+        # Positive control: the run really did create the worktree.
+        assert str(repo.resolve()) + "-nofooter" in res.stdout
+        assert "reason=" not in res.stderr
+        assert "next:" not in res.stderr
 
     def test_work_tracker_worktree_cli(self, tmp_path: Path) -> None:
         repo = _init_repo(tmp_path / "repo-devstatus-wt")
@@ -847,6 +873,7 @@ class TestWorktreeBase:
         )
         with pytest.raises(worktree.WorktreeError, match="release-9") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "base-unresolvable"
         assert "integration_branch" in str(exc.value)
         assert "git branch release-9 origin/release-9" in str(exc.value)
         assert not (tmp_path / "missing-m-item").exists()
@@ -900,8 +927,9 @@ class TestUnansweredGitProbes:
     ) -> None:
         config = self._config(tmp_path)
         monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
-        with pytest.raises(worktree.WorktreeError, match="Could not check whether branch"):
+        with pytest.raises(worktree.WorktreeError, match="Could not check whether branch") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "git-failed"
         # Nothing was created: the probe never answered, so no add was issued.
         assert not config.worktree_path.exists()
 
@@ -912,8 +940,9 @@ class TestUnansweredGitProbes:
         target.mkdir()
         config = self._config(tmp_path, worktree_path=target)
         monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
-        with pytest.raises(worktree.WorktreeError, match="Could not inspect"):
+        with pytest.raises(worktree.WorktreeError, match="Could not inspect") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "git-failed"
 
     def test_existing_worktree_branch_probe_unanswered_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -934,8 +963,9 @@ class TestUnansweredGitProbes:
             return None
 
         monkeypatch.setattr(cli_common, "run_git", fake_run)
-        with pytest.raises(worktree.WorktreeError, match="Could not read the current branch"):
+        with pytest.raises(worktree.WorktreeError, match="Could not read the current branch") as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "git-failed"
 
     def test_git_common_dir_and_git_dir_are_none(self, monkeypatch) -> None:
         monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
@@ -946,10 +976,13 @@ class TestUnansweredGitProbes:
         monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
         assert worktree._show_toplevel(Path("/repo")) is None
 
-    def test_resolve_commit_is_none_before_touching_stdout(self, monkeypatch) -> None:
-        # A None process has no .stdout: the guard must come first.
+    def test_resolve_commit_raises_on_none_process(self, monkeypatch) -> None:
+        # A None process has no .stdout: the guard must come first, and the
+        # failure must be classified as git-failed, never "not found".
         monkeypatch.setattr(cli_common, "run_git", lambda *a, **k: None)
-        assert worktree._resolve_commit(Path("/repo"), "HEAD") is None
+        with pytest.raises(worktree.WorktreeError) as exc:
+            worktree._resolve_commit(Path("/repo"), "HEAD")
+        assert exc.value.state == "git-failed"
 
     def test_worktree_add_that_cannot_finish_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -973,6 +1006,7 @@ class TestUnansweredGitProbes:
         monkeypatch.setattr(cli_common, "run_git", fake_run)
         with pytest.raises(worktree.WorktreeError) as exc:
             worktree.create_and_bootstrap_worktree(config)
+        assert exc.value.state == "worktree-add-timeout"
         # The one write gets the large budget, not the read-only default.
         assert seen["timeout"] == worktree.WORKTREE_ADD_TIMEOUT_SECONDS
         message = str(exc.value)

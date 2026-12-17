@@ -211,7 +211,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -459,7 +459,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/copilot_author_model.py`
 
@@ -549,7 +549,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -2042,7 +2042,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `out-of-scope show <concept-slug>` — print a rejected concept's full record
 - Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
 - Explicit exit codes: `1`, `2`
-- Failure states: `acceptance-frozen`, `claim-collision`, `committed-work`, `config`, `cycle`, `gate-setup`, `gate-unmet`, `git-failed`, `interrupted`, `invalid`, `item-state`, `machine-id`, `machine-id-unrepairable`, `main-checkout`, `merge-conflict`, `obe-blocker`, `push-failed`, `retry`, `revision-conflict`, `run-append-refused`, `sendback-unrecorded`, `store-unreadable`, `unclassified`, `usage`, `verifier`, `wrong-command`
+- Failure states: `acceptance-frozen`, `base-unresolvable`, `bootstrap-failed`, `claim-collision`, `committed-work`, `config`, `cycle`, `dest-exists`, `gate-setup`, `gate-unmet`, `git-failed`, `interrupted`, `invalid`, `item-state`, `machine-id`, `machine-id-unrepairable`, `main-checkout`, `marker-write-failed`, `merge-conflict`, `obe-blocker`, `push-failed`, `retry`, `revision-conflict`, `run-append-refused`, `sendback-unrecorded`, `store-unreadable`, `unclassified`, `usage`, `verifier`, `worktree-add-timeout`, `wrong-command`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class BacklogConfigError(RuntimeError)` — The backlog config file exists but cannot be trusted.
@@ -2359,11 +2359,13 @@ worktree.py — automated worktree creation and dependency bootstrapping.
   - `--skip-bootstrap` — Skip dependency bootstrapping (default: False)
   - `--force/-f` — Pass --force to git worktree add (default: False)
   - `--json` — Emit structured result as JSON (default: False)
-- Explicit exit codes: `1`
-- Depends on: `cli_common.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `base-unresolvable`, `bootstrap-failed`, `dest-exists`, `git-failed`, `interrupted`, `invalid`, `marker-write-failed`, `store-unreadable`, `unclassified`, `usage`, `worktree-add-timeout`
+- Depends on: `cli_common.py`, `failure_contract.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
 - Exceptions:
   - `class WorktreeError(Exception)` — Raised when worktree resolution, creation, or bootstrapping fails.
 - Public classes:
+  - `class WorktreeState(StrEnum)` — The failure states ``worktree.py`` can name in its footer.
   - `class WorktreeConfig` — Configuration for worktree creation and bootstrapping.
   - `class WorktreeResult` — Outcome of a worktree creation or reuse operation.
 - Public functions:
@@ -2375,7 +2377,7 @@ worktree.py — automated worktree creation and dependency bootstrapping.
   - `bootstrap_worktree(worktree_path: Path, *, quiet: bool = False) -> tuple[bool, list[str] | None, list[str]]` — Execute dependency bootstrapping for the target worktree.
   - `create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult` — Create or reuse a git worktree and bootstrap dependencies.
   - `build_parser() -> argparse.ArgumentParser` — Build command-line parser for worktree.py.
-- Tested by: `test/test_work_tracker_footer.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`
+- Tested by: `test/test_work_tracker_footer.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/worktree_provenance.py`
 
