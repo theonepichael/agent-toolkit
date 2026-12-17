@@ -1259,6 +1259,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
   - `class CopilotTurnError` — One Copilot session's current, unread failure, or a problem reading it.
   - `class CopilotFirstWrite` — One Copilot session's time from session start to its first file write.
+  - `class OutcomeState(StrEnum)` — States a ``herdr_queue_runner`` ``answer``/``handoff`` JSON outcome can carry.
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.

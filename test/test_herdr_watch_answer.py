@@ -9,6 +9,7 @@ session logs, never a live worker.
 """
 
 import errno
+import inspect
 import io
 import json
 import os
@@ -22,6 +23,7 @@ import tempfile
 import unittest
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -603,6 +605,8 @@ class PiQuestionTool:
         self.status_after_esc = "idle"
         self.harness_after_esc = "pi"
         self.prompt_refused = False
+        self.refuse_live_check = False
+        self._get_calls = 0
 
     @property
     def directory(self) -> Path:
@@ -643,6 +647,9 @@ class PiQuestionTool:
     def __call__(self, argv: list[str]) -> dict[str, object]:
         self.calls.append(list(argv))
         if argv[:2] == ["agent", "get"]:
+            self._get_calls += 1
+            if self.refuse_live_check and self._get_calls == 2:
+                raise herdr_queue_runner.RefusedError("herdr agent get refused")
             return {
                 "result": {
                     "agent": {
@@ -720,7 +727,10 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_index_is_answered_through_the_channel(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc")
         code, out = self.run_answer(tool, "--index", "2")
-        self.assertEqual((code, out["result"], out["input_sent"]), (0, "ok", "channel"))
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (0, "answered", "ok", "channel"),
+        )
         self.assertEqual(
             tool.answer_seen,
             {
@@ -749,7 +759,9 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_rejected_answer_exits_3_with_the_reason(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="reject")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (3, "answer-rejected", "none")
+        )
         self.assertIn("unlisted option", out["reason"])
         self.assertEqual(tool.inputs(), [])
         self.assert_channel_clean(tool)
@@ -757,7 +769,10 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_untaken_answer_falls_back_to_esc_then_prompt(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"], out["input_sent"]), (0, "ok", "submitted"))
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (0, "answered", "ok", "submitted"),
+        )
         self.assertEqual(
             tool.inputs(),
             [
@@ -770,13 +785,19 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_an_answer_from_someone_else_wins(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="user")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(
+            (code, out["state"], out["result"]),
+            (5, "answered-elsewhere", "answered_elsewhere"),
+        )
         self.assertEqual(tool.inputs(), [])
 
     def test_taken_but_unlogged_is_unconfirmed(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="take-silent")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"], out["input_sent"]), (5, "submitted_unconfirmed", "channel"))
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (5, "unconfirmed", "submitted_unconfirmed", "channel"),
+        )
         self.assertEqual(tool.inputs(), [])
         self.assert_channel_clean(tool)
 
@@ -788,13 +809,18 @@ class PiAnswerChannelTests(unittest.TestCase):
         )
         tool = PiQuestionTool(self.session(_message("assistant", call)), "question_7_two")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]),
+            (3, "whole-decision-needed", "none"),
+        )
         self.assertIn("--other --text", out["reason"])
         self.assertEqual(tool.inputs(), [])
 
         tool = PiQuestionTool(self.session(_message("assistant", call)), "question_7_two")
         code, out = self.run_answer(tool, "--other", "--text", "commit yes push no")
-        self.assertEqual((code, out["input_sent"]), (0, "submitted"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "submitted")
+        )
         self.assertIsNone(tool.answer_seen)
         self.assertEqual(tool.inputs()[-1], ["agent", "prompt", "atk-w1", "commit yes push no"])
 
@@ -816,7 +842,10 @@ class PiAnswerChannelTests(unittest.TestCase):
             with self.subTest(case=name):
                 tool = PiQuestionTool(self.session(*records), call_id)
                 code, out = self.run_answer(tool, "--index", "1")
-                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(
+                    (code, out["state"], out["input_sent"]),
+                    (3, "worker-not-asking", "none"),
+                )
                 self.assertIsNone(tool.answer_seen)
                 self.assertEqual(tool.inputs(), [])
         selections = {
@@ -830,7 +859,10 @@ class PiAnswerChannelTests(unittest.TestCase):
             with self.subTest(case=name):
                 tool = PiQuestionTool(self.session(), call_id)
                 code, out = self.run_answer(tool, *selection)
-                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(
+                    (code, out["state"], out["input_sent"]),
+                    (3, "answer-rejected", "none"),
+                )
                 self.assertIsNone(tool.answer_seen)
                 self.assertFalse(tool.directory.exists())
         for name, status in (("not blocked", "working"),):
@@ -838,7 +870,10 @@ class PiAnswerChannelTests(unittest.TestCase):
                 tool = PiQuestionTool(self.session(), call_id)
                 tool.status = status
                 code, out = self.run_answer(tool, "--index", "1")
-                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(
+                    (code, out["state"], out["input_sent"]),
+                    (3, "worker-not-asking", "none"),
+                )
                 self.assertFalse(tool.directory.exists())
 
     @pytest.mark.regression("answer-escapes-a-call-queued-behind-another", "AssertionError: Tuples differ: (0, 'submitted') != (3, 'none')")
@@ -849,7 +884,9 @@ class PiAnswerChannelTests(unittest.TestCase):
         message = _message("assistant", bash, _pi_question())
         tool = PiQuestionTool(self.session(message), "question_7_abc", mode="ignore")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (3, "worker-not-asking", "none")
+        )
         self.assertEqual(tool.inputs(), [])
         self.assertFalse(tool.directory.exists())
 
@@ -865,7 +902,9 @@ class PiAnswerChannelTests(unittest.TestCase):
                 handle.write(json.dumps(row) + "\n")
         tool = PiQuestionTool(stale, "question_7_abc", mode="ignore", live_session=False)
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (3, "record-unreadable", "none")
+        )
         self.assertEqual(tool.inputs(), [])
 
     @pytest.mark.regression("answer-traceback-on-unwritable-channel", "NotADirectoryError: [Errno 20] Not a directory")
@@ -877,7 +916,10 @@ class PiAnswerChannelTests(unittest.TestCase):
         blocker.write_text("not a directory\n", encoding="utf-8")
         self.addCleanup(blocker.unlink)
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"], out["input_sent"]), (3, "needs_manual", "none"))
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (3, "channel-unwritable", "needs_manual", "none"),
+        )
         self.assertEqual(tool.inputs(), [])
 
     @pytest.mark.regression("answer-fallback-reports-an-unrecorded-prompt-as-ok", "AssertionError: Tuples differ: (0, 'ok', 'submitted') != (5, 'submitted_unconfirmed', 'submitted')")
@@ -887,8 +929,8 @@ class PiAnswerChannelTests(unittest.TestCase):
         )
         code, out = self.run_answer(tool, "--index", "1")
         self.assertEqual(
-            (code, out["result"], out["input_sent"]),
-            (5, "submitted_unconfirmed", "submitted"),
+            (code, out["state"], out["result"], out["input_sent"]),
+            (5, "unconfirmed", "submitted_unconfirmed", "submitted"),
         )
 
     @pytest.mark.regression("answer-channel-timeout-accepts-infinity", "AssertionError: 0 != 2")
@@ -928,7 +970,10 @@ class PiAnswerChannelTests(unittest.TestCase):
                 )
                 tool.harness = harness
                 code, out = self.run_answer(tool, "--index", "1")
-                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(
+                    (code, out["state"], out["input_sent"]),
+                    (3, "wrong-worker", "none"),
+                )
                 self.assertEqual(tool.inputs(), [])
                 self.assertFalse(tool.directory.exists())
 
@@ -940,14 +985,18 @@ class PiAnswerChannelTests(unittest.TestCase):
         path.write_text(json.dumps(row) + "\n", encoding="utf-8")
         tool = PiQuestionTool(self.session(), "question_7_abc")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (0, "channel"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "channel")
+        )
 
     @pytest.mark.regression("answer-prompts-a-worker-that-exited-after-esc", "AssertionError: Tuples differ: (0, 'submitted') != (4, 'navigation')")
     def test_a_worker_that_exits_after_esc_gets_no_prompt(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
         tool.status_after_esc = "exited"
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (4, "navigation"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (4, "after-input", "navigation")
+        )
         self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
 
     def test_a_different_worker_after_esc_gets_no_prompt(self) -> None:
@@ -962,21 +1011,29 @@ class PiAnswerChannelTests(unittest.TestCase):
         tool = PiQuestionTool(session, "question_7_abc", mode="ignore")
         tool.harness_after_esc = "agy"
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (4, "navigation"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (4, "after-input", "navigation")
+        )
         self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
 
     def test_a_person_answering_during_esc_gets_no_prompt(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
         tool.esc_cancels = False
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(
+            (code, out["state"], out["result"]),
+            (5, "answered-elsewhere", "answered_elsewhere"),
+        )
         self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
 
     def test_a_herdr_refusal_after_esc_is_exit_4(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
         tool.prompt_refused = True
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["result"]), (4, "needs_manual"))
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (4, "after-input", "needs_manual", "navigation"),
+        )
 
     @pytest.mark.regression("answer-writes-outside-the-channel-for-an-unsafe-call-id", "AssertionError: Tuples differ: (0, 'channel') != (3, 'none')")
     def test_an_unsafe_call_id_is_refused_before_any_write(self) -> None:
@@ -985,7 +1042,10 @@ class PiAnswerChannelTests(unittest.TestCase):
                 session = self.session(_message("assistant", _pi_question(call_id)))
                 tool = PiQuestionTool(session, call_id)
                 code, out = self.run_answer(tool, "--index", "1")
-                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(
+                    (code, out["state"], out["input_sent"]),
+                    (3, "record-unreadable", "none"),
+                )
                 self.assertFalse(tool.directory.parent.exists() and any(
                     tool.directory.parent.rglob("*.json")
                 ))
@@ -995,7 +1055,9 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_a_file_gone_without_a_receipt_falls_back(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="vanish")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (0, "submitted"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "submitted")
+        )
 
     @pytest.mark.regression("answer-trusts-a-receipt-left-by-a-killed-run", "AssertionError: Tuples differ: (3, 'none') != (0, 'channel')")
     def test_a_receipt_left_by_an_earlier_run_is_ignored(self) -> None:
@@ -1003,35 +1065,125 @@ class PiAnswerChannelTests(unittest.TestCase):
         tool.directory.mkdir(parents=True, exist_ok=True)
         (tool.directory / "question_7_abc.rejected").write_text("old reason\n")
         code, out = self.run_answer(tool, "--index", "1")
-        self.assertEqual((code, out["input_sent"]), (0, "channel"))
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "channel")
+        )
 
     def test_refused_before_anything_is_read(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc")
         tool.calls.clear()
         cases = {
-            "wrong pane": ["--expect-pane", "w:p9", "--index", "1"],
-            "text with a leading space": ["--other", "--text", " hi"],
+            "wrong pane": (
+                ["--expect-pane", "w:p9", "--index", "1"],
+                (3, {"state": "wrong-worker", "result": "needs_manual", "input_sent": "none"}),
+            ),
+            "text with a leading space": (
+                ["--other", "--text", " hi"],
+                (2, None),
+            ),
         }
-        for name, extra in cases.items():
+        for name, (extra, (expected_code, expected_fields)) in cases.items():
             with self.subTest(case=name):
                 argv = ["herdr_queue_runner.py", "answer", "atk-w1"]
                 if "--expect-pane" not in extra:
                     argv += ["--expect-pane", "w:p1"]
                 sys.argv = argv + extra
-                out = io.StringIO()
+                out, err = io.StringIO(), io.StringIO()
                 with (
                     mock.patch.object(herdr_queue_runner, "herdr", tool),
                     mock.patch.object(herdr_queue_runner.time, "sleep", tool.sleep),
                     mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: tool.now),
                     mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
                     redirect_stdout(out),
-                    redirect_stderr(io.StringIO()),
+                    redirect_stderr(err),
                     self.assertRaises(SystemExit) as caught,
                 ):
                     herdr_queue_runner.main()
-                self.assertIn(caught.exception.code, (2, 3))
+                self.assertEqual(caught.exception.code, expected_code)
+                if expected_fields is None:
+                    self.assertEqual(out.getvalue(), "")
+                    self.assertIn("[herdr_queue_runner]", err.getvalue())
+                else:
+                    payload = json.loads(out.getvalue())
+                    self.assertEqual(
+                        {key: payload[key] for key in expected_fields},
+                        expected_fields,
+                    )
                 self.assertEqual(tool.inputs(), [])
                 self.assertFalse(tool.directory.exists())
+        # Positive control: the same fake answers a valid call.
+        control = PiQuestionTool(self.session(), "question_7_abc", mode="take")
+        code, out = self.run_answer(control, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "channel")
+        )
+
+    def test_pre_input_herdr_refusal_is_herdr_refused(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        tool.refuse_live_check = True
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (3, "herdr-refused", "needs_manual", "none"),
+        )
+        self.assertEqual(tool.inputs(), [])
+        # Positive control: the same fake sends through esc-then-prompt once
+        # the live-worker check answers.
+        control = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        code, out = self.run_answer(control, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (0, "answered", "ok", "submitted"),
+        )
+        self.assertEqual(
+            control.inputs()[:1], [["pane", "send-keys", "w:p1", "esc"]]
+        )
+        self.assertEqual(control.inputs()[1][:3], ["agent", "prompt", "atk-w1"])
+
+    def test_an_unreadable_question_call_is_record_unreadable(self) -> None:
+        call = _pi_question("question_7_bad")
+        call["arguments"]["questions"][0]["options"] = []
+        tool = PiQuestionTool(
+            self.session(_message("assistant", call)), "question_7_bad"
+        )
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (3, "record-unreadable", "none")
+        )
+        self.assertEqual(tool.inputs(), [])
+        # Positive control: a readable call on the same fake answers.
+        control = PiQuestionTool(self.session(), "question_7_abc")
+        code, out = self.run_answer(control, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (0, "answered", "ok", "channel"),
+        )
+
+    def test_an_unwithdrawable_answer_file_is_unconfirmed(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        answer_file = tool.directory / "question_7_abc.json"
+        original_unlink = Path.unlink
+
+        def refuse_answer_file(path: Path, *args: object, **kwargs: object) -> None:
+            if path == answer_file:
+                raise PermissionError("cannot withdraw the answer file")
+            original_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", refuse_answer_file):
+            code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (5, "unconfirmed", "submitted_unconfirmed", "channel"),
+        )
+        self.assertEqual(tool.inputs(), [])
+        # Positive control: normally the untaken file is withdrawn and the
+        # decision falls back to esc-then-prompt.
+        control = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        code, out = self.run_answer(control, "--index", "2")
+        self.assertEqual(
+            (code, out["state"], out["input_sent"]), (0, "answered", "submitted")
+        )
+        answer_file.unlink(missing_ok=True)
 
     def test_match_label_never_guesses(self) -> None:
         # The matching cases the screen-parser fixtures carried, now against the
@@ -1237,8 +1389,8 @@ class CopilotAnswerTests(unittest.TestCase):
             encoding="utf-8",
         )
         fake = CopilotAnswerFakeHerdr(self.events_path)
-        code, _ = self._answer(fake, "--index", "1")
-        self.assertEqual(code, 0)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
         self.assertEqual(fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes, commit")
 
     def test_enum_choice_is_sent_after_completion(self) -> None:
@@ -1246,7 +1398,9 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["result"]), ("answered", "ok")
+        )
         self.assertEqual(fake.sent_keys(), [["pane", "send-keys", "w:p1", "esc"]])
         self.assertEqual(fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes, commit")
 
@@ -1255,7 +1409,10 @@ class CopilotAnswerTests(unittest.TestCase):
         self._load_events("ask-user-open-choice.jsonl")
         fake = CopilotAnswerFakeHerdr(self.events_path, completion="ask-user-completed")
         code, out = self._answer(fake, "--index", "1")
-        self.assertEqual((code, json.loads(out)["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(
+            (code, json.loads(out)["state"], json.loads(out)["result"]),
+            (5, "answered-elsewhere", "answered_elsewhere"),
+        )
         self.assertEqual(fake.prompts(), [])
 
     def test_an_older_dismissed_question_counts_as_cancelled(self) -> None:
@@ -1279,7 +1436,8 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path, records_prompt=False)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(
-            (code, json.loads(out)["result"]), (5, "submitted_unconfirmed")
+            (code, json.loads(out)["state"], json.loads(out)["result"]),
+            (5, "unconfirmed", "submitted_unconfirmed"),
         )
 
     def test_oneof_choice_is_sent_by_schema_value(self) -> None:
@@ -1301,7 +1459,10 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("worker-not-asking", "none"),
+        )
         self.assertEqual(fake.sent_keys(), [])
 
     def test_untyped_oneof_schema_is_answered_by_schema_value(self) -> None:
@@ -1352,15 +1513,18 @@ class CopilotAnswerTests(unittest.TestCase):
         code, out = self._answer(fake, "--option", "Yes")
         self.assertEqual(code, 3)
         outcome = json.loads(out)
-        self.assertEqual(outcome["input_sent"], "none")
+        self.assertEqual(
+            (outcome["state"], outcome["input_sent"]),
+            ("whole-decision-needed", "none"),
+        )
         self.assertIn("--other --text", outcome["reason"])
         self.assertEqual(fake.sent_keys(), [])
         self.assertEqual(fake.prompts(), [])
 
         recovery_fake = CopilotAnswerFakeHerdr(self.events_path)
         decision = "Approve: commit=true; recommended=true"
-        code, _ = self._answer(recovery_fake, "--other", "--text", decision)
-        self.assertEqual(code, 0)
+        code, out = self._answer(recovery_fake, "--other", "--text", decision)
+        self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
         self.assertEqual(
             recovery_fake.prompts(), [["agent", "prompt", "atk-w1", decision]]
         )
@@ -1370,7 +1534,10 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("whole-decision-needed", "none"),
+        )
         self.assertEqual(fake.sent_keys(), [])
 
     def test_unsupported_schema_is_refused_before_cancellation(self) -> None:
@@ -1378,7 +1545,10 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("whole-decision-needed", "none"),
+        )
         self.assertEqual(fake.sent_keys(), [])
 
     def test_completion_wait_timeout_does_not_prompt(self) -> None:
@@ -1386,7 +1556,10 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path, record_cancel_completion=False)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 4)
-        self.assertEqual(json.loads(out)["input_sent"], "navigation")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("after-input", "navigation"),
+        )
         self.assertEqual(fake.prompts(), [])
 
     def test_status_wait_timeout_does_not_prompt(self) -> None:
@@ -1394,7 +1567,10 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path, ready_after_cancel=False)
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 4)
-        self.assertEqual(json.loads(out)["input_sent"], "navigation")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("after-input", "navigation"),
+        )
         self.assertEqual(fake.prompts(), [])
 
     @pytest.mark.regression(
@@ -1405,7 +1581,9 @@ class CopilotAnswerTests(unittest.TestCase):
         fake = CopilotAnswerFakeHerdr(self.events_path, status_after_cancel="working")
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["result"]), ("answered", "ok")
+        )
         self.assertEqual(len(fake.prompts()), 1)
 
     def test_live_session_must_match_launch_record(self) -> None:
@@ -1416,8 +1594,64 @@ class CopilotAnswerTests(unittest.TestCase):
         )
         code, out = self._answer(fake, "--index", "1")
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["input_sent"], "none")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["input_sent"]),
+            ("record-unreadable", "none"),
+        )
         self.assertEqual(fake.sent_keys(), [])
+
+    def test_ledger_copilot_without_live_harness_is_record_unreadable(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, harness="")
+        code, out = self._answer(fake, "--index", "1")
+        outcome = json.loads(out)
+        self.assertEqual(
+            (code, outcome["state"], outcome["input_sent"]),
+            (3, "record-unreadable", "none"),
+        )
+        self.assertEqual(fake.sent_keys(), [])
+        self.assertEqual(fake.prompts(), [])
+        # Positive control: the same worker with live Copilot metadata answers.
+        control = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(control, "--index", "1")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
+        self.assertEqual(len(control.prompts()), 1)
+
+    def test_unmatched_option_and_out_of_range_index_are_answer_rejected(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        for selection in (("--option", "no-such-choice"), ("--index", "9")):
+            with self.subTest(selection=selection):
+                fake = CopilotAnswerFakeHerdr(self.events_path)
+                code, out = self._answer(fake, *selection)
+                outcome = json.loads(out)
+                self.assertEqual(
+                    (code, outcome["state"], outcome["input_sent"]),
+                    (3, "answer-rejected", "none"),
+                )
+                self.assertEqual(fake.sent_keys(), [])
+        # Positive control: a valid option answers through the same path.
+        control = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(control, "--option", "Yes, commit")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
+        self.assertEqual(len(control.prompts()), 1)
+
+    def test_corrupt_copilot_events_log_is_record_unreadable(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        good = self.events_path.read_text(encoding="utf-8")
+        self.events_path.write_bytes(b"\x0b" + good.encode("utf-8"))
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--index", "1")
+        outcome = json.loads(out)
+        self.assertEqual(
+            (code, outcome["state"], outcome["input_sent"]),
+            (3, "record-unreadable", "none"),
+        )
+        self.assertEqual(fake.sent_keys(), [])
+        # Positive control: the same log answers once the padding is fixed.
+        self.events_path.write_text(good, encoding="utf-8")
+        control = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(control, "--index", "1")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
 
     @staticmethod
     def _ask_user_start(call_id: str, message: str) -> str:
@@ -1892,7 +2126,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         code, out, err = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 0, err)
         self.assertEqual(
-            json.loads(out), {"line": HANDOFF_LINE, "source": "session"}
+            json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"}
         )
     @pytest.mark.regression(
         "handoff-falls-back-to-the-pane",
@@ -1905,7 +2139,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         )
         code, out, err = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "pane"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "pane"})
     @pytest.mark.regression(
         "handoff-exits-3-when-neither-source-has-it",
         "AssertionError: 2 != 3",
@@ -1918,6 +2152,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         code, out, err = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 3, err)
         payload = json.loads(out)
+        self.assertEqual(payload["state"], "no-line")
         self.assertEqual(payload["result"], "needs_manual")
         self.assertEqual(payload["input_sent"], "none")
     @pytest.mark.regression(
@@ -1952,7 +2187,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         code, out, err = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 0, err)
         self.assertEqual(
-            json.loads(out), {"line": HANDOFF_LINE, "source": "session"}
+            json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"}
         )
 
     @pytest.mark.regression(
@@ -1974,7 +2209,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         code, out, err = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 0, err)
         self.assertEqual(
-            json.loads(out), {"line": HANDOFF_LINE, "source": "session"}
+            json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"}
         )
     @pytest.mark.regression(
         "handoff-refuses-a-pane-mismatch",
@@ -1985,7 +2220,9 @@ class HandoffSubcommandTests(unittest.TestCase):
         fake = HandoffSubcommandFakeHerdr(pane="w:p9", session=_pi_session(session))
         code, out, _ = self.run_handoff(self._argv(), fake)
         self.assertEqual(code, 3)
-        self.assertIn("pane", json.loads(out)["reason"])
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "wrong-worker")
+        self.assertIn("pane", payload["reason"])
         self.assertFalse([c for c in fake.calls if c[0] == "pane"])
 
 
@@ -2091,7 +2328,7 @@ class CopilotHandoffTests(unittest.TestCase):
             HandoffSubcommandFakeHerdr(pane_text="Jump to latest message")
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_ignores_a_user_message_echo_after_the_real_line(self) -> None:
         decoy = _handoff_line(commit="deadb")
@@ -2109,7 +2346,7 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger()
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_last_assistant_marker_wins(self) -> None:
         later = _handoff_line(commit="def456")
@@ -2120,7 +2357,7 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger()
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": later, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": later, "source": "session"})
 
     def test_malformed_trailing_records_do_not_hide_handoff_line(self) -> None:
         path = self.events_file(
@@ -2131,7 +2368,7 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger()
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_falls_back_to_the_pane_then_to_needs_manual(self) -> None:
         """Each half is the other's positive control, so all three run here.
@@ -2146,7 +2383,7 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger()
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
         self.events_file(
             {"type": "assistant.message", "data": {"content": "still working"}}
@@ -2155,12 +2392,14 @@ class CopilotHandoffTests(unittest.TestCase):
             HandoffSubcommandFakeHerdr(pane_text=f"\n{HANDOFF_LINE}\n")
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "pane"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "pane"})
 
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text="quiet"))
         self.assertEqual(code, 3, err)
         payload = json.loads(out)
-        self.assertEqual(payload["result"], "needs_manual")
+        self.assertEqual(
+            (payload["state"], payload["result"]), ("no-line", "needs_manual")
+        )
         self.assertIn("session record", payload["reason"])
 
     def test_ignores_a_previous_launch_on_a_reused_pane(self) -> None:
@@ -2176,12 +2415,15 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger()
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
         self.append_ledger(session=None, harness="pi")
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 3, err)
-        self.assertEqual(json.loads(out)["result"], "needs_manual")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["result"]),
+            ("no-line", "needs_manual"),
+        )
 
     def test_row_written_before_the_harness_field_still_resolves(self) -> None:
         self.events_file(
@@ -2190,7 +2432,7 @@ class CopilotHandoffTests(unittest.TestCase):
         self.append_ledger(harness=None)
         code, out, err = self.run_handoff(HandoffSubcommandFakeHerdr(pane_text=""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     @pytest.mark.regression(
         "copilot-handoff-unterminated-tail",
@@ -5419,7 +5661,7 @@ class AgyHandoffTests(unittest.TestCase):
             self.live("Jump to latest message · Ctrl+End")
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_reads_the_fallback_transcript_file(self) -> None:
         # Some conversations have only `transcript.jsonl`; the line must still
@@ -5434,7 +5676,7 @@ class AgyHandoffTests(unittest.TestCase):
         self.assertFalse((self.logs / "transcript_full.jsonl").exists())
         code, out, err = self.run_handoff(self.live(""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_falls_back_to_the_pane_when_the_transcript_has_no_line(self) -> None:
         self.transcript(
@@ -5443,7 +5685,7 @@ class AgyHandoffTests(unittest.TestCase):
         pane_line = _handoff_line(slug="atk-fallback", commit="def456")
         code, out, err = self.run_handoff(self.live(pane_line))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": pane_line, "source": "pane"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": pane_line, "source": "pane"})
         # Positive control through the new path: the same fixture answers from
         # the session once the transcript carries the line.
         self.transcript(
@@ -5451,7 +5693,7 @@ class AgyHandoffTests(unittest.TestCase):
         )
         code, out, err = self.run_handoff(self.live(pane_line))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_needs_manual_only_when_neither_source_has_the_line(self) -> None:
         self.transcript(
@@ -5459,6 +5701,7 @@ class AgyHandoffTests(unittest.TestCase):
         )
         code, out, _ = self.run_handoff(self.live(""))
         self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["state"], "no-line")
         reason = json.loads(out)["reason"]
         # A record exists, so this is "a record with no line", not "no record
         # at all" -- the distinction the agy reader adds.
@@ -5474,7 +5717,7 @@ class AgyHandoffTests(unittest.TestCase):
             HandoffSubcommandFakeHerdr(session=None, pane_text="")
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     @pytest.mark.regression(
         "handoff-ignores-an-older-launch-on-a-reused-pane",
@@ -5498,7 +5741,7 @@ class AgyHandoffTests(unittest.TestCase):
         )
         code, out, err = self.run_handoff(self.live(""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_a_live_codex_worker_never_reads_the_older_agy_record(self) -> None:
         self.append_ledger(harness="agy", session=self.conv_id)
@@ -5511,13 +5754,15 @@ class AgyHandoffTests(unittest.TestCase):
         )
         self.assertEqual(code, 3)
         payload = json.loads(out)
-        self.assertEqual(payload["result"], "needs_manual")
+        self.assertEqual(
+            (payload["state"], payload["result"]), ("no-line", "needs_manual")
+        )
         self.assertIn("no worker session record", payload["reason"])
         # Positive control: the same ledger row and transcript answer when the
         # live metadata names agy.
         code, out, err = self.run_handoff(self.live(""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": HANDOFF_LINE, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
 
     def test_refuses_an_unterminated_trailing_record(self) -> None:
         (self.logs / "transcript_full.jsonl").write_text(
@@ -5560,7 +5805,7 @@ class AgyHandoffTests(unittest.TestCase):
         )
         code, out, err = self.run_handoff(self.live(""))
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": newer, "source": "session"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": newer, "source": "session"})
 
     def test_refuses_a_non_string_content(self) -> None:
         self.transcript(
@@ -5650,7 +5895,9 @@ class AgyHandoffTests(unittest.TestCase):
         code, out, _ = self.run_handoff(HandoffSubcommandFakeHerdr(agent="agy", pane_text=""))
         self.assertEqual(code, 3)
         payload = json.loads(out)
-        self.assertEqual(payload["result"], "needs_manual")
+        self.assertEqual(
+            (payload["state"], payload["result"]), ("no-line", "needs_manual")
+        )
         self.assertIn("no worker session record", payload["reason"])
         # Positive control: the pane is the fallback that actually answers.
         pane_line = _handoff_line(slug="atk-pane", commit="fff999")
@@ -5658,13 +5905,16 @@ class AgyHandoffTests(unittest.TestCase):
             HandoffSubcommandFakeHerdr(agent="agy", pane_text=pane_line)
         )
         self.assertEqual(code, 0, err)
-        self.assertEqual(json.loads(out), {"line": pane_line, "source": "pane"})
+        self.assertEqual(json.loads(out), {"state": "line-found", "line": pane_line, "source": "pane"})
 
     def test_expect_pane_mismatch_outranks_a_corrupt_transcript(self) -> None:
         (self.logs / "transcript_full.jsonl").write_text("not json\n", encoding="utf-8")
         code, out, _ = self.run_handoff(self.live(""), pane="w:p9")
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["result"], "needs_manual")
+        self.assertEqual(
+            (json.loads(out)["state"], json.loads(out)["result"]),
+            ("wrong-worker", "needs_manual"),
+        )
         # Positive control: on the right pane the same corrupt transcript is a
         # refusal, so the pane check cannot be what answers.
         self.assert_refused(self.live(""), "transcript", "atk-agy")
@@ -6034,6 +6284,77 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertEqual(out["attention"], {"atk-pi": {"status": "done", "seq": 3}})
         self.assertIn("atk-agy", out["refused"])
+
+
+class OutcomeStateTests(unittest.TestCase):
+    """Every answer/handoff JSON outcome state is declared once and documented."""
+
+    ANSWER_STATES = {
+        "answered",
+        "worker-not-asking",
+        "whole-decision-needed",
+        "answer-rejected",
+        "wrong-worker",
+        "record-unreadable",
+        "channel-unwritable",
+        "herdr-refused",
+        "after-input",
+        "answered-elsewhere",
+        "unconfirmed",
+    }
+    HANDOFF_STATES = {"line-found", "no-line", "wrong-worker"}
+
+    @staticmethod
+    def _documented_states(doc: str | None) -> set[str]:
+        text = inspect.cleandoc(doc or "")
+        _, marker, block = text.partition("Each state's")
+        assert marker, "state list marker missing"
+        entries: set[str] = set()
+        for line in block.splitlines():
+            if not line.startswith("``"):
+                continue
+            match = re.match(r"^``([a-z][a-z0-9_-]*)``:\s+(\S.*)$", line.strip())
+            assert match, f"malformed state entry: {line!r}"
+            entries.add(match.group(1))
+        return entries
+
+    def test_state_enum_is_the_closed_set(self) -> None:
+        self.assertTrue(issubclass(herdr_queue_runner.OutcomeState, StrEnum))
+        self.assertEqual(
+            {state.value for state in herdr_queue_runner.OutcomeState},
+            self.ANSWER_STATES | {"line-found", "no-line"},
+        )
+
+    def test_answer_docstring_documents_exactly_the_answer_states(self) -> None:
+        self.assertEqual(
+            self._documented_states(herdr_queue_runner.cmd_answer.__doc__),
+            self.ANSWER_STATES,
+        )
+
+    def test_handoff_docstring_documents_exactly_the_handoff_states(self) -> None:
+        self.assertEqual(
+            self._documented_states(herdr_queue_runner.cmd_handoff.__doc__),
+            self.HANDOFF_STATES,
+        )
+
+    def test_subcommand_help_renders_the_state_list(self) -> None:
+        for subcommand, expected in (
+            ("answer", self.ANSWER_STATES),
+            ("handoff", self.HANDOFF_STATES),
+        ):
+            with self.subTest(subcommand=subcommand):
+                sys.argv = ["herdr_queue_runner.py", subcommand, "--help"]
+                out, err = io.StringIO(), io.StringIO()
+                with (
+                    redirect_stdout(out),
+                    redirect_stderr(err),
+                    self.assertRaises(SystemExit) as caught,
+                ):
+                    herdr_queue_runner.main()
+                self.assertEqual(caught.exception.code, 0, err.getvalue())
+                self.assertEqual(
+                    self._documented_states(out.getvalue()), expected, out.getvalue()
+                )
 
 
 if __name__ == "__main__":

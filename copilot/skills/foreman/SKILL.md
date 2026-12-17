@@ -488,15 +488,14 @@ it depends on the worker's harness. When commit authority is delegated
 python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer <agent> --expect-pane <pane> --index 1
 ```
 
-For Copilot, use its interactive question picker: read the open call's
+For Copilot, use its interactive `ask_user` question picker: read the open
+call's
 `requestedSchema` from `events.jsonl` and use
 `answer --option "<exact affirmative schema value or label>"`; the helper
 matches it against the schema, cancels the picker, and prompts the selected
 choice. The picker starts on No, so choose the affirmative answer explicitly;
 never rely on its cursor or a guessed index. Do not send a prompt while the
-picker is open. If `answer --option` exits 3 because the question has more than
-one field, nothing was sent; state the whole decision with
-`answer --other --text`. AgY asks for approval
+picker is open. AgY asks for approval
 in plain text, so approve an agy worker's commit with `herdr agent prompt
 <agent>` followed by the approval text. A send-back is not an approval: it
 goes through step 5 first, so the round is recorded before the worker is told.
@@ -508,17 +507,13 @@ learned the channel), `answer` withdraws it, sends `esc`, and prompts the
 decision as text, as it does for Copilot. A pi call with several questions
 takes only `answer --other --text` stating the whole decision.
 
-Exit codes from `answer`: 0 answered; 2 a herdr-level refusal before anything
-was sent (a refusal after input is 4 or 5), so retry once herdr answers; 3
-needs_manual with nothing sent (safe to retry; for pi this includes the
-question tool rejecting the answer, with its reason); 4 needs_manual after
-`esc` was sent — inspect the pane and session log before doing anything else; 5
-the answer may not have landed: `answered_elsewhere` (someone answered first)
-or `submitted_unconfirmed` (the tool took it, or the fallback prompt was sent,
-but the worker's log never recorded it) — inspect the session log before any
-fallback. For
-Copilot, exit 3 means no single open `ask_user` call was resolved from its
-event log; a permission prompt is not a question picker.
+An `answer` outcome is one JSON object on stdout carrying `state`, `result`,
+`input_sent` and `reason`: read `state` and act on it per the next step in
+that subcommand's `--help` output (`answer --help`). An unknown or missing
+`state` (one not listed by `answer --help`), a missing `result` or
+`input_sent`, or any non-JSON or malformed output means inspect and send
+nothing; check `input_sent` before sending anything more. A permission prompt
+is not a question picker.
 
 Otherwise ask the operator (step 7), or send the change back via step 5.
 
@@ -577,7 +572,7 @@ Send-back depends on the worker's current state:
   ```
 
   `--text` is a short pointer, not the payload (≤120 chars, printable ASCII,
-  single spaces). It reaches the worker as its free-text answer. Exit codes as
+  single spaces). It reaches the worker as its free-text answer. States as
   in step 4.
 
 - **Finished or idle worker** (parked at the interactive prompt after printing
@@ -611,9 +606,14 @@ answer for this one.
 python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py handoff <agent> --expect-pane <pane>
 ```
 
-It prints `{"line": ..., "source": "session"|"pane"}` and exits 3 with
-`needs_manual` when neither the session nor the pane has the line — that is an
-escalation to the operator (step 7), never a guess at the commit. Exit 2 is a
+It prints a JSON outcome whose `state` says what to do next, per `handoff
+--help`: `line-found` carries `line` and `source`; `no-line` and `wrong-worker`
+carry `result` and `input_sent`; `no-line` means neither the session nor the
+pane has the line — that is an escalation to the operator (step 7), never a
+guess at the commit; `wrong-worker` means check that the agent, pane and
+launch record name the worker you meant. An unknown or missing `state` (one
+not listed by `handoff --help`), fields missing for that state, or any
+non-JSON or malformed output means inspect and send nothing. Exit 2 is a
 refusal instead: an AgY transcript that cannot be read or has an unrecognised
 shape, so inspect that record rather than trusting the pane. Before
 landing, check the returned `slug=`, `branch=` and `commit=` against the item

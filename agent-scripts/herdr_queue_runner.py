@@ -108,6 +108,11 @@ check, not a lookup. For Copilot, ``answer`` picks the newest open ``ask_user``
 call in ``events.jsonl``, cancels it, waits for completion and an unblocked
 worker, then prompts with the operator's decision.
 
+Both ``answer`` and ``handoff`` print one JSON outcome whose ``state`` comes
+from ``OutcomeState`` (success included), and each handler's docstring lists
+its states and their next steps; the subcommand's ``--help`` renders that
+list.
+
 For a ``launch --slug`` with no ``--cwd``, a pi worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
 way ``prepare_worker_worktree`` resolves it -- never the caller's
@@ -179,6 +184,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -195,6 +201,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from datetime import time as dt_time
+from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn
 
@@ -4080,19 +4087,69 @@ def validate_answer_text(text: str) -> None:
         )
 
 
+class OutcomeState(StrEnum):
+    """States a ``herdr_queue_runner`` ``answer``/``handoff`` JSON outcome can carry.
+
+    One state per different next step for the foreman. ``after-input`` and
+    ``unconfirmed`` share the same next action (inspect the pane and session
+    log before sending anything more) but differ in what is known:
+    ``after-input`` had input go out (``esc``, or a prompt whose send was
+    attempted) and the worker is not confirmed in the expected state, while
+    ``unconfirmed`` handed the decision itself off (channel or submitted) and
+    it may already have taken effect, so resending risks double-answering.
+    """
+
+    ANSWERED = "answered"
+    WORKER_NOT_ASKING = "worker-not-asking"
+    WHOLE_DECISION_NEEDED = "whole-decision-needed"
+    ANSWER_REJECTED = "answer-rejected"
+    WRONG_WORKER = "wrong-worker"
+    RECORD_UNREADABLE = "record-unreadable"
+    CHANNEL_UNWRITABLE = "channel-unwritable"
+    HERDR_REFUSED = "herdr-refused"
+    AFTER_INPUT = "after-input"
+    ANSWERED_ELSEWHERE = "answered-elsewhere"
+    UNCONFIRMED = "unconfirmed"
+    LINE_FOUND = "line-found"
+    NO_LINE = "no-line"
+
+
 class AnswerOutcome(Exception):
     """A needs_manual / submitted_unconfirmed outcome, carrying its exit code."""
 
-    def __init__(self, code: int, result: str, input_sent: str, reason: str) -> None:
+    def __init__(
+        self,
+        code: int,
+        state: OutcomeState,
+        result: str,
+        input_sent: str,
+        reason: str,
+    ) -> None:
         super().__init__(reason)
         self.code = code
+        self.state = state
         self.result = result
         self.input_sent = input_sent
         self.reason = reason
 
 
-def _answer_outcome(code: int, result: str, input_sent: str, reason: str) -> NoReturn:
-    print(json.dumps({"result": result, "input_sent": input_sent, "reason": reason}))
+def _answer_outcome(
+    code: int,
+    state: OutcomeState,
+    result: str,
+    input_sent: str,
+    reason: str,
+) -> NoReturn:
+    print(
+        json.dumps(
+            {
+                "state": state,
+                "result": result,
+                "input_sent": input_sent,
+                "reason": reason,
+            }
+        )
+    )
     raise SystemExit(code)
 
 
@@ -4113,7 +4170,9 @@ def _send(argv: list[str], input_sent: str) -> None:
         herdr(argv)
     except RefusedError as exc:
         if input_sent != "none":
-            raise AnswerOutcome(4, "needs_manual", input_sent, str(exc)) from exc
+            raise AnswerOutcome(
+                4, OutcomeState.AFTER_INPUT, "needs_manual", input_sent, str(exc)
+            ) from exc
         raise
 
 
@@ -4143,18 +4202,29 @@ def _cancel_then_prompt(
     try:
         still_open = question_open()
     except read_errors as exc:
-        _answer_outcome(3, "needs_manual", "none", f"could not read {log_name}: {exc}")
+        _answer_outcome(
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            f"could not read {log_name}: {exc}",
+        )
     if not still_open:
         _answer_outcome(
-            3, "needs_manual", "none", f"{harness} question changed before cancellation"
+            3,
+            OutcomeState.WORKER_NOT_ASKING,
+            "needs_manual",
+            "none",
+            f"{harness} question changed before cancellation",
         )
     try:
         info = live_info()
     except RefusedError as exc:
-        _answer_outcome(3, "needs_manual", "none", str(exc))
+        _answer_outcome(3, OutcomeState.HERDR_REFUSED, "needs_manual", "none", str(exc))
     if info is None or info["status"] != "blocked":
         _answer_outcome(
             3,
+            OutcomeState.WORKER_NOT_ASKING,
             "needs_manual",
             "none",
             f"{harness} worker identity or blocked state changed before cancellation",
@@ -4168,11 +4238,16 @@ def _cancel_then_prompt(
         was_cancelled = done and cancelled()
     except read_errors as exc:
         _answer_outcome(
-            4, "needs_manual", input_sent, f"could not read {log_name}: {exc}"
+            4,
+            OutcomeState.AFTER_INPUT,
+            "needs_manual",
+            input_sent,
+            f"could not read {log_name}: {exc}",
         )
     if not done:
         _answer_outcome(
             4,
+            OutcomeState.AFTER_INPUT,
             "needs_manual",
             input_sent,
             f"{harness} did not complete the pending question",
@@ -4180,6 +4255,7 @@ def _cancel_then_prompt(
     if not was_cancelled:
         _answer_outcome(
             5,
+            OutcomeState.ANSWERED_ELSEWHERE,
             "answered_elsewhere",
             input_sent,
             f"the {harness} question was answered, not cancelled; no prompt sent",
@@ -4191,14 +4267,21 @@ def _cancel_then_prompt(
             settle_s,
         )
     except RefusedError as exc:
-        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+        _answer_outcome(
+            4, OutcomeState.AFTER_INPUT, "needs_manual", input_sent, str(exc)
+        )
     except read_errors as exc:
         _answer_outcome(
-            4, "needs_manual", input_sent, f"could not read {log_name}: {exc}"
+            4,
+            OutcomeState.AFTER_INPUT,
+            "needs_manual",
+            input_sent,
+            f"could not read {log_name}: {exc}",
         )
     if not ready:
         _answer_outcome(
             4,
+            OutcomeState.AFTER_INPUT,
             "needs_manual",
             input_sent,
             f"{harness} worker remained blocked after cancellation",
@@ -4206,10 +4289,13 @@ def _cancel_then_prompt(
     try:
         final_info = live_info()
     except RefusedError as exc:
-        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+        _answer_outcome(
+            4, OutcomeState.AFTER_INPUT, "needs_manual", input_sent, str(exc)
+        )
     if final_info is None or final_info["status"] == "blocked":
         _answer_outcome(
             4,
+            OutcomeState.AFTER_INPUT,
             "needs_manual",
             input_sent,
             f"{harness} worker state changed before the follow-up prompt",
@@ -4219,7 +4305,9 @@ def _cancel_then_prompt(
             kind=receipt_kind, files=(_prompt_receipt_file_baseline(receipt_log),)
         )
     except RefusedError as exc:
-        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+        _answer_outcome(
+            4, OutcomeState.AFTER_INPUT, "needs_manual", input_sent, str(exc)
+        )
     _send(["agent", "prompt", agent, prompt], input_sent)
     try:
         confirm_session_prompt_receipt(
@@ -4230,8 +4318,16 @@ def _cancel_then_prompt(
             timeout_s=settle_s,
         )
     except RefusedError as exc:
-        _answer_outcome(5, "submitted_unconfirmed", "submitted", str(exc))
-    _answer_outcome(0, "ok", "submitted", f"decision prompt recorded in {log_name}")
+        _answer_outcome(
+            5, OutcomeState.UNCONFIRMED, "submitted_unconfirmed", "submitted", str(exc)
+        )
+    _answer_outcome(
+        0,
+        OutcomeState.ANSWERED,
+        "ok",
+        "submitted",
+        f"decision prompt recorded in {log_name}",
+    )
 
 
 def _copilot_answer_text(
@@ -4243,6 +4339,7 @@ def _copilot_answer_text(
     if not options:
         _answer_outcome(
             3,
+            OutcomeState.WHOLE_DECISION_NEEDED,
             "needs_manual",
             "none",
             "Copilot ask_user schema has no supported choice list; answer it "
@@ -4255,6 +4352,7 @@ def _copilot_answer_text(
         if len(matches) != 1:
             _answer_outcome(
                 3,
+                OutcomeState.ANSWER_REJECTED,
                 "needs_manual",
                 "none",
                 "answer did not match exactly one schema option",
@@ -4267,6 +4365,7 @@ def _copilot_answer_text(
     if selected is None:
         _answer_outcome(
             3,
+            OutcomeState.ANSWER_REJECTED,
             "needs_manual",
             "none",
             f"--index {args.index} is out of range for the Copilot schema",
@@ -4426,7 +4525,11 @@ def _pi_question_specs(call: _PiQuestionCall) -> list[tuple[str, list[str]]]:
         else:
             return specs
     _answer_outcome(
-        3, "needs_manual", "none", "the open question call has no readable options"
+        3,
+        OutcomeState.RECORD_UNREADABLE,
+        "needs_manual",
+        "none",
+        "the open question call has no readable options",
     )
 
 
@@ -4440,6 +4543,7 @@ def _pi_decision(
             return None, args.text
         _answer_outcome(
             3,
+            OutcomeState.WHOLE_DECISION_NEEDED,
             "needs_manual",
             "none",
             f"the question call asks {len(specs)} questions; state the whole "
@@ -4451,12 +4555,17 @@ def _pi_decision(
     if args.option is not None:
         if args.option.strip().casefold() == PI_OTHER_LABEL.casefold():
             _answer_outcome(
-                3, "needs_manual", "none", "select the free-text escape via --other"
+                3,
+                OutcomeState.ANSWER_REJECTED,
+                "needs_manual",
+                "none",
+                "select the free-text escape via --other",
             )
         index = match_label(args.option, labels)
         if index is None:
             _answer_outcome(
                 3,
+                OutcomeState.ANSWER_REJECTED,
                 "needs_manual",
                 "none",
                 f"--option {args.option!r} matched no listed option (or was ambiguous)",
@@ -4464,11 +4573,19 @@ def _pi_decision(
     else:
         if args.index == len(labels) + 1:
             _answer_outcome(
-                3, "needs_manual", "none", "select the free-text escape via --other"
+                3,
+                OutcomeState.ANSWER_REJECTED,
+                "needs_manual",
+                "none",
+                "select the free-text escape via --other",
             )
         if not 1 <= args.index <= len(labels):
             _answer_outcome(
-                3, "needs_manual", "none", f"--index {args.index} is out of range"
+                3,
+                OutcomeState.ANSWER_REJECTED,
+                "needs_manual",
+                "none",
+                f"--index {args.index} is out of range",
             )
         index = args.index - 1
     label = labels[index]
@@ -4499,10 +4616,15 @@ def _answer_via_channel(
         if result is not None:
             if _result_details(result).get("answeredBy") == "foreman":
                 _answer_outcome(
-                    0, "ok", "channel", "answered through the question tool"
+                    0,
+                    OutcomeState.ANSWERED,
+                    "ok",
+                    "channel",
+                    "answered through the question tool",
                 )
             _answer_outcome(
                 5,
+                OutcomeState.ANSWERED_ELSEWHERE,
                 "answered_elsewhere",
                 "none",
                 "the question was answered before the foreman's answer was taken",
@@ -4528,7 +4650,11 @@ def _answer_via_channel(
             cli_common.atomic_write_text(answer_file, json.dumps(payload), mode=0o600)
         except OSError as exc:
             _answer_outcome(
-                3, "needs_manual", "none", f"could not write the answer file: {exc}"
+                3,
+                OutcomeState.CHANNEL_UNWRITABLE,
+                "needs_manual",
+                "none",
+                f"could not write the answer file: {exc}",
             )
         state: str | None = None
 
@@ -4549,6 +4675,7 @@ def _answer_via_channel(
             except OSError as exc:
                 _answer_outcome(
                     5,
+                    OutcomeState.UNCONFIRMED,
                     "submitted_unconfirmed",
                     "channel",
                     f"could not withdraw the untaken answer file: {exc}",
@@ -4562,6 +4689,7 @@ def _answer_via_channel(
                 reason = f"(reason unreadable: {exc})"
             _answer_outcome(
                 3,
+                OutcomeState.ANSWER_REJECTED,
                 "needs_manual",
                 "none",
                 f"the question tool rejected the answer: {reason}",
@@ -4573,6 +4701,7 @@ def _answer_via_channel(
         settle()
         _answer_outcome(
             5,
+            OutcomeState.UNCONFIRMED,
             "submitted_unconfirmed",
             "channel",
             "the question tool took the answer, but its result is not in the session log",
@@ -4604,16 +4733,30 @@ def _answer_pi_question(
 ) -> NoReturn:
     session = _newest_pi_session_file(info, _ledger_record(pane))
     if session is None:
-        _answer_outcome(3, "needs_manual", "none", "no pi session log for this worker")
+        _answer_outcome(
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            "no pi session log for this worker",
+        )
     call = _open_pi_question(session)
     if call is None:
         _answer_outcome(
-            3, "needs_manual", "none", "no open question call in the worker's session"
+            3,
+            OutcomeState.WORKER_NOT_ASKING,
+            "needs_manual",
+            "none",
+            "no open question call in the worker's session",
         )
     if not _single_path_component(call.call_id):
         # The id names the answer file; one with a separator would escape it.
         _answer_outcome(
-            3, "needs_manual", "none", f"question call id {call.call_id!r} is unsafe"
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            f"question call id {call.call_id!r} is unsafe",
         )
     entries, prompt = _pi_decision(args, _pi_question_specs(call))
     if entries is not None:
@@ -4665,13 +4808,18 @@ def _run_answer(args: argparse.Namespace) -> None:
     if info["status"] != "blocked":
         _answer_outcome(
             3,
+            OutcomeState.WORKER_NOT_ASKING,
             "needs_manual",
             "none",
             f"agent {agent!r} is {info['status']!r}, not blocked",
         )
     if info["pane"] != pane:
         _answer_outcome(
-            3, "needs_manual", "none", f"pane is {info['pane']!r}, expected {pane!r}"
+            3,
+            OutcomeState.WRONG_WORKER,
+            "needs_manual",
+            "none",
+            f"pane is {info['pane']!r}, expected {pane!r}",
         )
 
     record = _ledger_record(pane)
@@ -4686,6 +4834,7 @@ def _run_answer(args: argparse.Namespace) -> None:
         if not session_id or events_file is None:
             _answer_outcome(
                 3,
+                OutcomeState.RECORD_UNREADABLE,
                 "needs_manual",
                 "none",
                 "live Copilot session does not match a launch record",
@@ -4695,6 +4844,7 @@ def _run_answer(args: argparse.Namespace) -> None:
         except (OSError, _CopilotEventError) as exc:
             _answer_outcome(
                 3,
+                OutcomeState.RECORD_UNREADABLE,
                 "needs_manual",
                 "none",
                 f"could not read Copilot events.jsonl: {exc}",
@@ -4702,6 +4852,7 @@ def _run_answer(args: argparse.Namespace) -> None:
         if question is None:
             _answer_outcome(
                 3,
+                OutcomeState.WORKER_NOT_ASKING,
                 "needs_manual",
                 "none",
                 "no open Copilot ask_user call",
@@ -4714,6 +4865,7 @@ def _run_answer(args: argparse.Namespace) -> None:
     if harness == "copilot":  # from the ledger only: the live check above failed
         _answer_outcome(
             3,
+            OutcomeState.RECORD_UNREADABLE,
             "needs_manual",
             "none",
             "live harness metadata is unavailable for the Copilot launch record",
@@ -4721,6 +4873,7 @@ def _run_answer(args: argparse.Namespace) -> None:
     if harness != "pi":
         _answer_outcome(
             3,
+            OutcomeState.WRONG_WORKER,
             "needs_manual",
             "none",
             f"answer drives pi and Copilot questions; this worker runs {harness!r}",
@@ -4739,13 +4892,45 @@ def cmd_answer(args: argparse.Namespace) -> None:
     when someone else answered first, or ``submitted_unconfirmed`` when the
     tool took it, or the prompt was sent, but the worker's log never
     recorded it).
+
+    Every JSON outcome carries a ``state`` from ``OutcomeState`` alongside the
+    unchanged ``result``, ``input_sent`` and ``reason``. Each state's next
+    step:
+
+    ``answered``: the answer landed; continue with the step that needed it.
+    ``worker-not-asking``: nothing sent; re-check the worker's status and open
+        question before trying again.
+    ``whole-decision-needed``: nothing sent; retry with
+        ``answer --other --text "<whole decision>"``.
+    ``answer-rejected``: nothing sent; fix the option, index or text and retry.
+    ``wrong-worker``: nothing sent; check ``<agent>``, ``--expect-pane`` and
+        the worker's harness or launch record name the worker you meant.
+    ``record-unreadable``: nothing sent; inspect the worker's session/launch
+        record and the ``reason`` field (a malformed or unusable record is
+        included).
+    ``channel-unwritable``: nothing sent; inspect the answer channel directory
+        and the ``reason`` field.
+    ``herdr-refused``: nothing sent; retry once herdr answers.
+    ``after-input``: input went out (``esc``, possibly the prompt) but the
+        worker is not confirmed in the expected state; inspect the pane and
+        session log before deciding what to send next.
+    ``answered-elsewhere``: someone else answered first; inspect the session
+        log and do not resend.
+    ``unconfirmed``: the decision itself was handed off and may already have
+        taken effect, so resending risks double-answering; inspect the pane
+        and log before any fallback or resend.
     """
     try:
         _run_answer(args)
     except AnswerOutcome as oc:
         print(
             json.dumps(
-                {"result": oc.result, "input_sent": oc.input_sent, "reason": oc.reason}
+                {
+                    "state": oc.state,
+                    "result": oc.result,
+                    "input_sent": oc.input_sent,
+                    "reason": oc.reason,
+                }
             )
         )
         raise SystemExit(oc.code) from oc
@@ -4762,7 +4947,17 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     Copilot's per-session ``events.jsonl``, or agy's conversation transcript.
     The visible pane is the fallback. Exit 0 with the line, 2 when the record
     refuses to be read (agy's transcript is unreadable or unrecognised), 3 with
-    ``needs_manual`` when nothing carries one.
+    ``needs_manual`` when nothing carries one (``no-line``) or the pane does not
+    match (``wrong-worker``).
+
+    Every JSON outcome carries a ``state`` from ``OutcomeState``. Each state's
+    next step:
+
+    ``line-found``: check the line's slug, branch and commit against the item
+        you dispatched and the worktree HEAD, then land.
+    ``no-line``: escalate to the operator; never guess the commit.
+    ``wrong-worker``: nothing sent; check ``<agent>``, ``--expect-pane`` and
+        the worker's harness or launch record name the worker you meant.
     """
     try:
         _run_handoff(args)
@@ -4783,7 +4978,11 @@ def _run_handoff(args: argparse.Namespace) -> None:
         raise RefusedError(f"agent get for {agent!r} returned no recognizable status")
     if info["pane"] != pane:
         _answer_outcome(
-            3, "needs_manual", "none", f"pane is {info['pane']!r}, expected {pane!r}"
+            3,
+            OutcomeState.WRONG_WORKER,
+            "needs_manual",
+            "none",
+            f"pane is {info['pane']!r}, expected {pane!r}",
         )
 
     # Which record may be read is decided once, from live metadata first: a
@@ -4817,24 +5016,56 @@ def _run_handoff(args: argparse.Namespace) -> None:
     if session is not None:
         line = _session_handoff_line(session)
         if line is not None:
-            print(json.dumps({"line": line, "source": "session"}))
+            print(
+                json.dumps(
+                    {
+                        "state": OutcomeState.LINE_FOUND,
+                        "line": line,
+                        "source": "session",
+                    }
+                )
+            )
             return
 
     if events is not None:
         line = _copilot_handoff_line(events)
         if line is not None:
-            print(json.dumps({"line": line, "source": "session"}))
+            print(
+                json.dumps(
+                    {
+                        "state": OutcomeState.LINE_FOUND,
+                        "line": line,
+                        "source": "session",
+                    }
+                )
+            )
             return
 
     if agy_transcript is not None:
         line = _agy_handoff_line(agy_transcript, agent=agent)
         if line is not None:
-            print(json.dumps({"line": line, "source": "session"}))
+            print(
+                json.dumps(
+                    {
+                        "state": OutcomeState.LINE_FOUND,
+                        "line": line,
+                        "source": "session",
+                    }
+                )
+            )
             return
 
     line = _last_handoff_line(read_pane_text(pane, source="visible"))
     if line is not None:
-        print(json.dumps({"line": line, "source": "pane"}))
+        print(
+            json.dumps(
+                {
+                    "state": OutcomeState.LINE_FOUND,
+                    "line": line,
+                    "source": "pane",
+                }
+            )
+        )
         return
 
     found = session is not None or events is not None or agy_transcript is not None
@@ -4843,7 +5074,7 @@ def _run_handoff(args: argparse.Namespace) -> None:
         if found
         else "no worker session record, and no handoff line in the visible pane"
     )
-    _answer_outcome(3, "needs_manual", "none", reason)
+    _answer_outcome(3, OutcomeState.NO_LINE, "needs_manual", "none", reason)
 
 
 CLOSABLE_AGENT_STATUSES = frozenset({"idle", "done"})
@@ -6455,6 +6686,8 @@ def main() -> None:
 
     answer = sub.add_parser(
         "answer",
+        description=inspect.cleandoc(cmd_answer.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         help="answer a pi question call or a Copilot ask_user call by option, "
         "index or --other",
     )
@@ -6489,6 +6722,8 @@ def main() -> None:
 
     handoff = sub.add_parser(
         "handoff",
+        description=inspect.cleandoc(cmd_handoff.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         help="print a worker's last FOREMAN-HANDOFF line from the record of "
         "the harness it ran as (pi session, copilot events.jsonl, agy "
         "transcript), else its pane; exit 2 when agy's transcript cannot be "
