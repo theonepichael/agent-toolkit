@@ -1,0 +1,197 @@
+{
+  "AGENTS.md#Harness maintenance tiers": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "AGENTS.md#Standards": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "AGENTS.md#The `AGENTS.md` + `CLAUDE.md` convention": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`adversarial review` (`adversarial_review.py`, `/adversarial-review`, Pi's `adversarial_review` tool)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`decision registry` (`decision_registry.py`, Pi's `decision_registry` tool)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`dispatch`": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`guidance audit` (`/guidance-audit`, `guidance_audit.py`)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`uninstall` (`--uninstall`, `uninstall_state.py`, `uninstall_exec.py`)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "GLOSSARY.md#`work tracker` (`work_tracker.py`, Pi's `work_tracker` tool)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Credits": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Development & Verification": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Features & Capabilities": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Git hooks": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Harness Setup Notes": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Personal instructions": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Prerequisites: Install your chosen harness(es)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#Quick Start & Installation": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "README.md#What you supply vs. what the toolkit creates": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "copilot/AGENTS.md#Local Conventions": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "docs/architecture/agent-scripts-modularity-audit.md#Candidate API portfolio": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "docs/architecture/gen-permissions.md#Key interfaces": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "docs/architecture/overview.md#2. Component Map & Directory Layout": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "docs/backlog-items.md#Target repository": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "docs/fork-machine-updates.md#Clean up dead migration state (one-time)": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "herdr_remote/AGENTS.md#Hazards & Signposts": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "herdr_remote/AGENTS.md#Local Conventions": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "herdr_remote/AGENTS.md#Responsibilities & Boundary": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "opencode/AGENTS.md#Hazards & Signposts": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "opencode/AGENTS.md#Local Conventions": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "opencode/AGENTS.md#Responsibilities & Boundary": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "opencode/CLAUDE_CODE_PARITY.md#4. Keybind conflicts to resolve": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "opencode/CLAUDE_CODE_PARITY.md#6. Config file location reference": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "pi/AGENTS.md#A new extension needs a `links.toml` entry": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "pi/AGENTS.md#Generated files, not authored": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "pi/AGENTS.md#Never repoint `~/.pi/agent/extensions` at a worktree \u2014 use `pi -e`": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "pi/AGENTS.md#Pi's TypeScript toolchain": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "scripts/AGENTS.md#Hazards & Signposts": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "test/AGENTS.md#Every test runs in a sandbox, and it fails loudly when you leave it": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  },
+  "test/AGENTS.md#One directory, two styles \u2014 and they are not interchangeable": {
+    "last_reviewed_commit": "992c7a1",
+    "last_reviewed_date": "2026-12-17",
+    "reviewed_by": "human-confirmed"
+  }
+}
