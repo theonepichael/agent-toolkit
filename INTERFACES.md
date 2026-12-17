@@ -211,7 +211,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -496,12 +496,14 @@ decision_registry.py — promote settled grill decisions into the decision regis
   - `--backlog-slug` — with --search, also search <SLUG>.json (default: _global.json only)
   - `--include-superseded` — with --search, also match superseded records
   - `--json` — with --search, emit matching records as a JSON list instead of plain text
-- Explicit exit codes: `1`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `legacy-store`, `registry-path`, `registry-unreadable`, `session-damaged`, `unclassified`, `usage`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `grill.py`, `migration_lock.py`
 - Exceptions:
   - `class RegistrySchemaError(ValueError)` — A decision registry file is unreadable, not the version-1 list shape, or a schema this pass doesn't understand.
 - Public classes:
   - `class RegistryRecord(TypedDict, total=False)`
+  - `class RegistryState(StrEnum)` — The failure states ``decision_registry.py`` can name in its footer.
   - `class Report(TypedDict)`
 - Public functions:
   - `now_iso() -> str`
@@ -518,7 +520,7 @@ decision_registry.py — promote settled grill decisions into the decision regis
   - `classify(sessions: list[Session], *, registry_dir: Path) -> Report` — Run the whole pass read-only: report what it *would* promote and supersede.
   - `promote(sessions: list[Session], *, registry_dir: Path) -> Report` — Run the pass and write every file it dirtied.
   - `print_report(report: Report, apply: bool, quiet: bool = False) -> None`
-- Tested by: `test/test_decision_registry.py`, `test/test_migration_lock_adoption.py`
+- Tested by: `test/test_decision_registry.py`, `test/test_decision_registry_footer.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/dev_status.py`
 
@@ -549,7 +551,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_grill_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -934,7 +936,8 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `show [<decision_id>] [--session <SESSION>]` — print session (or one decision) as JSON
     - `decision_id` (nargs: ?)
     - `--session/-s` — session slug or unique substring (default: most recent)
-- Explicit exit codes: `1`
+- Explicit exit codes: `1`, `2`
+- Failure states: `ambiguous-session`, `force-needed`, `interrupted`, `invalid`, `no-session`, `session-damaged`, `unclassified`, `usage`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `migration_lock.py`
 - Exceptions:
   - `class GrillSessionError(Exception)` — Base class for every typed session-service failure.
@@ -948,11 +951,12 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `class Decision(TypedDict)` — One decision point within a grill session.
   - `class Session(TypedDict)` — A grill session as stored at ``<session store>/<slug>.json``.
   - `class DecisionPatch(TypedDict, total=False)` — Partial-update payload for the decision-mutation service functions.
+  - `class GrillState(StrEnum)` — The failure states ``grill.py`` can name in its footer.
   - `class StoreScan(TypedDict)` — Result of classifying a session store's ``*.json`` entries.
 - Public functions:
   - `today() -> str` — Return today's date as an ISO-8601 string (``YYYY-MM-DD``).
   - `now() -> str` — Return the current local time as a full ISO-8601 timestamp.
-  - `die(context: str, msg: str) -> NoReturn` — Print an error to stderr and exit the process with status 1.
+  - `die(context: str, msg: str, *, state: GrillState | failure_contract.SharedState = GrillState.INVALID) -> NoReturn` — Print an error to stderr and raise FailureExit carrying its state.
   - `slugify(text: str) -> str` — Lowercase ``text`` and collapse runs of non-alphanumerics to single hyphens.
   - `validate_decision_id(decision_id: str, context: str) -> None` — Validate a decision id's format and length (CLI contract: exits).
   - `parse_json_arg(raw: str, context: str) -> dict[str, object]` — Parse a CLI argument as a JSON object.
@@ -962,7 +966,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `ensure_data_dir(data_dir: Path | None = None) -> None` — Create the grill data directory if it is missing.
   - `save_session(session: Session, data_dir: Path | None = None) -> None` — Atomically persist ``session`` to its slug-derived path.
   - `scan_sessions(*, data_dir: Path | None = None) -> StoreScan` — Classify every ``*.json`` entry in the session store by name and shape.
-  - `warn_store_scan(scan: StoreScan) -> None` — Print one stderr diagnostic per entry :func:`scan_sessions` excluded.
+  - `warn_store_scan(scan: StoreScan, *, script: str = 'grill') -> None` — Print one redacted stderr diagnostic per entry :func:`scan_sessions` excluded.
   - `all_session_slugs(data_dir: Path | None = None) -> list[str]` — Return every session-candidate slug on disk, sorted, or ``[]`` if none.
   - `all_sessions(*, data_dir: Path | None = None) -> list[Session]` — Bulk-load every readable session, sorted by file name.
   - `session_lock(slug: str, *, data_dir: Path | None = None) -> Iterator[None]` — Hold an exclusive lock over one session's read-modify-write cycle.
@@ -979,7 +983,7 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `frontier_of(session: Session) -> DecisionList` — Service-API name for :func:`frontier` — every open decision whose dependencies are all resolved.
   - `render_markdown(session: Session) -> str` — Render a session's status as a Markdown document.
 - Subcommand handlers: `cmd_new`, `cmd_ask`, `cmd_decide`, `cmd_revise`, `cmd_rm`, `cmd_verdict`, `cmd_plan`, `cmd_mark_pending_execution`, `cmd_pending_plan`, `cmd_next`, `cmd_frontier`, `cmd_render`, `cmd_list`, `cmd_show`
-- Tested by: `test/test_adversarial_review.py`, `test/test_grill.py`, `test/test_migration_lock_adoption.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_migration_lock_adoption.py`, `test/test_to_tickets_runner.py`
 
 ### `agent-scripts/guard_rails.py`
 
@@ -1880,12 +1884,15 @@ to_tickets_runner.py — create a linked batch of work_tracker.py backlog items 
 - Subcommands:
   - `run <batch_file>` — create every ticket in a batch file
     - `batch_file` — path to the batch JSON file
-- Explicit exit codes: `1`, `3`
+- Explicit exit codes: `1`, `2`, `3`
+- Failure states: `batch-invalid`, `interrupted`, `machine-id`, `slug-collision`, `stale-state`, `store-unreadable`, `unclassified`, `usage`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `migration_lock.py`, `work_tracker.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`
 - Exceptions:
   - `class BatchError(Exception)` — A problem with the batch itself: bad schema, a cycle, an unknown slug.
+  - `class StaleStateError(BatchError)` — The batch file changed since its recorded state file was written.
   - `class SlugCollisionError(Exception)` — A drafted slug collides with an unrelated, pre-existing item.
 - Public classes:
+  - `class RunnerState(StrEnum)` — The failure states ``to_tickets_runner.py`` can name in its footer.
   - `class Ticket(TypedDict)`
 - Public functions:
   - `ensure_data_dir() -> None` — Create the batch artifact directory if it is missing.
@@ -1900,7 +1907,7 @@ to_tickets_runner.py — create a linked batch of work_tracker.py backlog items 
   - `run(batch_path: Path) -> list[str]` — Create every ticket in ``batch_path``'s batch, resuming if interrupted before.
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_run`
-- Tested by: `test/test_migration_lock_adoption.py`, `test/test_to_tickets_runner.py`
+- Tested by: `test/test_migration_lock_adoption.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`
 
 ### `agent-scripts/toolkit_checkout.py`
 
@@ -2083,7 +2090,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `format_run_rows(runs: list[RunRecord]) -> list[str]` — One ``runs`` listing line per record, naming the commit and checkout.
   - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
 - Subcommand handlers: `cmd_internal_regen`, `cmd_recap`, `cmd_worktree`, `cmd_integration_merge`, `cmd_render`, `cmd_ready`, `cmd_list`, `cmd_show`, `cmd_validate`, `cmd_add`, `cmd_update`, `cmd_start`, `cmd_done`, `cmd_obe`, `cmd_reopen`, `cmd_review`, `cmd_approve`, `cmd_reject`, `cmd_sendback`, `cmd_gate_set`, `cmd_gate_pass`, `cmd_acceptance_set`, `cmd_verifier_check`, `cmd_contract_touch`, `cmd_slug_check`, `cmd_cited_by`, `cmd_run`, `cmd_machine_id`, `cmd_runs`, `cmd_backfill_gate`, `cmd_rename`, `cmd_block`, `cmd_unblock`, `cmd_out_of_scope_add`, `cmd_out_of_scope_link`, `cmd_out_of_scope_unlink`, `cmd_out_of_scope_remove`, `cmd_out_of_scope_list`, `cmd_out_of_scope_show`, `cmd_pending_add`, `cmd_pending_update`, `cmd_pending_list`, `cmd_remove`, `cmd_prune`, `cmd_archive`
-- Tested by: `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_storage.py`, `test/test_work_tracker_validate.py`
+- Tested by: `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_storage.py`, `test/test_work_tracker_validate.py`
 
 ### `agent-scripts/work_tracker_commands.py`
 

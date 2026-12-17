@@ -147,7 +147,8 @@
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --search: \u2014 search registry records for QUERY (space-separated keywords, AND-combined; a keyword also matches a former script name as a substring) and exit",
     "arg (top-level) --verbose/-v: ",
-    "exit codes: 1",
+    "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"legacy-store\", false], [\"registry-path\", false], [\"registry-unreadable\", false], [\"session-damaged\", false], [\"unclassified\", false], [\"usage\", false]]",
     "module docstring: decision_registry.py \u2014 promote settled grill decisions into the decision registry."
   ],
   "gen_adversarial_review.py": [
@@ -206,7 +207,8 @@
     "arg verdict --session/-s: \u2014 session slug or unique substring (default: most recent)",
     "arg verdict decision_id: ",
     "arg verdict json: ",
-    "exit codes: 1",
+    "exit codes: 1, 2",
+    "failure states: [[\"ambiguous-session\", false], [\"force-needed\", false], [\"interrupted\", false], [\"invalid\", false], [\"no-session\", false], [\"session-damaged\", false], [\"unclassified\", false], [\"usage\", false]]",
     "handler ask: Handle ``ask``: register an open decision point (service adapter).",
     "handler decide: Handle ``decide``: resolve an open decision point, or add+decide in one shot (service adapter).",
     "handler frontier: Handle ``frontier``: print the batch of currently-askable open decisions. A decision is \"currently-askable\" once every id it names in ``depends_on`` is either decided or absent from the session (see :func:`frontier`) \u2014 this is what lets `grill-me`'s Q&A loop batch a deterministic, script-computed set of questions per round instead of trusting the model's own informal judgment of dependency order.",
@@ -376,7 +378,8 @@
   ],
   "to_tickets_runner.py": [
     "arg run batch_file: \u2014 path to the batch JSON file",
-    "exit codes: 1, 3",
+    "exit codes: 1, 2, 3",
+    "failure states: [[\"batch-invalid\", false], [\"interrupted\", false], [\"machine-id\", false], [\"slug-collision\", false], [\"stale-state\", false], [\"store-unreadable\", false], [\"unclassified\", false], [\"usage\", false]]",
     "handler run: ",
     "subcommand run: create every ticket in a batch file"
   ],

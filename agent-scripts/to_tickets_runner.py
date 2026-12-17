@@ -43,10 +43,12 @@ Files read/written
   ``ensure_data_dir``) — the directory the skill has agents write their batch
   files into.
 
+Env vars: none.
 Exit codes
-  0 success. 1 on any batch/schema/cycle/unknown-slug/stale-state/
-  collision error (message on stderr). 75 a write was refused by the
-  migration lock; the footer names ``migration-lock`` or ``lock-unusable``.
+  0 success. 1 classified failure with a failure-contract footer on stderr
+  (states: batch-invalid, stale-state, slug-collision, store-unreadable);
+  2 argument errors (usage); 3 machine-id refusal; 75 a write refused by the
+  migration lock (migration-lock or lock-unusable).
 
 Requires Python 3.12+, standard library only.
 """
@@ -59,8 +61,9 @@ import json
 import sys
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from enum import StrEnum
 from pathlib import Path
-from typing import NotRequired, TypedDict, cast
+from typing import NoReturn, NotRequired, TypedDict, cast
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_toolkit_paths  # noqa: E402 — must follow the sys.path.insert above
@@ -95,6 +98,40 @@ def ensure_data_dir() -> None:
         _data_dir().mkdir(parents=True, exist_ok=True)
 
 
+class RunnerState(StrEnum):
+    """The failure states ``to_tickets_runner.py`` can name in its footer."""
+
+    BATCH_INVALID = "batch-invalid"
+    STALE_STATE = "stale-state"
+    SLUG_COLLISION = "slug-collision"
+    MACHINE_ID = "machine-id"
+    STORE_UNREADABLE = "store-unreadable"
+
+
+_ADVICE: dict[RunnerState | failure_contract.SharedState, str] = {
+    RunnerState.BATCH_INVALID: "correct the batch file named above and rerun",
+    RunnerState.STALE_STATE: (
+        "report the stale state and batch files named above to the user and ask "
+        "before restoring the original batch bytes or removing the state file"
+    ),
+    RunnerState.SLUG_COLLISION: (
+        "stop and report the colliding ticket id and batch file named above to "
+        "the user and ask how to proceed"
+    ),
+    RunnerState.MACHINE_ID: work_tracker._ADVICE[work_tracker.TrackerState.MACHINE_ID],
+    RunnerState.STORE_UNREADABLE: work_tracker._ADVICE[
+        work_tracker.TrackerState.STORE_UNREADABLE
+    ],
+    failure_contract.SharedState.USAGE: (
+        "run it with --help to see the arguments, then rerun with a corrected command"
+    ),
+    failure_contract.SharedState.INTERRUPTED: (
+        "rerun unless you interrupted it deliberately"
+    ),
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report this unexpected failure",
+}
+
+
 class Ticket(TypedDict):
     id: str
     summary: str
@@ -110,8 +147,21 @@ class BatchError(Exception):
     """A problem with the batch itself: bad schema, a cycle, an unknown slug."""
 
 
+class StaleStateError(BatchError):
+    """The batch file changed since its recorded state file was written."""
+
+
 class SlugCollisionError(Exception):
     """A drafted slug collides with an unrelated, pre-existing item."""
+
+
+def _fail(message: str, state: RunnerState) -> NoReturn:
+    """Print a redacted message and raise FailureExit with exit code 1."""
+    print(
+        failure_contract.redact_markers(message, "to_tickets_runner"),
+        file=sys.stderr,
+    )
+    raise failure_contract.FailureExit(1, state)
 
 
 def _validate_batch_schema(data: object) -> list[Ticket]:
@@ -341,10 +391,9 @@ def _run_batch_unlocked(
 
     state = load_state(batch_path)
     if state is not None and state.get("batch_hash") != batch_hash:
-        raise BatchError(
+        raise StaleStateError(
             f"stale state file for {batch_path}: the batch file has changed "
-            "since this state was recorded — restore the original batch "
-            f"file, or delete {_state_path(batch_path)} to start over"
+            f"since this state was recorded ({_state_path(batch_path)})"
         )
     added: dict[str, bool] = cast(
         dict[str, bool], (state or {}).get("added", {}) if state else {}
@@ -364,11 +413,11 @@ def _run_batch_unlocked(
 
             if slug in index or any(p["id"] == slug for p in pending):
                 raise SlugCollisionError(
-                    f"slug '{slug}' already exists in the backlog store, but "
-                    "this batch's state file does not record it as created "
-                    "by this run — likely a naming collision with an "
-                    "unrelated item, aborting rather than silently linking "
-                    "later tickets to it"
+                    f"batch file {batch_path}: slug '{slug}' already exists in "
+                    "the backlog store, but this batch's state file does not "
+                    "record it as created by this run — likely a naming "
+                    "collision with an unrelated item, aborting rather than "
+                    "silently linking later tickets to it"
                 )
 
             ticket = by_id[slug]
@@ -404,13 +453,26 @@ def cmd_run(args: argparse.Namespace) -> None:
     batch_path = Path(args.batch_file).expanduser()
     try:
         created = run_batch(batch_path)
-    except (work_tracker_storage.StoreLoadError, BatchError, SlugCollisionError) as e:
-        print(f"[to-tickets] {e}", file=sys.stderr)
-        sys.exit(1)
+    except work_tracker_storage.StoreLoadError as e:
+        _fail(f"[to-tickets] {e}", RunnerState.STORE_UNREADABLE)
+    except StaleStateError as e:
+        _fail(f"[to-tickets] {e}", RunnerState.STALE_STATE)
+    except SlugCollisionError as e:
+        _fail(f"[to-tickets] {e}", RunnerState.SLUG_COLLISION)
+    except work_tracker_mutation.DuplicateSlugError as e:
+        _fail(f"[to-tickets] {batch_path}: {e}", RunnerState.SLUG_COLLISION)
+    except (BatchError, work_tracker_mutation.BacklogMutationError) as e:
+        _fail(f"[to-tickets] {batch_path}: {e}", RunnerState.BATCH_INVALID)
     except work_tracker_storage.MachineIdError as e:
         # Raised by the backlog lock before any ticket is created.
-        print(f"[to-tickets] {e}", file=sys.stderr)
-        sys.exit(3)
+        print(
+            failure_contract.redact_markers(
+                f"[to-tickets] {e.plain_message} — no ticket was created",
+                "to_tickets_runner",
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(3, RunnerState.MACHINE_ID) from e
 
     print(f"Created {len(created)} ticket(s):")
     for slug in created:
@@ -418,7 +480,8 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="to_tickets_runner",
         prog="to_tickets_runner.py",
         description="Create a linked batch of work_tracker.py backlog items "
         "from a confirmed ticket breakdown.",
@@ -441,7 +504,12 @@ def main() -> None:
     """Run the CLI; a write refused by the migration lock exits 75 with a footer
     naming ``migration-lock`` or ``lock-unusable``."""
     try:
-        _main()
+        failure_contract.run_command(
+            "to_tickets_runner",
+            _main,
+            advice=_ADVICE,
+            passthrough=(migration_lock.MigrationLockBusy,),
+        )
     except migration_lock.MigrationLockBusy as exc:
         failure_contract.print_migration_lock_refusal(
             "to_tickets_runner", str(exc), state=exc.state, prefix="to-tickets"

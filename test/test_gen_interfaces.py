@@ -2042,6 +2042,50 @@ class GeneratedDocumentTests(unittest.TestCase):
             "test/test_install.py", gi.find_tests(REPO_ROOT / "install.py", REPO_ROOT)
         )
 
+    def test_interface_failure_states_and_exit_codes_are_declared(self) -> None:
+        document = (REPO_ROOT / gi.OUTPUT_NAME).read_text(encoding="utf-8")
+        expected = {
+            "grill.py": (
+                {"no-session", "ambiguous-session", "session-damaged", "force-needed"},
+                {1, 2},
+            ),
+            "decision_registry.py": (
+                {
+                    "legacy-store",
+                    "registry-path",
+                    "registry-unreadable",
+                    "session-damaged",
+                },
+                {1, 2},
+            ),
+            "to_tickets_runner.py": (
+                {
+                    "batch-invalid",
+                    "stale-state",
+                    "slug-collision",
+                    "machine-id",
+                    "store-unreadable",
+                },
+                {1, 2, 3},
+            ),
+        }
+        for module, (states, codes) in expected.items():
+            start = document.index(f"### `agent-scripts/{module}`")
+            section = document[start:]
+            next_section = section.find("\n### ", len(f"### `agent-scripts/{module}`"))
+            if next_section != -1:
+                section = section[:next_section]
+            state_line = next(
+                line for line in section.splitlines() if "Failure states:" in line
+            )
+            found_states = set(re.findall(r"`([^`]+)`", state_line))
+            self.assertLessEqual(states, found_states, module)
+            codes_line = next(
+                line for line in section.splitlines() if "Explicit exit codes:" in line
+            )
+            found_codes = {int(value) for value in re.findall(r"`(\d+)`", codes_line)}
+            self.assertEqual(found_codes, codes, module)
+
     @pytest.mark.allow_real_subprocess
     def test_committed_interfaces_md_is_not_stale(self) -> None:
         committed = (REPO_ROOT / gi.OUTPUT_NAME).read_text(encoding="utf-8")

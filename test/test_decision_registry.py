@@ -994,18 +994,22 @@ class CliPassTests(TempDirTestCase):
         (self.data_dir / "vitals").mkdir()
         self.write_registry(None, [])
         self.write_session(promoted())
-        self.assert_refused("by hand", str(self.data_dir / "vitals"))
+        self.assert_refused(
+            "reason=registry-path", str(self.data_dir / "vitals"), str(self.registry_dir)
+        )
         self.assertEqual(self.registry_file(None).read_text(), "[]")
 
     def test_old_store_that_is_not_a_directory_refuses(self) -> None:
         (self.data_dir / "vitals").write_text("x")
-        self.assert_refused("by hand")
+        self.assert_refused("reason=registry-path", str(self.data_dir / "vitals"))
         self.assertFalse(os.path.lexists(self.registry_dir))
 
     def test_both_present_names_both_when_the_registry_is_a_dangling_link(self) -> None:
         (self.data_dir / "vitals").mkdir()
         self.registry_dir.symlink_to(self.tmpdir / "nowhere")
-        self.assert_refused("by hand", str(self.data_dir / "vitals"), str(self.registry_dir))
+        self.assert_refused(
+            "reason=registry-path", str(self.data_dir / "vitals"), str(self.registry_dir)
+        )
 
     def test_uninspectable_data_dir_is_not_reported_as_both_present(self) -> None:
         not_a_dir = self.tmpdir / "plain-file"

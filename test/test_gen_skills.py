@@ -1811,6 +1811,15 @@ class EndToEndTests(unittest.TestCase):
                     self.assertIn("check each newly drafted slice", text, where)
                     self.assertIn("every slice is excluded", text, where)
 
+    def test_to_tickets_skills_leave_machine_id_recovery_to_runner_footer(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["to-tickets"]:
+            relpath = gs.OUTPUT_PATHS[("to-tickets", harness)]
+            text = rendered[relpath]
+            self.assertNotIn("machine_id", text, relpath)
+            self.assertNotIn("machine-id --repair", text, relpath)
+            self.assertIn("the runner's own state file", text, relpath)
+
 
 class OpencodeSkillSurfaceTests(unittest.TestCase):
     """opencode's second surface: `opencode/skills/<name>/SKILL.md`, loaded by

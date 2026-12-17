@@ -800,8 +800,8 @@ _ADVICE: dict[TrackerState, str] = {
         "only if the user says so"
     ),
     TrackerState.MACHINE_ID: (
-        "repair the machine id (machine-id --repair), then rerun the command; "
-        "never edit the id file by hand"
+        "repair the machine id with `work_tracker.py machine-id --repair`, then "
+        "rerun the command; never edit the id file by hand"
     ),
     TrackerState.MACHINE_ID_UNREPAIRABLE: (
         "the id file could not be repaired (permissions or ownership — see the "

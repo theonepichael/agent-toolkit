@@ -46,7 +46,8 @@ Files read/written
   the store lived under ``vitals/``; install.sh moves it. While
   the old directory is still present (code updated by ``git pull`` before the
   install ran), or when both directories exist, every CLI mode refuses with a
-  one-line error instead of reading an empty store or starting a second one.
+  classified Error line and footer instead of reading an empty store or
+  starting a second one.
 
 Service API
   Beyond argv, the module splits its effects by function name — there is no
@@ -78,10 +79,17 @@ Service API
   The old-directory refusal above is likewise CLI-only; a library caller that
   writes owns it too.
 
+Env vars: none.
+Exit codes
+  0 success (including a dry run and a search with no hits); 1 classified
+  failure with a failure-contract footer on stderr (states: legacy-store,
+  registry-path, registry-unreadable, session-damaged, usage); 2 argument
+  errors (usage); 75 a write refused by the migration lock (migration-lock or
+  lock-unusable).
+
 Requires Python 3.12+.
 """
 
-import argparse
 import json
 import os
 import stat
@@ -89,8 +97,9 @@ import sys
 from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime
+from enum import StrEnum
 from pathlib import Path
-from typing import TextIO, TypedDict, cast
+from typing import NoReturn, TextIO, TypedDict, cast
 
 import agent_toolkit_paths
 import cli_common
@@ -124,7 +133,7 @@ def _entry_kind(path: Path) -> str:
 
 
 def _registry_dir_or_exit(data_dir: Path) -> Path:
-    """The registry directory under ``data_dir``, or exit 1 when it is unusable.
+    """The registry directory under ``data_dir``, or raise FailureExit if unusable.
 
     rename-transition: remove after the clean-break renames. The store moved
     from ``vitals/`` at install time; code is live from ``git pull``, before
@@ -138,31 +147,22 @@ def _registry_dir_or_exit(data_dir: Path) -> Path:
         new_kind = _entry_kind(new)
         old_kind = _entry_kind(old)
     except OSError as exc:
-        print(f"Error: could not inspect {data_dir}: {exc}", file=sys.stderr)
-        sys.exit(1)
-    problem = None
+        _fail(f"could not inspect {data_dir}: {exc}", RegistryState.REGISTRY_PATH)
+    problem: str | None = None
+    state = RegistryState.REGISTRY_PATH
     if old_kind == "absent":
         if new_kind == "other":
-            problem = f"{new} exists but is not a directory; fix it by hand."
+            problem = f"{new} exists but is not a directory"
     else:
         if new_kind != "absent":
-            problem = (
-                f"both {old} and {new} exist; merge or remove one by hand "
-                "(install.sh will not move it)."
-            )
+            problem = f"both {old} and {new} exist"
         elif old_kind == "other":
-            problem = (
-                f"{old} is not a directory, so install.sh cannot move it to "
-                f"{new}; fix it by hand."
-            )
+            problem = f"{old} is not a directory"
         else:
-            problem = (
-                f"the decision registry is still at {old}; run install.sh to "
-                f"move it to {new}."
-            )
+            problem = f"the decision registry is still at {old}"
+            state = RegistryState.LEGACY_STORE
     if problem is not None:
-        print(f"Error: {problem}", file=sys.stderr)
-        sys.exit(1)
+        _fail(problem, state)
     return new
 
 
@@ -209,8 +209,9 @@ class RegistrySchemaError(ValueError):
     schema this pass doesn't understand.
 
     Names the offending file in ``path`` and says what is wrong in the message.
-    The CLI turns it into a one-line nonzero-exit error with no traceback, so a
-    malformed store fails loudly instead of crashing on a downstream field.
+    The CLI turns it into a classified nonzero-exit refusal with a footer and
+    no traceback, so a malformed store fails loudly instead of crashing on a
+    downstream field.
     """
 
     path: Path
@@ -218,6 +219,51 @@ class RegistrySchemaError(ValueError):
     def __init__(self, message: str, path: Path) -> None:
         super().__init__(message)
         self.path = path
+
+
+class RegistryState(StrEnum):
+    """The failure states ``decision_registry.py`` can name in its footer."""
+
+    LEGACY_STORE = "legacy-store"
+    REGISTRY_PATH = "registry-path"
+    REGISTRY_UNREADABLE = "registry-unreadable"
+    SESSION_DAMAGED = "session-damaged"
+
+
+_ADVICE: dict[RegistryState | failure_contract.SharedState, str] = {
+    RegistryState.LEGACY_STORE: (
+        "report that the registry is still at the old location and ask the user "
+        "to run install.sh, which moves it, then rerun"
+    ),
+    RegistryState.REGISTRY_PATH: (
+        "report the path conflict named above to the user and ask how to resolve "
+        "it, then rerun"
+    ),
+    RegistryState.REGISTRY_UNREADABLE: (
+        "stop and report the registry file and error above; do not edit, "
+        "recreate or restore the registry yourself"
+    ),
+    RegistryState.SESSION_DAMAGED: grill._ADVICE[grill.GrillState.SESSION_DAMAGED],
+    failure_contract.SharedState.USAGE: (
+        "run it with --help to see the flags, correct the arguments, then rerun"
+    ),
+    failure_contract.SharedState.INTERRUPTED: (
+        "rerun the command unless it was you who interrupted it"
+    ),
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report this unexpected error",
+}
+
+
+def _fail(
+    message: str,
+    state: RegistryState | failure_contract.SharedState,
+) -> NoReturn:
+    """Print a redacted ``Error:`` line and raise FailureExit carrying state."""
+    print(
+        failure_contract.redact_markers(f"Error: {message}", "decision_registry"),
+        file=sys.stderr,
+    )
+    raise failure_contract.FailureExit(1, state)
 
 
 DecisionKey = tuple[str, str]
@@ -661,8 +707,9 @@ def _main() -> None:
     # (Flags and Service API sections included) into --help. Same tradeoff
     # grill.py already made. ``CliPassTests`` pins this string to the
     # docstring's first line so the two cannot drift.
-    parser = argparse.ArgumentParser(
-        description="decision_registry.py — promote settled grill decisions into the decision registry."
+    parser = failure_contract.ContractArgumentParser(
+        script="decision_registry",
+        description="decision_registry.py — promote settled grill decisions into the decision registry.",
     )
     cli_common.add_verbosity_args(parser)
     parser.add_argument(
@@ -706,11 +753,10 @@ def _main() -> None:
     if args.search is not None:
         keywords = args.search.split()
         if not keywords:
-            print(
-                "Error: --search query must contain at least one keyword.",
-                file=sys.stderr,
+            _fail(
+                "--search query must contain at least one keyword.",
+                failure_contract.SharedState.USAGE,
             )
-            sys.exit(1)
         try:
             data_dir = args.data_dir if args.data_dir is not None else _data_dir()
             results = search_registry(
@@ -720,8 +766,7 @@ def _main() -> None:
                 args.backlog_slug,
             )
         except RegistrySchemaError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(1)
+            _fail(str(exc), RegistryState.REGISTRY_UNREADABLE)
         print_search_results(results, args.json, quiet=getattr(args, "quiet", False))
         return
 
@@ -743,16 +788,15 @@ def _main() -> None:
         # Inside the --apply lock scope, so it cannot race the install-time move.
         registry_dir = _registry_dir_or_exit(data_dir)
         scan = grill.scan_sessions(data_dir=data_dir)
-        grill.warn_store_scan(scan)
+        grill.warn_store_scan(scan, script="decision_registry")
         sessions = [session for _, session in scan["sessions"]]
         if scan["damaged"]:
             damaged = len(scan["damaged"])
-            print(
-                f"Error: {damaged} of {damaged + len(sessions)} grill session "
+            _fail(
+                f"{damaged} of {damaged + len(sessions)} grill session "
                 f"file(s) in {data_dir} could not be read; refusing to run.",
-                file=sys.stderr,
+                RegistryState.SESSION_DAMAGED,
             )
-            sys.exit(1)
 
         try:
             if args.apply:
@@ -760,8 +804,7 @@ def _main() -> None:
             else:
                 report = classify(sessions, registry_dir=registry_dir)
         except RegistrySchemaError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            sys.exit(1)
+            _fail(str(exc), RegistryState.REGISTRY_UNREADABLE)
     print_report(report, args.apply, quiet=getattr(args, "quiet", False))
 
 
@@ -769,7 +812,12 @@ def main() -> None:
     """Run the CLI; a write refused by the migration lock exits 75 with a footer
     naming ``migration-lock`` or ``lock-unusable``."""
     try:
-        _main()
+        failure_contract.run_command(
+            "decision_registry",
+            _main,
+            advice=_ADVICE,
+            passthrough=(migration_lock.MigrationLockBusy,),
+        )
     except migration_lock.MigrationLockBusy as exc:
         failure_contract.print_migration_lock_refusal(
             "decision_registry", str(exc), state=exc.state

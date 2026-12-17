@@ -1219,32 +1219,6 @@
       "reason": "Legacy exit site frozen by the ratchet; bundle_drift_check.py has not adopted the failure contract."
     }
   ],
-  "agent-scripts/decision_registry.py": [
-    {
-      "fingerprint": "sys.exit in _registry_dir_or_exit",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _registry_dir_or_exit",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when decision_registry.py adopts the failure contract"
-    }
-  ],
   "agent-scripts/gen_adversarial_review.py": [
     {
       "fingerprint": "sys.exit in main",
@@ -1321,20 +1295,6 @@
     {
       "fingerprint": "sys.exit in main",
       "reason": "Legacy exit site frozen by the ratchet; classified when gen_skills.py adopts the failure contract"
-    }
-  ],
-  "agent-scripts/grill.py": [
-    {
-      "fingerprint": "sys.exit in die",
-      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in load_session",
-      "reason": "Legacy exit site frozen by the ratchet; classified when grill.py adopts the failure contract"
     }
   ],
   "agent-scripts/guard_rails_report.py": [
@@ -1423,16 +1383,6 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
-    }
-  ],
-  "agent-scripts/to_tickets_runner.py": [
-    {
-      "fingerprint": "sys.exit in cmd_run",
-      "reason": "Legacy exit site frozen by the ratchet; classified when to_tickets_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_run",
-      "reason": "Legacy exit site frozen by the ratchet; classified when to_tickets_runner.py adopts the failure contract"
     }
   ],
   "agent-scripts/toolkit_checkout.py": [

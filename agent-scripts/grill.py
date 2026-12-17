@@ -12,6 +12,16 @@ Flags
   --quiet, -q    suppress non-essential output
   --verbose, -v  emit extra diagnostic messages to stderr
 
+Env vars: none.
+Files read/written
+  Reads and writes the JSON session files under
+  ``~/.agent-toolkit/data/grill/`` (``agent_toolkit_paths.path_for("decisions")``).
+Exit codes
+  0 success; 1 classified failure with a failure-contract footer on stderr
+  (states: invalid, no-session, ambiguous-session, session-damaged,
+  force-needed, usage); 2 argument errors (usage); 75 a write refused by the
+  migration lock (migration-lock or lock-unusable).
+
 Service API
   Beyond argv, this module exposes a directly-callable session service for
   the decision lifecycle: ``open_session``/``scan_sessions``/``all_sessions``
@@ -23,8 +33,10 @@ Service API
   caller-supplied snapshot), and ``frontier_of`` (pure). The service raises
   ``GrillSessionError`` subclasses (``SessionNotFoundError``,
   ``SessionFileError``, ``DecisionNotFoundError``, ``CycleError``,
-  ``ValidationError``); only the ``cmd_*`` CLI adapters call ``die()``/exit.
-  Partial updates use ``DecisionPatch``, a ``TypedDict(total=False)``
+  ``ValidationError``); the CLI adapters translate them through ``die()`` or
+  ``load_session``, both of which print their diagnostic and raise
+  ``failure_contract.FailureExit`` carrying a state, never printing a footer
+  themselves. Partial updates use ``DecisionPatch``, a ``TypedDict(total=False)``
   mirroring ``Decision``'s mutable fields — a documented, narrow exception
   to the no-raw-dict-payload convention that keeps the CLI's flexible
   partial-field JSON patches typed.
@@ -41,6 +53,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn, NotRequired, TypedDict, cast
 
@@ -154,6 +167,43 @@ class DecisionPatch(TypedDict, total=False):
     depends_on: list[str]
 
 
+class GrillState(StrEnum):
+    """The failure states ``grill.py`` can name in its footer."""
+
+    INVALID = "invalid"
+    NO_SESSION = "no-session"
+    AMBIGUOUS_SESSION = "ambiguous-session"
+    SESSION_DAMAGED = "session-damaged"
+    FORCE_NEEDED = "force-needed"
+
+
+_ADVICE: dict[GrillState | failure_contract.SharedState, str] = {
+    GrillState.INVALID: "correct the value or argument named above, then rerun",
+    GrillState.NO_SESSION: (
+        "report that no grill sessions exist and ask the user whether to create "
+        "one with the `new` subcommand"
+    ),
+    GrillState.AMBIGUOUS_SESSION: (
+        "rerun with a longer, unambiguous --session value from the matches listed above"
+    ),
+    GrillState.SESSION_DAMAGED: (
+        "stop and report the damaged session file named above to the user; do "
+        "not edit, remove or restore it yourself"
+    ),
+    GrillState.FORCE_NEEDED: (
+        "ask the user before rerunning with --force, which removes the decision "
+        "and leaves referencing depends_on entries dangling"
+    ),
+    failure_contract.SharedState.USAGE: (
+        "run it with --help to see the subcommands and arguments, then rerun"
+    ),
+    failure_contract.SharedState.INTERRUPTED: (
+        "rerun unless the interruption was deliberate"
+    ),
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -173,15 +223,31 @@ def now() -> str:
     return datetime.now().isoformat()
 
 
-def die(context: str, msg: str) -> NoReturn:
-    """Print an error to stderr and exit the process with status 1.
+def die(
+    context: str,
+    msg: str,
+    *,
+    state: GrillState | failure_contract.SharedState = GrillState.INVALID,
+) -> NoReturn:
+    """Print an error to stderr and raise FailureExit carrying its state.
 
     Args:
         context: Command name to prefix onto the message.
         msg: The error message.
+        state: The failure state printed in the footer by the CLI wrapper.
     """
-    print(f"[{context}] {msg}", file=sys.stderr)
-    sys.exit(1)
+    print(
+        failure_contract.redact_markers(f"[{context}] {msg}", "grill"),
+        file=sys.stderr,
+    )
+    raise failure_contract.FailureExit(1, state)
+
+
+def _session_error_state(exc: GrillSessionError) -> GrillState:
+    """Map a service error to the failure state whose recovery differs."""
+    if isinstance(exc, SessionFileError):
+        return GrillState.SESSION_DAMAGED
+    return GrillState.INVALID
 
 
 def slugify(text: str) -> str:
@@ -201,8 +267,8 @@ def validate_decision_id(decision_id: str, context: str) -> None:
         context: Command name to prefix onto any error message.
 
     Raises:
-        SystemExit: If ``decision_id`` isn't lowercase kebab-case or is
-            outside ``[ID_MIN, ID_MAX]`` characters.
+        failure_contract.FailureExit: If ``decision_id`` isn't lowercase
+            kebab-case or is outside ``[ID_MIN, ID_MAX]`` characters.
     """
     try:
         _validate_service_decision_id(decision_id)
@@ -221,9 +287,8 @@ def parse_json_arg(raw: str, context: str) -> dict[str, object]:
         The decoded JSON object.
 
     Raises:
-        SystemExit: If ``raw`` isn't valid JSON, or decodes to something
-            other than a JSON object. Exits with status 1 after printing
-            to stderr.
+        failure_contract.FailureExit: If ``raw`` isn't valid JSON, or decodes
+            to something other than a JSON object.
     """
     try:
         parsed = json.loads(raw)
@@ -296,31 +361,24 @@ def open_session(slug: str, *, data_dir: Path | None = None) -> Session:
     try:
         raw = path.read_text(encoding="utf-8")
     except FileNotFoundError as e:
-        raise SessionNotFoundError(
-            f"no grill session '{slug}' at {path} — create one with 'new'"
-        ) from e
+        raise SessionNotFoundError(f"no grill session '{slug}' at {path}") from e
     except UnicodeDecodeError as e:
         raise SessionFileError(
-            f"session file corrupted at {path}; fix or restore from backup. ({e})"
+            f"session file at {path} is not valid UTF-8 ({e})"
         ) from e
     except OSError as e:
         raise SessionFileError(f"session file at {path} is unreadable ({e})") from e
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as e:
-        raise SessionFileError(
-            f"session file corrupted at {path}; fix or restore from backup. ({e})"
-        ) from e
+        raise SessionFileError(f"session file corrupted at {path} ({e})") from e
     if not isinstance(data, dict):
         raise SessionFileError(
-            f"session file at {path} is not a JSON object "
-            f"(found {type(data).__name__}); check file or remove it from the "
-            "sessions directory."
+            f"session file at {path} is not a JSON object (found {type(data).__name__})"
         )
     if data.get("schema_version") != SCHEMA_VERSION:
         raise SessionFileError(
-            f"session file at {path} is not schema_version {SCHEMA_VERSION}; "
-            "check file or run migration."
+            f"session file at {path} is not schema_version {SCHEMA_VERSION}"
         )
     return cast(Session, data)
 
@@ -331,7 +389,7 @@ def load_session(slug: str) -> Session:
     CLI-facing wrapper over :func:`open_session` used by the non-adapter
     commands and ``cmd_pending_plan``: every ``GrillSessionError`` prints
     its message (no ``[context]`` prefix, matching today's corrupt-file
-    output) and exits with status 1.
+    output) and raises ``FailureExit`` carrying the state.
 
     Args:
         slug: The session's slug.
@@ -340,16 +398,16 @@ def load_session(slug: str) -> Session:
         The decoded session.
 
     Raises:
-        SystemExit: If the file is missing, unreadable, contains invalid
-            JSON, isn't a JSON object, or has an unrecognized schema
-            version. Exits with status 1 after printing a diagnostic to
-            stderr.
+        failure_contract.FailureExit: If the file is missing, unreadable,
+            contains invalid JSON, isn't a JSON object, or has an
+            unrecognized schema version. The exception carries
+            ``session-damaged`` or ``invalid``.
     """
     try:
         return open_session(slug)
     except GrillSessionError as e:
-        print(str(e), file=sys.stderr)
-        sys.exit(1)
+        print(failure_contract.redact_markers(str(e), "grill"), file=sys.stderr)
+        raise failure_contract.FailureExit(1, _session_error_state(e)) from e
 
 
 def ensure_data_dir(data_dir: Path | None = None) -> None:
@@ -451,12 +509,14 @@ def scan_sessions(*, data_dir: Path | None = None) -> StoreScan:
     return scan
 
 
-def warn_store_scan(scan: StoreScan) -> None:
-    """Print one stderr diagnostic per entry :func:`scan_sessions` excluded."""
+def warn_store_scan(scan: StoreScan, *, script: str = "grill") -> None:
+    """Print one redacted stderr diagnostic per entry :func:`scan_sessions` excluded."""
     for path, reason in scan["damaged"]:
-        print(f"skipping unreadable grill session: {path} ({reason})", file=sys.stderr)
+        line = f"skipping unreadable grill session: {path} ({reason})"
+        print(failure_contract.redact_markers(line, script), file=sys.stderr)
     for path, reason in scan["non_sessions"]:
-        print(f"warning: ignoring non-session file {path} ({reason})", file=sys.stderr)
+        line = f"warning: ignoring non-session file {path} ({reason})"
+        print(failure_contract.redact_markers(line, script), file=sys.stderr)
 
 
 def all_session_slugs(data_dir: Path | None = None) -> list[str]:
@@ -570,12 +630,12 @@ def _resolve_slug(arg: str | None, context: str) -> str:
         The resolved slug.
 
     Raises:
-        SystemExit: If no sessions exist, ``arg`` matches none, or ``arg``
-            matches more than one slug ambiguously.
+        failure_contract.FailureExit: If no sessions exist, ``arg`` matches
+            none, or ``arg`` matches more than one slug ambiguously.
     """
     slugs = all_session_slugs()
     if not slugs:
-        die(context, "no grill sessions exist — create one with 'new'")
+        die(context, "no grill sessions exist", state=GrillState.NO_SESSION)
 
     if arg is None:
         sessions = [load_session(s) for s in slugs]
@@ -590,7 +650,11 @@ def _resolve_slug(arg: str | None, context: str) -> str:
         return matches[0]
     if not matches:
         die(context, f"no session matches '{arg}' — have: {', '.join(slugs)}")
-    die(context, f"'{arg}' is ambiguous: {', '.join(matches)}")
+    die(
+        context,
+        f"'{arg}' is ambiguous: {', '.join(matches)}",
+        state=GrillState.AMBIGUOUS_SESSION,
+    )
 
 
 def resolve_session(arg: str | None, context: str) -> Session:
@@ -613,7 +677,8 @@ def find_decision(session: Session, decision_id: str, context: str) -> Decision:
         The matching decision.
 
     Raises:
-        SystemExit: If no decision with that id exists in the session.
+        failure_contract.FailureExit: If no decision with that id exists in
+            the session.
     """
     try:
         return _get_decision(session, decision_id)
@@ -1243,7 +1308,7 @@ def cmd_ask(args: argparse.Namespace) -> None:
     try:
         decision = ask_decision(slug, _text(patch, "id").strip(), svc_patch)
     except GrillSessionError as e:
-        die("ask", str(e))
+        die("ask", str(e), state=_session_error_state(e))
     confirm(
         "ask",
         slug,
@@ -1271,7 +1336,7 @@ def cmd_decide(args: argparse.Namespace) -> None:
     try:
         decision = record_decision(slug, _text(patch, "id").strip(), svc_patch)
     except GrillSessionError as e:
-        die("decide", str(e))
+        die("decide", str(e), state=_session_error_state(e))
     confirm(
         "decide",
         slug,
@@ -1307,7 +1372,7 @@ def cmd_revise(args: argparse.Namespace) -> None:
     try:
         revise_decision(slug, args.decision_id, svc_patch)
     except GrillSessionError as e:
-        die("revise", str(e))
+        die("revise", str(e), state=_session_error_state(e))
     normalized_touched = any(
         field in svc_patch for field in ("question", "decision", "reasoning", "source")
     )
@@ -1342,7 +1407,8 @@ def cmd_rm(args: argparse.Namespace) -> None:
                 die(
                     "rm",
                     f"'{args.decision_id}' is still depended on by: "
-                    f"{', '.join(referencing)} — use --force to remove anyway",
+                    f"{', '.join(referencing)}",
+                    state=GrillState.FORCE_NEEDED,
                 )
         session["decisions"].remove(decision)
         state = "open" if is_open(decision) else "decided"
@@ -1371,7 +1437,7 @@ def cmd_verdict(args: argparse.Namespace) -> None:
     try:
         decision = record_verdict(slug, args.decision_id, verdict)
     except GrillSessionError as e:
-        die("verdict", str(e))
+        die("verdict", str(e), state=_session_error_state(e))
     confirm(
         "verdict",
         slug,
@@ -1569,7 +1635,8 @@ def cmd_show(args: argparse.Namespace) -> None:
 def _main() -> None:
     """Parse argv and dispatch to the matching subcommand handler."""
     ensure_data_dir()
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="grill",
         description="grill-me session state CLI (all mutations go through here)",
     )
     # --quiet/-v are defined once, on every leaf subcommand parser only
@@ -1735,14 +1802,19 @@ def _main() -> None:
         dispatch[args.cmd](args)
     else:
         parser.print_help()
-        sys.exit(1)
+        raise failure_contract.FailureExit(1, failure_contract.SharedState.USAGE)
 
 
 def main() -> None:
     """Run the CLI; a write refused by the migration lock exits 75 with a footer
     naming ``migration-lock`` or ``lock-unusable``."""
     try:
-        _main()
+        failure_contract.run_command(
+            "grill",
+            _main,
+            advice=_ADVICE,
+            passthrough=(migration_lock.MigrationLockBusy,),
+        )
     except migration_lock.MigrationLockBusy as exc:
         failure_contract.print_migration_lock_refusal(
             "grill", str(exc), state=exc.state
