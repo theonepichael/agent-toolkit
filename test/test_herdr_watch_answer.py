@@ -4931,6 +4931,111 @@ class WatchAgyCallsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(out["calls"]["alerts"]["agent:atk-w1"]["calls"], 6)
 
+    @pytest.mark.regression(
+        "watch-call-cap-follows-launch-recorded-agy-session",
+        "AssertionError: 0 != 124 :",
+    )
+    def test_call_cap_follows_the_launch_recorded_session(self) -> None:
+        worker_db = self.db("worker", ["req-1"])
+        probe_db = self.db("probe", [f"req-{i}" for i in range(2, 7)])
+        log = herdr_queue_runner.launch_log_file()
+        self.addCleanup(lambda: log.unlink(missing_ok=True))
+        herdr_queue_runner.cli_common.append_jsonl(
+            log,
+            {
+                "pane": "w:p1",
+                "worker_harness": "agy",
+                "worker_session": str(worker_db),
+            },
+            on_error="raise",
+        )
+        rec = _agy_agent("atk-w1", "working", 3, probe_db)
+        rec["pane_id"] = "w:p1"
+        code, out, err = self.run_watch(
+            ["atk-w1", "--call-cap-agent", "4"], [rec]
+        )
+        self.assertEqual(code, 124, out)
+        measured = out["calls"]["agents"]["atk-w1"]
+        self.assertEqual(measured["session"], str(worker_db))
+        self.assertEqual(measured["calls"], 1)
+        self.assertTrue(measured["complete"])
+        self.assertEqual(out["calls"]["alerts"], {})
+
+    @pytest.mark.regression(
+        "watch-total-call-cap-drops-cached-probe-session",
+        "AssertionError: 7 != 4",
+    )
+    def test_total_call_cap_drops_a_prior_child_session_snapshot(self) -> None:
+        worker_db = self.db("worker", ["req-1", "req-2"])
+        probe_db = self.db("probe", [f"req-p{i}" for i in range(1, 6)])
+        other_db = self.db("other", ["req-o1", "req-o2"])
+        log = herdr_queue_runner.launch_log_file()
+        log.unlink(missing_ok=True)
+        self.addCleanup(lambda: log.unlink(missing_ok=True))
+        rec = _agy_agent("atk-w1", "working", 3, probe_db)
+        rec["pane_id"] = "w:p1"
+        other = _agy_agent("atk-w2", "working", 3, other_db)
+        other["pane_id"] = "w:p2"
+
+        def install_launch_on_second_poll(poll: int) -> None:
+            if poll == 2:
+                herdr_queue_runner.cli_common.append_jsonl(
+                    log,
+                    {
+                        "pane": "w:p1",
+                        "worker_harness": "agy",
+                        "worker_session": str(worker_db),
+                    },
+                    on_error="raise",
+                )
+
+        ticks = iter(range(1_000))
+        with (
+            mock.patch.object(
+                herdr_queue_runner,
+                "herdr",
+                WatchFakeHerdr(
+                    [[rec, other], [rec]],
+                    on_poll=install_launch_on_second_poll,
+                ),
+            ),
+            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(
+                herdr_queue_runner.time, "monotonic", lambda: float(next(ticks))
+            ),
+            mock.patch.object(
+                herdr_queue_runner.time, "time", lambda: self.now.timestamp()
+            ),
+            mock.patch.object(herdr_queue_runner, "_watch_now", lambda: self.now),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = [
+                "herdr_queue_runner.py",
+                "watch",
+                "atk-w1",
+                "atk-w2",
+                "--call-cap-total",
+                "10",
+                "--state",
+                str(self.state),
+                "--timeout-s",
+                "2",
+                "--poll-s",
+                "0",
+            ]
+            out, err = io.StringIO(), io.StringIO()
+            code = 0
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        self.assertEqual(code, 0, err.getvalue())
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["calls"]["total"]["calls"], 4)
+        self.assertEqual(payload["calls"]["alerts"], {})
+        self.assertEqual(payload["gone"], ["atk-w2"])
+
     def test_agent_unmeasured_when_db_missing(self) -> None:
         missing_db = self.dbs / "missing.db"
         agents = [_agy_agent("atk-w1", "working", 3, missing_db)]
@@ -5996,6 +6101,17 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
             path.unlink()
         self.addCleanup(lambda: path.unlink(missing_ok=True))
 
+    def seed_launch(self, pane: str, worker_db: Path) -> None:
+        herdr_queue_runner.cli_common.append_jsonl(
+            herdr_queue_runner.launch_log_file(),
+            {
+                "pane": pane,
+                "worker_harness": "agy",
+                "worker_session": str(worker_db),
+            },
+            on_error="raise",
+        )
+
     def db(self, statuses: list[int], name: str = "w1") -> Path:
         """A conversation database; an empty list leaves the table out."""
         path = self.tmp / f"{name}.db"
@@ -6126,6 +6242,72 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(out["attention"], {"atk-agy": {"status": "idle", "seq": 6}})
 
+    @pytest.mark.regression(
+        "watch-holds-back-done-while-an-agy-queued-step-waits",
+        "AssertionError: 2 != 0 : [herdr_queue_runner] agy worker 'atk-agy': "
+        "agy session database /tmp/tmpoced70zj/w1.db has an unrecognised "
+        "step status 1",
+    )
+    def test_holds_back_done_while_a_queued_step_waits(self) -> None:
+        db = self.db([1])
+        agents = [_agy_agent("atk-agy", "done", 5, db)]
+
+        def settle_from_the_second_poll(poll: int) -> None:
+            if poll >= 2:
+                self.write_statuses(db, [3])
+
+        seen = WatchFakeHerdr([agents] * 4, on_poll=settle_from_the_second_poll)
+        code, out, err = self.run_watch_with(
+            ["atk-agy", "--timeout-s", "3", "--poll-s", "0"], seen
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["attention"], {"atk-agy": {"status": "done", "seq": 5}})
+        self.assertGreater(seen.polls, 1)
+
+    @pytest.mark.regression(
+        "watch-reports-agy-permission-wait-step-as-blocked",
+        "AssertionError: 2 != 0 : [herdr_queue_runner] agy worker 'atk-agy': "
+        "agy session database /tmp/tmpfxd5pwst/perm.db has an unrecognised "
+        "step status 9",
+    )
+    def test_reports_a_permission_wait_step_as_blocked(self) -> None:
+        cases = (
+            ("done", [9], "perm"),
+            ("done", [1, 9], "queued-perm"),
+            ("idle", [9], "idle-perm"),
+        )
+        for herdr_status, statuses, name in cases:
+            with self.subTest(statuses=statuses, herdr_status=herdr_status):
+                self.state_path.unlink(missing_ok=True)
+                agents = [
+                    _agy_agent(
+                        "atk-agy",
+                        herdr_status,
+                        5,
+                        self.db(statuses, name=name),
+                    )
+                ]
+                code, out, err = self.run_watch(
+                    ["atk-agy", "--timeout-s", "0"], [agents]
+                )
+                self.assertEqual(code, 0, err)
+                self.assertEqual(
+                    out["attention"],
+                    {"atk-agy": {"status": "blocked", "seq": 5}},
+                )
+        # Positive control for grace: a fresh idle worker with no readable
+        # database stays quiet inside grace, and refuses once grace has passed.
+        self.state_path.unlink(missing_ok=True)
+        fresh = [_agy_agent("atk-agy", "idle", 6, None)]
+        code, out, _ = self.run_watch(["atk-agy", "--timeout-s", "0"], [fresh])
+        self.assertEqual(code, 124, out)
+        self.assertEqual(out["attention"], {})
+        code, _, err = self.run_watch(
+            ["atk-agy", "--timeout-s", "0", "--grace-s", "0"], [fresh]
+        )
+        self.assertEqual(code, 2, err)
+        self.assertIn("atk-agy", err)
+
     def test_reports_the_settle_at_the_same_seq_once_the_step_finishes(self) -> None:
         db = self.db([2])
         agents = [_agy_agent("atk-agy", "done", 5, db)]
@@ -6183,6 +6365,30 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         self.assertEqual(code, 2, err)
         self.assertIn("42", err)
         self.assertIn("atk-agy", err)
+
+    @pytest.mark.regression(
+        "watch-refuses-unknown-status-behind-queued-or-permission-step",
+        "AssertionError: '42' not found in \"[herdr_queue_runner] agy worker "
+        "'atk-agy': agy session database /tmp/tmpa90zis3p/unknown-1.db has an "
+        'unrecognised step status 1"',
+    )
+    def test_unknown_step_status_still_refuses_after_known_1_or_9(self) -> None:
+        for statuses in ([1, 42], [9, 42]):
+            with self.subTest(statuses=statuses):
+                agents = [
+                    _agy_agent(
+                        "atk-agy",
+                        "done",
+                        5,
+                        self.db(statuses, name=f"unknown-{statuses[0]}"),
+                    )
+                ]
+                code, _, err = self.run_watch(
+                    ["atk-agy", "--timeout-s", "0"], [agents]
+                )
+                self.assertEqual(code, 2, err)
+                self.assertIn("42", err)
+                self.assertIn("atk-agy", err)
 
     @pytest.mark.regression(
         "watch-ignores-an-older-launch-record",
@@ -6258,6 +6464,29 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         code, out, _ = self.run_watch(["atk-agy", "--timeout-s", "0"], [done])
         self.assertEqual(code, 124, out)
         self.assertEqual(out["attention"], {})
+
+    @pytest.mark.regression(
+        "watch-steps-follow-launch-recorded-agy-session",
+        "AssertionError: 0 != 124 :",
+    )
+    def test_watch_steps_follow_the_launch_recorded_session(self) -> None:
+        self.seed_launch("w:p1", self.db([2], name="worker-running"))
+        probe = self.db([3], name="probe-settled")
+        rec = _agy_agent("atk-agy", "done", 5, probe)
+        rec["pane_id"] = "w:p1"
+        code, out, _ = self.run_watch(["atk-agy", "--timeout-s", "0"], [[rec]])
+        self.assertEqual(code, 124, out)
+        self.assertEqual(out["attention"], {})
+        # Positive control: a recorded settled session reports done even while
+        # herdr's probe database has a running step.
+        self.state_path.unlink(missing_ok=True)
+        self.seed_launch("w:p1", self.db([3], name="worker-settled"))
+        probe_running = self.db([2], name="probe-running")
+        rec2 = _agy_agent("atk-agy", "done", 5, probe_running)
+        rec2["pane_id"] = "w:p1"
+        code, out, err = self.run_watch(["atk-agy", "--timeout-s", "0"], [[rec2]])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out["attention"], {"atk-agy": {"status": "done", "seq": 5}})
 
     def test_a_pi_worker_reads_no_agy_record_from_its_panes_ledger(self) -> None:
         pi_session = self.tmp / "pi.jsonl"

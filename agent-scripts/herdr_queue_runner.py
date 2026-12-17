@@ -44,6 +44,9 @@ agents' sessions only, while ``--cost-cap-total`` keeps its day-wide meaning.
 for Copilot sessions read from their ``events.jsonl`` files.
 ``watch --call-cap-agent``/``--call-cap-total`` add call-count caps for agy
 workers measured from distinct request IDs in gen_metadata SQLite tables.
+They read the conversation the pane's launch recorded (its launch-log
+``worker_session``), never a child ``agy -p`` session herdr may report for the
+same pane; child-session calls are not counted toward the cap.
 ``watch --elapsed-cap-agent``/``--elapsed-cap-total`` provide elapsed-time
 caps used strictly as fallback when an agy session database is unreadable.
 With caps set, reports carry corresponding ``cost``, ``calls``, ``aic``, or
@@ -60,6 +63,14 @@ worker.
 ledger the first time it observes the worker's session (keyed by pane, never
 the truncated agent name; see ``_record_worker_session``), so the foreman no
 longer copies agent-to-session links by hand.
+
+For an agy worker, ``watch`` reads its own conversation database's
+``steps.status`` rows: status 1 (queued) and 2 (running) are work in flight
+and hold a ``done``/``idle`` settle back, while status 9 (waiting on agy's
+permission prompt) reports ``blocked`` attention; any other unknown status
+refuses. When herdr reports a different agy conversation id for the pane than
+the launch recorded, these step reads and the call/elapsed caps measure the
+recorded session, not the herdr-reported one.
 
 A watched Copilot worker's turn failure is read from its own ``events.jsonl``:
 a ``session.error`` after its last user turn makes the report carry a
@@ -1171,8 +1182,30 @@ AGY_PLANNER_SOURCES = frozenset({"MODEL"})
 AGY_STEP_RUNNING_STATUS = 2
 """``steps.status`` for work in flight (a command the worker started)."""
 
-AGY_STEP_KNOWN_STATUSES = frozenset({2, 3, 4, 6, 7, 8})
-"""Every ``steps.status`` observed in real conversation databases."""
+AGY_STEP_QUEUED_STATUS = 1
+"""``steps.status`` for a step queued behind another step in the same turn."""
+
+AGY_STEP_PERMISSION_STATUS = 9
+"""``steps.status`` while agy waits on its "Run this command?" prompt."""
+
+AGY_STEP_IN_FLIGHT_STATUSES = frozenset(
+    {AGY_STEP_QUEUED_STATUS, AGY_STEP_RUNNING_STATUS}
+)
+"""Step statuses that mean work is still in flight."""
+
+AGY_STEP_KNOWN_STATUSES = AGY_STEP_IN_FLIGHT_STATUSES | frozenset(
+    {3, 4, 6, 7, 8, AGY_STEP_PERMISSION_STATUS}
+)
+"""Every ``steps.status`` observed in real or controlled agy databases."""
+
+
+class _AgyStepState(StrEnum):
+    """What an agy worker's conversation database says about its steps."""
+
+    RUNNING = "running"
+    PERMISSION = "permission"
+    SETTLED = "settled"
+
 
 AGY_SQLITE_BUSY_TIMEOUT_S = 2.0
 """Bounded busy wait, so a concurrently written database cannot outlast a watch."""
@@ -1300,10 +1333,15 @@ def _agy_session_db(session: object) -> Path | None:
 def _agy_watch_session(raw: dict[str, object]) -> tuple[bool, Path | None]:
     """Resolve a watched agent's agy conversation database, ``watch`` style.
 
-    Live metadata first. A live agy worker whose record cannot be resolved is
-    ``(True, None)``: its settle check fails closed rather than reading a
-    previous launch's ledger row.
+    A live agy worker's record that cannot be resolved is ``(True, None)``: its
+    settle check fails closed rather than reading a previous launch's ledger
+    row. When herdr reports a live agy session, the pane's launch-log
+    ``worker_session`` wins if it names an agy launch resolving to a database,
+    so a child ``agy -p`` probe's session does not replace the worker's own.
     """
+    live_harness = _live_worker_harness(raw)
+    if live_harness is not None and live_harness != "agy":
+        return False, None
     pane = raw.get("pane_id")
     record: dict[str, object] | None = None
     if isinstance(pane, str) and pane.strip():
@@ -1313,8 +1351,17 @@ def _agy_watch_session(raw: dict[str, object]) -> tuple[bool, Path | None]:
             record = None
     if _worker_harness(raw, record) != "agy":
         return False, None
-    if _live_worker_harness(raw) is not None:
-        return True, _agy_session_db(raw.get("agent_session"))
+    if live_harness is not None:
+        live_db = _agy_session_db(raw.get("agent_session"))
+        if (
+            live_db is not None
+            and record is not None
+            and record.get("worker_harness") == "agy"
+        ):
+            recorded_db = _agy_session_db(record.get("worker_session"))
+            if recorded_db is not None:
+                return True, recorded_db
+        return True, live_db
     return True, _agy_session_db((record or {}).get("worker_session"))
 
 
@@ -2583,14 +2630,15 @@ def _is_session_change(rec: dict[str, object], cur: dict[str, object]) -> bool:
     return bool(acked_seq and cur_seq < acked_seq)
 
 
-def _agy_has_running_step(db_path: Path | None, *, agent: str) -> bool:
-    """True while the worker's own conversation database has a running step.
+def _agy_step_state(db_path: Path | None, *, agent: str) -> _AgyStepState:
+    """Classify the worker's step rows: running, permission wait, or settled.
 
     agy writes one ``steps`` row per tool call; herdr's ``agent_status`` flips
     to ``idle``/``done`` when the *turn* ends, even while a background command
-    the worker started is still running. Only the worker's own record answers
-    that, so an unreadable or unexpected one refuses instead of reading as
-    settled.
+    the worker started is still running. Statuses 1 (queued) and 2 (running)
+    are work in flight; 9 waits on agy's permission prompt and needs
+    attention. Every row is validated first, so an unknown status refuses
+    instead of reading as settled.
     """
     if db_path is None:
         raise RefusedError(
@@ -2641,6 +2689,7 @@ def _agy_has_running_step(db_path: Path | None, *, agent: str) -> bool:
             ) from exc
     finally:
         conn.close()
+    statuses: set[int] = set()
     for (status,) in rows:
         if (
             not isinstance(status, int)
@@ -2651,7 +2700,12 @@ def _agy_has_running_step(db_path: Path | None, *, agent: str) -> bool:
                 f"agy worker {agent!r}: agy session database {db_path} has an "
                 f"unrecognised step status {status!r}"
             )
-    return any(status == AGY_STEP_RUNNING_STATUS for (status,) in rows)
+        statuses.add(status)
+    if AGY_STEP_PERMISSION_STATUS in statuses:
+        return _AgyStepState.PERMISSION
+    if statuses & AGY_STEP_IN_FLIGHT_STATUSES:
+        return _AgyStepState.RUNNING
+    return _AgyStepState.SETTLED
 
 
 def _cmd_watch(args: argparse.Namespace) -> None:
@@ -2768,6 +2822,11 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 ):
                     state["agents"][name]["logged_session"] = cur_session_id
 
+            resolved_sessions = {
+                n: _agy_watch_session(by_name[n]["raw_agent"])
+                for n in sorted(present & targets)
+            }
+
             # A Copilot worker's own event log is the only place a failed turn
             # shows: herdr reports the pane idle/done after the provider call
             # failed. Live metadata only -- the launch ledger's newest row for a
@@ -2819,25 +2878,36 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                     continue
                 if rec["seq"] == agent["acked_seq"]:
                     continue
-                if rec["status"] == "idle" and (
+                in_grace = rec["status"] == "idle" and (
                     now - agent["first_seen_at"] < grace and not agent["ever_working"]
-                ):
-                    continue
+                )
                 if rec["status"] in ("done", "idle"):
                     try:
-                        is_agy, db_path = _agy_watch_session(rec["raw_agent"])
-                        if is_agy and _agy_has_running_step(db_path, agent=name):
-                            # The turn ended but a command it started is still
-                            # running: hold the settle back. Nothing is acked,
-                            # so the same seq reports once the step settles.
-                            agent["ever_working"] = True
-                            continue
+                        is_agy, db_path = resolved_sessions[name]
+                        if is_agy:
+                            step = _agy_step_state(db_path, agent=name)
+                            if step is _AgyStepState.RUNNING:
+                                # The turn ended but a command it started is
+                                # still running: hold the settle back. Nothing
+                                # is acked, so the same seq reports once the
+                                # step settles.
+                                if not in_grace:
+                                    agent["ever_working"] = True
+                                continue
+                            if step is _AgyStepState.PERMISSION:
+                                attention[name] = {
+                                    "status": "blocked",
+                                    "seq": rec["seq"],
+                                }
+                                continue
                     except RefusedError as exc:
-                        # One unreadable agy record must not stop the rest of
-                        # the batch from being evaluated; every refusal is
-                        # reported together below.
-                        refusals[name] = str(exc)
+                        # A fresh idle worker may not have written its database
+                        # yet; grace stays quiet on an unreadable record.
+                        if not in_grace:
+                            refusals[name] = str(exc)
                         continue
+                if in_grace:
+                    continue
                 attention[name] = {"status": rec["status"], "seq": rec["seq"]}
 
             for name in state["membership"]:
@@ -2883,13 +2953,25 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                     args, copilot_agents, state.get("cost_acks", {})
                 )
             if capped_calls or capped_elapsed:
+                agy_sessions = state.get("agy_sessions")
+                if isinstance(agy_sessions, dict):
+                    for n in sorted(present & targets):
+                        is_agy, db_path = resolved_sessions[n]
+                        live_db = _agy_session_db(
+                            by_name[n]["raw_agent"].get("agent_session")
+                        )
+                        if (
+                            is_agy
+                            and db_path is not None
+                            and live_db is not None
+                            and db_path != live_db
+                        ):
+                            agy_sessions.pop(str(live_db), None)
                 calls_rep, elapsed_rep = _measure_agy_caps(
                     args,
                     {
                         n: (
-                            _agy_session_db(
-                                by_name[n]["raw_agent"].get("agent_session")
-                            ),
+                            resolved_sessions[n][1],
                             state["agents"][n]["first_seen_at"],
                         )
                         for n in sorted(present & targets)
@@ -2954,9 +3036,11 @@ def cmd_watch(args: argparse.Namespace) -> None:
     """Report the first watched agent that needs attention; exit 124 on timeout.
 
     An agy worker's ``done``/``idle`` is held back while its own conversation
-    database still has a running step; when that database cannot be read, the
-    report goes out with a ``refused`` map and the command exits 2 (a failure:
-    stderr ends with one footer).
+    database still has a queued or running step, and a step waiting on agy's
+    permission prompt is reported as ``blocked`` attention. When that database
+    cannot be read, the report goes out with a ``refused`` map and the command
+    exits 2 (a failure: stderr ends with one footer). Call/elapsed caps measure
+    the pane's recorded agy session; child agy sessions are not counted.
     """
     try:
         _cmd_watch(args)
@@ -6937,13 +7021,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--call-cap-agent",
         type=_positive_int,
         metavar="CALLS",
-        help="alert when a watched agy agent's call count reaches CALLS",
+        help="alert when a watched agy agent's recorded-session call count "
+        "reaches CALLS (child agy sessions are not counted)",
     )
     watch.add_argument(
         "--call-cap-total",
         type=_positive_int,
         metavar="CALLS",
-        help="alert when the aggregate calls across watched agy agents reaches CALLS",
+        help="alert when the aggregate recorded-session calls across watched "
+        "agy agents reaches CALLS (child agy sessions are not counted)",
     )
     watch.add_argument(
         "--elapsed-cap-agent",

@@ -63,15 +63,22 @@ call cap, send-back, approve and close — as a pi worker does (drill of
   command it started (pytest, an adversarial_review review) is still running.
   `watch` reads the worker's own conversation database
   (`~/.gemini/antigravity-cli/conversations/<id>.db`, `steps.status`) and holds
-  that `done`/`idle` back until the last running step finishes, so a timeout
-  (`124`) with the worker sitting at `idle`/`done` in `all` is **not** a
-  settle: keep waiting. When that database cannot be read or has an unrecognised shape, `watch` exits
-  `2`; never treat that as the worker being finished.
+  that `done`/`idle` back while a step is queued (status 1) or running (status
+  2), so a timeout (`124`) with the worker sitting at `idle`/`done` in `all` is
+  **not** a settle: keep waiting. A step waiting on agy's permission prompt
+  (status 9) is reported as `blocked` attention instead of held back. `watch` steps and call caps measure the pane's
+  launch-recorded session (`worker_session` in the launch log), not a child
+  `agy -p` probe session herdr may publish for the same pane; child-session
+  calls are not counted toward call caps. When that database cannot be read or
+  has an unrecognised status, `watch` exits `2`; never treat that as the worker
+  being finished. (`handoff` stays live-first; this recorded-session rule is
+  `watch`-only.)
 - **Permission prompts take send-keys, not answer.** `answer` drives only
   question-tool pickers, not agy's own "Run this command?" permission prompt.
   Approving one takes a single `herdr agent send-keys <pane> enter` with option 1
   highlighted, and only for commands the operator has authorized; never pick an
-  "always allow" option.
+  "always allow" option. `watch` reports a pane waiting on one as `blocked`
+  attention rather than settling it.
 - **A refused prompt receipt means the prompt was already submitted.** agy
   prompt delivery is confirmed from agy's own submission log, so an
   unconfirmed launch fails with `prompt_unconfirmed` after exactly one
@@ -310,7 +317,9 @@ relying on each worker's own status line.
 - **AgY workers**: Add `--call-cap-agent <calls>` (each watched agy worker's distinct
   model calls), `--call-cap-total <calls>` (aggregate distinct calls across watched agy
   sessions in this invocation), or both. Counts come from distinct validated request
-  IDs in the conversation SQLite database. For unreadable databases only, optional
+  IDs in the conversation SQLite database — the launch-recorded session when herdr
+  reports a different child session for the pane; child-session calls are not counted.
+  For unreadable databases only, optional
   `--elapsed-cap-agent <seconds>` and `--elapsed-cap-total <seconds>` enforce a wall-clock
   fallback (never reported as calls). With caps set, reports carry a `calls` or `elapsed`
   object.

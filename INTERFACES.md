@@ -1262,8 +1262,8 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--aic-cost-step` — an acked AIC over-cap alert re-fires after this much more AIC (default: 1.0)
     - `--cost-step` — an acked cost alert re-fires after this much more spend (default 1.0)
     - `--cost-remind-s` — an acked alert whose spend is not observable (unmeasured, incomplete, overflow) re-fires after N seconds (default 900)
-    - `--call-cap-agent` — alert when a watched agy agent's call count reaches CALLS
-    - `--call-cap-total` — alert when the aggregate calls across watched agy agents reaches CALLS
+    - `--call-cap-agent` — alert when a watched agy agent's recorded-session call count reaches CALLS (child agy sessions are not counted)
+    - `--call-cap-total` — alert when the aggregate recorded-session calls across watched agy agents reaches CALLS (child agy sessions are not counted)
     - `--elapsed-cap-agent` — elapsed-time cap (seconds) fallback for a watched agy agent with an unreadable database
     - `--elapsed-cap-total` — aggregate elapsed-time cap (seconds) fallback for watched agy agents with unreadable databases
     - `--planning-note-usd` — report a one-line planning note for a watched pi worker whose session spend reaches USD with no file written yet (report-only, acked via --ack-cost)
