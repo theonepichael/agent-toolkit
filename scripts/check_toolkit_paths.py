@@ -88,6 +88,7 @@ TOOLKIT_DATA_ENTRIES = frozenset(
         "guard_rails_audit.jsonl",
         "backend_calls.jsonl",
         "launch_log.jsonl",
+        "question-answers",
         "toolkit_state.json",
         "toolkit_sync.json",
         # unclassified data the rollout carries to the toolkit home
@@ -227,8 +228,12 @@ NON_PYTHON: dict[str, tuple[str, str]] = {
         "touches no toolkit data paths",
     ),
     "pi/extensions/question-tool.ts": (
-        "no-toolkit-data",
-        "touches no toolkit data paths",
+        "unlocked",
+        (
+            "takes the foreman's answer file under data/question-answers by rename "
+            "(or replaces it with a .rejected note); one writer and one taker per "
+            "tool call, so no lock"
+        ),
     ),
     "pi/extensions/ruff-format-on-edit.ts": (
         "no-toolkit-data",

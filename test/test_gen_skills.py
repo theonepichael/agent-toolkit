@@ -1438,7 +1438,7 @@ class ForemanOperationalLessonsTests(unittest.TestCase):
             self.assertIn("mid-run", text, path)
             # Gotchas & exit code handling
             self.assertIn("--source visible", text, path)
-            self.assertIn("multi-question picker", text, path)
+            self.assertIn("several questions", text, path)
             self.assertIn("pkill", text, path)
             # Data-egress limits in step 2
             self.assertIn("data-egress", text, path)

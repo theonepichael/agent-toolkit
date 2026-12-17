@@ -323,7 +323,7 @@ knowing: its patterns are exact argv prefixes with no wildcard element, so
 prompt; and a command containing shell expansion (`~`, an assignment, a
 substitution) is not split by Codex, so it matches no rule at all and prompts.
 
-**Structured choices in Pi.** Pi has no *built-in* multi-choice prompt, but the bundled `question-tool.ts` extension supplies a `question` tool for interactive sessions. It is a hard error in headless `-p`/JSON modes and absent when Pi is launched with `--no-extensions`, so the ported skills route enumerable judgment calls to the `question` tool and fall back to plain conversational text only where it is genuinely unavailable.
+**Structured choices in Pi.** Pi has no *built-in* multi-choice prompt, but the bundled `question-tool.ts` extension supplies a `question` tool for interactive sessions. It is a hard error in headless `-p`/JSON modes and absent when Pi is launched with `--no-extensions`, so the ported skills route enumerable judgment calls to the `question` tool and fall back to plain conversational text only where it is genuinely unavailable. An open picker in a foreman's worker can also be answered by `herdr_queue_runner.py answer`, which hands the decision to the tool as data; the result says it came from the foreman.
 
 ---
 

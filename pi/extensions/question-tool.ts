@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   Editor,
@@ -59,11 +63,15 @@ export interface Answer {
    * Optional: absent on answers recorded before this was tracked.
    */
   latencyMs?: number;
+  /** Set when the foreman answered through the answer channel, not the keyboard. */
+  answeredBy?: "foreman";
 }
 
 export interface QuestionDetails {
   cancelled: boolean;
   answers: Answer[];
+  /** Set when the answer channel resolved the call. */
+  answeredBy?: "foreman";
 }
 
 function isBlank(value: unknown): boolean {
@@ -202,6 +210,13 @@ function formatLatency(ms: number): string {
 function describeAnswer(answer: Answer): string {
   const choices = answer.selected.map((s) => `"${s}"`).join(", ");
   const how = answer.wasCustom ? "typed" : "selected";
+  if (answer.answeredBy === "foreman") {
+    // The foreman's decision, delivered as data: no keypress timing to judge.
+    return (
+      `[${answer.header}] ${answer.question}\n  Foreman ${how} via herdr_queue_runner ` +
+      `answer: ${choices}`
+    );
+  }
   let line = `[${answer.header}] ${answer.question}\n  User ${how}: ${choices}`;
 
   if (answer.latencyMs !== undefined) {
@@ -238,6 +253,142 @@ export function formatCancellation(answered: Answer[]): string {
     `${lead}\n\nPartial -- answered before cancelling (the remaining questions were ` +
     `never shown, so this run is incomplete):\n${formatAnswers(answered)}`
   );
+}
+
+// ── Answer channel ──────────────────────────────────────────────────────────
+//
+// `herdr_queue_runner.py answer` hands the foreman's decision to an open
+// picker as a file, so it never has to read the decision back off the screen.
+// One directory per pi session, one file per tool call:
+//   <toolkit data>/question-answers/<16 hex of sha256(session file)>/<toolCallId>.json
+// The hash is the one contract shared with the Python side; both test suites
+// pin it to the same literal. A valid file is renamed to <id>.taken (the
+// receipt); an invalid one is replaced by <id>.rejected holding the reason.
+
+/** How often an open picker looks for an answer file. */
+export const ANSWER_CHANNEL_POLL_MS = 250;
+
+/** The answer directory for one pi session file. */
+export function answerChannelDir(
+  sessionFile: string,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): string {
+  const root = env.AGENT_TOOLKIT_HOME || join(home, ".agent-toolkit");
+  const digest = createHash("sha256").update(sessionFile).digest("hex").slice(0, 16);
+  return join(root, "data", "question-answers", digest);
+}
+
+export type ChannelParse = { ok: true; answers: UIResult[] } | { ok: false; reason: string };
+
+/** Validate an answer file against the call it claims to answer. */
+export function parseChannelAnswer(
+  raw: string,
+  toolCallId: string,
+  questions: QuestionSpec[],
+): ChannelParse {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: "answer file is not valid JSON" };
+  }
+  if (typeof data !== "object" || data === null) {
+    return { ok: false, reason: "answer file is not a JSON object" };
+  }
+  const record = data as Record<string, unknown>;
+  if (record.version !== 1) return { ok: false, reason: "unsupported answer file version" };
+  if (record.toolCallId !== toolCallId) {
+    return { ok: false, reason: "answer file names a different tool call" };
+  }
+  if (record.answeredBy !== "foreman") return { ok: false, reason: "answeredBy must be foreman" };
+  const entries = record.answers;
+  if (!Array.isArray(entries) || entries.length !== questions.length) {
+    return { ok: false, reason: `answers must cover all ${questions.length} question(s)` };
+  }
+  const answers: UIResult[] = [];
+  for (let i = 0; i < questions.length; i++) {
+    const spec = questions[i];
+    const entry = entries[i] as Record<string, unknown> | null;
+    const where = `answers[${i}]`;
+    if (typeof entry !== "object" || entry === null) {
+      return { ok: false, reason: `${where} is not an object` };
+    }
+    const selected = entry.selected;
+    const custom = entry.custom ?? null;
+    if (!Array.isArray(selected) || !selected.every((s) => typeof s === "string")) {
+      return { ok: false, reason: `${where}.selected must be a list of labels` };
+    }
+    if (custom !== null) {
+      if (isBlank(custom)) return { ok: false, reason: `${where}.custom must not be blank` };
+      if (selected.length > 0) {
+        return { ok: false, reason: `${where} sets both custom text and selected labels` };
+      }
+      answers.push({ selected: [(custom as string).trim()], wasCustom: true });
+      continue;
+    }
+    const labels = new Set(spec.options.map((o) => o.label));
+    if (selected.length === 0) return { ok: false, reason: `${where} selects nothing` };
+    if (spec.multiSelect !== true && selected.length !== 1) {
+      return { ok: false, reason: `${where} selects more than one option of a single choice` };
+    }
+    if (new Set(selected).size !== selected.length) {
+      return { ok: false, reason: `${where} repeats a label` };
+    }
+    const unknown = selected.find((s) => !labels.has(s));
+    if (unknown !== undefined) {
+      return { ok: false, reason: `${where} names an unlisted option ${JSON.stringify(unknown)}` };
+    }
+    // Option order, as the keyboard path reports a multi-select.
+    const ordered = spec.options.map((o) => o.label).filter((l) => selected.includes(l));
+    answers.push({ selected: ordered, wasCustom: false });
+  }
+  return { ok: true, answers };
+}
+
+function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+/**
+ * Take the call's answer file if one has arrived: the validated answers, with
+ * the file renamed to its `.taken` receipt, or null (no file yet, or a file
+ * that was rejected and replaced by `.rejected` with the reason).
+ */
+export function takeChannelAnswer(
+  dir: string,
+  toolCallId: string,
+  questions: QuestionSpec[],
+): UIResult[] | null {
+  // The id names the files; one that is not a single name would escape `dir`.
+  if (toolCallId === "" || toolCallId === "." || toolCallId === ".." || /[\\/]/.test(toolCallId)) {
+    return null;
+  }
+  const file = join(dir, `${toolCallId}.json`);
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf-8");
+  } catch (error) {
+    if (isMissing(error)) return null;
+    throw error;
+  }
+  const parsed = parseChannelAnswer(raw, toolCallId, questions);
+  try {
+    if (parsed.ok) {
+      renameSync(file, join(dir, `${toolCallId}.taken`));
+      return parsed.answers;
+    }
+    // Renamed into place, so `answer` never reads a half-written reason.
+    const pending = join(dir, `${toolCallId}.rejected.tmp`);
+    writeFileSync(pending, `${parsed.reason}\n`, "utf-8");
+    renameSync(pending, join(dir, `${toolCallId}.rejected`));
+    unlinkSync(file);
+  } catch (error) {
+    // `answer` withdrew the file at its timeout: nothing to take.
+    if (isMissing(error)) return null;
+    throw error;
+  }
+  return null;
 }
 
 const OptionSchema = Type.Object({
@@ -278,7 +429,7 @@ const QuestionToolSchema = Type.Object({
 
 type DisplayOption = QuestionOption & { isOther?: boolean };
 
-interface UIResult {
+export interface UIResult {
   selected: string[];
   wasCustom: boolean;
 }
@@ -295,196 +446,235 @@ async function askViaSelect(ctx: ExtensionContext, spec: QuestionSpec): Promise<
   return { selected: [choice], wasCustom: false };
 }
 
+/** The picker's outcome: a keyboard answer, a cancel, or the whole call from the channel. */
+type PickerOutcome = UIResult | null | { channel: UIResult[] };
+
 async function askViaCustomUI(
   ctx: ExtensionContext,
   spec: QuestionSpec,
   position: string,
-): Promise<UIResult | null> {
+  channel?: () => UIResult[] | null,
+): Promise<PickerOutcome> {
   const multiSelect = spec.multiSelect === true;
   const allOptions: DisplayOption[] = [
     ...spec.options,
     { label: OTHER_LABEL, description: "Answer in your own words instead.", isOther: true },
   ];
 
-  return await ctx.ui.custom<UIResult | null>((tui, theme, _keybindings, done) => {
-    let optionIndex = 0;
-    let editMode = false;
-    const toggled = new Set<number>();
-    // Keyed by the width it was built at. pi-tui calls requestRender() on a
-    // terminal resize but never invalidate() (TUI.invalidate() is reached only
-    // from consumeCellSizeResponse), so a width change arrives as a plain
-    // re-render and the component has to spot it here. Lines built for a wider
-    // pane would otherwise be replayed into a narrower one.
-    let cached: { width: number; lines: string[] } | undefined;
-
-    const editorTheme: EditorTheme = {
-      borderColor: (s) => theme.fg("accent", s),
-      selectList: {
-        selectedPrefix: (t) => theme.fg("accent", t),
-        selectedText: (t) => theme.fg("accent", t),
-        description: (t) => theme.fg("muted", t),
-        scrollInfo: (t) => theme.fg("dim", t),
-        noMatch: (t) => theme.fg("warning", t),
-      },
-    };
-    const editor = new Editor(tui, editorTheme);
-
-    function refresh() {
-      cached = undefined;
-      tui.requestRender();
-    }
-
-    editor.onSubmit = (value) => {
-      const trimmed = value.trim();
-      if (trimmed) {
-        done({ selected: [trimmed], wasCustom: true });
-      } else {
-        editMode = false;
-        editor.setText("");
-        refresh();
+  // Stopped however the picker closes: an answer, a cancel, or pi settling it.
+  let poll: ReturnType<typeof setInterval> | undefined;
+  try {
+    return await ctx.ui.custom<PickerOutcome>((tui, theme, _keybindings, resolve) => {
+      // The first answer wins, keyboard or channel; the poll stops with it.
+      let settled = false;
+      function done(outcome: PickerOutcome) {
+        if (settled) return;
+        settled = true;
+        resolve(outcome);
       }
-    };
-
-    function confirmSelection() {
-      const selected = allOptions[optionIndex];
-      if (selected.isOther) {
-        editMode = true;
-        refresh();
-        return;
+      if (channel) {
+        let unreadable = false;
+        const check = () => {
+          if (settled || unreadable) return;
+          let answers: UIResult[] | null;
+          try {
+            answers = channel();
+          } catch {
+            // An unreadable channel must not take the picker down: stop
+            // looking, and the foreman's answer falls back to esc-then-prompt.
+            unreadable = true;
+            clearInterval(poll);
+            return;
+          }
+          if (answers) done({ channel: answers });
+        };
+        poll = setInterval(check, ANSWER_CHANNEL_POLL_MS);
+        queueMicrotask(check);
       }
-      if (multiSelect) {
-        // Enter with nothing toggled takes the highlighted option, so the
-        // single-answer case still works without learning the space key.
-        const chosen = toggled.size > 0 ? [...toggled].sort((a, b) => a - b) : [optionIndex];
-        done({
-          selected: chosen.map((i) => allOptions[i].label),
-          wasCustom: false,
-        });
-        return;
-      }
-      done({ selected: [selected.label], wasCustom: false });
-    }
+      let optionIndex = 0;
+      let editMode = false;
+      const toggled = new Set<number>();
+      // Keyed by the width it was built at. pi-tui calls requestRender() on a
+      // terminal resize but never invalidate() (TUI.invalidate() is reached only
+      // from consumeCellSizeResponse), so a width change arrives as a plain
+      // re-render and the component has to spot it here. Lines built for a wider
+      // pane would otherwise be replayed into a narrower one.
+      let cached: { width: number; lines: string[] } | undefined;
 
-    function handleInput(data: string) {
-      if (editMode) {
-        if (matchesKey(data, Key.escape)) {
+      const editorTheme: EditorTheme = {
+        borderColor: (s) => theme.fg("accent", s),
+        selectList: {
+          selectedPrefix: (t) => theme.fg("accent", t),
+          selectedText: (t) => theme.fg("accent", t),
+          description: (t) => theme.fg("muted", t),
+          scrollInfo: (t) => theme.fg("dim", t),
+          noMatch: (t) => theme.fg("warning", t),
+        },
+      };
+      const editor = new Editor(tui, editorTheme);
+
+      function refresh() {
+        cached = undefined;
+        tui.requestRender();
+      }
+
+      editor.onSubmit = (value) => {
+        const trimmed = value.trim();
+        if (trimmed) {
+          done({ selected: [trimmed], wasCustom: true });
+        } else {
           editMode = false;
           editor.setText("");
           refresh();
-          return;
         }
-        editor.handleInput(data);
-        refresh();
-        return;
-      }
+      };
 
-      if (matchesKey(data, Key.up)) {
-        optionIndex = Math.max(0, optionIndex - 1);
-        refresh();
-        return;
-      }
-      if (matchesKey(data, Key.down)) {
-        optionIndex = Math.min(allOptions.length - 1, optionIndex + 1);
-        refresh();
-        return;
-      }
-      if (multiSelect && data === " ") {
-        const option = allOptions[optionIndex];
-        if (!option.isOther) {
-          if (toggled.has(optionIndex)) {
-            toggled.delete(optionIndex);
-          } else {
-            toggled.add(optionIndex);
-          }
+      function confirmSelection() {
+        const selected = allOptions[optionIndex];
+        if (selected.isOther) {
+          editMode = true;
           refresh();
-        }
-        return;
-      }
-      if (matchesKey(data, Key.enter)) {
-        confirmSelection();
-        return;
-      }
-      if (matchesKey(data, Key.escape)) {
-        done(null);
-      }
-    }
-
-    function render(width: number): string[] {
-      const renderWidth = Math.max(1, width);
-      if (cached && cached.width === renderWidth) return cached.lines;
-
-      const lines: string[] = [];
-
-      function addWrapped(text: string) {
-        lines.push(...wrapTextWithAnsi(text, renderWidth));
-      }
-
-      function addWrappedWithPrefix(prefix: string, text: string) {
-        const prefixWidth = visibleWidth(prefix);
-        if (prefixWidth >= renderWidth) {
-          addWrapped(prefix + text);
           return;
         }
-        const wrapped = wrapTextWithAnsi(text, renderWidth - prefixWidth);
-        const continuationPrefix = " ".repeat(prefixWidth);
-        for (let i = 0; i < wrapped.length; i++) {
-          lines.push(`${i === 0 ? prefix : continuationPrefix}${wrapped[i]}`);
+        if (multiSelect) {
+          // Enter with nothing toggled takes the highlighted option, so the
+          // single-answer case still works without learning the space key.
+          const chosen = toggled.size > 0 ? [...toggled].sort((a, b) => a - b) : [optionIndex];
+          done({
+            selected: chosen.map((i) => allOptions[i].label),
+            wasCustom: false,
+          });
+          return;
+        }
+        done({ selected: [selected.label], wasCustom: false });
+      }
+
+      function handleInput(data: string) {
+        if (editMode) {
+          if (matchesKey(data, Key.escape)) {
+            editMode = false;
+            editor.setText("");
+            refresh();
+            return;
+          }
+          editor.handleInput(data);
+          refresh();
+          return;
+        }
+
+        if (matchesKey(data, Key.up)) {
+          optionIndex = Math.max(0, optionIndex - 1);
+          refresh();
+          return;
+        }
+        if (matchesKey(data, Key.down)) {
+          optionIndex = Math.min(allOptions.length - 1, optionIndex + 1);
+          refresh();
+          return;
+        }
+        if (multiSelect && data === " ") {
+          const option = allOptions[optionIndex];
+          if (!option.isOther) {
+            if (toggled.has(optionIndex)) {
+              toggled.delete(optionIndex);
+            } else {
+              toggled.add(optionIndex);
+            }
+            refresh();
+          }
+          return;
+        }
+        if (matchesKey(data, Key.enter)) {
+          confirmSelection();
+          return;
+        }
+        if (matchesKey(data, Key.escape)) {
+          done(null);
         }
       }
 
-      lines.push(theme.fg("accent", "─".repeat(renderWidth)));
-      addWrappedWithPrefix(" ", theme.fg("dim", `${spec.header}${position}`));
-      addWrappedWithPrefix(" ", theme.fg("text", spec.question));
-      lines.push("");
+      function render(width: number): string[] {
+        const renderWidth = Math.max(1, width);
+        if (cached && cached.width === renderWidth) return cached.lines;
 
-      for (let i = 0; i < allOptions.length; i++) {
-        const option = allOptions[i];
-        const highlighted = i === optionIndex;
-        const isOther = option.isOther === true;
-        const marker = multiSelect && !isOther ? (toggled.has(i) ? "[x] " : "[ ] ") : "";
-        const prefix = highlighted ? theme.fg("accent", "> ") : "  ";
-        const label = `${marker}${i + 1}. ${option.label}${isOther && editMode ? " ✎" : ""}`;
-        const color = highlighted || (isOther && editMode) ? "accent" : "text";
+        const lines: string[] = [];
 
-        addWrappedWithPrefix(prefix, theme.fg(color, label));
-        if (option.description) {
-          addWrappedWithPrefix("     ", theme.fg("muted", option.description));
+        function addWrapped(text: string) {
+          lines.push(...wrapTextWithAnsi(text, renderWidth));
         }
-      }
 
-      if (editMode) {
+        function addWrappedWithPrefix(prefix: string, text: string) {
+          const prefixWidth = visibleWidth(prefix);
+          if (prefixWidth >= renderWidth) {
+            addWrapped(prefix + text);
+            return;
+          }
+          const wrapped = wrapTextWithAnsi(text, renderWidth - prefixWidth);
+          const continuationPrefix = " ".repeat(prefixWidth);
+          for (let i = 0; i < wrapped.length; i++) {
+            lines.push(`${i === 0 ? prefix : continuationPrefix}${wrapped[i]}`);
+          }
+        }
+
+        lines.push(theme.fg("accent", "─".repeat(renderWidth)));
+        addWrappedWithPrefix(" ", theme.fg("dim", `${spec.header}${position}`));
+        addWrappedWithPrefix(" ", theme.fg("text", spec.question));
         lines.push("");
-        addWrappedWithPrefix(" ", theme.fg("muted", "Your answer:"));
-        for (const line of editor.render(Math.max(1, renderWidth - 2))) {
-          lines.push(` ${line}`);
+
+        for (let i = 0; i < allOptions.length; i++) {
+          const option = allOptions[i];
+          const highlighted = i === optionIndex;
+          const isOther = option.isOther === true;
+          const marker = multiSelect && !isOther ? (toggled.has(i) ? "[x] " : "[ ] ") : "";
+          const prefix = highlighted ? theme.fg("accent", "> ") : "  ";
+          const label = `${marker}${i + 1}. ${option.label}${isOther && editMode ? " ✎" : ""}`;
+          const color = highlighted || (isOther && editMode) ? "accent" : "text";
+
+          addWrappedWithPrefix(prefix, theme.fg(color, label));
+          if (option.description) {
+            addWrappedWithPrefix("     ", theme.fg("muted", option.description));
+          }
         }
+
+        if (editMode) {
+          lines.push("");
+          addWrappedWithPrefix(" ", theme.fg("muted", "Your answer:"));
+          for (const line of editor.render(Math.max(1, renderWidth - 2))) {
+            lines.push(` ${line}`);
+          }
+        }
+
+        lines.push("");
+        if (editMode) {
+          addWrappedWithPrefix(" ", theme.fg("dim", "Enter to submit • Esc to go back"));
+        } else if (multiSelect) {
+          addWrappedWithPrefix(
+            " ",
+            theme.fg("dim", "↑↓ navigate • Space to toggle • Enter to confirm • Esc to cancel"),
+          );
+        } else {
+          addWrappedWithPrefix(
+            " ",
+            theme.fg("dim", "↑↓ navigate • Enter to select • Esc to cancel"),
+          );
+        }
+        lines.push(theme.fg("accent", "─".repeat(renderWidth)));
+
+        cached = { width: renderWidth, lines };
+        return lines;
       }
 
-      lines.push("");
-      if (editMode) {
-        addWrappedWithPrefix(" ", theme.fg("dim", "Enter to submit • Esc to go back"));
-      } else if (multiSelect) {
-        addWrappedWithPrefix(
-          " ",
-          theme.fg("dim", "↑↓ navigate • Space to toggle • Enter to confirm • Esc to cancel"),
-        );
-      } else {
-        addWrappedWithPrefix(" ", theme.fg("dim", "↑↓ navigate • Enter to select • Esc to cancel"));
-      }
-      lines.push(theme.fg("accent", "─".repeat(renderWidth)));
-
-      cached = { width: renderWidth, lines };
-      return lines;
-    }
-
-    return {
-      render,
-      invalidate: () => {
-        cached = undefined;
-      },
-      handleInput,
-    };
-  });
+      return {
+        render,
+        invalidate: () => {
+          cached = undefined;
+        },
+        handleInput,
+      };
+    });
+  } finally {
+    if (poll !== undefined) clearInterval(poll);
+  }
 }
 
 export default function (pi: ExtensionAPI) {
@@ -509,7 +699,7 @@ export default function (pi: ExtensionAPI) {
     parameters: QuestionToolSchema,
     executionMode: "sequential",
 
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(toolCallId, params, _signal, _onUpdate, ctx) {
       const typed = params as QuestionToolParams;
 
       assertQuestions(typed);
@@ -529,6 +719,12 @@ export default function (pi: ExtensionAPI) {
       }
 
       const answers: Answer[] = [];
+      // The answer channel needs the picker (TUI) and a session file to key on.
+      const sessionFile = ctx.mode === "tui" ? ctx.sessionManager?.getSessionFile?.() : undefined;
+      const channelDir = sessionFile ? answerChannelDir(sessionFile) : undefined;
+      const channel = channelDir
+        ? () => takeChannelAnswer(channelDir, toolCallId, typed.questions)
+        : undefined;
 
       // No `herdr:blocked` emit here any more. This tool used to raise that
       // event by hand so herdr would report the picker as blocked, which
@@ -549,9 +745,26 @@ export default function (pi: ExtensionAPI) {
         const askedAt = Date.now();
         const result =
           ctx.mode === "tui"
-            ? await askViaCustomUI(ctx, spec, position)
+            ? await askViaCustomUI(ctx, spec, position, channel)
             : await askViaSelect(ctx, spec);
         const latencyMs = Date.now() - askedAt;
+
+        if (result && "channel" in result) {
+          // The file covers every question: resolve this one and the rest.
+          for (let j = i; j < typed.questions.length; j++) {
+            answers.push({
+              header: typed.questions[j].header.trim(),
+              question: typed.questions[j].question,
+              selected: result.channel[j].selected,
+              wasCustom: result.channel[j].wasCustom,
+              answeredBy: "foreman",
+            });
+          }
+          return {
+            content: [{ type: "text", text: formatAnswers(answers) }],
+            details: { cancelled: false, answers, answeredBy: "foreman" } as QuestionDetails,
+          };
+        }
 
         if (!result) {
           return {
@@ -599,7 +812,8 @@ export default function (pi: ExtensionAPI) {
       const summary = details.answers
         .map((a) => `${a.header}: ${a.selected.join(", ")}${a.wasCustom ? " (typed)" : ""}`)
         .join(" • ");
-      return new Text(theme.fg("success", "✓ ") + theme.fg("accent", summary), 0, 0);
+      const by = details.answeredBy === "foreman" ? theme.fg("dim", " (foreman)") : "";
+      return new Text(theme.fg("success", "✓ ") + theme.fg("accent", summary) + by, 0, 0);
     },
   });
 }

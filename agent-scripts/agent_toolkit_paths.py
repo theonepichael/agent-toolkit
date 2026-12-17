@@ -19,6 +19,7 @@ ticket-artifacts     ``artifacts/``
 guard-rail-log       ``guard_rails_audit.jsonl``
 backend-log          ``backend_calls.jsonl``
 launch-log           ``launch_log.jsonl``
+question-answers     ``question-answers/``
 ===================  ===========================================
 
 Layout pointer
@@ -60,6 +61,7 @@ DOMAINS: tuple[str, ...] = (
     "guard-rail-log",
     "backend-log",
     "launch-log",
+    "question-answers",
 )
 TOOLKIT_HOME_POINTER_RELPATH = Path("data") / "toolkit_state.json"
 POINTER_SCHEMA = 1
@@ -76,6 +78,7 @@ DOMAIN_SEGMENTS: dict[str, str] = {
     "guard-rail-log": "guard_rails_audit.jsonl",
     "backend-log": "backend_calls.jsonl",
     "launch-log": "launch_log.jsonl",
+    "question-answers": "question-answers",
 }
 
 _MISSING = object()

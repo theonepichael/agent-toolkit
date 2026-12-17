@@ -500,41 +500,24 @@ in plain text, so approve an agy worker's commit with `herdr agent prompt
 <agent>` followed by the approval text. A send-back is not an approval: it
 goes through step 5 first, so the round is recorded before the worker is told.
 
-Exit codes from `answer`: 0 answered; 2 a herdr-level refusal — re-read the pane
-before retrying, since a pane read can fail after input already went out; 3
-needs_manual with nothing sent (safe to retry); 4 needs_manual after navigation or Pi editor text was sent — inspect the pane
-and event log before doing anything else; 5 submitted but unconfirmed (the Pi
-picker persisted or Copilot did not
-record the new user prompt) — inspect the pane and event log before any
-fallback; 6 `picker_not_in_view` — a Pi
-`question` call is open in the worker's session, but no picker parses from the
-visible pane. For Copilot, exit 3 means no single open `ask_user` call was
-resolved from its event log; a permission prompt is not a question picker.
+For pi, `answer` hands the decision to the worker's question tool as data: the
+tool takes it and logs a result attributed to the foreman. When the tool does
+not take it within `--channel-timeout-s` (a worker started before the tool
+learned the channel), `answer` withdraws it, sends `esc`, and prompts the
+decision as text, as it does for Copilot. A pi call with several questions
+takes only `answer --other --text` stating the whole decision.
 
-**Unsticking a Pi `picker_not_in_view` (exit 6).** Do not retry `answer` — it
-will keep seeing the same blind pane. Cancel the question and deliver the
-decision as prompt text instead:
-
-```bash
-herdr agent send-keys <pane> esc
-```
-
-Re-read the pane after each `esc`: repeat only while it still shows this
-picker's own options or its free-text editor (a first `esc` leaves edit mode
-for the selection list) and herdr still reports the worker `blocked`/`working`.
-If what is on screen is clipped beyond recognition, or is a different prompt,
-stop and escalate to the operator (step 7) rather than sending another `esc`
-whose target you cannot identify. Once herdr reports the worker `idle`/`done`,
-send the decision itself:
-
-```bash
-herdr agent prompt <agent> "Commit the staged work; the diff was reviewed and approved."
-```
-
-The text is the action you just approved (here: commit the staged tree), not a
-pointer to it. If the escaped worker asks the question again, answer that
-through the same path — do not start a second unstick from a pane you have not
-re-read.
+Exit codes from `answer`: 0 answered; 2 a herdr-level refusal before anything
+was sent (a refusal after input is 4 or 5), so retry once herdr answers; 3
+needs_manual with nothing sent (safe to retry; for pi this includes the
+question tool rejecting the answer, with its reason); 4 needs_manual after
+`esc` was sent — inspect the pane and session log before doing anything else; 5
+the answer may not have landed: `answered_elsewhere` (someone answered first)
+or `submitted_unconfirmed` (the tool took it, or the fallback prompt was sent,
+but the worker's log never recorded it) — inspect the session log before any
+fallback. For
+Copilot, exit 3 means no single open `ask_user` call was resolved from its
+event log; a permission prompt is not a question picker.
 
 Otherwise ask the operator (step 7), or send the change back via step 5.
 
@@ -593,16 +576,8 @@ Send-back depends on the worker's current state:
   ```
 
   `--text` is a short pointer, not the payload (≤120 chars, printable ASCII,
-  single spaces). For Pi, `answer` selects its free-text entry; for Copilot,
-  it cancels the open call using its event log and prompts the pointer after
-  cancellation. Exit code handling: 0 ok; 3 means needs_manual with nothing
-  sent (safe to retry); 4 means needs_manual after navigation or Pi editor text
-  was sent — inspect the pane and event log before acting; 5 means submitted but
-  unconfirmed (the Pi picker persisted or advanced a multi-question picker, or
-  Copilot did not record the new user prompt) — inspect the pane and event log
-  before any fallback; 6 means
-  a Pi `question` call is open while no picker parses from the visible pane,
-  so run step 4's Pi-only unstick instead of retrying `answer`.
+  single spaces). It reaches the worker as its free-text answer. Exit codes as
+  in step 4.
 
 - **Finished or idle worker** (parked at the interactive prompt after printing
   `FOREMAN-HANDOFF` or completing without an active picker, including AgY and

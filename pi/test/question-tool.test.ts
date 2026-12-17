@@ -1,4 +1,5 @@
-import { describe, expect, test } from "./helpers/tap";
+import { mock } from "node:test";
+import { afterEach, beforeEach, describe, expect, test } from "./helpers/tap";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   assertQuestions,
@@ -10,7 +11,14 @@ import {
   MIN_OPTIONS,
   OTHER_LABEL,
   type QuestionSpec,
+  ANSWER_CHANNEL_POLL_MS,
+  answerChannelDir,
+  parseChannelAnswer,
+  takeChannelAnswer,
 } from "../extensions/question-tool";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import registerQuestionTool from "../extensions/question-tool";
 
 function options(n: number): { label: string; description: string }[] {
@@ -310,8 +318,7 @@ describe("formatCancellation", () => {
 // by invalidate() and by local state changes survives a width change, and the
 // picker keeps drawing at the width it first saw.
 //
-// The orchestrator reads this rendering back over `herdr agent read` to answer
-// a blocked worker, so stale lines are not only a display fault.
+// A person reads this picker in a herdr pane, so stale lines are a real fault.
 // ---------------------------------------------------------------------------
 
 interface PickerComponent {
@@ -390,5 +397,316 @@ describe("picker render caching", () => {
     const picker = await capturePicker(question());
     const first = picker.render(80);
     expect(picker.render(80)).toBe(first);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Answer channel: `herdr_queue_runner.py answer` writes the foreman's decision
+// to a per-call file and the open picker takes it, so nothing reads the screen.
+// ---------------------------------------------------------------------------
+
+const SESSION = "/home/u/.pi/agent/sessions/--home-u-repo--/2026-12-17T00-00-00-000Z_s.jsonl";
+
+describe("answerChannelDir", () => {
+  // The same literal is pinned in test_herdr_watch_answer.py: the hash is the
+  // one contract the two sides share.
+  test("hashes the session file to the shared 16-hex directory", () => {
+    expect(answerChannelDir(SESSION, { AGENT_TOOLKIT_HOME: "/t" }, "/h")).toBe(
+      "/t/data/question-answers/792b4ded1127585c",
+    );
+  });
+
+  test("falls back to ~/.agent-toolkit without AGENT_TOOLKIT_HOME", () => {
+    expect(answerChannelDir(SESSION, {}, "/h")).toBe(
+      "/h/.agent-toolkit/data/question-answers/792b4ded1127585c",
+    );
+  });
+});
+
+function answerFile(answers: unknown[], overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    version: 1,
+    toolCallId: "call-1",
+    answeredBy: "foreman",
+    answers,
+    ...overrides,
+  });
+}
+
+describe("parseChannelAnswer", () => {
+  const single = [question()];
+
+  test("a listed label answers a single choice", () => {
+    expect(
+      parseChannelAnswer(answerFile([{ selected: ["Option 2"], custom: null }]), "call-1", single),
+    ).toEqual({ ok: true, answers: [{ selected: ["Option 2"], wasCustom: false }] });
+  });
+
+  test("custom text answers through the free-text path", () => {
+    expect(
+      parseChannelAnswer(
+        answerFile([{ selected: [], custom: " read the notes " }]),
+        "call-1",
+        single,
+      ),
+    ).toEqual({ ok: true, answers: [{ selected: ["read the notes"], wasCustom: true }] });
+  });
+
+  test("a multi-select comes back in option order", () => {
+    const multi = [question({ multiSelect: true, options: options(3) })];
+    expect(
+      parseChannelAnswer(
+        answerFile([{ selected: ["Option 3", "Option 1"], custom: null }]),
+        "call-1",
+        multi,
+      ),
+    ).toEqual({ ok: true, answers: [{ selected: ["Option 1", "Option 3"], wasCustom: false }] });
+  });
+
+  test("a multi-select may not repeat a label", () => {
+    const multi = [question({ multiSelect: true, options: options(3) })];
+    const raw = answerFile([{ selected: ["Option 1", "Option 1"], custom: null }]);
+    expect(parseChannelAnswer(raw, "call-1", multi).ok).toBe(false);
+  });
+
+  test("refuses anything that does not answer exactly this call", () => {
+    const cases: [string, string][] = [
+      ["not json", "{"],
+      ["wrong version", answerFile([{ selected: ["Option 1"] }], { version: 2 })],
+      ["other call", answerFile([{ selected: ["Option 1"] }], { toolCallId: "call-2" })],
+      ["not the foreman", answerFile([{ selected: ["Option 1"] }], { answeredBy: "user" })],
+      ["too few answers", answerFile([])],
+      ["unlisted label", answerFile([{ selected: ["Option 9"] }])],
+      ["the free-text label", answerFile([{ selected: [OTHER_LABEL] }])],
+      ["two labels for one choice", answerFile([{ selected: ["Option 1", "Option 2"] }])],
+      ["nothing selected", answerFile([{ selected: [], custom: null }])],
+      ["custom and labels", answerFile([{ selected: ["Option 1"], custom: "x" }])],
+      ["blank custom", answerFile([{ selected: [], custom: "  " }])],
+    ];
+    for (const [name, raw] of cases) {
+      const parsed = parseChannelAnswer(raw, "call-1", single);
+      expect({ name, ok: parsed.ok }).toEqual({ name, ok: false });
+    }
+  });
+});
+
+describe("takeChannelAnswer", () => {
+  let dir = "";
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "qa-channel-"));
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  test("no file yet is nothing to take", () => {
+    expect(takeChannelAnswer(dir, "call-1", [question()])).toBeNull();
+  });
+
+  test("a valid file is taken and renamed to its receipt", () => {
+    writeFileSync(join(dir, "call-1.json"), answerFile([{ selected: ["Option 1"], custom: null }]));
+    expect(takeChannelAnswer(dir, "call-1", [question()])).toEqual([
+      { selected: ["Option 1"], wasCustom: false },
+    ]);
+    expect(existsSync(join(dir, "call-1.json"))).toBe(false);
+    expect(existsSync(join(dir, "call-1.taken"))).toBe(true);
+  });
+
+  test("a call id that is not a single file name is never used as one", () => {
+    const outside = join(dir, "escape.json");
+    writeFileSync(
+      outside,
+      answerFile([{ selected: ["Option 1"], custom: null }], { toolCallId: "x/../escape" }),
+    );
+    expect(takeChannelAnswer(join(dir, "x"), "../escape", [question()])).toBeNull();
+    expect(existsSync(outside)).toBe(true);
+    expect(existsSync(join(dir, "escape.taken"))).toBe(false);
+  });
+
+  test("an invalid file is replaced by a rejection holding the reason", () => {
+    writeFileSync(join(dir, "call-1.json"), answerFile([{ selected: ["Option 9"] }]));
+    expect(takeChannelAnswer(dir, "call-1", [question()])).toBeNull();
+    expect(existsSync(join(dir, "call-1.json"))).toBe(false);
+    expect(readFileSync(join(dir, "call-1.rejected"), "utf-8")).toContain("Option 9");
+  });
+});
+
+describe("renderResult", () => {
+  test("a foreman answer is marked as the foreman's", () => {
+    type Rendered = { render(width: number): string[] };
+    const tools = new Map<string, { renderResult: (...a: never[]) => Rendered }>();
+    registerQuestionTool({
+      registerTool: (def: { name: string }) => tools.set(def.name, def as never),
+    } as never);
+    const render = (answeredBy?: "foreman") => {
+      const answers = [{ header: "H", question: "q", selected: ["Option 1"], wasCustom: false }];
+      const result = { content: [], details: { cancelled: false, answers, answeredBy } };
+      const theme = { fg: (_role: string, text: string) => text };
+      const args = [result, {}, theme] as unknown as never[];
+      return tools
+        .get("question")!
+        .renderResult(...args)
+        .render(120)
+        .join("\n");
+    };
+    expect(render("foreman")).toContain("(foreman)");
+    expect(render()).not.toContain("(foreman)");
+  });
+});
+
+type Done = (value: unknown) => void;
+const ENTER = "\r";
+
+/**
+ * Runs the real tool in TUI mode. `keyboard(i, picker)` is what the person
+ * does at picker i: press keys on it, or leave it open for the channel.
+ * `sessionFile: null` runs a session with no file to key the channel on.
+ */
+async function runWithChannel(
+  questions: QuestionSpec[],
+  keyboard: (index: number, picker: PickerComponent) => void,
+  sessionFile: string | null = SESSION,
+): Promise<{ content: { text: string }[]; details: Record<string, unknown> }> {
+  const tools = new Map<string, { execute: (...a: never[]) => Promise<unknown> }>();
+  registerQuestionTool({
+    registerTool: (def: { name: string }) => tools.set(def.name, def as never),
+  } as never);
+  const tool = tools.get("question")!;
+  let picker = 0;
+  const ctx = {
+    hasUI: true,
+    mode: "tui",
+    sessionManager: { getSessionFile: () => sessionFile ?? undefined },
+    ui: {
+      custom<T>(
+        factory: (
+          tui: unknown,
+          theme: unknown,
+          keybindings: unknown,
+          done: Done,
+        ) => PickerComponent,
+      ): Promise<T> {
+        return new Promise<T>((resolve) => {
+          const theme = { fg: (_role: string, text: string) => text };
+          const component = factory({ requestRender() {} }, theme, {}, resolve as Done);
+          keyboard(picker++, component);
+        });
+      },
+    },
+  };
+  return (await tool.execute(
+    ...(["call-1", { questions }, undefined, undefined, ctx] as unknown as never[]),
+  )) as { content: { text: string }[]; details: Record<string, unknown> };
+}
+
+describe("the picker takes the foreman's answer file", () => {
+  let home = "";
+  let saved: string | undefined;
+  beforeEach(() => {
+    home = mkdtempSync(join(tmpdir(), "qa-home-"));
+    saved = process.env.AGENT_TOOLKIT_HOME;
+    process.env.AGENT_TOOLKIT_HOME = home;
+    mock.timers.enable({ apis: ["setInterval"] });
+  });
+  afterEach(() => {
+    mock.timers.reset();
+    if (saved === undefined) delete process.env.AGENT_TOOLKIT_HOME;
+    else process.env.AGENT_TOOLKIT_HOME = saved;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function writeAnswer(answers: unknown[]): string {
+    const dir = answerChannelDir(SESSION);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "call-1.json"), answerFile(answers));
+    return dir;
+  }
+
+  test("an open picker resolves from the file, attributed to the foreman", async () => {
+    const dir = writeAnswer([{ selected: ["Option 2"], custom: null }]);
+    const result = await runWithChannel([question()], () => {});
+    expect(result.details.answeredBy).toBe("foreman");
+    expect(result.content[0]!.text).toContain(
+      'Foreman selected via herdr_queue_runner answer: "Option 2"',
+    );
+    expect(result.content[0]!.text).not.toContain("IMPLAUSIBLY FAST");
+    expect(existsSync(join(dir, "call-1.taken"))).toBe(true);
+  });
+
+  test("an answer written after the picker opens is taken on the next poll", async () => {
+    const result = await runWithChannel([question()], () => {
+      void (async () => {
+        await Promise.resolve(); // after the picker's first look found nothing
+        writeAnswer([{ selected: ["Option 2"], custom: null }]);
+        mock.timers.tick(ANSWER_CHANNEL_POLL_MS);
+      })();
+    });
+    expect(result.details.answeredBy).toBe("foreman");
+  });
+
+  test("an unreadable channel leaves the keyboard working", async () => {
+    // A file where the channel directory belongs: every look fails with ENOTDIR.
+    mkdirSync(join(home, "data"), { recursive: true });
+    writeFileSync(join(home, "data", "question-answers"), "not a directory\n");
+    const result = await runWithChannel([question()], (_index, picker) => {
+      mock.timers.tick(ANSWER_CHANNEL_POLL_MS * 2);
+      picker.handleInput!(ENTER);
+    });
+    expect(result.details.answeredBy).toBeUndefined();
+    expect(result.details.cancelled).toBe(false);
+  });
+
+  test("one file answers every question while the first picker is open", async () => {
+    writeAnswer([
+      { selected: ["Option 2"], custom: null },
+      { selected: [], custom: "hold the push" },
+    ]);
+    const two = [question(), question({ header: "Push", question: "Push now?" })];
+    const result = await runWithChannel(two, () => {});
+    const answers = result.details.answers as { answeredBy?: string; selected: string[] }[];
+    expect(answers.map((a) => [a.answeredBy, a.selected])).toEqual([
+      ["foreman", ["Option 2"]],
+      ["foreman", ["hold the push"]],
+    ]);
+  });
+
+  test("the file resolves every question left, after keyboard answers", async () => {
+    const two = [question(), question({ header: "Push", question: "Push now?" })];
+    const result = await runWithChannel(two, (index, picker) => {
+      if (index === 0) {
+        picker.handleInput!(ENTER);
+        writeAnswer([
+          { selected: ["Option 1"], custom: null },
+          { selected: [], custom: "hold the push" },
+        ]);
+      }
+    });
+    const answers = result.details.answers as { answeredBy?: string; selected: string[] }[];
+    expect(answers.map((a) => [a.answeredBy ?? "user", a.selected])).toEqual([
+      ["user", ["Option 1"]],
+      ["foreman", ["hold the push"]],
+    ]);
+  });
+
+  test("a keyboard answer wins and leaves a later file untaken", async () => {
+    const result = await runWithChannel([question()], (_index, picker) => {
+      picker.handleInput!(ENTER);
+    });
+    const dir = writeAnswer([{ selected: ["Option 2"], custom: null }]);
+    mock.timers.tick(ANSWER_CHANNEL_POLL_MS * 4); // a leaked poll would take it now
+    expect(result.details.answeredBy).toBeUndefined();
+    expect(result.content[0]!.text).toContain('User selected: "Option 1"');
+    expect(existsSync(join(dir, "call-1.json"))).toBe(true);
+  });
+
+  test("without a session file there is no channel", async () => {
+    writeAnswer([{ selected: ["Option 2"], custom: null }]);
+    const result = await runWithChannel(
+      [question()],
+      (_index, picker) => {
+        mock.timers.tick(ANSWER_CHANNEL_POLL_MS * 4); // a channel would answer here
+        picker.handleInput!(ENTER);
+      },
+      null,
+    );
+    expect(result.details.answeredBy).toBeUndefined();
   });
 });

@@ -4,8 +4,8 @@ the `launch --handoff` flag.
 
 Everything runs in process: herdr is faked at the module's herdr() boundary and
 `time.sleep` is patched out, so nothing reaches a real herdr socket or mutates
-a real worktree. The watch/answer paths exercise scripted pane sequences, never
-a live worker.
+a real worktree. The watch/answer paths exercise scripted herdr replies and
+session logs, never a live worker.
 """
 
 import errno
@@ -33,16 +33,7 @@ import herdr_queue_runner  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 
-PICKER_DIR = Path(__file__).resolve().parent / "fixtures" / "picker"
 COPILOT_EVENTS_DIR = Path(__file__).resolve().parent / "fixtures" / "copilot-events"
-
-
-def _picker_screen(name: str) -> str:
-    return (PICKER_DIR / f"{name}.txt").read_text(encoding="utf-8")
-
-
-def _edit_screen(name: str) -> str:
-    return (PICKER_DIR / f"{name}.txt").read_text(encoding="utf-8")
 
 
 class WatchFakeHerdr:
@@ -539,332 +530,550 @@ class WatchTests(unittest.TestCase):
         self.assertIn("atk-late", json.loads(out)["attention"])
 
 
-def _rehighlight(screen: str, to_idx: int) -> str:
-    """Move the picker's `>` marker to the option at ``to_idx`` (1-based)."""
-    out: list[str] = []
-    for line in screen.split("\n"):
-        m = re.match(r"^(> |  )(\d+)\. ", line)
-        if m:
-            marker = "> " if int(m.group(2)) == to_idx else "  "
-            out.append(marker + m.group(2) + ". " + line[m.end() :])
-        else:
-            out.append(line)
-    return "\n".join(out)
+class _CallRecorder:
+    """Records herdr argv; answers every call with an empty result."""
 
-
-def _edit_mode_screen(
-    options: list[str], marked: int, text: str, width: int = 42
-) -> str:
-    """Build an edit-mode picker screen for a given option set."""
-    rule = "─" * width
-    erule = " " + "─" * (width - 2)
-    lines = [rule, " Commit", " Commit these changes?", ""]
-    for i, label in enumerate(options, 1):
-        marker = "> " if i == marked else "  "
-        suffix = " ✎" if i == marked else ""
-        lines.append(f"{marker}{i}. {label}{suffix}")
-        lines.append("     " + "desc")
-    lines += ["", " Your answer:", erule]
-    lines += [" " + t for t in (text.split("\n") if text else [""])]
-    lines += [erule, "", " Enter to submit • Esc to go back", rule]
-    return "\n".join(lines) + "\n"
-
-
-class AnswerFakeHerdr:
-    """Stateful fake: simulates arrow navigation, edit mode, text, and submit."""
-
-    def __init__(
-        self,
-        options: list[str],
-        selected: int = 1,
-        pane: str = "w:p1",
-        status: str = "blocked",
-    ) -> None:
-        self.options = options
-        self.selected = selected
-        self.pane = pane
-        self.status = status
-        self.edit_mode = False
-        self.editor_text = ""
-        self.cleared = False
+    def __init__(self) -> None:
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> dict[str, object]:
         self.calls.append(list(argv))
-        if argv[0] == "agent" and argv[1] == "get":
-            return {"result": {"agent": {"agent_status": self.status, "pane_id": self.pane}}}
-        if argv[0] == "pane" and argv[1] == "read":
-            return {"result": {"text": self._screen()}}
-        if argv[0] == "pane" and argv[1] == "send-keys":
-            for key in argv[3:]:
-                self._key(key)
-            return {"result": {}}
-        if argv[0] == "pane" and argv[1] == "send-text":
-            self.editor_text = argv[3]
-            return {"result": {}}
         return {"result": {}}
 
-    def _key(self, key: str) -> None:
-        if key == "down":
-            self.selected = min(len(self.options), self.selected + 1)
-        elif key == "up":
-            self.selected = max(1, self.selected - 1)
-        elif key == "enter":
-            if self.edit_mode:
-                self.cleared = True
-            elif self.options[self.selected - 1] == herdr_queue_runner.herdr_picker.OTHER_OPTION_LABEL:
-                self.edit_mode = True
-            else:
-                self.cleared = True
 
-    def _screen(self) -> str:
-        if self.cleared:
-            return ""
-        if self.edit_mode:
-            return _edit_mode_screen(
-                self.options, self.selected, self.editor_text
-            )
-        return _rehighlight(_base_selection(self.options), self.selected)
-
-    def sent_keys(self) -> list[list[str]]:
-        return [c for c in self.calls if c[0] == "pane" and c[1] == "send-keys"]
-
-    def sent_text(self) -> list[list[str]]:
-        return [c for c in self.calls if c[0] == "pane" and c[1] == "send-text"]
+# The same literal is pinned in pi/test/question-tool.test.ts: the hash is the
+# one contract the Python and TypeScript sides share.
+PINNED_SESSION = "/home/u/.pi/agent/sessions/--home-u-repo--/2026-12-17T00-00-00-000Z_s.jsonl"
+PINNED_DIGEST = "792b4ded1127585c"
 
 
-def _base_selection(options: list[str]) -> str:
-    """A selection-mode picker screen for the given options (selected=1)."""
-    width = 42
-    rule = "─" * width
-    lines = [rule, " Commit", " Commit these changes?", ""]
-    for i, label in enumerate(options, 1):
-        marker = "> " if i == 1 else "  "
-        lines.append(f"{marker}{i}. {label}")
-        lines.append("     " + "desc")
-    lines += ["", " ↑↓ navigate • Enter to select • Esc to cancel", rule]
-    return "\n".join(lines) + "\n"
+def _pi_question(
+    call_id: str = "question_7_abc",
+    *questions: tuple[str, list[str]],
+) -> dict[str, object]:
+    """A pi `question` tool call with the given (question, labels) pairs."""
+    specs = questions or (("Commit the staged work?", ["Yes, commit", "Stop here"]),)
+    return {
+        "type": "toolCall",
+        "id": call_id,
+        "name": "question",
+        "arguments": {
+            "questions": [
+                {
+                    "header": f"Q{i}",
+                    "question": text,
+                    "options": [{"label": label, "description": "d"} for label in labels],
+                }
+                for i, (text, labels) in enumerate(specs)
+            ]
+        },
+    }
 
 
-def _blocked_agent(pane: str) -> dict[str, object]:
-    return {"agent_status": "blocked", "pane_id": pane}
+class PiQuestionTool:
+    """Fake pi worker: its question tool and herdr status, on a fake clock.
+
+    ``mode`` is what the tool does with an answer file: ``take`` (rename to
+    .taken and log a foreman result), ``reject``, ``ignore`` (an older
+    extension), ``user`` (a person answers first), or ``take-silent`` (takes
+    the file but never logs). Esc cancels the call and unblocks the worker.
+    """
+
+    def __init__(
+        self,
+        session: Path,
+        call_id: str,
+        mode: str = "take",
+        *,
+        live_session: bool = True,
+        records_prompt: bool = True,
+    ) -> None:
+        self.session = session
+        self.call_id = call_id
+        self.mode = mode
+        self.live_session = live_session
+        self.records_prompt = records_prompt
+        self.status = "blocked"
+        self.calls: list[list[str]] = []
+        self.answer_seen: dict[str, object] | None = None
+        self.now = 0.0
+        # What the worker does with esc and the prompt; tests flip these.
+        self.harness = "pi"
+        self.esc_cancels = True
+        self.status_after_esc = "idle"
+        self.harness_after_esc = "pi"
+        self.prompt_refused = False
+
+    @property
+    def directory(self) -> Path:
+        return herdr_queue_runner.answer_channel_dir(self.session)
+
+    def _log_result(self, details: dict[str, object]) -> None:
+        record = _message(
+            "toolResult",
+            _text_block("result"),
+            toolCallId=self.call_id,
+            toolName="question",
+            details=details,
+        )
+        with self.session.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        file = self.directory / f"{self.call_id}.json"
+        if not file.exists() or self.mode == "ignore":
+            return
+        if self.mode == "vanish":  # removed by someone else, never taken
+            file.unlink()
+            return
+        self.answer_seen = json.loads(file.read_text(encoding="utf-8"))
+        if self.mode == "reject":
+            (self.directory / f"{self.call_id}.rejected").write_text("unlisted option\n")
+            file.unlink()
+        elif self.mode == "user":
+            self._log_result({"cancelled": False, "answers": []})
+            self.status = "working"
+        else:
+            file.rename(self.directory / f"{self.call_id}.taken")
+            if self.mode == "take":
+                self._log_result({"cancelled": False, "answers": [], "answeredBy": "foreman"})
+                self.status = "working"
+
+    def __call__(self, argv: list[str]) -> dict[str, object]:
+        self.calls.append(list(argv))
+        if argv[:2] == ["agent", "get"]:
+            return {
+                "result": {
+                    "agent": {
+                        "agent_status": self.status,
+                        "pane_id": "w:p1",
+                        "agent": self.harness,
+                        "agent_session": (
+                            _pi_session(self.session)
+                            if self.live_session and self.harness == "pi"
+                            else None
+                        ),
+                    }
+                }
+            }
+        if argv[:3] == ["pane", "send-keys", "w:p1"] and argv[3:] == ["esc"]:
+            self._log_result({"cancelled": self.esc_cancels, "answers": []})
+            self.status = self.status_after_esc
+            self.harness = self.harness_after_esc
+        if argv[:2] == ["agent", "prompt"] and self.prompt_refused:
+            raise herdr_queue_runner.RefusedError("herdr refused the prompt")
+        if argv[:2] == ["agent", "prompt"] and self.records_prompt:
+            with self.session.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(_message("user", _text_block(argv[3]))) + "\n")
+        return {"result": {}}
+
+    def inputs(self) -> list[list[str]]:
+        return [c for c in self.calls if c[:2] in (["pane", "send-keys"], ["agent", "prompt"])]
 
 
-class AnswerTests(unittest.TestCase):
-    OPTIONS = ["Commit now (Recommended)", "Stop here", "Something else (type it)"]
+class PiAnswerChannelTests(unittest.TestCase):
+    """`answer` hands a pi worker's decision to its question tool as data."""
 
-    def run_answer(self, argv: list[str], fake: Callable) -> tuple[int, str, str]:
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        path = herdr_queue_runner.launch_log_file()
+        if path.exists():
+            path.unlink()
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
+    def session(self, *records: dict[str, object]) -> Path:
+        path = self.dir / "session.jsonl"
+        _write_session(path, *(records or (_message("assistant", _pi_question()),)))
+        return path
+
+    def run_answer(self, tool: PiQuestionTool, *selection: str) -> tuple[int, dict[str, str]]:
         with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+            mock.patch.object(herdr_queue_runner, "herdr", tool),
+            mock.patch.object(herdr_queue_runner.time, "sleep", tool.sleep),
+            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: tool.now),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
-            sys.argv = ["herdr_queue_runner.py", *argv]
-            out, err = io.StringIO(), io.StringIO()
+            sys.argv = [
+                "herdr_queue_runner.py", "answer", "atk-w1", "--expect-pane", "w:p1",
+                *selection, "--settle-s", "1", "--channel-timeout-s", "2",
+            ]
+            out = io.StringIO()
             try:
-                with redirect_stdout(out), redirect_stderr(err):
+                with redirect_stdout(out), redirect_stderr(io.StringIO()):
                     herdr_queue_runner.main()
-            except SystemExit as e:
-                return int(e.code or 0), out.getvalue(), err.getvalue()
-            return 0, out.getvalue(), err.getvalue()
+            except SystemExit as exc:
+                return int(exc.code or 0), json.loads(out.getvalue())
+            return 0, json.loads(out.getvalue())
 
-    def test_option_selection_navigates_and_submits(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS, selected=1)
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here", "--settle-s", "0"],
-            fake,
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
-        self.assertEqual(fake.sent_keys(), [
-            ["pane", "send-keys", "w:p1", "down"],
-            ["pane", "send-keys", "w:p1", "enter"],
-        ])
+    def assert_channel_clean(self, tool: PiQuestionTool) -> None:
+        self.assertFalse(tool.directory.exists() and any(tool.directory.iterdir()))
 
-    def test_refuses_on_non_blocked_status(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS, status="working")
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here"], fake
-        )
-        self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["input_sent"], "none")
-
-    def test_refuses_on_pane_mismatch(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS, pane="w:p9")
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here"], fake
-        )
-        self.assertEqual(code, 3)
-        self.assertIn("pane", json.loads(out)["reason"])
-
-    def test_refuses_on_ambiguous_match(self) -> None:
-        opts = ["Merge now", "Merge later", "Something else (type it)"]
-        fake = AnswerFakeHerdr(opts)
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Merge"], fake
-        )
-        self.assertEqual(code, 3)
-        self.assertIn("ambiguous", json.loads(out)["reason"])
-
-    def test_refuses_on_out_of_range_index(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS)
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--index", "99"], fake
-        )
-        self.assertEqual(code, 3)
-        self.assertIn("out of range", json.loads(out)["reason"])
-
-    def test_refuses_on_scrollback_only_picker(self) -> None:
-        def fake(argv: list[str]) -> dict[str, object]:
-            if argv[0] == "agent" and argv[1] == "get":
-                return {"result": {"agent": {"agent_status": "blocked", "pane_id": "w:p1"}}}
-            if argv[0] == "pane" and argv[1] == "read":
-                return {"result": {"text": "no picker here"}}
-            return {"result": {}}
-
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here"], fake
-        )
-        self.assertEqual(code, 3)
-
-    def test_other_text_lands_the_text(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS, selected=1)
-        code, out, _ = self.run_answer(
-            [
-                "answer", "atk-w1", "--expect-pane", "w:p1", "--other",
-                "--text", "Foreman review: read /x and act on it", "--settle-s", "0",
-            ],
-            fake,
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
+    def test_channel_dir_hash_is_pinned(self) -> None:
         self.assertEqual(
-            fake.sent_text(),
-            [["pane", "send-text", "w:p1", "Foreman review: read /x and act on it"]],
+            herdr_queue_runner.answer_channel_dir(PINNED_SESSION),
+            herdr_queue_runner.agent_toolkit_paths.path_for("question-answers")
+            / PINNED_DIGEST,
         )
-        keys = fake.sent_keys()
-        self.assertIn(["pane", "send-keys", "w:p1", "down", "down"], keys)
-        self.assertTrue(any(c[-1] == "enter" for c in keys))
 
-    def test_rejects_text_outside_contract(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS)
-        code, _, err = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--other", "--text", "bad  double  spaces"],
-            fake,
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("single spaces", err)
-
-    def test_rejects_text_with_leading_space(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS)
-        code, _, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--other", "--text", " leading"],
-            fake,
-        )
-        self.assertEqual(code, 2)
-
-    def test_reports_submitted_unconfirmed_when_picker_persists(self) -> None:
-        fake = AnswerFakeHerdr(self.OPTIONS, selected=1)
-
-        def never_clear(argv: list[str]) -> dict[str, object]:
-            fake.calls.append(list(argv))
-            if argv[0] == "agent" and argv[1] == "get":
-                return {"result": {"agent": {"agent_status": "blocked", "pane_id": "w:p1"}}}
-            if argv[0] == "pane" and argv[1] == "read":
-                return {"result": {"text": _rehighlight(_base_selection(self.OPTIONS), 2)}}
-            if argv[0] == "pane" and argv[1] == "send-keys":
-                return {"result": {}}
-            return {"result": {}}
-
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here", "--settle-s", "0"],
-            never_clear,
-        )
-        self.assertEqual(code, 5)
-        self.assertEqual(json.loads(out)["result"], "submitted_unconfirmed")
-
-    def test_other_already_in_edit_mode_sends_text_without_renavigating(self) -> None:
-        # A previous attempt left the worker in edit mode; answer must send the
-        # new text directly rather than re-entering edit mode and submitting old
-        # editor text.
-        fake = AnswerFakeHerdr(self.OPTIONS, selected=3)
-        fake.edit_mode = True
-        code, out, _ = self.run_answer(
-            [
-                "answer", "atk-w1", "--expect-pane", "w:p1", "--other",
-                "--text", "Foreman review: read /x and act on it", "--settle-s", "0",
-            ],
-            fake,
-        )
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
+    def test_index_is_answered_through_the_channel(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        code, out = self.run_answer(tool, "--index", "2")
+        self.assertEqual((code, out["result"], out["input_sent"]), (0, "ok", "channel"))
         self.assertEqual(
-            fake.sent_text(),
-            [["pane", "send-text", "w:p1", "Foreman review: read /x and act on it"]],
+            tool.answer_seen,
+            {
+                "version": 1,
+                "toolCallId": "question_7_abc",
+                "answeredBy": "foreman",
+                "answers": [{"selected": ["Stop here"], "custom": None}],
+            },
         )
-        # No down/up navigation: it was already parked on the OTHER option.
-        self.assertFalse(any(c[-1] in ("down", "up") for c in fake.sent_keys()))
+        self.assertEqual(tool.inputs(), [])
+        self.assert_channel_clean(tool)
 
-    def test_verification_failure_after_navigation_reports_input_sent(self) -> None:
-        # The worker resumes (leaves blocked) after the arrows are sent: the
-        # failure must be exit 4 with input_sent "navigation", not exit 3/none.
-        opts = self.OPTIONS
-        gets = {"n": 0}
-        reads = {"n": 0}
+    def test_option_fragment_and_other_text_reach_the_file(self) -> None:
+        cases = {
+            ("--option", "stop"): {"selected": ["Stop here"], "custom": None},
+            ("--other", "--text", "read the notes"): {"selected": [], "custom": "read the notes"},
+        }
+        for selection, entry in cases.items():
+            with self.subTest(selection=selection):
+                tool = PiQuestionTool(self.session(), "question_7_abc")
+                code, _ = self.run_answer(tool, *selection)
+                self.assertEqual(code, 0)
+                assert tool.answer_seen is not None
+                self.assertEqual(tool.answer_seen["answers"], [entry])
 
-        def fake(argv: list[str]) -> dict[str, object]:
-            if argv[0] == "agent" and argv[1] == "get":
-                gets["n"] += 1
-                status = "blocked" if gets["n"] < 3 else "working"
-                return {"result": {"agent": {"agent_status": status, "pane_id": "w:p1"}}}
-            if argv[0] == "pane" and argv[1] == "read":
-                reads["n"] += 1
-                text = (
-                    _rehighlight(_base_selection(opts), 2)
-                    if reads["n"] == 3
-                    else _base_selection(opts)
+    def test_rejected_answer_exits_3_with_the_reason(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="reject")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertIn("unlisted option", out["reason"])
+        self.assertEqual(tool.inputs(), [])
+        self.assert_channel_clean(tool)
+
+    def test_untaken_answer_falls_back_to_esc_then_prompt(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"], out["input_sent"]), (0, "ok", "submitted"))
+        self.assertEqual(
+            tool.inputs(),
+            [
+                ["pane", "send-keys", "w:p1", "esc"],
+                ["agent", "prompt", "atk-w1", "Commit the staged work?\nAnswer: Yes, commit"],
+            ],
+        )
+        self.assert_channel_clean(tool)
+
+    def test_an_answer_from_someone_else_wins(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="user")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(tool.inputs(), [])
+
+    def test_taken_but_unlogged_is_unconfirmed(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="take-silent")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"], out["input_sent"]), (5, "submitted_unconfirmed", "channel"))
+        self.assertEqual(tool.inputs(), [])
+        self.assert_channel_clean(tool)
+
+    def test_multi_question_call_takes_only_a_whole_decision(self) -> None:
+        call = _pi_question(
+            "question_7_two",
+            ("Commit?", ["Yes", "No"]),
+            ("Push?", ["Push", "Hold"]),
+        )
+        tool = PiQuestionTool(self.session(_message("assistant", call)), "question_7_two")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertIn("--other --text", out["reason"])
+        self.assertEqual(tool.inputs(), [])
+
+        tool = PiQuestionTool(self.session(_message("assistant", call)), "question_7_two")
+        code, out = self.run_answer(tool, "--other", "--text", "commit yes push no")
+        self.assertEqual((code, out["input_sent"]), (0, "submitted"))
+        self.assertIsNone(tool.answer_seen)
+        self.assertEqual(tool.inputs()[-1], ["agent", "prompt", "atk-w1", "commit yes push no"])
+
+    def test_refusals_write_and_send_nothing(self) -> None:
+        call_id = "question_7_abc"
+        closed = {
+            "answered": [
+                _message("assistant", _pi_question(call_id)),
+                _message("toolResult", _text_block("x"), toolCallId=call_id,
+                         toolName="question", details={"cancelled": False}),
+            ],
+            "later turn": [
+                _message("assistant", _pi_question(call_id)),
+                _message("assistant", _text_block("re-reading the diff")),
+            ],
+            "no question": [_message("assistant", _text_block("all done"))],
+        }
+        for name, records in closed.items():
+            with self.subTest(case=name):
+                tool = PiQuestionTool(self.session(*records), call_id)
+                code, out = self.run_answer(tool, "--index", "1")
+                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertIsNone(tool.answer_seen)
+                self.assertEqual(tool.inputs(), [])
+        selections = {
+            "too short": ("--option", "st"),
+            "unlisted": ("--option", "merge"),
+            "free-text label": ("--option", "Something else (type it)"),
+            "free-text index": ("--index", "3"),
+            "out of range": ("--index", "9"),
+        }
+        for name, selection in selections.items():
+            with self.subTest(case=name):
+                tool = PiQuestionTool(self.session(), call_id)
+                code, out = self.run_answer(tool, *selection)
+                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertIsNone(tool.answer_seen)
+                self.assertFalse(tool.directory.exists())
+        for name, status in (("not blocked", "working"),):
+            with self.subTest(case=name):
+                tool = PiQuestionTool(self.session(), call_id)
+                tool.status = status
+                code, out = self.run_answer(tool, "--index", "1")
+                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertFalse(tool.directory.exists())
+
+    @pytest.mark.regression("answer-escapes-a-call-queued-behind-another", "AssertionError: Tuples differ: (0, 'submitted') != (3, 'none')")
+    def test_a_question_behind_an_unanswered_call_is_left_alone(self) -> None:
+        # pi runs one message's calls in order: while the bash call waits (for a
+        # permission prompt, say), its question is not on screen yet.
+        bash = {"type": "toolCall", "id": "bash_1", "name": "bash", "arguments": {}}
+        message = _message("assistant", bash, _pi_question())
+        tool = PiQuestionTool(self.session(message), "question_7_abc", mode="ignore")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(tool.inputs(), [])
+        self.assertFalse(tool.directory.exists())
+
+    @pytest.mark.regression("answer-reads-an-earlier-launch-on-a-reused-pane", "AssertionError: Tuples differ: (0, 'submitted') != (3, 'none')")
+    def test_an_earlier_launch_on_the_pane_is_never_answered(self) -> None:
+        stale = self.session()
+        for session in (str(stale), None):  # the newest row has no session yet
+            row = {"kind": "worker", "agent": "atk-w1", "pane": "w:p1", "tab": "w:t1"}
+            row["worker_session"] = session
+            path = herdr_queue_runner.launch_log_file()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+        tool = PiQuestionTool(stale, "question_7_abc", mode="ignore", live_session=False)
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (3, "none"))
+        self.assertEqual(tool.inputs(), [])
+
+    @pytest.mark.regression("answer-traceback-on-unwritable-channel", "NotADirectoryError: [Errno 20] Not a directory")
+    def test_an_unwritable_channel_exits_3_with_nothing_sent(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        blocker = tool.directory.parent
+        shutil.rmtree(blocker, ignore_errors=True)  # left by earlier tests
+        blocker.parent.mkdir(parents=True, exist_ok=True)
+        blocker.write_text("not a directory\n", encoding="utf-8")
+        self.addCleanup(blocker.unlink)
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"], out["input_sent"]), (3, "needs_manual", "none"))
+        self.assertEqual(tool.inputs(), [])
+
+    @pytest.mark.regression("answer-fallback-reports-an-unrecorded-prompt-as-ok", "AssertionError: Tuples differ: (0, 'ok', 'submitted') != (5, 'submitted_unconfirmed', 'submitted')")
+    def test_an_unrecorded_fallback_prompt_is_unconfirmed(self) -> None:
+        tool = PiQuestionTool(
+            self.session(), "question_7_abc", mode="ignore", records_prompt=False
+        )
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual(
+            (code, out["result"], out["input_sent"]),
+            (5, "submitted_unconfirmed", "submitted"),
+        )
+
+    @pytest.mark.regression("answer-channel-timeout-accepts-infinity", "AssertionError: 0 != 2")
+    def test_the_channel_timeout_must_be_finite(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        sys.argv = [
+            "herdr_queue_runner.py", "answer", "atk-w1", "--expect-pane", "w:p1",
+            "--index", "1", "--channel-timeout-s", "inf",
+        ]
+        err = io.StringIO()
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", tool),
+            mock.patch.object(herdr_queue_runner.time, "sleep", tool.sleep),
+            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: tool.now),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            herdr_queue_runner.main()
+        self.assertEqual(caught.exception.code, 2)
+        self.assertIn("--channel-timeout-s", err.getvalue())  # argparse refused it
+        self.assertEqual(tool.calls, [])
+
+    @pytest.mark.regression("answer-escapes-a-non-pi-worker-on-a-reused-pane", "AssertionError: Tuples differ: (0, 'submitted') != (3, 'none')")
+    def test_a_worker_of_another_harness_is_refused(self) -> None:
+        stale = self.session()
+        row = {"kind": "worker", "agent": "atk-w1", "pane": "w:p1", "tab": "w:t1"}
+        row.update(worker_harness="pi", worker_session=str(stale))
+        path = herdr_queue_runner.launch_log_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        for harness in ("agy", "codex"):
+            with self.subTest(harness=harness):
+                tool = PiQuestionTool(
+                    stale, "question_7_abc", mode="ignore", live_session=False
                 )
-                return {"result": {"text": text}}
-            if argv[0] == "pane" and argv[1] == "send-keys":
-                return {"result": {}}
-            return {"result": {}}
+                tool.harness = harness
+                code, out = self.run_answer(tool, "--index", "1")
+                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertEqual(tool.inputs(), [])
+                self.assertFalse(tool.directory.exists())
 
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here", "--settle-s", "0"],
-            fake,
-        )
-        self.assertEqual(code, 4)
-        self.assertEqual(json.loads(out)["input_sent"], "navigation")
+    def test_a_pi_worker_with_an_old_copilot_row_is_answered(self) -> None:
+        row = {"kind": "worker", "agent": "atk-w1", "pane": "w:p1", "tab": "w:t1"}
+        row.update(worker_harness="copilot", worker_session="11111111-2222-4333-8444-555555555555")
+        path = herdr_queue_runner.launch_log_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (0, "channel"))
 
-    def test_herdr_failure_after_input_is_exit_4_not_2(self) -> None:
-        # A herdr failure on the submit Enter, after navigation was already
-        # sent, must be exit 4 with input_sent "navigation" -- never exit 2.
-        opts = self.OPTIONS
-        reads = {"n": 0}
+    @pytest.mark.regression("answer-prompts-a-worker-that-exited-after-esc", "AssertionError: Tuples differ: (0, 'submitted') != (4, 'navigation')")
+    def test_a_worker_that_exits_after_esc_gets_no_prompt(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        tool.status_after_esc = "exited"
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (4, "navigation"))
+        self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
 
-        def fake(argv: list[str]) -> dict[str, object]:
-            if argv[0] == "agent" and argv[1] == "get":
-                return {"result": {"agent": {"agent_status": "blocked", "pane_id": "w:p1"}}}
-            if argv[0] == "pane" and argv[1] == "read":
-                reads["n"] += 1
-                text = (
-                    _rehighlight(_base_selection(opts), 2)
-                    if reads["n"] >= 3
-                    else _base_selection(opts)
+    def test_a_different_worker_after_esc_gets_no_prompt(self) -> None:
+        # The pane's launch row still names this pi session, so only the live
+        # harness label shows the worker changed.
+        session = self.session()
+        row = {"kind": "worker", "agent": "atk-w1", "pane": "w:p1", "tab": "w:t1"}
+        row.update(worker_harness="pi", worker_session=str(session))
+        path = herdr_queue_runner.launch_log_file()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        tool = PiQuestionTool(session, "question_7_abc", mode="ignore")
+        tool.harness_after_esc = "agy"
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (4, "navigation"))
+        self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
+
+    def test_a_person_answering_during_esc_gets_no_prompt(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        tool.esc_cancels = False
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(tool.inputs(), [["pane", "send-keys", "w:p1", "esc"]])
+
+    def test_a_herdr_refusal_after_esc_is_exit_4(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
+        tool.prompt_refused = True
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["result"]), (4, "needs_manual"))
+
+    @pytest.mark.regression("answer-writes-outside-the-channel-for-an-unsafe-call-id", "AssertionError: Tuples differ: (0, 'channel') != (3, 'none')")
+    def test_an_unsafe_call_id_is_refused_before_any_write(self) -> None:
+        for call_id in ("../escape", "a/b", ".."):
+            with self.subTest(call_id=call_id):
+                session = self.session(_message("assistant", _pi_question(call_id)))
+                tool = PiQuestionTool(session, call_id)
+                code, out = self.run_answer(tool, "--index", "1")
+                self.assertEqual((code, out["input_sent"]), (3, "none"))
+                self.assertFalse(tool.directory.parent.exists() and any(
+                    tool.directory.parent.rglob("*.json")
+                ))
+                self.assertEqual(tool.inputs(), [])
+
+    @pytest.mark.regression("answer-reports-a-vanished-file-as-taken", "AssertionError: Tuples differ: (5, 'channel') != (0, 'submitted')")
+    def test_a_file_gone_without_a_receipt_falls_back(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc", mode="vanish")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (0, "submitted"))
+
+    @pytest.mark.regression("answer-trusts-a-receipt-left-by-a-killed-run", "AssertionError: Tuples differ: (3, 'none') != (0, 'channel')")
+    def test_a_receipt_left_by_an_earlier_run_is_ignored(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        tool.directory.mkdir(parents=True, exist_ok=True)
+        (tool.directory / "question_7_abc.rejected").write_text("old reason\n")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual((code, out["input_sent"]), (0, "channel"))
+
+    def test_refused_before_anything_is_read(self) -> None:
+        tool = PiQuestionTool(self.session(), "question_7_abc")
+        tool.calls.clear()
+        cases = {
+            "wrong pane": ["--expect-pane", "w:p9", "--index", "1"],
+            "text with a leading space": ["--other", "--text", " hi"],
+        }
+        for name, extra in cases.items():
+            with self.subTest(case=name):
+                argv = ["herdr_queue_runner.py", "answer", "atk-w1"]
+                if "--expect-pane" not in extra:
+                    argv += ["--expect-pane", "w:p1"]
+                sys.argv = argv + extra
+                out = io.StringIO()
+                with (
+                    mock.patch.object(herdr_queue_runner, "herdr", tool),
+                    mock.patch.object(herdr_queue_runner.time, "sleep", tool.sleep),
+                    mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: tool.now),
+                    mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+                    redirect_stdout(out),
+                    redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as caught,
+                ):
+                    herdr_queue_runner.main()
+                self.assertIn(caught.exception.code, (2, 3))
+                self.assertEqual(tool.inputs(), [])
+                self.assertFalse(tool.directory.exists())
+
+    def test_match_label_never_guesses(self) -> None:
+        # The matching cases the screen-parser fixtures carried, now against the
+        # call's own labels (which never include the free-text escape).
+        menus = {
+            "commit": ["Yes, commit (Recommended)"],
+            "narrow": ["Commit (Recommended)", "Don't commit yet"],
+            "plan": ["Commit now (Recommended)", "Stop here"],
+            "ok": ["OK", "Cancel"],
+            "merge": ["Merge + push + cleanup (Recommended)", "Merge and push only"],
+            "padded": [" Hold ", "Hold and push"],  # pi trims labels it shows
+        }
+        cases = [
+            ("commit", "yes, commit", 0),
+            ("commit", "commit", 0),
+            ("commit", "something else", None),
+            ("commit", "type it", None),
+            ("narrow", "commit", None),  # both labels contain it
+            ("narrow", "commit (recommended)", 0),
+            ("narrow", "don't commit yet", 1),
+            ("plan", "no", None),
+            ("plan", "Stop here", 1),
+            ("plan", "stop", 1),
+            ("plan", "commit now", 0),
+            ("plan", "stophere", 1),
+            ("plan", "st", None),  # too short for a fragment
+            ("ok", "ok", 0),
+            ("ok", "Cancel", 1),
+            ("ok", "nothing like these", None),
+            ("ok", "   ", None),
+            ("merge", "merge + push + cleanup (recommended)", 0),
+            ("merge", "Merge and push only", 1),
+            ("merge", "Merge", None),
+            ("merge", "in", None),
+            ("padded", "Hold", 0),
+        ]
+        for menu, answer, expected in cases:
+            with self.subTest(menu=menu, answer=answer):
+                self.assertEqual(
+                    herdr_queue_runner.match_label(answer, menus[menu]), expected
                 )
-                return {"result": {"text": text}}
-            if argv[0] == "pane" and argv[1] == "send-keys" and "enter" in argv:
-                raise herdr_queue_runner.RefusedError("send-keys refused")
-            if argv[0] == "pane" and argv[1] == "send-keys":
-                return {"result": {}}
-            return {"result": {}}
 
-        code, out, _ = self.run_answer(
-            ["answer", "atk-w1", "--expect-pane", "w:p1", "--option", "Stop here", "--settle-s", "0"],
-            fake,
-        )
-        self.assertEqual(code, 4)
-        self.assertEqual(json.loads(out)["input_sent"], "navigation")
 
 class CopilotAnswerFakeHerdr:
     def __init__(
@@ -877,7 +1086,11 @@ class CopilotAnswerFakeHerdr:
         ready_after_cancel: bool = True,
         status_after_cancel: str = "idle",
         pane_text: str | None = None,
+        completion: str = "ask-user-cancelled",
+        records_prompt: bool = True,
     ) -> None:
+        self.completion = completion
+        self.records_prompt = records_prompt
         self.events_path = events_path
         self.harness = harness
         self.session_id = session_id
@@ -916,8 +1129,12 @@ class CopilotAnswerFakeHerdr:
                 self.escaped = True
                 if self.record_cancel_completion:
                     completion = (
-                        COPILOT_EVENTS_DIR / "ask-user-cancelled.jsonl"
-                    ).read_text(encoding="utf-8").splitlines()[-1]
+                        self.completion  # a raw completion event line
+                        if self.completion.startswith("{")
+                        else (COPILOT_EVENTS_DIR / f"{self.completion}.jsonl")
+                        .read_text(encoding="utf-8")
+                        .splitlines()[-1]
+                    )
                     with self.events_path.open("a", encoding="utf-8") as handle:
                         handle.write(completion + "\n")
             elif argv[3:] == ["enter"]:
@@ -926,6 +1143,10 @@ class CopilotAnswerFakeHerdr:
         if argv[:2] == ["pane", "read"]:
             text = "Stable worker output" if self.submitted else self.pane_text
             return {"result": {"text": text}}
+        if argv[:2] == ["agent", "prompt"] and self.records_prompt:
+            event = {"type": "user.message", "data": {"content": argv[3]}}
+            with self.events_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(event) + "\n")
         return {"result": {}}
 
     def sent_keys(self) -> list[list[str]]:
@@ -1028,6 +1249,38 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["result"], "ok")
         self.assertEqual(fake.sent_keys(), [["pane", "send-keys", "w:p1", "esc"]])
         self.assertEqual(fake.prompts()[0][-1], "Approve commit?\nAnswer: Yes, commit")
+
+    @pytest.mark.regression("copilot-answer-overrides-a-person-who-answered", "AssertionError: Tuples differ: (0, 'ok') != (5, 'answered_elsewhere')")
+    def test_a_question_answered_by_a_person_gets_no_prompt(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, completion="ask-user-completed")
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual((code, json.loads(out)["result"]), (5, "answered_elsewhere"))
+        self.assertEqual(fake.prompts(), [])
+
+    def test_an_older_dismissed_question_counts_as_cancelled(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        dismissed = {
+            "type": "tool.execution_complete",
+            "data": {
+                "toolCallId": "ask_4cc9",
+                "success": True,
+                "toolTelemetry": {"properties": {"outcome": "dismissed"}},
+            },
+        }
+        fake = CopilotAnswerFakeHerdr(self.events_path, completion=json.dumps(dismissed))
+        code, _ = self._answer(fake, "--index", "1")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(fake.prompts()), 1)
+
+    @pytest.mark.regression("copilot-answer-reports-an-unrecorded-prompt-as-ok", "AssertionError: Tuples differ: (0, 'ok') != (5, 'submitted_unconfirmed')")
+    def test_an_unrecorded_prompt_is_unconfirmed(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path, records_prompt=False)
+        code, out = self._answer(fake, "--index", "1")
+        self.assertEqual(
+            (code, json.loads(out)["result"]), (5, "submitted_unconfirmed")
+        )
 
     def test_oneof_choice_is_sent_by_schema_value(self) -> None:
         self._load_events("ask-user-open-oneof.jsonl")
@@ -1166,19 +1419,6 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["input_sent"], "none")
         self.assertEqual(fake.sent_keys(), [])
 
-    def test_pi_picker_path_remains_unchanged(self) -> None:
-        self._load_events("ask-user-open-choice.jsonl")
-        fake = CopilotAnswerFakeHerdr(
-            self.events_path,
-            harness="pi",
-            pane_text=_base_selection(AnswerTests.OPTIONS),
-        )
-        code, out = self._answer(fake, "--index", "1")
-        self.assertEqual(code, 0)
-        self.assertEqual(json.loads(out)["result"], "ok")
-        self.assertEqual(fake.prompts(), [])
-        self.assertIn(["pane", "send-keys", "w:p1", "enter"], fake.sent_keys())
-
     @staticmethod
     def _ask_user_start(call_id: str, message: str) -> str:
         return json.dumps(
@@ -1249,179 +1489,6 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertIsInstance(caught.exception.__cause__, RecursionError)
 
 
-class AnswerPickerNotInViewTests(unittest.TestCase):
-    """`answer` tells an in-session pending question apart from "no picker".
-
-    The 2026-11-20 incident: the worker was `blocked` on a commit picker while
-    the visible pane held the option lines but not the picker frame, so `answer`
-    reported exit 3 ("no picker") on a worker that was in fact waiting on an
-    unanswered question. The session log says which case it is.
-    """
-
-    def setUp(self) -> None:
-        self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.dir, True)
-        path = herdr_queue_runner.launch_log_file()
-        if path.exists():
-            path.unlink()
-        self.addCleanup(lambda: path.unlink(missing_ok=True))
-
-    def session_file(
-        self, *records: dict[str, object], name: str = "session.jsonl"
-    ) -> Path:
-        path = self.dir / name
-        _write_session(path, *records)
-        return path
-
-    def fake_herdr(
-        self, *, session: object | None, pane_text: str = "no picker here"
-    ) -> tuple[Callable[[list[str]], dict[str, object]], list[list[str]]]:
-        calls: list[list[str]] = []
-
-        def fake(argv: list[str]) -> dict[str, object]:
-            calls.append(list(argv))
-            if argv[0] == "agent" and argv[1] == "get":
-                agent: dict[str, object] = {
-                    "agent_status": "blocked",
-                    "pane_id": "w:p1",
-                }
-                if session is not None:
-                    agent["agent_session"] = session
-                return {"result": {"agent": agent}}
-            if argv[0] == "pane" and argv[1] == "read":
-                return {"result": {"text": pane_text}}
-            return {"result": {}}
-
-        return fake, calls
-
-    def run_answer(self, fake: Callable) -> tuple[int, str]:
-        with (
-            mock.patch.object(herdr_queue_runner, "herdr", fake),
-            mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
-            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
-        ):
-            sys.argv = [
-                "herdr_queue_runner.py",
-                "answer",
-                "atk-w1",
-                "--expect-pane",
-                "w:p1",
-                "--option",
-                "Stop here",
-                "--settle-s",
-                "0",
-            ]
-            out, err = io.StringIO(), io.StringIO()
-            try:
-                with redirect_stdout(out), redirect_stderr(err):
-                    herdr_queue_runner.main()
-            except SystemExit as e:
-                return int(e.code or 0), out.getvalue()
-            return 0, out.getvalue()
-
-    def sends(self, calls: list[list[str]]) -> list[list[str]]:
-        return [c for c in calls if c[0] == "pane" and c[1] in ("send-keys", "send-text")]
-    @pytest.mark.regression(
-        "answer-picker-not-in-view-exit-6",
-        "AssertionError: 3 != 6",
-    )
-    def test_reports_picker_not_in_view_when_a_question_call_is_open(self) -> None:
-        session = self.session_file(
-            _message("user", _text_block("go")),
-            _message("assistant", _question_call("question_7_abc")),
-        )
-        fake, calls = self.fake_herdr(session=_pi_session(session))
-        code, out = self.run_answer(fake)
-        self.assertEqual(code, 6)
-        payload = json.loads(out)
-        self.assertEqual(payload["result"], "picker_not_in_view")
-        self.assertEqual(payload["input_sent"], "none")
-        self.assertEqual(self.sends(calls), [])
-
-    @pytest.mark.regression(
-        "answer-closed-question-keeps-exit-3",
-        "AssertionError: 3 != 6",
-    )
-    def test_only_an_open_last_assistant_question_exits_6(self) -> None:
-        # Positive control first (this fixture exits 6 while the call is open),
-        # then each closed case must fall back to exit 3, so the new gate can
-        # only fire on a genuinely open question in the LAST assistant message.
-        call_id = "question_7_abc"
-        open_session = self.session_file(
-            _message("assistant", _question_call(call_id)), name="open.jsonl"
-        )
-        fake, _calls = self.fake_herdr(session=_pi_session(open_session))
-        code, _out = self.run_answer(fake)
-        self.assertEqual(code, 6)
-
-        answered = _message(
-            "toolResult",
-            _text_block('User selected: "Yes, commit"'),
-            toolCallId=call_id,
-            toolName="question",
-            details={"cancelled": False},
-        )
-        cases: dict[str, tuple[list[dict[str, object]], int]] = {
-            "answered": (
-                [_message("assistant", _question_call(call_id)), answered],
-                3,
-            ),
-            "cancelled": (
-                [
-                    _message("assistant", _question_call(call_id)),
-                    _message(
-                        "toolResult",
-                        _text_block("User cancelled the question"),
-                        toolCallId=call_id,
-                        toolName="question",
-                        details={"cancelled": True},
-                    ),
-                ],
-                3,
-            ),
-            "no question call at all": ([_message("assistant", _text_block("all done"))], 3),
-            # The last assistant message is authoritative even when an
-            # earlier call was never answered: a worker that took a further
-            # turn is past the question.
-            "open call followed by a later turn": (
-                [
-                    _message("assistant", _question_call(call_id)),
-                    _message("assistant", _text_block("re-reading the diff")),
-                ],
-                3,
-            ),
-            # One unanswered call in the picker message keeps it open, even
-            # though the other call was answered.
-            "one of two calls unanswered": (
-                [
-                    _message(
-                        "assistant",
-                        _question_call("question_7_aaa"),
-                        _question_call("question_7_bbb"),
-                    ),
-                    _message(
-                        "toolResult",
-                        _text_block("User selected: yes"),
-                        toolCallId="question_7_aaa",
-                        toolName="question",
-                        details={"cancelled": False},
-                    ),
-                ],
-                6,
-            ),
-        }
-        for name, (records, expected) in cases.items():
-            with self.subTest(case=name):
-                session = self.session_file(
-                    *records, name=f"{name.replace(' ', '-')}.jsonl"
-                )
-                fake, calls = self.fake_herdr(session=_pi_session(session))
-                code, out = self.run_answer(fake)
-                self.assertEqual(code, expected, name)
-                self.assertEqual(json.loads(out)["input_sent"], "none")
-                self.assertEqual(self.sends(calls), [], name)
-
-
 class HerdrEmptyStdoutTests(unittest.TestCase):
     """The real herdr() treats empty stdout + exit 0 on pane send-* as success."""
 
@@ -1489,7 +1556,7 @@ class HandoffTests(unittest.TestCase):
         The writer→reader link is asserted against the real writer, so a
         fixture cannot invent a record shape production never produces.
         """
-        fake = AnswerFakeHerdr([], [])
+        fake = _CallRecorder()
 
         def fake_launch(argv: list[str]) -> dict[str, object]:
             if argv[0] == "tab" and argv[1] == "create":
@@ -1565,7 +1632,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(records[-1]["worker_session"], session_id)
 
     def test_handoff_prompt_and_env(self) -> None:
-        fake = AnswerFakeHerdr([], [])
+        fake = _CallRecorder()
 
         def fake_launch(argv: list[str]) -> dict[str, object]:
             if argv[0] == "tab" and argv[1] == "create":
@@ -1601,7 +1668,7 @@ class HandoffTests(unittest.TestCase):
         self.assertNotIn("Worktree:", prompt[3])
 
     def test_handoff_accepts_agy_kind(self) -> None:
-        fake = AnswerFakeHerdr([], [])
+        fake = _CallRecorder()
         agy_dir = Path.home() / ".gemini" / "antigravity-cli"
         agy_dir.mkdir(parents=True, exist_ok=True)
         history = agy_dir / "history.jsonl"
@@ -1718,24 +1785,6 @@ def _message(
 
 def _text_block(text: str) -> dict[str, object]:
     return {"type": "text", "text": text}
-
-
-def _question_call(call_id: str = "question_7_abc") -> dict[str, object]:
-    """A pi `question` tool call, shaped like a real session JSONL record."""
-    return {
-        "type": "toolCall",
-        "id": call_id,
-        "name": "question",
-        "arguments": {
-            "questions": [
-                {
-                    "header": "Commit",
-                    "question": "Commit the staged work?",
-                    "options": [{"label": "Yes, commit", "description": "d"}],
-                }
-            ]
-        },
-    }
 
 
 def _pi_session(value: Path) -> dict[str, object]:

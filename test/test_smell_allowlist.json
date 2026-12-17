@@ -179,6 +179,18 @@
     {
       "fingerprint": "options must have between ${MIN_OPTIONS} and ${MAX_OPTIONS}",
       "reason": "Validation error message wording."
+    },
+    {
+      "fingerprint": "/h/.agent-toolkit/data/question-answers/792b4ded1127585c",
+      "reason": "Pinned hash of a fixed session path: the one value the Python answer writer and the TypeScript question tool must agree on, pinned identically on both sides."
+    },
+    {
+      "fingerprint": "/t/data/question-answers/792b4ded1127585c",
+      "reason": "Pinned hash of a fixed session path: the one value the Python answer writer and the TypeScript question tool must agree on, pinned identically on both sides."
+    },
+    {
+      "fingerprint": "Foreman selected via herdr_queue_runner answer: \"Option 2\"",
+      "reason": "Exact rendered tool result the model reads: it must say the answer came from the foreman, not the user."
     }
   ],
   "pi/test/adversarial-review-tool.test.ts": [
@@ -699,6 +711,10 @@
     {
       "fingerprint": "Spec disposition? Answer: Keep the spec (schema value: keep)",
       "reason": "Exact decision prompt _copilot_answer_text sends after cancelling the picker: the question, the chosen label and the schema value are the data under test, so a looser check would miss a wrong label or value."
+    },
+    {
+      "fingerprint": "Commit the staged work? Answer: Yes, commit",
+      "reason": "Exact fallback prompt sent to the worker after esc: the question and chosen label are the contract under test."
     }
   ],
   "test/test_install.py": [

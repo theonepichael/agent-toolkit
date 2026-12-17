@@ -64,7 +64,6 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`guidance_audit.py`](#agentscriptsguidanceauditpy) | guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs. |
 | [`harness_discovery_check.py`](#agentscriptsharnessdiscoverycheckpy) | SessionStart hook + CLI: detect when a harness's instruction-file discovery behavior changes, without pinning harness versions in the repo. |
 | [`harness_spec.py`](#agentscriptsharnessspecpy) | Declarative harness specification registry. |
-| [`herdr_picker.py`](#agentscriptsherdrpickerpy) | Parse and navigate ``question-tool.ts``'s rendered option picker. |
 | [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items. |
 | [`link_drift_check.py`](#agentscriptslinkdriftcheckpy) | SessionStart hook + CLI: flag when a managed symlink on this machine no longer points where links.toml says it should. |
 | [`link_inspect.py`](#agentscriptslinkinspectpy) | link_inspect.py — link inspection, path classification, drift finding, and the self-contained audit assembly for install.py's ``--check-links`` audit and link_drift_check.py's SessionStart hook. |
@@ -1188,24 +1187,6 @@ Declarative harness specification registry.
   - `assert_feature_coverage(repo_root: Path | None = None) -> None` — Validate that all active harnesses have declared valid implementations for all required features.
 - Tested by: `test/test_agent_toolkit_paths.py`, `test/test_check_toolkit_paths.py`, `test/test_gen_hooks.py`, `test/test_gen_keybinds.py`, `test/test_harness_discovery_check.py`, `test/test_harness_feature_coverage.py`, `test/test_harness_spec.py`, `test/test_herdr_hook_ownership.py`, `test/test_install.py`, `test/test_permission_matrix.py`, `test/test_sessionstart_checks.py`, `test/test_settings_seed_drift_check.py`
 
-### `agent-scripts/herdr_picker.py`
-
-Parse and navigate ``question-tool.ts``'s rendered option picker.
-
-- Installed at: `~/.agent-toolkit/scripts/herdr_picker.py` (all harnesses)
-- Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI: none (library module).
-- Public classes:
-  - `class RenderedOption` — One option line: its 1-based index and its reassembled label.
-  - `class ParsedPicker` — A selection-mode picker: options and the currently highlighted index.
-  - `class EditMode` — An edit-mode picker: options, the OTHER option's index, editor text.
-- Public functions:
-  - `parse_picker(content: str) -> ParsedPicker` — Parse question-tool.ts's rendered picker (plain text, no ANSI).
-  - `match_option(answer: str, options: Sequence[RenderedOption]) -> RenderedOption | None` — Match a free-text answer to a listed option.
-  - `navigation_keys(from_index: int, to_index: int) -> list[str]` — Arrow-key presses to move from one option to another (no trailing enter).
-  - `parse_edit_mode(content: str) -> EditMode | None` — Parse question-tool.ts's edit-mode picker (free-text entry).
-- Tested by: `test/test_herdr_picker.py`
-
 ### `agent-scripts/herdr_queue_runner.py`
 
 Launch supported agents in herdr tabs to work backlog items.
@@ -1246,14 +1227,15 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--elapsed-cap-total` — aggregate elapsed-time cap (seconds) fallback for watched agy agents with unreadable databases
     - `--planning-note-usd` — report a one-line planning note for a watched pi worker whose session spend reaches USD with no file written yet (report-only, acked via --ack-cost)
     - `--ack-cost` — acknowledge a cost/call/elapsed/planning alert by the 'ack' token its report printed (repeatable; needs the cap or flag that produced it)
-  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>]` — answer a Pi picker or a Copilot ask_user call by schema choice or --other
+  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>] [--channel-timeout-s <CHANNEL_TIMEOUT_S>]` — answer a pi question call or a Copilot ask_user call by option, index or --other
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker is parked in (required)
-    - `--option` — match a visible label; for Copilot, an exact schema label or value
+    - `--option` — match a listed option label; for Copilot, an exact schema label or value
     - `--index` — select by 1-based option index
     - `--other` — select the free-text escape option
     - `--text` — free-text to send (only with --other)
-    - `--settle-s` — seconds per wait for the Pi highlight/editor or Copilot cancellation and status (default 5) (default: 5.0)
+    - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
+    - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 2 when agy's transcript cannot be read
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -1269,7 +1251,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `herdr_picker.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1308,9 +1290,10 @@ Launch supported agents in herdr tabs to work backlog items.
   - `copilot_first_write(session_id: str | None) -> CopilotFirstWrite` — Time from one Copilot session's start to its first file write.
   - `build_agent_get_argv(name: str) -> list[str]` — `herdr agent get` argv; the single-agent payload nests under result.agent.
   - `build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]` — `herdr pane send-keys` argv, one key per trailing element.
-  - `build_pane_send_text_argv(pane: str, text: str) -> list[str]` — `herdr pane send-text` argv.
   - `parse_agent_get(listing: dict[str, object]) -> dict[str, str] | None` — Status, pane, tab and pi session path out of a `herdr agent get` envelope.
   - `validate_answer_text(text: str) -> None` — Refuse --text outside the accepted contract (printable ASCII, single spaces, no leading/trailing space, at most 120 chars, not blank).
+  - `answer_channel_dir(session_file: Path | str) -> Path` — The answer directory pi's question tool watches for one session file.
+  - `match_label(answer: str, labels: list[str]) -> int | None` — The 0-based index of the one listed label ``answer`` names, else None.
   - `load_backlog_items() -> list[dict[str, object]]` — Every backlog item, archived ones included, read fresh from the store.
   - `parse_tab_get(listing: dict[str, object]) -> dict[str, object] | None` — Label and pane count out of a `herdr tab get` envelope; None if malformed.
   - `wait_agent_deregistered(name: str, *, retry_advice: str) -> None` — Poll until no live agent carries ``name``, bounded; refuse if it persists.
@@ -2664,7 +2647,6 @@ are copy-once seeds for exactly that reason.
 | `pi/test/permission-gate.test.ts` | not symlinked by `links.toml` |
 | `pi/test/philosophy-header.test.ts` | not symlinked by `links.toml` |
 | `pi/test/question-tool.test.ts` | not symlinked by `links.toml` |
-| `pi/test/render-picker-fixtures.ts` | not symlinked by `links.toml` |
 | `pi/test/ruff-format-on-edit.test.ts` | not symlinked by `links.toml` |
 | `pi/test/script-output.test.ts` | not symlinked by `links.toml` |
 | `pi/test/standup-tool.test.ts` | not symlinked by `links.toml` |

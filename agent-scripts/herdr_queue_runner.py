@@ -97,14 +97,16 @@ hides the ``FOREMAN-HANDOFF`` line entirely. The worker's harness is resolved
 once, from live herdr metadata first and the launch ledger second, so a reused
 pane's older row never answers for the launch running in it now; an agy
 transcript that cannot be read or has an unrecognised shape is a refusal
-(exit 2), never a silent pane fallback. ``answer`` uses the pi
-log to tell an unanswered ``question`` call (exit 6, ``picker_not_in_view``)
-apart from a worker that is simply not showing a picker (exit 3). Both resolve
-the session from the live agent metadata first and the launch ledger second,
-and both treat ``--expect-pane`` as an identity check, not a lookup. For
-Copilot, ``answer`` picks the newest open ``ask_user`` call in ``events.jsonl``,
-cancels it, waits for completion and an unblocked worker, then prompts with the
-operator's decision.
+(exit 2), never a silent pane fallback. ``answer`` never reads the pane: for
+pi it finds the open ``question`` call in the session log and hands the
+decision to the question tool as a file (``<toolkit data>/question-answers/``),
+confirmed by the call's ``toolResult``; a file the tool does not take within
+``--channel-timeout-s`` is withdrawn and the answer falls back to
+esc-then-prompt. Both resolve the session from the live agent metadata first
+and the launch ledger second, and both treat ``--expect-pane`` as an identity
+check, not a lookup. For Copilot, ``answer`` picks the newest open ``ask_user``
+call in ``events.jsonl``, cancels it, waits for completion and an unblocked
+worker, then prompts with the operator's decision.
 
 For a ``launch --slug`` with no ``--cwd``, a pi worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
@@ -154,7 +156,7 @@ Usage:
                              [--ack-cost <token>]...
     herdr_queue_runner.py answer <agent> --expect-pane <pane>
                              (--option <label> | --index <n> | --other --text <text>)
-                             [--settle-s <n>]
+                             [--settle-s <n>] [--channel-timeout-s <n>]
     herdr_queue_runner.py handoff <agent> --expect-pane <pane>
     herdr_queue_runner.py probe --kind {pi,copilot,agy,codex} [--model <model>]
                             [--cwd <cwd>]
@@ -213,7 +215,6 @@ import failure_contract  # noqa: E402
 import foreman_authority  # noqa: E402
 import foreman_queue  # noqa: E402
 import guard_rails  # noqa: E402
-import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
 import work_tracker_storage  # noqa: E402
@@ -2855,15 +2856,17 @@ def worker_session_file(info: dict[str, str], pane: str) -> Path | None:
     return _ledger_session_file(pane)
 
 
-def _handoff_pi_session_file(
+def _newest_pi_session_file(
     info: dict[str, str], record: dict[str, object] | None
 ) -> Path | None:
-    """The pi session file `handoff` may read: live metadata, else the newest row.
+    """The pi session file `handoff` and `answer` may act on.
 
+    Live metadata, else the pane's newest launch row only.
     ``_ledger_session_file`` scans back past a newer row without a
-    ``worker_session``, which can reach an *earlier* launch on a reused pane.
-    `handoff` already has the newest row in hand, so it only ever uses that
-    one (and only when that row is not another harness's).
+    ``worker_session``, which can reach an *earlier* launch on a reused pane;
+    acting on that transcript would answer or cancel a question the current
+    worker never asked. So only the newest row counts, and only when it is
+    not another harness's.
     """
     live = _readable_file(info.get("session_path") or "")
     if live is not None:
@@ -2875,6 +2878,11 @@ def _handoff_pi_session_file(
         return None
     session = record.get("worker_session")
     return _readable_file(session if isinstance(session, str) else "")
+
+
+def _single_path_component(name: str) -> bool:
+    """Whether ``name`` names one entry inside a directory, never a path."""
+    return bool(name) and name not in (".", "..") and not any(c in name for c in "/\\")
 
 
 def copilot_session_dir() -> Path:
@@ -2893,7 +2901,7 @@ def copilot_events_path(session_id: str | None) -> Path | None:
     if not isinstance(session_id, str):
         return None
     ident = session_id.strip()
-    if not ident or ident in (".", "..") or "/" in ident or "\\" in ident:
+    if not _single_path_component(ident):
         return None
     return copilot_session_dir() / ident / "events.jsonl"
 
@@ -3759,8 +3767,8 @@ def _copilot_ask_user_state(
 
 def _copilot_ask_user_records(
     path: Path,
-) -> tuple[dict[str, _CopilotAskUserCall], set[str]]:
-    """Every open/completed ``ask_user`` call in one event log.
+) -> tuple[dict[str, _CopilotAskUserCall], dict[str, dict[str, object]]]:
+    """Every open ``ask_user`` call, and each completed one's completion record.
 
     A line the shared reader cannot turn into a JSON object raises
     :class:`_CopilotEventError` here instead of being skipped (as
@@ -3770,7 +3778,7 @@ def _copilot_ask_user_records(
     wrong question. An I/O failure propagates to the caller.
     """
     open_questions: dict[str, _CopilotAskUserCall] = {}
-    completions: set[str] = set()
+    completions: dict[str, dict[str, object]] = {}
     with _open_copilot_events(path) as events:
         for event in events:
             record = event.record
@@ -3796,12 +3804,12 @@ def _copilot_ask_user_records(
                     raise _CopilotEventError("ask_user start has malformed schema")
                 open_questions.pop(call_id, None)
                 open_questions[call_id] = _CopilotAskUserCall(call_id, message, schema)
-                completions.discard(call_id)
+                completions.pop(call_id, None)
             elif event_type == "tool.execution_complete":
                 call_id = _copilot_tool_call_id(record, data)
                 if call_id is not None:
                     open_questions.pop(call_id, None)
-                    completions.add(call_id)
+                    completions[call_id] = record
     return open_questions, completions
 
 
@@ -3813,6 +3821,29 @@ def _open_copilot_ask_user(path: Path) -> _CopilotAskUserCall | None:
 def _copilot_completion(path: Path, call_id: str) -> bool:
     _, completions = _copilot_ask_user_records(path)
     return call_id in completions
+
+
+def _copilot_cancelled(path: Path, call_id: str) -> bool:
+    """Whether ``call_id`` completed by cancellation, not by an answer.
+
+    Read from the completion record Copilot writes: ``elicitation_action``
+    ``cancel`` (current schema form), ``outcome`` ``dismissed`` (the older
+    choice form) or a failed call. Anything else counts as answered, so
+    the foreman never prompts over a person's choice.
+    """
+    record = _copilot_ask_user_records(path)[1].get(call_id)
+    if record is None:
+        return False
+    data = record.get("data")
+    data = data if isinstance(data, dict) else {}
+    telemetry = _copilot_event_field(record, data, "toolTelemetry")
+    properties = telemetry.get("properties") if isinstance(telemetry, dict) else None
+    properties = properties if isinstance(properties, dict) else {}
+    return (
+        properties.get("elicitation_action") == "cancel"
+        or properties.get("outcome") == "dismissed"
+        or _copilot_event_field(record, data, "success") is False
+    )
 
 
 def _copilot_choice_options(
@@ -3928,14 +3959,23 @@ def _session_handoff_line(path: Path) -> str | None:
     return found
 
 
-def _has_open_question_call(path: Path) -> bool:
-    """True when the session's last assistant message holds an unanswered question call.
+@dataclass(frozen=True)
+class _PiQuestionCall:
+    """An unanswered pi ``question`` tool call, read from the session log."""
 
-    The last assistant message overall is authoritative: a later turn with no
-    ``question`` call means the question is behind us. Only that message's call
-    ids are matched, and any matching ``toolResult`` anywhere in the file closes
-    one — a submitted answer, a cancel (``details.cancelled``) and an error
-    alike.
+    call_id: str
+    questions: object  # the call's ``arguments.questions``, validated on use
+
+
+def _open_pi_question(path: Path) -> _PiQuestionCall | None:
+    """The question call the worker's picker shows now, if any.
+
+    That is the first unfinished call in the session's last assistant
+    message, when it is a ``question`` call. The last assistant message
+    overall is authoritative: a later turn with no ``question`` call means
+    the question is behind us. Any ``toolResult`` for a call anywhere in the
+    file finishes it -- a submitted answer, a cancel (``details.cancelled``)
+    and an error alike.
     """
     last_assistant: dict[str, object] | None = None
     answered: set[str] = set()
@@ -3948,19 +3988,39 @@ def _has_open_question_call(path: Path) -> bool:
             if isinstance(call_id, str):
                 answered.add(call_id)
     if last_assistant is None:
-        return False
+        return None
     content = last_assistant.get("content")
     if not isinstance(content, list):
-        return False
-    call_ids = [
-        block["id"]
-        for block in content
-        if isinstance(block, dict)
-        and block.get("type") == "toolCall"
-        and block.get("name") == "question"
-        and isinstance(block.get("id"), str)
-    ]
-    return any(call_id not in answered for call_id in call_ids)
+        return None
+    for block in content:
+        if not (
+            isinstance(block, dict)
+            and block.get("type") == "toolCall"
+            and block.get("id") not in answered
+        ):
+            continue
+        # pi runs one message's calls in order: a question behind an earlier
+        # unfinished call (a bash permission prompt, say) is not on screen yet.
+        if block.get("name") != "question" or not isinstance(block.get("id"), str):
+            return None
+        arguments = block.get("arguments")
+        questions = arguments.get("questions") if isinstance(arguments, dict) else None
+        return _PiQuestionCall(block["id"], questions)
+    return None
+
+
+def _pi_tool_result(path: Path, call_id: str) -> dict[str, object] | None:
+    """The ``toolResult`` message for ``call_id`` in a pi session log, if any."""
+    found: dict[str, object] | None = None
+    for body in _iter_session_messages(path):
+        if body.get("role") == "toolResult" and body.get("toolCallId") == call_id:
+            found = body
+    return found
+
+
+def _result_details(result: dict[str, object] | None) -> dict[str, object]:
+    details = result.get("details") if result is not None else None
+    return details if isinstance(details, dict) else {}
 
 
 # ── foreman `answer` ────────────────────────────────────────────────────────
@@ -3977,11 +4037,6 @@ def build_agent_get_argv(name: str) -> list[str]:
 def build_pane_send_keys_argv(pane: str, keys: list[str]) -> list[str]:
     """`herdr pane send-keys` argv, one key per trailing element."""
     return ["pane", "send-keys", pane, *keys]
-
-
-def build_pane_send_text_argv(pane: str, text: str) -> list[str]:
-    """`herdr pane send-text` argv."""
-    return ["pane", "send-text", pane, text]
 
 
 def _agent_get_record(listing: dict[str, object]) -> dict[str, object] | None:
@@ -4041,56 +4096,6 @@ def _answer_outcome(code: int, result: str, input_sent: str, reason: str) -> NoR
     raise SystemExit(code)
 
 
-def _verify_blocked(agent: str, pane: str, identity: list[str], input_sent: str) -> str:
-    """Re-check status/pane/picker identity before a mutation; return visible text.
-
-    ``input_sent`` is what this invocation has already delivered, so a failure
-    after navigation or text is reported as exit 4 (not safe to retry blindly),
-    not exit 3 (safe to retry).
-    """
-    listing = herdr(build_agent_get_argv(agent))
-    info = parse_agent_get(listing)
-    code = 4 if input_sent != "none" else 3
-    if info is None:
-        raise AnswerOutcome(
-            code,
-            "needs_manual",
-            input_sent,
-            f"agent get for {agent!r} returned no recognizable status",
-        )
-    if info["status"] != "blocked":
-        raise AnswerOutcome(
-            code,
-            "needs_manual",
-            input_sent,
-            f"agent {agent!r} is {info['status']!r}, not blocked",
-        )
-    if info["pane"] != pane:
-        raise AnswerOutcome(
-            code,
-            "needs_manual",
-            input_sent,
-            f"pane is {info['pane']!r}, expected {pane!r}",
-        )
-    content = read_pane_text(pane, source="visible")
-    parsed = herdr_picker.parse_picker(content)
-    if not parsed.options:
-        raise AnswerOutcome(
-            code,
-            "needs_manual",
-            input_sent,
-            "no question-tool picker in the visible pane",
-        )
-    if [o.label for o in parsed.options] != identity:
-        raise AnswerOutcome(
-            code,
-            "needs_manual",
-            input_sent,
-            "picker identity changed since the last read",
-        )
-    return content
-
-
 def _poll_until(
     predicate: Callable[[], bool], timeout_s: float, poll_interval: float = 0.2
 ) -> bool:
@@ -4112,13 +4117,121 @@ def _send(argv: list[str], input_sent: str) -> None:
         raise
 
 
-def _visible_editor_text(pane: str) -> str:
-    parsed = herdr_picker.parse_edit_mode(read_pane_text(pane, source="visible"))
-    return "".join(parsed.editor_text_lines) if parsed else ""
+def _cancel_then_prompt(
+    agent: str,
+    pane: str,
+    *,
+    harness: str,
+    log_name: str,
+    read_errors: tuple[type[Exception], ...],
+    question_open: Callable[[], bool],
+    completed: Callable[[], bool],
+    cancelled: Callable[[], bool],
+    live_info: Callable[[], dict[str, str] | None],
+    receipt_kind: str,
+    receipt_log: Path,
+    prompt: str,
+    settle_s: float,
+) -> NoReturn:
+    """Cancel an open question with esc, then send the decision as a prompt.
 
+    The path for an answer that cannot reach the question tool as data: every
+    Copilot ``ask_user`` call, and a pi question whose answer channel went
+    untaken. The worker's own log confirms each step before the next input,
+    and finally that the prompt arrived.
+    """
+    try:
+        still_open = question_open()
+    except read_errors as exc:
+        _answer_outcome(3, "needs_manual", "none", f"could not read {log_name}: {exc}")
+    if not still_open:
+        _answer_outcome(
+            3, "needs_manual", "none", f"{harness} question changed before cancellation"
+        )
+    try:
+        info = live_info()
+    except RefusedError as exc:
+        _answer_outcome(3, "needs_manual", "none", str(exc))
+    if info is None or info["status"] != "blocked":
+        _answer_outcome(
+            3,
+            "needs_manual",
+            "none",
+            f"{harness} worker identity or blocked state changed before cancellation",
+        )
 
-def _has_text_entry(content: str) -> bool:
-    return herdr_picker.parse_edit_mode(content) is not None
+    input_sent = "none"
+    _send(build_pane_send_keys_argv(pane, ["esc"]), input_sent)
+    input_sent = "navigation"
+    try:
+        done = _poll_until(completed, settle_s)
+        was_cancelled = done and cancelled()
+    except read_errors as exc:
+        _answer_outcome(
+            4, "needs_manual", input_sent, f"could not read {log_name}: {exc}"
+        )
+    if not done:
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            f"{harness} did not complete the pending question",
+        )
+    if not was_cancelled:
+        _answer_outcome(
+            5,
+            "answered_elsewhere",
+            input_sent,
+            f"the {harness} question was answered, not cancelled; no prompt sent",
+        )
+
+    try:
+        ready = _poll_until(
+            lambda: (now := live_info()) is not None and now["status"] != "blocked",
+            settle_s,
+        )
+    except RefusedError as exc:
+        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+    except read_errors as exc:
+        _answer_outcome(
+            4, "needs_manual", input_sent, f"could not read {log_name}: {exc}"
+        )
+    if not ready:
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            f"{harness} worker remained blocked after cancellation",
+        )
+    try:
+        final_info = live_info()
+    except RefusedError as exc:
+        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+    if final_info is None or final_info["status"] == "blocked":
+        _answer_outcome(
+            4,
+            "needs_manual",
+            input_sent,
+            f"{harness} worker state changed before the follow-up prompt",
+        )
+    try:
+        baseline = PromptReceiptBaseline(
+            kind=receipt_kind, files=(_prompt_receipt_file_baseline(receipt_log),)
+        )
+    except RefusedError as exc:
+        _answer_outcome(4, "needs_manual", input_sent, str(exc))
+    _send(["agent", "prompt", agent, prompt], input_sent)
+    try:
+        confirm_session_prompt_receipt(
+            kind=receipt_kind,
+            tab=pane,
+            prompt=prompt,
+            baseline=baseline,
+            timeout_s=settle_s,
+        )
+    except RefusedError as exc:
+        _answer_outcome(5, "submitted_unconfirmed", "submitted", str(exc))
+    _answer_outcome(0, "ok", "submitted", f"decision prompt recorded in {log_name}")
 
 
 def _copilot_answer_text(
@@ -4190,98 +4303,359 @@ def _answer_copilot_question(
     question: _CopilotAskUserCall,
     prompt: str,
     settle_s: float,
-) -> None:
-    try:
-        current_question = _open_copilot_ask_user(path)
-    except (OSError, _CopilotEventError) as exc:
-        _answer_outcome(
-            3, "needs_manual", "none", f"could not read Copilot events.jsonl: {exc}"
-        )
-    if current_question is None or current_question.call_id != question.call_id:
-        _answer_outcome(
-            3, "needs_manual", "none", "Copilot question changed before cancellation"
-        )
+) -> NoReturn:
+    def question_open() -> bool:
+        current = _open_copilot_ask_user(path)
+        return current is not None and current.call_id == question.call_id
 
-    try:
-        live_info = _copilot_live_info(agent, pane, session_id)
-    except RefusedError as exc:
-        _answer_outcome(3, "needs_manual", "none", str(exc))
-    if live_info is None or live_info["status"] != "blocked":
+    _cancel_then_prompt(
+        agent,
+        pane,
+        harness="Copilot",
+        log_name="Copilot events.jsonl",
+        read_errors=(OSError, _CopilotEventError),
+        question_open=question_open,
+        completed=lambda: _copilot_completion(path, question.call_id),
+        cancelled=lambda: _copilot_cancelled(path, question.call_id),
+        live_info=lambda: _copilot_live_info(agent, pane, session_id),
+        receipt_kind="copilot",
+        receipt_log=path,
+        prompt=prompt,
+        settle_s=settle_s,
+    )
+
+
+# ── pi: the question tool's answer channel ──────────────────────────────────
+#
+# pi's question tool (pi/extensions/question-tool.ts) takes the foreman's
+# decision as a file, so `answer` never reads the picker back off the screen:
+# one directory per session, one ``<toolCallId>.json`` per call, renamed to
+# ``.taken`` when the tool accepts it or replaced by ``.rejected`` (holding
+# the reason) when it refuses it. The session log's ``toolResult`` confirms
+# the answer. A file nobody takes within --channel-timeout-s (a worker on an
+# older extension, a non-TUI session) is withdrawn and the esc-then-prompt
+# path above carries the decision instead.
+
+ANSWER_CHANNEL_TIMEOUT_S = 10.0
+# The free-text entry question-tool.ts appends to every option list.
+PI_OTHER_LABEL = "Something else (type it)"
+# A fragment shorter than this never matches by containment.
+MIN_PARTIAL_ANSWER = 3
+
+
+def answer_channel_dir(session_file: Path | str) -> Path:
+    """The answer directory pi's question tool watches for one session file.
+
+    Keyed by the first 16 hex digits of sha256 over the session file path as
+    pi reports it. question-tool.ts computes the same, and both test suites
+    pin it to one literal example.
+    """
+    return agent_toolkit_paths.path_for("question-answers") / _short_hash(
+        str(session_file)
+    )
+
+
+def _is_word_char(ch: str | None) -> bool:
+    return ch is not None and ch.isalnum()
+
+
+def _contains_as_word(haystack: str, needle: str) -> bool:
+    """True when ``needle`` appears in ``haystack`` bounded by non-alphanumerics."""
+    start = 0
+    while True:
+        at = haystack.find(needle, start)
+        if at == -1:
+            return False
+        end = at + len(needle)
+        before = haystack[at - 1] if at > 0 else None
+        after = haystack[end] if end < len(haystack) else None
+        if not _is_word_char(before) and not _is_word_char(after):
+            return True
+        start = at + 1
+
+
+def match_label(answer: str, labels: list[str]) -> int | None:
+    """The 0-based index of the one listed label ``answer`` names, else None.
+
+    Case-insensitive exact match first, then a whole-word fragment, then a
+    fragment ignoring whitespace. No match or more than one is None: this
+    never guesses.
+    """
+    needle = answer.strip().lower()
+    if not needle:
+        return None
+    lowered = [label.strip().lower() for label in labels]  # pi shows them trimmed
+    exact = [i for i, label in enumerate(lowered) if label == needle]
+    if len(exact) == 1:
+        return exact[0]
+    if len(needle) < MIN_PARTIAL_ANSWER:
+        return None
+    partial = [i for i, label in enumerate(lowered) if _contains_as_word(label, needle)]
+    if len(partial) == 1:
+        return partial[0]
+    squeezed = re.sub(r"\s+", "", needle)
+    loose = [
+        i for i, label in enumerate(lowered) if squeezed in re.sub(r"\s+", "", label)
+    ]
+    if len(loose) == 1:
+        return loose[0]
+    return None
+
+
+def _pi_question_specs(call: _PiQuestionCall) -> list[tuple[str, list[str]]]:
+    """Each question's text and option labels; exit 3 on a call it cannot read."""
+    specs: list[tuple[str, list[str]]] = []
+    questions = call.questions
+    if isinstance(questions, list) and questions:
+        for spec in questions:
+            options = spec.get("options") if isinstance(spec, dict) else None
+            text = spec.get("question") if isinstance(spec, dict) else None
+            labels = (
+                [o.get("label") for o in options if isinstance(o, dict)]
+                if isinstance(options, list)
+                else []
+            )
+            if (
+                not isinstance(text, str)
+                or not labels
+                or not all(isinstance(label, str) for label in labels)
+                or len(labels) != len(options)
+            ):
+                break
+            specs.append((text, labels))
+        else:
+            return specs
+    _answer_outcome(
+        3, "needs_manual", "none", "the open question call has no readable options"
+    )
+
+
+def _pi_decision(
+    args: argparse.Namespace, specs: list[tuple[str, list[str]]]
+) -> tuple[list[dict[str, object]] | None, str]:
+    """The answer-file entries (None when only a prompt can carry it) and the
+    prompt text the fallback sends."""
+    if len(specs) > 1:
+        if args.other:
+            return None, args.text
         _answer_outcome(
             3,
             "needs_manual",
             "none",
-            "Copilot worker identity or blocked state changed before cancellation",
+            f"the question call asks {len(specs)} questions; state the whole "
+            'decision with --other --text "<decision>"',
+        )
+    question, labels = specs[0]
+    if args.other:
+        return [{"selected": [], "custom": args.text}], args.text
+    if args.option is not None:
+        if args.option.strip().casefold() == PI_OTHER_LABEL.casefold():
+            _answer_outcome(
+                3, "needs_manual", "none", "select the free-text escape via --other"
+            )
+        index = match_label(args.option, labels)
+        if index is None:
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                f"--option {args.option!r} matched no listed option (or was ambiguous)",
+            )
+    else:
+        if args.index == len(labels) + 1:
+            _answer_outcome(
+                3, "needs_manual", "none", "select the free-text escape via --other"
+            )
+        if not 1 <= args.index <= len(labels):
+            _answer_outcome(
+                3, "needs_manual", "none", f"--index {args.index} is out of range"
+            )
+        index = args.index - 1
+    label = labels[index]
+    return [{"selected": [label], "custom": None}], f"{question}\nAnswer: {label}"
+
+
+def _answer_via_channel(
+    session: Path,
+    call: _PiQuestionCall,
+    entries: list[dict[str, object]],
+    *,
+    channel_timeout_s: float,
+    settle_s: float,
+) -> None:
+    """Hand the decision to the question tool; return only if it went untaken.
+
+    Every other outcome exits: answered through the channel (0), answered
+    by someone else first (5), taken but not confirmed in the log (5), or
+    rejected by the tool (3, with its reason).
+    """
+    directory = answer_channel_dir(session)
+    answer_file = directory / f"{call.call_id}.json"
+    taken = directory / f"{call.call_id}.taken"
+    rejected = directory / f"{call.call_id}.rejected"
+
+    def settle() -> str | None:
+        result = _pi_tool_result(session, call.call_id)
+        if result is not None:
+            if _result_details(result).get("answeredBy") == "foreman":
+                _answer_outcome(
+                    0, "ok", "channel", "answered through the question tool"
+                )
+            _answer_outcome(
+                5,
+                "answered_elsewhere",
+                "none",
+                "the question was answered before the foreman's answer was taken",
+            )
+        if rejected.exists():
+            return "rejected"
+        if taken.exists():
+            return "taken"
+        return None
+
+    payload = {
+        "version": 1,
+        "toolCallId": call.call_id,
+        "answeredBy": "foreman",
+        "answers": entries,
+    }
+    try:
+        try:
+            # Atomic, so the question tool never reads half a file.
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            for stale in (taken, rejected):  # left by a killed earlier run
+                stale.unlink(missing_ok=True)
+            cli_common.atomic_write_text(answer_file, json.dumps(payload), mode=0o600)
+        except OSError as exc:
+            _answer_outcome(
+                3, "needs_manual", "none", f"could not write the answer file: {exc}"
+            )
+        state: str | None = None
+
+        def look() -> bool:
+            nonlocal state
+            state = settle()
+            return state is not None
+
+        if not _poll_until(look, channel_timeout_s):
+            try:
+                answer_file.unlink()
+            except FileNotFoundError:
+                # Taken or rejected between the last look and the withdrawal,
+                # or removed by someone else: then nobody took it.
+                state = settle()
+                if state is None:
+                    return
+            except OSError as exc:
+                _answer_outcome(
+                    5,
+                    "submitted_unconfirmed",
+                    "channel",
+                    f"could not withdraw the untaken answer file: {exc}",
+                )
+            else:
+                return
+        if state == "rejected":
+            try:
+                reason = rejected.read_text(encoding="utf-8").strip()
+            except OSError as exc:
+                reason = f"(reason unreadable: {exc})"
+            _answer_outcome(
+                3,
+                "needs_manual",
+                "none",
+                f"the question tool rejected the answer: {reason}",
+            )
+        # Taken: the tool result follows as soon as pi logs it.
+        _poll_until(
+            lambda: _pi_tool_result(session, call.call_id) is not None, settle_s
+        )
+        settle()
+        _answer_outcome(
+            5,
+            "submitted_unconfirmed",
+            "channel",
+            "the question tool took the answer, but its result is not in the session log",
+        )
+    finally:
+        # Best effort: a failed cleanup must not hide the outcome above.
+        with contextlib.suppress(OSError):
+            for leftover in (answer_file, taken, rejected):
+                leftover.unlink(missing_ok=True)
+            directory.rmdir()
+
+
+def _pi_live_info(agent: str, pane: str, session: Path) -> dict[str, str] | None:
+    listing = herdr(build_agent_get_argv(agent))
+    info = parse_agent_get(listing)
+    if (
+        info is None
+        or info["status"] not in ("blocked", "working", "idle", "done")
+        or _live_worker_harness(_agent_get_record(listing)) != "pi"
+        or info["pane"] != pane
+        or _newest_pi_session_file(info, _ledger_record(pane)) != session
+    ):
+        return None
+    return info
+
+
+def _answer_pi_question(
+    args: argparse.Namespace, agent: str, pane: str, info: dict[str, str]
+) -> NoReturn:
+    session = _newest_pi_session_file(info, _ledger_record(pane))
+    if session is None:
+        _answer_outcome(3, "needs_manual", "none", "no pi session log for this worker")
+    call = _open_pi_question(session)
+    if call is None:
+        _answer_outcome(
+            3, "needs_manual", "none", "no open question call in the worker's session"
+        )
+    if not _single_path_component(call.call_id):
+        # The id names the answer file; one with a separator would escape it.
+        _answer_outcome(
+            3, "needs_manual", "none", f"question call id {call.call_id!r} is unsafe"
+        )
+    entries, prompt = _pi_decision(args, _pi_question_specs(call))
+    if entries is not None:
+        _answer_via_channel(
+            session,
+            call,
+            entries,
+            channel_timeout_s=args.channel_timeout_s,
+            settle_s=args.settle_s,
         )
 
-    input_sent = "none"
-    _send(build_pane_send_keys_argv(pane, ["esc"]), input_sent)
-    input_sent = "navigation"
-    try:
-        completed = _poll_until(
-            lambda: _copilot_completion(path, question.call_id),
-            settle_s,
-        )
-    except (OSError, _CopilotEventError) as exc:
-        _answer_outcome(
-            4, "needs_manual", input_sent, f"could not read Copilot events.jsonl: {exc}"
-        )
-    if not completed:
-        _answer_outcome(
-            4,
-            "needs_manual",
-            input_sent,
-            "Copilot did not complete the pending question",
-        )
+    def question_open() -> bool:
+        current = _open_pi_question(session)
+        return current is not None and current.call_id == call.call_id
 
-    try:
-        ready = _poll_until(
-            lambda: (
-                (info := _copilot_live_info(agent, pane, session_id)) is not None
-                and info["status"] != "blocked"
-            ),
-            settle_s,
-        )
-    except OSError as exc:
-        _answer_outcome(
-            4, "needs_manual", input_sent, f"could not read Copilot events.jsonl: {exc}"
-        )
-    except (RefusedError, _CopilotEventError) as exc:
-        _answer_outcome(4, "needs_manual", input_sent, str(exc))
-    if not ready:
-        _answer_outcome(
-            4,
-            "needs_manual",
-            input_sent,
-            "Copilot worker remained blocked after cancellation",
-        )
-    try:
-        final_info = _copilot_live_info(agent, pane, session_id)
-    except RefusedError as exc:
-        _answer_outcome(4, "needs_manual", input_sent, str(exc))
-    if final_info is None or final_info["status"] == "blocked":
-        _answer_outcome(
-            4,
-            "needs_manual",
-            input_sent,
-            "Copilot worker state changed before the follow-up prompt",
-        )
-    _send(["agent", "prompt", agent, prompt], input_sent)
-    input_sent = "submitted"
-    _answer_outcome(0, "ok", input_sent, "decision prompt sent")
+    _cancel_then_prompt(
+        agent,
+        pane,
+        harness="pi",
+        log_name="the pi session log",
+        read_errors=(OSError,),
+        question_open=question_open,
+        completed=lambda: _pi_tool_result(session, call.call_id) is not None,
+        cancelled=lambda: (
+            _result_details(_pi_tool_result(session, call.call_id)).get("cancelled")
+            is True
+        ),
+        live_info=lambda: _pi_live_info(agent, pane, session),
+        receipt_kind="pi",
+        receipt_log=session,
+        prompt=prompt,
+        settle_s=args.settle_s,
+    )
 
 
 def _run_answer(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
     agent = args.agent
     pane = args.expect_pane
-    settle_s = args.settle_s
 
     if args.other:
         validate_answer_text(args.text)
-        text = args.text
-
-    input_sent = "none"
 
     listing = herdr(build_agent_get_argv(agent))
     info = parse_agent_get(listing)
@@ -4334,210 +4708,37 @@ def _run_answer(args: argparse.Namespace) -> None:
             )
         prompt = _copilot_answer_text(args, question)
         _answer_copilot_question(
-            agent, pane, events_file, session_id, question, prompt, settle_s
+            agent, pane, events_file, session_id, question, prompt, args.settle_s
         )
-        return
-    known_other_harness = live_agent is not None and (
-        _is_pi_agent(live_agent) or _is_agy_agent(live_agent)
-    )
-    if (
-        not live_copilot
-        and not known_other_harness
-        and record is not None
-        and record.get("worker_harness") == "copilot"
-    ):
+    harness = _worker_harness(live_agent, record)
+    if harness == "copilot":  # from the ledger only: the live check above failed
         _answer_outcome(
             3,
             "needs_manual",
             "none",
             "live harness metadata is unavailable for the Copilot launch record",
         )
-
-    content = read_pane_text(pane, source="visible")
-    picker = herdr_picker.parse_picker(content)
-    edit = herdr_picker.parse_edit_mode(content)
-
-    # A previous answer attempt may have left the worker already in edit mode
-    # with text in the editor. Drive it directly rather than re-navigating.
-    if edit is not None:
-        if not args.other:
-            _answer_outcome(
-                3,
-                "needs_manual",
-                "none",
-                "worker is already in free-text edit mode; use --other --text, or "
-                "drive selection mode from a fresh picker",
-            )
-        identity = [o.label for o in edit.options]
-        if not edit.complete:
-            _answer_outcome(
-                4, "needs_manual", "none", "editor is scrolled or not fully visible"
-            )
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_text_argv(pane, text), input_sent)
-        input_sent = "text"
-        text_settled = _poll_until(
-            lambda: (
-                re.sub(r"\s+", "", _visible_editor_text(pane))
-                == re.sub(r"\s+", "", text)
-            ),
-            settle_s,
-        )
-        if not text_settled:
-            _answer_outcome(
-                4, "needs_manual", "text", "editor text never matched --text"
-            )
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_keys_argv(pane, ["enter"]), input_sent)
-        input_sent = "submitted"
-        _finish_answer(pane, input_sent, settle_s)
-        return
-
-    if not picker.options:
-        session = worker_session_file(info, pane)
-        if session is not None and _has_open_question_call(session):
-            _answer_outcome(
-                6,
-                "picker_not_in_view",
-                "none",
-                "an unanswered question call is open in the worker's session, but "
-                "no picker parses from the visible pane",
-            )
+    if harness != "pi":
         _answer_outcome(
-            3, "needs_manual", "none", "no question-tool picker in the visible pane"
+            3,
+            "needs_manual",
+            "none",
+            f"answer drives pi and Copilot questions; this worker runs {harness!r}",
         )
-    identity = [o.label for o in picker.options]
-    selected = picker.selected_index
-    if selected is None:
-        _answer_outcome(3, "needs_manual", "none", "picker has no highlighted option")
-
-    if args.other:
-        target = next(
-            (
-                option
-                for option in picker.options
-                if option.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold()
-            ),
-            None,
-        )
-        if target is None:
-            _answer_outcome(
-                3, "needs_manual", "none", "free-text escape option not present"
-            )
-    elif args.option is not None:
-        target = herdr_picker.match_option(args.option, picker.options)
-        if target is None:
-            _answer_outcome(
-                3,
-                "needs_manual",
-                "none",
-                f"--option {args.option!r} matched no listed option (or was ambiguous)",
-            )
-        if target.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold():
-            _answer_outcome(
-                3, "needs_manual", "none", "select the free-text escape via --other"
-            )
-    else:
-        target = next((o for o in picker.options if o.index == args.index), None)
-        if target is None:
-            _answer_outcome(
-                3, "needs_manual", "none", f"--index {args.index} is out of range"
-            )
-        if target.label.casefold() == herdr_picker.OTHER_OPTION_LABEL.casefold():
-            _answer_outcome(
-                3, "needs_manual", "none", "select the free-text escape via --other"
-            )
-
-    # Navigate to the target (arrows only, no Enter).
-    arrows = herdr_picker.navigation_keys(selected, target.index)
-    if arrows:
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_keys_argv(pane, arrows), input_sent)
-        input_sent = "navigation"
-        settled = _poll_until(
-            lambda: (
-                herdr_picker.parse_picker(
-                    read_pane_text(pane, source="visible")
-                ).selected_index
-                == target.index
-            ),
-            settle_s,
-        )
-        if not settled:
-            _answer_outcome(
-                4, "needs_manual", "navigation", "highlight never settled on the target"
-            )
-
-    if args.other:
-        # Enter edit mode, then verify completeness before sending text.
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_keys_argv(pane, ["enter"]), input_sent)
-        input_sent = "navigation"
-        in_edit = _poll_until(
-            lambda: _has_text_entry(read_pane_text(pane, source="visible")),
-            settle_s,
-        )
-        if not in_edit:
-            _answer_outcome(
-                4, "needs_manual", "navigation", "picker never entered edit mode"
-            )
-        edit = herdr_picker.parse_edit_mode(read_pane_text(pane, source="visible"))
-        if edit is None or not edit.complete:
-            _answer_outcome(
-                4,
-                "needs_manual",
-                "navigation",
-                "editor is scrolled or not fully visible",
-            )
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_text_argv(pane, text), input_sent)
-        input_sent = "text"
-        text_settled = _poll_until(
-            lambda: (
-                re.sub(r"\s+", "", _visible_editor_text(pane))
-                == re.sub(r"\s+", "", text)
-            ),
-            settle_s,
-        )
-        if not text_settled:
-            _answer_outcome(
-                4, "needs_manual", "text", "editor text never matched --text"
-            )
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_keys_argv(pane, ["enter"]), input_sent)
-        input_sent = "submitted"
-    else:
-        _verify_blocked(agent, pane, identity, input_sent)
-        _send(build_pane_send_keys_argv(pane, ["enter"]), input_sent)
-        input_sent = "submitted"
-
-    _finish_answer(pane, input_sent, settle_s)
-
-
-def _finish_answer(pane: str, input_sent: str, settle_s: float) -> None:
-    """Post-submit check: the picker identity must be gone; then report ok."""
-    cleared = _poll_until(
-        lambda: (
-            not herdr_picker.parse_picker(
-                read_pane_text(pane, source="visible")
-            ).options
-        ),
-        settle_s,
-    )
-    if not cleared:
-        _answer_outcome(
-            5, "submitted_unconfirmed", "submitted", "picker still visible after submit"
-        )
-    _answer_outcome(0, "ok", input_sent, "submitted")
+    _answer_pi_question(args, agent, pane, info)
 
 
 def cmd_answer(args: argparse.Namespace) -> None:
-    """Answer a Pi picker or a Copilot ask_user call using its schema or --other.
+    """Answer a pi question picker or a Copilot ask_user call.
 
-    Exit codes: 0 ok, 2 refused (herdr-level), 3 needs_manual with nothing sent,
-    4 needs_manual after navigation or Pi editor text was sent, 5 submitted but
-    unconfirmed (the Pi picker persisted), 6 ``picker_not_in_view`` for an
-    unanswered Pi question call hidden from the visible pane.
+    pi gets the decision as data through its question tool's answer channel,
+    with esc-then-prompt as the fallback when the channel goes untaken;
+    Copilot always takes esc-then-prompt. Exit codes: 0 ok, 2 refused
+    (herdr-level), 3 needs_manual with nothing sent, 4 needs_manual after
+    esc was sent, 5 the answer may not have landed (``answered_elsewhere``
+    when someone else answered first, or ``submitted_unconfirmed`` when the
+    tool took it, or the prompt was sent, but the worker's log never
+    recorded it).
     """
     try:
         _run_answer(args)
@@ -4596,7 +4797,7 @@ def _run_handoff(args: argparse.Namespace) -> None:
     events: Path | None = None
     agy_transcript: Path | None = None
     if harness == "pi":
-        session = _handoff_pi_session_file(info, record)
+        session = _newest_pi_session_file(info, record)
     elif harness == "copilot":
         # Copilot keeps its handoff in its own per-session event log, named by
         # the session id the launch assigned. A copied live session id must
@@ -6254,7 +6455,8 @@ def main() -> None:
 
     answer = sub.add_parser(
         "answer",
-        help="answer a Pi picker or a Copilot ask_user call by schema choice or --other",
+        help="answer a pi question call or a Copilot ask_user call by option, "
+        "index or --other",
     )
     answer.add_argument("agent", help="the worker's herdr agent name")
     answer.add_argument(
@@ -6262,7 +6464,7 @@ def main() -> None:
     )
     answer.add_argument(
         "--option",
-        help="match a visible label; for Copilot, an exact schema label or value",
+        help="match a listed option label; for Copilot, an exact schema label or value",
     )
     answer.add_argument("--index", type=int, help="select by 1-based option index")
     answer.add_argument(
@@ -6273,8 +6475,15 @@ def main() -> None:
         "--settle-s",
         type=float,
         default=5.0,
-        help="seconds per wait for the Pi highlight/editor or Copilot cancellation "
-        "and status (default 5)",
+        help="seconds per wait for a cancellation, the worker's status, or the "
+        "pi tool result once the answer is taken (default 5)",
+    )
+    answer.add_argument(
+        "--channel-timeout-s",
+        type=_positive_finite,
+        default=ANSWER_CHANNEL_TIMEOUT_S,
+        help="seconds to wait for pi's question tool to take the answer before "
+        "falling back to esc-then-prompt (default 10)",
     )
     answer.set_defaults(func=cmd_answer)
 
