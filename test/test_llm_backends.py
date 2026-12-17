@@ -20,7 +20,7 @@ import time
 import unittest
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, redirect_stderr
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,6 +32,7 @@ import agent_toolkit_paths  # noqa: E402
 import cli_common
 import llm_backends
 import migration_lock  # noqa: E402
+import quota_status  # noqa: E402
 
 LayoutError = agent_toolkit_paths.LayoutError
 
@@ -2567,6 +2568,135 @@ class CodexBackendTests(unittest.TestCase):
         msg = str(cm.exception)
         self.assertNotIn("--dangerously-skip-permissions", msg)
         self.assertIn("auto-denied", msg)
+
+
+class CodexQuotaClassificationTests(_LogPathRedirected):
+    """A failing codex run whose account is at its limit must raise
+    BackendQuotaError, record error_kind="quota", and reach the longer
+    real-reset cooldown — through the real run_codex path, with the quota
+    source faked."""
+
+    @pytest.mark.regression(
+        "codex-quota-classification-reachable",
+        "AttributeError: module 'llm_backends' does not have the attribute "
+        "'_codex_account_at_limit'",
+    )
+    def test_failing_codex_run_at_limit_records_quota_and_extends_cooldown(
+        self,
+    ) -> None:
+        with (
+            patch.object(
+                llm_backends, "_codex_account_at_limit", return_value=True
+            ),
+            patch.object(
+                llm_backends,
+                "_run_command",
+                return_value=(1, "", "account quota exhausted"),
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendQuotaError):
+                llm_backends.run_codex("prompt", model=None, timeout=60)
+
+        record = _read_jsonl(self.log_path)[0]
+        self.assertEqual(record["backend"], "codex")
+        self.assertEqual(record["error_kind"], "quota")
+
+        # The recorded quota outcome now reaches the real-reset cooldown:
+        # the override extends the guessed 15-minute window to the faked
+        # one-hour reset.
+        ts = cli_common.parse_utc_timestamp(record["ts"])
+        assert ts is not None
+        now = ts + timedelta(seconds=60)
+        with patch.object(
+            llm_backends, "_real_reset_remaining_seconds", return_value=3600
+        ):
+            remaining = llm_backends._quota_cooldown_remaining_seconds(
+                "codex", now=now, path=self.log_path
+            )
+        self.assertEqual(remaining, 3600)
+
+    def test_failing_codex_run_not_at_limit_stays_ordinary_error(self) -> None:
+        with (
+            patch.object(
+                llm_backends, "_codex_account_at_limit", return_value=False
+            ),
+            patch.object(
+                llm_backends,
+                "_run_command",
+                return_value=(1, "", "some other failure"),
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendError) as cm:
+                llm_backends.run_codex("prompt", model=None, timeout=60)
+        self.assertNotIsInstance(cm.exception, llm_backends.BackendQuotaError)
+
+    def test_failing_codex_run_unknown_limit_stays_ordinary_error(self) -> None:
+        with (
+            patch.object(
+                llm_backends, "_codex_account_at_limit", return_value=None
+            ),
+            patch.object(
+                llm_backends,
+                "_run_command",
+                return_value=(1, "", "some other failure"),
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendError) as cm:
+                llm_backends.run_codex("prompt", model=None, timeout=60)
+        self.assertNotIsInstance(cm.exception, llm_backends.BackendQuotaError)
+
+    _USABLE_CREDITS_SNAPSHOT = {
+        "rateLimits": {
+            "rateLimitReachedType": "rate_limit_reached",
+            "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1797556435},
+            "secondary": {"usedPercent": 50, "windowDurationMins": 10080, "resetsAt": 1798050468},
+            "credits": {"hasCredits": True, "unlimited": False, "balance": "2215.43"},
+            "spendControlReached": False,
+        }
+    }
+
+    @pytest.mark.regression(
+        "codex-usable-credits-not-quota",
+        "AssertionError: BackendQuotaError('codex account quota exhausted') is "
+        "an instance of <class 'llm_backends.BackendQuotaError'>",
+    )
+    def test_usable_credits_snapshot_stays_ordinary_error(self) -> None:
+        # The real-account state from send-back 2: reached type and primary at
+        # 100%, but usable credits and no spend-control block — codex still
+        # works, so a failing run is an ordinary error, not quota.
+        with (
+            patch.object(
+                quota_status, "_drive_codex", return_value=self._USABLE_CREDITS_SNAPSHOT
+            ),
+            patch.object(
+                llm_backends,
+                "_run_command",
+                return_value=(1, "", "account quota exhausted"),
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendError) as cm:
+                llm_backends.run_codex("prompt", model=None, timeout=60)
+        self.assertNotIsInstance(cm.exception, llm_backends.BackendQuotaError)
+
+    def test_no_credits_snapshot_raises_quota_error(self) -> None:
+        snapshot = {
+            "rateLimits": {
+                "rateLimitReachedType": "rate_limit_reached",
+                "primary": {"usedPercent": 100},
+                "credits": {"hasCredits": False, "unlimited": False, "balance": "0"},
+                "spendControlReached": False,
+            }
+        }
+        with (
+            patch.object(quota_status, "_drive_codex", return_value=snapshot),
+            patch.object(
+                llm_backends,
+                "_run_command",
+                return_value=(1, "", "account quota exhausted"),
+            ),
+        ):
+            with self.assertRaises(llm_backends.BackendQuotaError):
+                llm_backends.run_codex("prompt", model=None, timeout=60)
 
 
 class GroundedModeTests(unittest.TestCase):

@@ -1724,6 +1724,13 @@ def _backend_failure(
             exc = BackendError(
                 f"{prefix}: {cli_common.redacted_excerpt(detail, max_chars=budget)}"
             )
+    elif backend == "codex" and _codex_account_at_limit():
+        # A codex call that already failed, whose account is now at its rate
+        # limit (a structured rateLimitReachedType / an exhausted window from
+        # the live quota source, not vendor error wording). The original
+        # failure detail stays on ``.detail`` below; only the raised type
+        # changes so the cooldown telemetry records ``error_kind="quota"``.
+        exc = BackendQuotaError("codex account quota exhausted")
     else:
         budget = limit or cli_common.DEFAULT_EXCERPT_MAX_CHARS
         exc = BackendError(
@@ -2719,6 +2726,27 @@ def _real_reset_remaining_seconds(backend: str, now: datetime) -> int | None:
         return None
 
 
+def _codex_account_at_limit() -> bool | None:
+    """Whether the codex account is at its rate limit, or None if unknown.
+
+    Consulted only after a codex call has already failed, never on success.
+    The source is the quota_status codex adapter (a live app-server read);
+    any failure — import, spawn, timeout, or an unrecognized shape — returns
+    None so the original failure stays an ordinary BackendError. Never
+    raises.
+    """
+    try:
+        import quota_status  # lazy: no import cost off the codex failure path
+    except Exception:  # noqa: BLE001 — a missing helper must not hide the error
+        return None
+    try:
+        return quota_status.codex_account_at_limit(
+            timeout=_QUOTA_COOLDOWN_CONSULT_TIMEOUT_S
+        )
+    except Exception:  # noqa: BLE001 — the classifier never hides the error
+        return None
+
+
 def _quota_health_backends(
     *,
     now: datetime | None = None,
@@ -2862,7 +2890,9 @@ def run_codex(
 
     Raises:
         BackendError: If the process exits nonzero, fails to produce output,
-            or emits fatal error events.
+            or emits fatal error events. When the account is at its rate
+            limit, this is the ``BackendQuotaError`` subclass (a structured
+            quota signal, so the cooldown telemetry records it).
     """
     check_prompt_size(prompt)
     kwargs: dict[str, object] = {}
@@ -2881,7 +2911,10 @@ def run_codex(
         returncode, stdout, stderr = _run_command(cmd, timeout)
         if returncode != 0:
             raise _backend_failure(
-                f"codex exited {returncode}", stderr=stderr, stdout=stdout
+                f"codex exited {returncode}",
+                stderr=stderr,
+                stdout=stdout,
+                backend="codex",
             )
         messages: list[str] = []
         for line in stdout.splitlines():
@@ -2904,7 +2937,7 @@ def run_codex(
         if stripped:
             return stripped
         raise _backend_failure(
-            "no text output from codex", stderr=stderr, stdout=stdout
+            "no text output from codex", stderr=stderr, stdout=stdout, backend="codex"
         )
 
 

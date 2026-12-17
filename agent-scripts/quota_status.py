@@ -525,6 +525,51 @@ def _read_codex(
     return _codex_buckets(result)
 
 
+def codex_account_at_limit(
+    *,
+    spawn: Callable[[], subprocess.Popen[str]] = _spawn_codex,
+    timeout: float = _CODEX_TIMEOUT_S,
+) -> bool | None:
+    """Whether the codex account is at its rate limit, or None if unknown.
+
+    Reads the app-server rateLimits snapshot once. An account whose credits
+    are usable — ``credits.hasCredits`` or ``credits.unlimited`` is True and
+    ``spendControlReached`` is not True — is not at its limit and answers
+    False. Credits absent or null means no credits, so the reached type
+    (``rateLimitReachedType``) or an exhausted window (``usedPercent >= 100``)
+    decides. A ``credits`` value of an unrecognised shape, or a snapshot the
+    source does not answer or whose shape cannot be mapped, answers None.
+    Never raises.
+    """
+    try:
+        result = _drive_codex(spawn=spawn, timeout=timeout)
+    except Exception:  # noqa: BLE001 — a classifier must never raise
+        return None
+    if not isinstance(result, dict):
+        return None
+    rate_limits = result.get("rateLimits")
+    if not isinstance(rate_limits, dict):
+        return None
+    credits = rate_limits.get("credits")
+    if credits is not None:
+        if not isinstance(credits, dict):
+            return None  # unrecognised credits shape
+        has_credits = credits.get("hasCredits")
+        unlimited = credits.get("unlimited")
+        spend_control = rate_limits.get("spendControlReached")
+        if (has_credits is True or unlimited is True) and spend_control is not True:
+            return False  # usable credits: the account is not at its limit
+    if rate_limits.get("rateLimitReachedType") is not None:
+        return True
+    for key in ("primary", "secondary"):
+        window = rate_limits.get(key)
+        if isinstance(window, dict):
+            used = window.get("usedPercent")
+            if isinstance(used, int) and not isinstance(used, bool) and used >= 100:
+                return True
+    return False
+
+
 # ── claude adapter (statusline sidecar) ─────────────────────────────────
 
 

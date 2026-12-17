@@ -1679,6 +1679,7 @@ quota_status.py — report every harness's account quota as one JSON shape.
 - Public classes:
   - `class QuotaState(StrEnum)` — Failure states for quota_status's CLI boundary.
 - Public functions:
+  - `codex_account_at_limit(*, spawn: Callable[[], subprocess.Popen[str]] = _spawn_codex, timeout: float = _CODEX_TIMEOUT_S) -> bool | None` — Whether the codex account is at its rate limit, or None if unknown.
   - `soonest_reset_remaining_seconds(backend: str, now: datetime, *, spawn: Callable[[], subprocess.Popen[str]] = _spawn_codex, timeout: float = _CODEX_TIMEOUT_S) -> int | None` — Seconds until ``backend``'s binding quota window resets, or None.
   - `build_parser() -> argparse.ArgumentParser`
 - Tested by: `test/test_llm_backends.py`, `test/test_quota_status.py`

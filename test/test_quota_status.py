@@ -240,6 +240,120 @@ class CodexBucketTests(unittest.TestCase):
             quota_status._codex_buckets(result)
 
 
+class CodexAtLimitTests(unittest.TestCase):
+    """codex_account_at_limit: the structured "at its limit" classifier."""
+
+    def test_reached_type_returns_true(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={"rateLimits": {"rateLimitReachedType": "rate_limit_reached"}},
+        ):
+            self.assertTrue(quota_status.codex_account_at_limit())
+
+    def test_exhausted_window_returns_true(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {
+                    "primary": {"usedPercent": 100},
+                    "secondary": {"usedPercent": 50},
+                }
+            },
+        ):
+            self.assertTrue(quota_status.codex_account_at_limit())
+
+    def test_not_at_limit_returns_false(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {"rateLimitReachedType": None, "primary": {"usedPercent": 45}}
+            },
+        ):
+            self.assertFalse(quota_status.codex_account_at_limit())
+
+    def test_unknown_source_returns_none(self) -> None:
+        with patch.object(quota_status, "_drive_codex", return_value=None):
+            self.assertIsNone(quota_status.codex_account_at_limit())
+
+    def test_drive_failure_returns_none(self) -> None:
+        def fail(**k):
+            raise quota_status.QuotaFormatError("drift")
+
+        with patch.object(quota_status, "_drive_codex", side_effect=fail):
+            self.assertIsNone(quota_status.codex_account_at_limit())
+
+    def test_usable_credits_returns_false_despite_reached_type(self) -> None:
+        # The observed real-account state: rateLimitReachedType set and primary
+        # at 100%, but hasCredits true and spendControlReached false — the
+        # account still works, so it is not at its limit.
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {
+                    "rateLimitReachedType": "rate_limit_reached",
+                    "primary": {"usedPercent": 100},
+                    "credits": {"hasCredits": True, "unlimited": False, "balance": "2215.43"},
+                    "spendControlReached": False,
+                }
+            },
+        ):
+            self.assertFalse(quota_status.codex_account_at_limit())
+
+    def test_unlimited_credits_returns_false(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {
+                    "rateLimitReachedType": "rate_limit_reached",
+                    "credits": {"hasCredits": False, "unlimited": True, "balance": None},
+                    "spendControlReached": False,
+                }
+            },
+        ):
+            self.assertFalse(quota_status.codex_account_at_limit())
+
+    def test_no_credits_with_reached_type_returns_true(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {
+                    "rateLimitReachedType": "rate_limit_reached",
+                    "credits": {"hasCredits": False, "unlimited": False, "balance": "0"},
+                    "spendControlReached": False,
+                }
+            },
+        ):
+            self.assertTrue(quota_status.codex_account_at_limit())
+
+    def test_spend_control_reached_blocks_usable_credits(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={
+                "rateLimits": {
+                    "rateLimitReachedType": "rate_limit_reached",
+                    "credits": {"hasCredits": True, "unlimited": False, "balance": "1.0"},
+                    "spendControlReached": True,
+                }
+            },
+        ):
+            self.assertTrue(quota_status.codex_account_at_limit())
+
+    def test_unrecognised_credits_shape_returns_none(self) -> None:
+        with patch.object(
+            quota_status,
+            "_drive_codex",
+            return_value={"rateLimits": {"rateLimitReachedType": "rate_limit_reached", "credits": "not-an-object"}},
+        ):
+            self.assertIsNone(quota_status.codex_account_at_limit())
+
+
 class ClaudeReadTests(unittest.TestCase):
     def _write(self, record: dict, td: str) -> Path:
         path = Path(td) / "sidecar.json"
