@@ -438,6 +438,16 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
                     failure_contract.shared_next_step_violations(module._ADVICE), []
                 )
 
+        import foreman_land
+
+        self.assertEqual(
+            set(foreman_land._ADVICE),
+            set(foreman_land.LandState) | set(foreman_land.MutantState) | shared,
+        )
+        self.assertEqual(
+            failure_contract.shared_next_step_violations(foreman_land._ADVICE), []
+        )
+
     def test_generator_advice_covers_states(self) -> None:
         shared = {
             failure_contract.SharedState.USAGE,

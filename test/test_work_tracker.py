@@ -7167,6 +7167,47 @@ class RunEvidenceTestCase(BacklogFixture):
             work_tracker.cmd_run(_args(id="gt-item", command=["false"], timeout=60))
         self.assertEqual(self._read_runs()[0]["exit_code"], 3)
 
+    def test_run_result_file_writes_json_on_success(self):
+        self.write_items([make_item("gt-item")])
+        result_path = Path(self.tmpdir) / "result.json"
+        with patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=0))):
+            work_tracker.cmd_run(
+                _args(
+                    id="gt-item",
+                    command=["true"],
+                    timeout=60,
+                    result_file=str(result_path),
+                )
+            )
+        data = json.loads(result_path.read_text())
+        self.assertEqual(data["item"], "gt-item")
+        self.assertEqual(data["exit_code"], 0)
+        self.assertIs(data["appended"], True)
+        self.assertEqual(data["command"], "true")
+        self.assertIn("run_id", data)
+
+    def test_run_result_file_reflects_failed_child_and_unappended(self):
+        self.write_items([make_item("gt-item")])
+        result_path = Path(self.tmpdir) / "result.json"
+        with (
+            patch("subprocess.run", MagicMock(return_value=MagicMock(returncode=7))),
+            patch(
+                "work_tracker_storage.append_run_record",
+                MagicMock(return_value=False),
+            ),
+        ):
+            work_tracker.cmd_run(
+                _args(
+                    id="gt-item",
+                    command=["sh", "-c", "exit 7"],
+                    timeout=60,
+                    result_file=str(result_path),
+                )
+            )
+        data = json.loads(result_path.read_text())
+        self.assertEqual(data["exit_code"], 7)
+        self.assertIs(data["appended"], False)
+
     def test_run_records_timeout_as_timed_out_evidence(self):
         self.write_items([make_item("gt-item")])
         err = io.StringIO()

@@ -68,6 +68,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "copilot_author_model.py",
         "foreman_authority.py",
         "foreman_queue.py",
+        "foreman_land.py",
         "harness_discovery_check.py",
         "harness_spec.py",
         "herdr_queue_runner.py",
@@ -151,7 +152,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 63, f"expected 63 script links, got {len(script_links)}"
+    assert len(script_links) == 64, f"expected 64 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

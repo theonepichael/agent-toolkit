@@ -241,6 +241,10 @@ src = "agent-scripts/foreman_queue.py"
 dest = "~/.agent-toolkit/scripts/foreman_queue.py"
 
 [[link]]
+src = "agent-scripts/foreman_land.py"
+dest = "~/.agent-toolkit/scripts/foreman_land.py"
+
+[[link]]
 src = "agent-scripts/agy_workspace_trust.py"
 dest = "~/.agent-toolkit/scripts/agy_workspace_trust.py"
 

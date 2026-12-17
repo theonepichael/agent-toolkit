@@ -49,6 +49,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`failure_contract.py`](#agentscriptsfailurecontractpy) | Shared failure-state contract for agent-run scripts. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
 | [`foreman_authority.py`](#agentscriptsforemanauthoritypy) | The operator's written grant for an unattended foreman run. |
+| [`foreman_land.py`](#agentscriptsforemanlandpy) | foreman_land.py — the foreman's landing and mutant checks as one command. |
 | [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its park ledger. |
 | [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
@@ -550,7 +551,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_generator_failure_cli.py`, `test/test_grill_footer.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_gen_interfaces.py`, `test/test_generator_failure_cli.py`, `test/test_grill_footer.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -582,6 +583,44 @@ The operator's written grant for an unattended foreman run.
   - `check(run: str, slug: str, actions: Iterable[str], *, now: datetime | None = None) -> dict[str, object]` — Return the record when it covers every action for ``slug``; else refuse.
   - `revoke(run: str) -> Path` — Delete the grant for ``run``; refuse when there is none.
 - Tested by: `test/test_foreman_authority.py`, `test/test_migration_lock_adoption.py`
+
+### `agent-scripts/foreman_land.py`
+
+foreman_land.py — the foreman's landing and mutant checks as one command.
+
+- Installed at: `~/.agent-toolkit/scripts/foreman_land.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): The foreman's landing and mutant checks as one command.
+  - `--quiet/-q`
+  - `--verbose/-v`
+- Subcommands:
+  - `land <slug> --sha <reviewed> --agent <agent> --pane <pane> --coverage <file> --verifier-token-file <file> [--evidence <cmd>] [--worktree <path>]` — land a reviewed item
+    - `--sha` (required)
+    - `--agent` (required)
+    - `--pane` (required)
+    - `--coverage` (required)
+    - `--verifier-token-file` (required)
+  - `mutants --worktree <path> --tests <file> --mutant <MUTANT>` — run a mutation check
+    - `--worktree` (required)
+    - `--tests` (required)
+    - `--mutant` (required)
+- Filesystem constants:
+  - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
+- Explicit exit codes: `1`, `2`
+- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-refused`, `run-result-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `worktree_provenance.py`
+- Public classes:
+  - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.
+  - `class MutantState(StrEnum)` — Failure states for ``mutants``'s script-level boundary.
+  - `class ToolPaths` — Executable paths ``land`` shells out to, injectable for tests.
+- Public functions:
+  - `default_tool_paths() -> ToolPaths`
+  - `foreman_dir() -> Path`
+  - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
+  - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
+  - `build_parser() -> argparse.ArgumentParser`
+- Subcommand handlers: `cmd_land`, `cmd_mutants`
+- Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/foreman_queue.py`
 
@@ -2006,10 +2045,11 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
     - `--allow` — override exactly one finding with a recorded reason (repeatable; no blanket bypass)
   - `cited-by <path>` — report items whose related_files cites each path (read-only; exit 0/1/2, or 75 on a migration-lock refusal)
     - `paths` — candidate path(s) to check for citations (files or directories) (nargs: +)
-  - `run <slug|N> [--if-rev <N>] [--timeout SECONDS] [--cwd PATH] -- <command...>` — execute a command and record it as run evidence for an item
+  - `run <slug|N> [--if-rev <N>] [--timeout SECONDS] [--cwd PATH] [--result-file PATH] -- <command...>` — execute a command and record it as run evidence for an item
     - `--if-rev` — required when <id> is numeric; get the current value from render/list/show immediately before this call
     - `--timeout` — kill the command after this many seconds (default: 1800) (default: 1800.0)
     - `--cwd` — working directory for the command (default: the item's own worktree; else a related repo's main checkout only when it is on the item's merge target with the work merged; else refuse. With no related repo, the session cwd)
+    - `--result-file` — write the run result as JSON to PATH (run_id, item, command, exit_code, timed_out, started_at, duration_s, cwd, appended, head); written on every path a result exists, including appended=false and a timed-out command
     - `command` — command to execute and record (everything after --; no shell) (nargs: *)
   - `runs <slug|N>` — list recorded run evidence for an item
   - `machine-id [--repair]` — print this machine's id; --repair fixes a missing or invalid id file
@@ -2969,6 +3009,13 @@ named doc, not regenerating this file.
 | `opencode/skills/grill-me/SKILL.md` | OK |
 | `opencode/skills/spec/SKILL.md` | OK |
 | `pi/skills/grill-me/SKILL.md` | OK |
+
+### `foreman_land.py`
+
+| Doc | Status |
+| --- | --- |
+| `claude/commands/foreman.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
 
 ### `gen_adversarial_review.py`
 

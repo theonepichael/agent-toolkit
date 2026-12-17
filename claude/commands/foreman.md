@@ -662,55 +662,56 @@ unattended runs park on conflicts (step 9). Also run at least one negative or mu
 change's own check must reject with a non-zero exit; a mutant counts as caught
 only when its test actually ran and failed, not when collection, setup or a
 missing file errors, and a check that passes, or fails for an unrelated
-reason, sends it back. Run
+reason, sends it back. Run the mutant check with the command:
+`python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --worktree <worktree>
+--tests <file>... --mutant <file> <old> <new> [--mutant ...]` — it applies each
+mutant to a throwaway copy and exits non-zero if any mutant is not caught. Run
 `python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
 and keep every `CI on` line that is not green for your report to the operator: it
-never blocks the landing. Only then fast-forward merge and push.
+never blocks the landing. Only then run the landing command.
 
-Before removing the worktree, run `git -C <worktree> status --ignored --short`.
-If any ignored file sits under a provenance root the repo declares in
-`.guard-rails.json`, confirm a byte-identical copy exists in the main checkout
-(`cmp -s <worktree>/<file> <main>/<file>`) — or stop and ask before removing,
-so cited evidence is not deleted with the worktree. Then remove the worktree
-and delete the branch. Before
-gate-pass, run
+Before the landing command, run
 `python3 ~/.agent-toolkit/scripts/work_tracker.py contract-touch <slug> --repo <path> --range <merge-base>..HEAD`
 after the rebase (and re-run it against the merge target) so any
 contract-file change in the branch — including earlier commits and anything
-the rebase introduces — is caught. Then record `work_tracker.py run` evidence,
-`gate-pass <slug> '{"coverage": {...}}' --verifier-token-file <path>` (pass
-the token-file path, never the token value), `review`, and `approve`. After
-`approve` marks the item done and the digest has been read and relayed (or
-confirmed absent), delete the item's own files under `~/.agent-toolkit/data/foreman/` — its exact
-`<slug>-<purpose>` files and `<slug>/` subdirectory, `.lock` siblings and the
-digest included; match exact names, never a `<slug>-*` glob (longer slugs
-share the prefix), and never a file of an item not done. Before deleting,
-collect the exact candidate names and run
-`python3 ~/.agent-toolkit/scripts/work_tracker.py cited-by <candidates...>`: delete
-them all on exit 0; keep and mention any candidate an open (not done or obe)
-item cites on exit 1; delete nothing and report on any other exit. A run-named watch-state file
-and its `.lock` stay until every item it covers is done and its watcher has
-exited. Before deleting a watch-state file, confirm each worker's
-agent-to-session link is already recorded in
-`~/.agent-toolkit/data/launch_log.jsonl` — `herdr_queue_runner watch` backfills every
-worker's session id there on first sight, keyed by pane, not the truncated
-agent name; keep the file if a link is unrecoverable (the worker's most
-recent launch-log entry for its pane is missing, still null, or carries a
-different session id than the watch state). Last,
-close the worker's tab — every time, unprompted (a leftover tab from this run
-whose item is closed, worktree removed and agent gone is closed without asking
-too, with `herdr tab close <tab_id>`: `close` needs a live agent):
+the rebase introduces — is caught. Then run the command, which records the
+evidence commands, gate-passes, fast-forwards, pushes, reviews and approves:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py close <agent> --expect-pane <pane>
+python3 ~/.agent-toolkit/scripts/foreman_land.py land <slug> --sha <reviewed> \
+    --agent <agent> --pane <pane> --coverage <file> \
+    --verifier-token-file <path> --evidence '<cmd>' [--evidence '<cmd>' ...]
 ```
 
-`<pane>` is the pane from the launch JSON. It refuses, closing nothing,
-unless the item is closed (done or obe), the agent is idle or done, and the tab holds only
-that worker's pane. Never close at the FOREMAN-HANDOFF line: a send-back
-still needs the live worker. A classifier denial goes to the operator once
-(step 1); `--force` waives only the item and status checks and is the
-operator's call. Without `--handoff`, worker behaviour is unchanged.
+`--sha` is the reviewed commit; `--coverage` is a `{"coverage": {...}}` file
+whose `run:<N>` slots the command fills with the recorded run ids in
+`--evidence` order (a `manual:<note>` value passes through). Single-quote each
+`--evidence` value so `$(...)` reaches bash unexpanded, and a pipeline inside
+an `--evidence` command must carry its own `set -o pipefail`. The command
+refuses unless the main checkout is on the merge target and the worktree HEAD
+is the reviewed commit; it records each `--evidence` command through
+`work_tracker.py run` and stops before anything is pushed if any command exits
+non-zero. It gate-passes with the token-file path (never the token value),
+fast-forwards and pushes, then reviews and approves. Each step stops the
+command on failure with a footer naming the step reached and a safe next step;
+after a push it never tells you to undo the push. After approve the command cleans up: it deletes the item's own files under
+`~/.agent-toolkit/data/foreman/` — its exact `<slug>-<purpose>` files and `<slug>/`
+subdirectory, `.lock` siblings and the digest included, matched by exact name,
+never a `<slug>-*` glob — only when `cited-by` exits 0 (on exit 1 it keeps and
+reports the cited candidates, on any other exit it deletes nothing), then
+removes the worktree and branch (never `-D`) and closes the worker's tab
+(never `--force`). Before removing the worktree it runs the provenance check:
+an ignored file under a `.guard-rails.json` provenance root must be
+byte-identical in the main checkout, so cited evidence is never deleted with
+the worktree. A run-named watch-state file and its `.lock` stay until every
+item it covers is done and its watcher has exited; before deleting a
+watch-state file, confirm each worker's agent-to-session link is recorded in
+`~/.agent-toolkit/data/launch_log.jsonl` (`herdr_queue_runner watch` backfills it on
+first sight, keyed by pane, not the truncated agent name), and keep the file
+if a link is unrecoverable. Never close at the FOREMAN-HANDOFF line: a
+send-back still needs the live worker. A leftover tab from this run whose item
+is closed, worktree removed and agent gone is closed without asking too, with
+`herdr tab close <tab_id>`. Without `--handoff`, worker behaviour is unchanged.
 
 **Writing into a worker's worktree.** The worker's claim stops the
 foreman's file-edit tools there, but not its shell: Bash writes are not
@@ -827,13 +828,14 @@ stops the run.
    read the digest first (offers for the report; design-fork offer parks,
    step 5) → rebase (conflict parks, step 5) → suite and cited commands, then a
    mutant, each run directly and judged by its own exit status
-   (`work_tracker.py run` exits 0 whatever its child did; use it afterwards,
-   only to record the passing commands for gate-pass; step 6's mutant rule
-   applies) →
+   (step 6's mutant rule applies) →
    `contract-touch` on the rebased range and against the merge target →
    `authority check ... --action merge push gate-pass approve cleanup` →
-   `ci_status.py` (step 6) → fast-forward + push → gate-pass, review,
-   approve → cleanup (step 6). Keep
+   `ci_status.py` (step 6) → `foreman_land.py land <slug> --sha <reviewed>
+   --agent <agent> --pane <pane> --coverage <file> --verifier-token-file
+   <path> --evidence '<cmd>' ...` (step 6's command: it records the passing
+   commands, gate-passes, fast-forwards, pushes, reviews, approves, cleans up
+   and closes the tab). Keep
    the worktree until approve succeeds.
 5. **Park** with `herdr_queue_runner.py park --run <run> --slug <slug>
    --reason <why>`, leave its worker idle at its gate, keep its slug in
@@ -870,10 +872,13 @@ stops the run.
 [resume preflight](#resume-preflight) in step 8, reconcile against git and
 the tracker, then run `authority check` for the actions the next step
 needs; a refusal stops the run with the item's state named in the handoff.
-An item already on `origin/<merge target>` but not approved continues at
-gate-pass; a local-only fast-forward continues at push, after step 6's `ci_status.py`; any earlier phase
-restarts its landing from the rebase. Parked items stay parked until the
-operator runs `unpark`.
+An item already on `origin/<merge target>` but not approved, and a local-only
+fast-forward, each continue by completing the remaining steps manually via
+`work_tracker.py`/`herdr_queue_runner.py` — never by re-running
+`foreman_land.py land`, whose preflight refuses once the item is approved or
+the worktree is gone. The landing command's failure footer names the step it
+reached; follow it from there. Any earlier phase restarts its landing from the
+rebase. Parked items stay parked until the operator runs `unpark`.
 
 ## 10. Relationship to other skills
 

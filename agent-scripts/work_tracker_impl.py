@@ -4447,6 +4447,28 @@ def cmd_run(args: argparse.Namespace) -> None:
             "see the error above",
             file=sys.stderr,
         )
+    result_file = getattr(args, "result_file", None)
+    if result_file:
+        cli_common.atomic_write_text(
+            Path(result_file),
+            json.dumps(
+                {
+                    "run_id": res.run_id,
+                    "item": res.item,
+                    "command": res.command,
+                    "exit_code": res.exit_code,
+                    "timed_out": res.timed_out,
+                    "started_at": res.started_at,
+                    "duration_s": res.duration_s,
+                    "cwd": res.cwd,
+                    "appended": res.appended,
+                    "head": res.head,
+                },
+                sort_keys=True,
+            )
+            + "\n",
+            mode=0o600,
+        )
 
 
 def cmd_machine_id(args: argparse.Namespace) -> None:
@@ -5795,6 +5817,18 @@ def build_parser() -> argparse.ArgumentParser:
             "worktree; else a related repo's main checkout only when it is on "
             "the item's merge target with the work merged; else refuse. With no "
             "related repo, the session cwd)"
+        ),
+    )
+    p.add_argument(
+        "--result-file",
+        type=str,
+        default=None,
+        metavar="PATH",
+        help=(
+            "write the run result as JSON to PATH (run_id, item, command, "
+            "exit_code, timed_out, started_at, duration_s, cwd, appended, head); "
+            "written on every path a result exists, including appended=false and "
+            "a timed-out command"
         ),
     )
     p.add_argument(

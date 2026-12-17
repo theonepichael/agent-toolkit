@@ -730,3 +730,17 @@ def test_enforce_foreman_authority_and_queue_writes_exit_75(
         assert "Traceback" not in err
         assert err.splitlines()[0].startswith("[herdr_queue_runner] ")
         assert_lock_footer(err, "herdr_queue_runner", "migration-lock")
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_foreman_land_deletion_takes_the_migration_scope(exclusive_holder, tmp_path):
+    """foreman_land deletes its foreman artifacts under the migration scope:
+    while the installer's move holds the exclusive lock, the shared scope
+    refuses (MigrationLockBusy) and deletes nothing."""
+    import foreman_land
+
+    target = tmp_path / "atk-x-digest.json"
+    target.write_text("{}\n", encoding="utf-8")
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        foreman_land._delete_files_under_lock([target])
+    assert target.exists()

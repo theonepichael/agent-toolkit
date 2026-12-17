@@ -321,6 +321,10 @@ PROMPT_ON_PURPOSE: dict[str, str] = {
         "Regenerates generated adversarial-review copies across harness "
         "directories and writes repository files."
     ),
+    "foreman_land.py": (
+        "land merges, pushes, deletes foreman files and executes arbitrary "
+        "--evidence shell commands; it keeps a prompt."
+    ),
 }
 
 
