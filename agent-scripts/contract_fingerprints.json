@@ -266,6 +266,7 @@
     "arg scaffold --repo-root: \u2014 repo root to scan (default: this checkout)",
     "arg scaffold directory: \u2014 repo-relative directory path to scaffold",
     "exit codes: 2",
+    "failure states: [[\"bad-config\", false], [\"checkout-not-found\", false], [\"interrupted\", false], [\"invalid-input\", false], [\"no-doc-set\", false], [\"scaffold-conflict\", false], [\"unclassified\", false], [\"usage\", false]]",
     "handler check: ",
     "handler mark-reviewed: ",
     "handler scaffold: Scaffold a rubric-compliant `AGENTS.md` and paired `CLAUDE.md` symlink under `<repo_root>/<directory>`.",

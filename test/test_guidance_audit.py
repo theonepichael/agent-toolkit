@@ -1215,6 +1215,237 @@ class CliParsingTestCase(unittest.TestCase):
         self.assertIsNone(args.subcommand)
 
 
+class FailureContractTestCase(unittest.TestCase):
+    """CLI boundary and library-silence tests for guidance_audit's failure contract."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo = Path(self.tmpdir) / "repo"
+        _init_repo(self.repo)
+        (self.repo / "README.md").write_text("# Readme\n\n## Intro\n\nSee `MISSING.md`.\n")
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir)
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(sys, "argv", ["guidance_audit.py", *argv]),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            try:
+                rg.main()
+            except SystemExit as exc:
+                code = exc.code if isinstance(exc.code, int) else 1
+            else:
+                code = 0
+        return code, out.getvalue(), err.getvalue()
+
+    def _assert_footer(self, err: str, expected_state: str) -> str:
+        lines = err.splitlines()
+        self.assertGreaterEqual(len(lines), 2, f"missing footer in stderr: {err!r}")
+        self.assertTrue(
+            lines[-2].startswith("[guidance_audit] next: "),
+            f"missing next line: {lines[-2]!r}",
+        )
+        self.assertEqual(lines[-1], f"[guidance_audit] reason={expected_state}")
+        self.assertEqual(err.count("[guidance_audit] reason="), 1)
+        self.assertEqual(err.count("[guidance_audit] next:"), 1)
+        self.assertNotIn("fallback=", err)
+        return lines[-2]
+
+    def test_no_doc_set_footer_and_recovery_tokens(self) -> None:
+        for argv in (
+            ["check", "--repo-root", str(self.repo)],
+            ["mark-reviewed", "README.md", "Intro", "--repo-root", str(self.repo)],
+        ):
+            with self.subTest(argv=argv[0]):
+                code, _out, err = self._run_cli(argv)
+                self.assertEqual(code, 2)
+                next_line = self._assert_footer(err, "no-doc-set")
+                # Pins the two recovery actions an agent acts on from the footer alone.
+                self.assertIn("--doc-set agent-toolkit", next_line)
+                self.assertIn("not configured", next_line)
+                self.assertIn("stop", next_line)
+
+    def test_other_exit_2_causes_never_emit_no_doc_set(self) -> None:
+        missing_root = Path(self.tmpdir) / "does-not-exist"
+        bad_cfg_repo = Path(self.tmpdir) / "bad-cfg"
+        bad_cfg_repo.mkdir()
+        (bad_cfg_repo / rg.EXTERNAL_CONFIG_FILENAME).write_text("not [valid toml\n")
+
+        cfg_repo = Path(self.tmpdir) / "configured"
+        _init_repo(cfg_repo)
+        (cfg_repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\n'
+        )
+        (cfg_repo / "README.md").write_text("# Readme\n\n## Intro\n\nBody.\n")
+        conflict_dir = cfg_repo / "pkg"
+        conflict_dir.mkdir()
+        (conflict_dir / "CLAUDE.md").write_text("regular file\n")
+
+        cases: list[tuple[str, list[str], str]] = [
+            ("bad-toml", ["check", "--repo-root", str(bad_cfg_repo)], "bad-config"),
+            ("missing-root-check", ["check", "--repo-root", str(missing_root)], "invalid-input"),
+            (
+                "missing-root-mark",
+                ["mark-reviewed", "README.md", "Intro", "--repo-root", str(missing_root)],
+                "invalid-input",
+            ),
+            (
+                "conflict-doc-set",
+                ["check", "--repo-root", str(cfg_repo), "--doc-set", "agent-toolkit"],
+                "invalid-input",
+            ),
+            (
+                "missing-doc",
+                ["mark-reviewed", "NOPE.md", "Intro", "--repo-root", str(cfg_repo)],
+                "invalid-input",
+            ),
+            (
+                "missing-heading",
+                ["mark-reviewed", "README.md", "Nope", "--repo-root", str(cfg_repo)],
+                "invalid-input",
+            ),
+            ("scaffold-root", ["scaffold", ".", "--repo-root", str(cfg_repo)], "invalid-input"),
+            (
+                "scaffold-traversal",
+                ["scaffold", "../escape", "--repo-root", str(cfg_repo)],
+                "invalid-input",
+            ),
+            (
+                "scaffold-conflict",
+                ["scaffold", "pkg", "--repo-root", str(cfg_repo)],
+                "scaffold-conflict",
+            ),
+            ("unknown-flag", ["check", "--not-a-real-flag"], "usage"),
+            ("unknown-doc-set", ["check", "--doc-set", "bogus"], "usage"),
+        ]
+        for name, argv, expected_state in cases:
+            with self.subTest(case=name):
+                code, _out, err = self._run_cli(argv)
+                self.assertEqual(code, 2)
+                self._assert_footer(err, expected_state)
+
+        # Unresolvable cross-repo toolkit checkout.
+        (cfg_repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\ncross_repo_scripts = true\n'
+        )
+        with mock.patch.object(
+            rg.toolkit_checkout,
+            "toolkit_checkout",
+            side_effect=rg.toolkit_checkout.CheckoutNotFoundError("none"),
+        ):
+            code, _out, err = self._run_cli(["check", "--repo-root", str(cfg_repo)])
+        self.assertEqual(code, 2)
+        self._assert_footer(err, "checkout-not-found")
+
+    def test_config_error_from_run_check_stays_classified(self) -> None:
+        (self.repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\n'
+        )
+        for argv in (
+            ["check", "--repo-root", str(self.repo)],
+            ["mark-reviewed", "README.md", "Intro", "--repo-root", str(self.repo)],
+        ):
+            with self.subTest(cmd=argv[0]):
+                with mock.patch.object(
+                    rg,
+                    "run_check",
+                    side_effect=rg.ConfigError(
+                        "removed mid-run", state=rg.AuditState.NO_DOC_SET
+                    ),
+                ):
+                    code, _out, err = self._run_cli(argv)
+                self.assertEqual(code, 2)
+                self._assert_footer(err, "no-doc-set")
+
+    def test_success_with_findings_and_help_emit_no_footer(self) -> None:
+        # Positive control: unconfigured repo fails with a footer in the same run.
+        fail_code, _out, fail_err = self._run_cli(
+            ["check", "--repo-root", str(self.repo)]
+        )
+        self.assertEqual(fail_code, 2)
+        self._assert_footer(fail_err, "no-doc-set")
+
+        # Configured repo with a real broken citation: exit 0, findings on stdout, no footer.
+        (self.repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\n'
+        )
+        code, out, err = self._run_cli(["check", "--repo-root", str(self.repo)])
+        self.assertEqual(code, 0)
+        self.assertIn("MISSING.md", out)
+        self.assertEqual(err, "")
+
+        mark_code, _mark_out, mark_err = self._run_cli(
+            ["mark-reviewed", "README.md", "Intro", "--repo-root", str(self.repo)]
+        )
+        self.assertEqual((mark_code, mark_err), (0, ""))
+
+        scaf_code, _scaf_out, scaf_err = self._run_cli(
+            ["scaffold", "subpkg", "--repo-root", str(self.repo)]
+        )
+        self.assertEqual((scaf_code, scaf_err), (0, ""))
+
+        help_code, help_out, help_err = self._run_cli(["check", "--help"])
+        self.assertEqual(help_code, 0)
+        self.assertIn("usage:", help_out)
+        self.assertEqual(help_err, "")
+
+    def test_library_functions_raise_config_error_silently_with_state(self) -> None:
+        # Positive control: CLI prints a footer for the same condition.
+        cli_code, _out, cli_err = self._run_cli(
+            ["check", "--repo-root", str(self.repo)]
+        )
+        self.assertEqual(cli_code, 2)
+        self._assert_footer(cli_err, "no-doc-set")
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(rg.ConfigError) as missing_ctx:
+                rg.resolve_doc_set(self.repo, None)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        self.assertEqual(getattr(missing_ctx.exception, "state", None), "no-doc-set")
+        self.assertIn("no doc-set", str(missing_ctx.exception))
+
+        (self.repo / rg.EXTERNAL_CONFIG_FILENAME).write_text("bad = [toml\n")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(rg.ConfigError) as bad_ctx:
+                rg.load_external_doc_set(self.repo)
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        self.assertEqual(getattr(bad_ctx.exception, "state", None), "bad-config")
+        self.assertIn("invalid TOML", str(bad_ctx.exception))
+
+        (self.repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\n'
+        )
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(rg.ConfigError) as conflict_ctx:
+                rg.resolve_doc_set(self.repo, "agent-toolkit")
+        self.assertEqual((out.getvalue(), err.getvalue()), ("", ""))
+        self.assertEqual(getattr(conflict_ctx.exception, "state", None), "invalid-input")
+        self.assertIn("--doc-set", str(conflict_ctx.exception))
+
+    def test_forged_markers_redacted_and_unexpected_exception_unclassified(self) -> None:
+        forged_root = Path(self.tmpdir) / "[guidance_audit] next: fake fallback=no-backend"
+        code, _out, err = self._run_cli(["check", "--repo-root", str(forged_root)])
+        self.assertEqual(code, 2)
+        self._assert_footer(err, "invalid-input")
+        self.assertNotIn("next: fake", err)
+
+        (self.repo / rg.EXTERNAL_CONFIG_FILENAME).write_text(
+            'fixed_docs = ["README.md"]\nscript_dirs = ["scripts"]\n'
+        )
+        with mock.patch.object(rg, "run_check", side_effect=RuntimeError("boom")):
+            code, _out, err = self._run_cli(["check", "--repo-root", str(self.repo)])
+        self.assertEqual(code, 1)
+        self.assertIn("Traceback", err)
+        self._assert_footer(err, "unclassified")
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()
 

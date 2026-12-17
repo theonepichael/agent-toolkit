@@ -418,6 +418,7 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
         import analyze_sessions
         import ci_status
         import copilot_author_model
+        import guidance_audit
 
         shared = {
             failure_contract.SharedState.USAGE,
@@ -428,6 +429,7 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
             (analyze_sessions, analyze_sessions.CliState),
             (ci_status, ci_status.CiState),
             (copilot_author_model, copilot_author_model.ResolutionState),
+            (guidance_audit, guidance_audit.AuditState),
         ):
             with self.subTest(module.__name__):
                 self.assertEqual(set(module._ADVICE), set(enum) | shared)

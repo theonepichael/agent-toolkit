@@ -1343,60 +1343,6 @@
       "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
-  "agent-scripts/guidance_audit.py": [
-    {
-      "fingerprint": "sys.exit in _exit_unresolved_checkout",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_check",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_mark_reviewed",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_mark_reviewed",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_check",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_mark_reviewed",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_mark_reviewed",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_scaffold",
-      "reason": "Legacy exit site frozen by the ratchet; classified when guidance_audit.py adopts the failure contract"
-    }
-  ],
   "agent-scripts/herdr_queue_runner.py": [
     {
       "fingerprint": "raise SystemExit in _answer_outcome",

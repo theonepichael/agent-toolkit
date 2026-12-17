@@ -57,10 +57,11 @@ Files written: the active doc-set's sidecar state file
 (`guidance-audit-state.json` at the repo root, by default) by
 `mark-reviewed`, and `<directory>/AGENTS.md` with its sibling `CLAUDE.md`
 symlink by `scaffold`.
-Exit codes: 0 success; 2 bad usage (no doc-set resolvable, a malformed
-`guidance-audit.toml`, `--doc-set` conflicting with one, missing repo
-root, for `mark-reviewed` a doc/heading pair that doesn't exist, or for
-`scaffold` a conflict or path traversal).
+Exit codes: 0 success (including `check` with findings, no footer); 2
+classified failure with a failure-contract footer on stderr naming one of
+`no-doc-set`, `bad-config`, `invalid-input`, `scaffold-conflict`,
+`checkout-not-found`, or `usage`; 1 unexpected error via the wrapper
+(traceback above a `reason=unclassified` footer).
 
 Requires Python 3.12+.
 """
@@ -74,15 +75,62 @@ import re
 import sys
 import tomllib
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn
 
 import cli_common
+import failure_contract
 import gen_interfaces
 import toolkit_checkout
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+
+class AuditState(StrEnum):
+    """Failure states for guidance_audit's CLI boundary."""
+
+    NO_DOC_SET = "no-doc-set"
+    BAD_CONFIG = "bad-config"
+    INVALID_INPUT = "invalid-input"
+    SCAFFOLD_CONFLICT = "scaffold-conflict"
+    CHECKOUT_NOT_FOUND = "checkout-not-found"
+
+
+_ADVICE: dict[AuditState | failure_contract.SharedState, str] = {
+    AuditState.NO_DOC_SET: (
+        "if --repo-root is the agent-toolkit checkout, rerun once with "
+        "--doc-set agent-toolkit; otherwise tell the user this repo is not "
+        "configured for guidance-audit yet and stop"
+    ),
+    AuditState.BAD_CONFIG: (
+        "report the guidance-audit.toml error above to the user and ask "
+        "before editing it, then rerun"
+    ),
+    AuditState.INVALID_INPUT: (
+        "correct the target path, doc, heading, or flag named above and rerun"
+    ),
+    AuditState.SCAFFOLD_CONFLICT: (
+        "ask the user before rerunning with --force (which overwrites both "
+        "AGENTS.md and CLAUDE.md in that directory)"
+    ),
+    AuditState.CHECKOUT_NOT_FOUND: (
+        "rerun with --agent-toolkit-root <path> pointing at the "
+        "agent-toolkit checkout, or set AGENT_TOOLKIT_PATH"
+    ),
+    failure_contract.SharedState.USAGE: (
+        "run it with --help, correct the arguments, then rerun"
+    ),
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
+
+
+def _fail(message: str, state: AuditState | failure_contract.SharedState) -> NoReturn:
+    print(failure_contract.redact_markers(message, "guidance_audit"), file=sys.stderr)
+    raise failure_contract.FailureExit(2, state)
+
 
 DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -226,7 +274,14 @@ class ConfigError(Exception):
     direct `sys.exit` -- only the CLI command functions translate this
     into an exit code, so a direct caller (a test, a future script) can
     catch it as a normal exception instead of capturing stderr and
-    catching `SystemExit`."""
+    catching `SystemExit`. Carries ``.state`` (an :class:`AuditState`)
+    set at the raise site."""
+
+    def __init__(
+        self, message: str, *, state: AuditState = AuditState.BAD_CONFIG
+    ) -> None:
+        super().__init__(message)
+        self.state = state
 
 
 def load_external_doc_set(repo_root: Path) -> DocSetConfig | None:
@@ -247,18 +302,23 @@ def load_external_doc_set(repo_root: Path) -> DocSetConfig | None:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
-        raise ConfigError(f"{EXTERNAL_CONFIG_FILENAME}: invalid TOML: {exc}") from exc
+        raise ConfigError(
+            f"{EXTERNAL_CONFIG_FILENAME}: invalid TOML: {exc}",
+            state=AuditState.BAD_CONFIG,
+        ) from exc
 
     missing = _REQUIRED_DOC_SET_KEYS - data.keys()
     if missing:
         raise ConfigError(
             f"{EXTERNAL_CONFIG_FILENAME}: missing required key(s): "
-            f"{', '.join(sorted(missing))}"
+            f"{', '.join(sorted(missing))}",
+            state=AuditState.BAD_CONFIG,
         )
     unknown = data.keys() - _DOC_SET_FIELD_KINDS.keys()
     if unknown:
         raise ConfigError(
-            f"{EXTERNAL_CONFIG_FILENAME}: unknown key(s): {', '.join(sorted(unknown))}"
+            f"{EXTERNAL_CONFIG_FILENAME}: unknown key(s): {', '.join(sorted(unknown))}",
+            state=AuditState.BAD_CONFIG,
         )
 
     kwargs: dict[str, object] = {}
@@ -268,27 +328,31 @@ def load_external_doc_set(repo_root: Path) -> DocSetConfig | None:
             if not isinstance(value, list):
                 raise ConfigError(
                     f"{EXTERNAL_CONFIG_FILENAME}: {key} must be a list of "
-                    f"strings, got {type(value).__name__}"
+                    f"strings, got {type(value).__name__}",
+                    state=AuditState.BAD_CONFIG,
                 )
             for index, element in enumerate(value):
                 if not isinstance(element, str):
                     raise ConfigError(
                         f"{EXTERNAL_CONFIG_FILENAME}: {key}[{index}] must "
-                        f"be a string, got {type(element).__name__}"
+                        f"be a string, got {type(element).__name__}",
+                        state=AuditState.BAD_CONFIG,
                     )
             kwargs[key] = tuple(value)
         elif kind == "bool":
             if not isinstance(value, bool):
                 raise ConfigError(
                     f"{EXTERNAL_CONFIG_FILENAME}: {key} must be a bool, "
-                    f"got {type(value).__name__}"
+                    f"got {type(value).__name__}",
+                    state=AuditState.BAD_CONFIG,
                 )
             kwargs[key] = value
         else:  # "str"
             if not isinstance(value, str):
                 raise ConfigError(
                     f"{EXTERNAL_CONFIG_FILENAME}: {key} must be a string, "
-                    f"got {type(value).__name__}"
+                    f"got {type(value).__name__}",
+                    state=AuditState.BAD_CONFIG,
                 )
             kwargs[key] = value
 
@@ -315,18 +379,21 @@ def resolve_doc_set(
         if doc_set_name is not None:
             raise ConfigError(
                 f"{EXTERNAL_CONFIG_FILENAME} and --doc-set were both "
-                "given; pick one (remove the flag, or delete/move the file)"
+                "given; pick one (remove the flag, or delete/move the file)",
+                state=AuditState.INVALID_INPUT,
             )
         return external, f"{repo_root.name} (external config)"
 
     if doc_set_name is None:
         raise ConfigError(
             "no doc-set specified: pass --doc-set agent-toolkit, or add "
-            f"{repo_root}/{EXTERNAL_CONFIG_FILENAME}"
+            f"{repo_root}/{EXTERNAL_CONFIG_FILENAME}",
+            state=AuditState.NO_DOC_SET,
         )
     if doc_set_name not in DOC_SETS:
         raise ConfigError(
-            f"unknown doc-set {doc_set_name!r}; choices: {sorted(DOC_SETS)}"
+            f"unknown doc-set {doc_set_name!r}; choices: {sorted(DOC_SETS)}",
+            state=AuditState.INVALID_INPUT,
         )
     return DOC_SETS[doc_set_name], doc_set_name
 
@@ -1105,8 +1172,10 @@ def render_report(result: CheckResult, doc_set_label: str) -> str:
 def _exit_unresolved_checkout(
     exc: toolkit_checkout.CheckoutNotFoundError,
 ) -> NoReturn:
-    print(f"guidance_audit: {exc} -- or pass --agent-toolkit-root", file=sys.stderr)
-    sys.exit(2)
+    _fail(
+        f"guidance_audit: {exc} -- or pass --agent-toolkit-root",
+        AuditState.CHECKOUT_NOT_FOUND,
+    )
 
 
 def cmd_check(
@@ -1116,15 +1185,15 @@ def cmd_check(
     quiet: bool = False,
 ) -> None:
     if not repo_root.is_dir():
-        print(f"guidance_audit: no such repo root {repo_root}", file=sys.stderr)
-        sys.exit(2)
+        _fail(
+            f"guidance_audit: no such repo root {repo_root}",
+            AuditState.INVALID_INPUT,
+        )
     try:
-        doc_set, label = resolve_doc_set(repo_root, doc_set_name)
-    except ConfigError as exc:
-        print(f"guidance_audit: {exc}", file=sys.stderr)
-        sys.exit(2)
-    try:
+        _doc_set, label = resolve_doc_set(repo_root, doc_set_name)
         result = run_check(repo_root, doc_set_name, agent_toolkit_root)
+    except ConfigError as exc:
+        _fail(f"guidance_audit: {exc}", exc.state)
     except toolkit_checkout.CheckoutNotFoundError as exc:
         _exit_unresolved_checkout(exc)
     if not quiet:
@@ -1192,30 +1261,37 @@ def cmd_mark_reviewed(
     agent_toolkit_root: Path | None = None,
     quiet: bool = False,
 ) -> None:
+    if not repo_root.is_dir():
+        _fail(
+            f"guidance_audit: no such repo root {repo_root}",
+            AuditState.INVALID_INPUT,
+        )
     try:
         doc_set, _label = resolve_doc_set(repo_root, doc_set_name)
     except ConfigError as exc:
-        print(f"guidance_audit: {exc}", file=sys.stderr)
-        sys.exit(2)
+        _fail(f"guidance_audit: {exc}", exc.state)
     full_path = repo_root / doc
     if not full_path.is_file():
-        print(f"guidance_audit: no such doc {doc!r} under {repo_root}", file=sys.stderr)
-        sys.exit(2)
+        _fail(
+            f"guidance_audit: no such doc {doc!r} under {repo_root}",
+            AuditState.INVALID_INPUT,
+        )
 
     text = full_path.read_text(encoding="utf-8", errors="replace")
     sections, _ = parse_document(doc, text, set())
     known_headings = {section.heading for section in sections if section.heading}
     if heading not in known_headings:
-        print(
+        _fail(
             f"guidance_audit: no '## {heading}' heading found in {doc}",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
 
     resolved_commit = commit or _git_head_short(repo_root)
     resolved_date = date or dt.date.today().isoformat()
     try:
         result = run_check(repo_root, doc_set_name, agent_toolkit_root)
+    except ConfigError as exc:
+        _fail(f"guidance_audit: {exc}", exc.state)
     except toolkit_checkout.CheckoutNotFoundError as exc:
         _exit_unresolved_checkout(exc)
     try:
@@ -1234,11 +1310,10 @@ def cmd_mark_reviewed(
         # doc-set's discovered sections). Translated to the same CLI-shaped
         # rejection as the pre-check — never a traceback, never the
         # service's internal "CheckResult" wording.
-        print(
+        _fail(
             f"guidance_audit: no '## {heading}' heading found in {doc}",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
     cli_common.qprint(
         f"guidance_audit: marked {f'{doc}#{heading}'!r} reviewed at "
         f"{resolved_commit} ({resolved_date})",
@@ -1256,36 +1331,32 @@ def cmd_scaffold(
     under `<repo_root>/<directory>`.
     """
     if not directory or directory.strip() in (".", "./", "/"):
-        print(
+        _fail(
             "guidance_audit scaffold: cannot scaffold root repository",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
 
     dir_path = Path(directory)
     if dir_path.is_absolute() or (dir_path.parts and dir_path.parts[0] == ".."):
-        print(
+        _fail(
             f"guidance_audit scaffold: path outside repo root: {directory!r}",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
 
     target_dir = (repo_root / dir_path).resolve()
     try:
         target_dir.relative_to(repo_root.resolve())
     except ValueError:
-        print(
+        _fail(
             f"guidance_audit scaffold: path outside repo root: {directory!r}",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
 
     if target_dir == repo_root.resolve():
-        print(
+        _fail(
             "guidance_audit scaffold: cannot scaffold root repository",
-            file=sys.stderr,
+            AuditState.INVALID_INPUT,
         )
-        sys.exit(2)
 
     target_dir.mkdir(parents=True, exist_ok=True)
     agents_path = target_dir / "AGENTS.md"
@@ -1299,19 +1370,17 @@ def cmd_scaffold(
                     quiet=quiet,
                 )
                 return
-            print(
+            _fail(
                 f"guidance_audit scaffold: {claude_path} already exists (pass --force to overwrite)",
-                file=sys.stderr,
+                AuditState.SCAFFOLD_CONFLICT,
             )
-            sys.exit(2)
         elif not agents_path.exists() and (
             claude_path.exists() or claude_path.is_symlink()
         ):
-            print(
+            _fail(
                 f"guidance_audit scaffold: {claude_path} already exists (pass --force to overwrite)",
-                file=sys.stderr,
+                AuditState.SCAFFOLD_CONFLICT,
             )
-            sys.exit(2)
         elif (
             agents_path.exists()
             and not claude_path.exists()
@@ -1379,9 +1448,10 @@ def _add_doc_set_args(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="guidance_audit",
         description="Audit hand-authored, agent-facing docs for mechanically-"
-        "checkable stale references and per-section human-review staleness."
+        "checkable stale references and per-section human-review staleness.",
     )
     # --quiet/-v and --repo-root/--doc-set are defined once, on every leaf
     # subcommand parser only (via this shared `parents=` parser) -- never on
@@ -1433,7 +1503,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main() -> None:
+def _run_main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     subcommand = args.subcommand or "check"
@@ -1462,6 +1532,10 @@ def main() -> None:
             force=getattr(args, "force", False),
             quiet=quiet,
         )
+
+
+def main() -> None:
+    failure_contract.run_command("guidance_audit", _run_main, advice=_ADVICE)
 
 
 if __name__ == "__main__":

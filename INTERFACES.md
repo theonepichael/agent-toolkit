@@ -1068,10 +1068,12 @@ guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs.
 - Filesystem constants:
   - `DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]`
 - Explicit exit codes: `2`
-- Depends on: `cli_common.py`, `gen_interfaces.py`, `toolkit_checkout.py`
+- Failure states: `bad-config`, `checkout-not-found`, `interrupted`, `invalid-input`, `no-doc-set`, `scaffold-conflict`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `gen_interfaces.py`, `toolkit_checkout.py`
 - Exceptions:
   - `class ConfigError(Exception)` — A guidance-audit.toml or --doc-set resolution problem.
 - Public classes:
+  - `class AuditState(StrEnum)` — Failure states for guidance_audit's CLI boundary.
   - `class DocSetConfig` — What to scan for one repo: fixed docs, plus where its scripts live.
   - `class UndocumentedDir`
   - `class Section` — One `##` heading's line range.
@@ -1098,7 +1100,7 @@ guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs.
   - `mark_reviewed(repo_root: Path, doc_set: DocSetConfig, doc: str, heading: str, result: CheckResult, *, commit: str | None = None, date: str | None = None, reviewed_by: str = 'human-confirmed') -> None` — Record human sign-off that one doc's ``## <heading>`` section is current — the sole supported state-writer in this module.
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_check`, `cmd_mark_reviewed`, `cmd_scaffold`
-- Tested by: `test/test_guidance_audit.py`
+- Tested by: `test/test_failure_contract.py`, `test/test_guidance_audit.py`
 
 ### `agent-scripts/harness_discovery_check.py`
 
