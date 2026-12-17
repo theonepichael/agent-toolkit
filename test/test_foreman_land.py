@@ -7,6 +7,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))  # noqa: E402 — must foll
 
 import failure_contract  # noqa: E402
 import foreman_land  # noqa: E402
+import migration_lock  # noqa: E402
 
 # The fake ``work_tracker.py`` reads a JSON control file named by
 # FAKE_WT_CONTROL and dispatches on the subcommand. ``run`` actually executes
@@ -31,12 +34,23 @@ def control():
     return {}
 
 cmd = sys.argv[1]
+log = os.environ.get("FAKE_WT_LOG")
+if log:
+    with open(log, "a") as fh:
+        fh.write(cmd + "\\n")
 if cmd == "show":
     slug = sys.argv[2]
-    item = control().get("item") or {
+    c = control()
+    item = c.get("item") or {
         "id": slug, "status": "in-progress", "integration_branch": None,
         "gate": {"required": True, "criteria": ["criterion one", "criterion two"]},
     }
+    if c.get("show_exit") is not None:
+        print(json.dumps(item))
+        sys.exit(c["show_exit"])
+    if c.get("show_raw") is not None:
+        print(c["show_raw"])
+        sys.exit(0)
     print(json.dumps(item))
 elif cmd == "run":
     c = control()
@@ -55,28 +69,45 @@ elif cmd == "run":
             rest = argv[i + 1:]; i = len(argv)
         else:
             i += 1
+    if "head" in c:
+        head = c["head"]
+    elif cwd:
+        sampled = subprocess.run(
+            ["git", "-C", cwd, "rev-parse", "HEAD"], capture_output=True, text=True
+        )
+        head = sampled.stdout.strip() if sampled.returncode == 0 else None
+    else:
+        head = None
     proc = subprocess.run(rest, cwd=cwd)
     if not c.get("no_result_file"):
         result = {
             "run_id": c.get("run_id", "run-1234"),
             "item": slug,
             "command": " ".join(rest),
-            "exit_code": proc.returncode,
-            "timed_out": False,
+            "exit_code": c["exit_code"] if "exit_code" in c else proc.returncode,
+            "timed_out": bool(c.get("timed_out", False)),
             "started_at": "2026-01-01T00:00:00+00:00",
             "duration_s": 0.1,
             "cwd": cwd,
             "appended": c.get("appended", True),
-            "head": c.get("head"),
+            "head": head,
         }
         if result_file:
             with open(result_file, "w") as fh:
-                fh.write(json.dumps(result))
+                if c.get("result_json") is not None:
+                    fh.write(c["result_json"])
+                else:
+                    fh.write(json.dumps(result))
     sys.exit(0)
 elif cmd in ("gate-pass", "review", "approve"):
     sys.exit(control().get(cmd.replace("-", "_") + "_exit", 0))
 elif cmd == "cited-by":
-    sys.exit(control().get("cited_by_exit", 0))
+    c = control()
+    if c.get("cited_stdout"):
+        print(c["cited_stdout"])
+    if c.get("cited_stderr"):
+        print(c["cited_stderr"], file=sys.stderr)
+    sys.exit(c.get("cited_by_exit", 0))
 else:
     sys.exit(2)
 """
@@ -153,7 +184,7 @@ def _coverage(tmp_path: Path) -> Path:
     return path
 
 
-def _land_kwargs(repo: Path, worktree: Path, sha: str, tmp_path: Path, **overrides):
+def _land_kwargs(repo: Path, wt: Path, sha: str, tmp_path: Path, **overrides):
     kwargs = dict(
         slug="atk-x",
         sha=sha,
@@ -162,12 +193,46 @@ def _land_kwargs(repo: Path, worktree: Path, sha: str, tmp_path: Path, **overrid
         coverage_path=_coverage(tmp_path),
         verifier_token_file=str(tmp_path / "token"),
         evidence=["true"],
-        worktree=worktree,
+        worktree=wt,
         tool_paths=_tool_paths(tmp_path),
         cwd=repo,
     )
     kwargs.update(overrides)
     return kwargs
+
+
+def _set_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: dict
+) -> None:
+    path = tmp_path / "control.json"
+    path.write_text(json.dumps(control), encoding="utf-8")
+    monkeypatch.setenv("FAKE_WT_CONTROL", str(path))
+
+
+def _herdr_control(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: dict
+) -> None:
+    path = tmp_path / "herdr-control.json"
+    path.write_text(json.dumps(control), encoding="utf-8")
+    monkeypatch.setenv("FAKE_HERDR_CONTROL", str(path))
+
+
+def _rev(repo: Path, ref: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", ref],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _commit_files(worktree: Path, files: dict[str, str]) -> None:
+    for name, content in files.items():
+        (worktree / name).write_text(content, encoding="utf-8")
+    subprocess.run(["git", "-C", str(worktree), "add", *files], check=True)
+    subprocess.run(
+        ["git", "-C", str(worktree), "commit", "-q", "-m", "fixtures"], check=True
+    )
 
 
 @pytest.mark.allow_real_subprocess  # git against temp repos; fake tool executables
@@ -367,3 +432,1229 @@ def test_mutants_survivor_exits_declared_result(tmp_path: Path, monkeypatch: pyt
     args = argparse.Namespace(worktree="x", tests=[], mutant=[])
     with pytest.raises(failure_contract.DeclaredResult):
         foreman_land.cmd_mutants(args)
+
+
+# ── guard tests ──────────────────────────────────────────────────────────────
+# Each test below pins one remaining guard. For this behaviour-preserving
+# refactor the test passes on the pre-change code by construction; its red
+# proof is a mutant run in a throwaway copy with that guard alone disabled and
+# the test failing. Each comment names its guard and the observed mutant
+# failure.
+
+
+@pytest.mark.allow_real_subprocess
+def test_dirty_worktree_refused_before_evidence(tmp_path: Path) -> None:
+    """Guard: pre-evidence clean-worktree check. Mutant (drop the pre-check)
+    still refuses after running evidence, but the marker from that first
+    command exists."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    (worktree / "untracked.txt").write_text("x\n", encoding="utf-8")
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WORKTREE_DIRTY
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_evidence_moving_head_stops_before_next_command(tmp_path: Path) -> None:
+    """Guard: post-evidence reviewed-commit re-check. Mutant (drop it) runs the
+    second evidence command and lands."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    main_before = _rev(repo, "main")
+    marker = tmp_path / "second-ran"
+    move = "git commit --allow-empty --no-verify -m moved"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(
+                repo, worktree, sha, tmp_path, evidence=[move, f"touch {marker}"]
+            )
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+    assert worktree.exists()
+    assert _rev(repo, "main") == main_before
+
+
+@pytest.mark.allow_real_subprocess
+def test_evidence_dirtying_worktree_refused(tmp_path: Path) -> None:
+    """Guard: post-evidence clean-worktree re-check. Mutant (drop it) runs the
+    second evidence command and merges."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    main_before = _rev(repo, "main")
+    marker = tmp_path / "second-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(
+                repo,
+                worktree,
+                sha,
+                tmp_path,
+                evidence=["touch dirt.txt", f"touch {marker}"],
+            )
+        )
+    assert ctx.value.state == foreman_land.LandState.WORKTREE_DIRTY
+    assert not marker.exists()
+    assert _rev(repo, "main") == main_before
+    assert _rev(bare, "main") == main_before
+
+
+@pytest.mark.allow_real_subprocess
+def test_main_on_other_branch_refused(tmp_path: Path) -> None:
+    """Guard: main-checkout merge-target check. Mutant (drop it) lands from the
+    wrong branch."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        ["git", "-C", str(repo), "checkout", "-q", "-b", "other"],
+        check=True,
+        capture_output=True,
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_main_detached_head_refused(tmp_path: Path) -> None:
+    """Guard: readable current branch in main (masked by the merge-target
+    comparison: empty branch still refuses WRONG_CHECKOUT)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        ["git", "-C", str(repo), "checkout", "-q", "--detach", "HEAD"],
+        check=True,
+        capture_output=True,
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_missing_integration_branch_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: declared integration branch must exist locally (masked by
+    _merge_target's problem/ref halves, same state)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(
+        tmp_path,
+        monkeypatch,
+        {
+            "item": {
+                "id": "atk-x",
+                "status": "in-progress",
+                "integration_branch": "release-1",
+                "gate": {"required": True, "criteria": ["one", "two"]},
+            }
+        },
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_unattributed_worktree_branch_refused(tmp_path: Path) -> None:
+    """Guard: unmarked worktree must sit on the slug branch. Passes the
+    worktree's own clean HEAD as --sha so the attribution check is what
+    refuses; mutant (drop it) lands."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        ["git", "-C", str(worktree), "checkout", "-q", "-b", "other-branch"],
+        check=True,
+        capture_output=True,
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_foreign_marker_refused(tmp_path: Path) -> None:
+    """Guard: a devstatus_item marker naming another slug refuses. Mutant
+    (drop it) lands on the slug branch despite the marker."""
+    import worktree_provenance
+
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    assert worktree_provenance.write_marker(worktree, "other-item")
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_missing_worktree_refused(tmp_path: Path) -> None:
+    """Guard: no worktree on the slug branch refuses (masked by the
+    attribution check when the branch was renamed)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        ["git", "-C", str(worktree), "branch", "-m", "other-branch"],
+        check=True,
+        capture_output=True,
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(
+                repo,
+                worktree,
+                sha,
+                tmp_path,
+                worktree=None,
+                evidence=[f"touch {marker}"],
+            )
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_prunable_worktree_path_refused(tmp_path: Path) -> None:
+    """Guard: an explicit --worktree path that is no longer a directory
+    refuses (masked by read_head's WRONG_CHECKOUT when it is disabled)."""
+    import shutil
+
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    shutil.rmtree(worktree)
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_unresolvable_sha_refused(tmp_path: Path) -> None:
+    """Guard: --sha must resolve to a commit (masked by the HEAD comparison,
+    same state and no evidence run)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(
+                repo,
+                worktree,
+                "f" * 40,
+                tmp_path,
+                evidence=[f"touch {marker}"],
+            )
+        )
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_show_refusal_item_unready(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: work_tracker show non-zero → ITEM_UNREADY. Mutant (drop the
+    returncode check) parses the printed item and lands."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, {"show_exit": 3})
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.ITEM_UNREADY
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    "item",
+    [
+        {
+            "id": "atk-x",
+            "status": "open",
+            "gate": {"required": True, "criteria": ["one", "two"]},
+        },
+        {
+            "id": "atk-x",
+            "status": "in-progress",
+            "gate": {"required": False, "criteria": ["one", "two"]},
+        },
+        {
+            "id": "atk-x",
+            "status": "in-progress",
+            "gate": {"required": True, "criteria": []},
+        },
+    ],
+    ids=["wrong-status", "gate-not-required", "no-criteria"],
+)
+def test_item_validation_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, item: dict
+) -> None:
+    """Guard: _validate_item status/gate/criteria branches. Each mutant (drop
+    one branch) lands."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, {"item": item})
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.ITEM_UNREADY
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    "coverage",
+    [
+        [],
+        {"coverage": []},
+        {"coverage": {"1": "run:0"}},
+        {"coverage": {"1": 5, "2": "run:0"}},
+        {"coverage": {"1": "run:x", "2": "run:0"}},
+        {"coverage": {"1": "run:5", "2": "run:0"}},
+        {"coverage": {"1": "manual: ", "2": "run:0"}},
+        {"coverage": {"1": "nope", "2": "run:0"}},
+        None,
+    ],
+    ids=[
+        "not-object",
+        "coverage-not-object",
+        "key-mismatch",
+        "non-string",
+        "bad-run-index",
+        "run-index-out-of-range",
+        "empty-manual",
+        "unknown-prefix",
+        "unreadable-file",
+    ],
+)
+def test_coverage_validation_refuses(
+    tmp_path: Path, coverage: object
+) -> None:
+    """Guard: _validate_coverage branches + unreadable coverage file. Each
+    mutant (drop one branch) runs evidence."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    cov_path = tmp_path / "bad-coverage.json"
+    if coverage is not None:
+        cov_path.write_text(json.dumps(coverage), encoding="utf-8")
+    kwargs = _land_kwargs(
+        repo,
+        worktree,
+        sha,
+        tmp_path,
+        coverage_path=cov_path,
+        evidence=[f"touch {tmp_path / 'evidence-ran'}"],
+    )
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**kwargs)
+    assert ctx.value.state == foreman_land.LandState.COVERAGE_MISMATCH
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("control", "state"),
+    [
+        ({"run_exit": 2}, foreman_land.LandState.RUN_REFUSED),
+        ({"result_json": "[]"}, foreman_land.LandState.RUN_RESULT_UNREADABLE),
+        ({"run_id": ""}, foreman_land.LandState.RUN_RESULT_UNREADABLE),
+        ({"timed_out": True}, foreman_land.LandState.EVIDENCE_FAILED),
+        ({"exit_code": False}, foreman_land.LandState.EVIDENCE_FAILED),
+    ],
+    ids=["run-refused", "non-object-result", "no-run-id", "timed-out", "bool-exit"],
+)
+def test_evidence_result_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: dict,
+    state: object,
+) -> None:
+    """Guards: each _record_evidence result check refuses with its state.
+    Mutants (drop one check) misclassify the run or surface an AttributeError."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, control)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == state
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("control", "state"),
+    [
+        ({"run_id": ""}, foreman_land.LandState.RUN_RESULT_UNREADABLE),
+        ({"exit_code": 1}, foreman_land.LandState.EVIDENCE_FAILED),
+    ],
+    ids=["run-id-before-dirty", "exit-code-before-dirty"],
+)
+def test_evidence_result_precedes_worktree_state_check(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: dict,
+    state: object,
+) -> None:
+    """Guard: result checks run before the post-evidence state re-check; a
+    command that dirties the tree reports its result state. Mutant (move the
+    state re-check ahead of the result checks) reports WORKTREE_DIRTY."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, control)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=["touch dirt.txt"])
+        )
+    assert ctx.value.state == state
+
+
+@pytest.mark.allow_real_subprocess
+def test_evidence_temp_file_in_worktree_is_not_dirt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: the run-result temp file is cleaned before the post-evidence
+    state check, so TMPDIR inside the reviewed worktree does not make the
+    worktree look dirty (pre-fix code checked inside the temp dir)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    monkeypatch.setenv("TMPDIR", str(worktree))
+    monkeypatch.setattr(tempfile, "tempdir", str(worktree))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert not worktree.exists()
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("control", "state"),
+    [
+        ({"gate_pass_exit": 1}, foreman_land.LandState.GATE_PASS_FAILED),
+        ({"review_exit": 1}, foreman_land.LandState.REVIEW_FAILED),
+        ({"approve_exit": 1}, foreman_land.LandState.APPROVE_FAILED),
+    ],
+    ids=["gate-pass", "review", "approve"],
+)
+def test_step_failure_states(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    control: dict,
+    state: object,
+) -> None:
+    """Guards: gate-pass/review/approve child failures map to their states.
+    Mutant (drop the child-returncode check) lands with exit 0."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, control)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == state
+
+
+@pytest.mark.allow_real_subprocess
+def test_close_failure_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: herdr close failure → CLOSE_FAILED after cleanup. Mutant (drop
+    the returncode check) succeeds."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _herdr_control(tmp_path, monkeypatch, {"close_exit": 1})
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.CLOSE_FAILED
+    assert not worktree.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_merge_failure_stops_before_push(tmp_path: Path) -> None:
+    """Guard: non-fast-forward merge → MERGE_FAILED, nothing pushed.
+    Mutant (drop the _git_ok check) pushes/continues."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    (repo / "other.txt").write_text("x\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "other.txt"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "-m", "main moved"], check=True
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.MERGE_FAILED
+    assert _rev(bare, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess
+def test_push_failure_refused(tmp_path: Path) -> None:
+    """Guard: failed push → PUSH_FAILED, main already fast-forwarded.
+    Mutant (drop the _git_ok check) succeeds despite no push."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "remote",
+            "set-url",
+            "origin",
+            str(tmp_path / "missing-remote.git"),
+        ],
+        check=True,
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.PUSH_FAILED
+    assert _rev(repo, "main") == sha
+    assert _rev(bare, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("failing", "state"),
+    [
+        (
+            ["worktree", "remove"],
+            foreman_land.LandState.WORKTREE_REMOVE_FAILED,
+        ),
+        (["branch", "-d"], foreman_land.LandState.BRANCH_DELETE_FAILED),
+    ],
+    ids=["worktree-remove", "branch-delete"],
+)
+def test_cleanup_git_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failing: list[str],
+    state: object,
+) -> None:
+    """Guards: cleanup git failures map to their states (only the named git
+    call fails; every other call delegates to real git). Mutant (drop the
+    _git_ok check) removes/closes without refusing."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    real_git = foreman_land._git
+
+    def fake_git(argv, cwd):
+        if list(argv[: len(failing)]) == failing:
+            return subprocess.CompletedProcess(list(argv), 1, "", "boom")
+        return real_git(argv, cwd)
+
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == state
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    "raw", ["not-json{", "[]"], ids=["non-json", "non-object"]
+)
+def test_show_unreadable_item_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    """Guards: non-JSON and non-object show output → ITEM_UNREADY. Mutants
+    (drop the decode/object checks) leak JSONDecodeError/AttributeError."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, {"show_raw": raw})
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.ITEM_UNREADY
+
+
+@pytest.mark.allow_real_subprocess
+def test_git_status_failure_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: an unreadable git status refuses WORKTREE_DIRTY before evidence.
+    Mutant (drop it) raises AttributeError on proc."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    real_git = foreman_land._git
+
+    def fake_git(argv, cwd):
+        if list(argv[:1]) == ["status"]:
+            return None
+        return real_git(argv, cwd)
+
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    marker = tmp_path / "evidence-ran"
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.WORKTREE_DIRTY
+    assert not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    "control",
+    [{"show_exit": 75}, {"gate_pass_exit": 75}, {"run_exit": 75}],
+    ids=["show", "gate-pass", "run"],
+)
+def test_child_75_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: dict
+) -> None:
+    """Guard: child exit 75 raises MigrationLockBusy, not a generic failure.
+    Mutant (drop _raise_on_child_75) reports the generic state instead."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, control)
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+
+
+@pytest.mark.allow_real_subprocess
+def test_herdr_close_75_propagates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: herdr close exit 75 raises MigrationLockBusy. Mutant (drop
+    _raise_on_child_75) reports CLOSE_FAILED instead."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _herdr_control(tmp_path, monkeypatch, {"close_exit": 75})
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("control", "token"),
+    [
+        ({"cited_by_exit": 1, "cited_stdout": "CITED-KEEP-ONE"}, "CITED-KEEP-ONE"),
+        ({"cited_by_exit": 2, "cited_stderr": "CITED-KEEP-TWO"}, "CITED-KEEP-TWO"),
+    ],
+    ids=["cited-by-exit-1", "cited-by-exit-2"],
+)
+def test_cited_by_nonzero_keeps_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+    control: dict,
+    token: str,
+) -> None:
+    """Guards: cited-by exit 1 and other non-zero keep the artifacts and
+    forward the matching stream to stderr. Mutants (drop either branch) lose
+    the forwarded token."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    digest = foreman_land.foreman_dir() / "atk-x-digest.json"
+    digest.parent.mkdir(parents=True, exist_ok=True)
+    digest.write_text('{"offers": []}', encoding="utf-8")
+    _set_control(tmp_path, monkeypatch, control)
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert digest.exists()
+    assert token in capsys.readouterr().err
+
+
+@pytest.mark.allow_real_subprocess
+def test_no_artifacts_skips_cited_by(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: no foreman artifacts → cited-by is never invoked. Mutant (drop
+    the early return) calls cited-by with an empty file list."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    (foreman_land.foreman_dir() / "atk-x-digest.json").unlink(missing_ok=True)
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert "cited-by" not in log.read_text(encoding="utf-8").split()
+
+
+@pytest.mark.allow_real_subprocess
+def test_land_step_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Guard: the landing step order the foreman skill relies on (show,
+    evidence, gate-pass, review, approve, cited-by)."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    digest = foreman_land.foreman_dir() / "atk-x-digest.json"
+    digest.parent.mkdir(parents=True, exist_ok=True)
+    digest.write_text('{"offers": []}', encoding="utf-8")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert log.read_text(encoding="utf-8").split() == [
+        "show",
+        "run",
+        "gate-pass",
+        "review",
+        "approve",
+        "cited-by",
+    ]
+
+
+@pytest.mark.allow_real_subprocess
+def test_provenance_mismatch_blocks_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: provenance mismatch refuses before worktree removal; mutant
+    (drop it) removes the worktree and closes the tab."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    (repo / ".guard-rails.json").write_text(
+        json.dumps({"provenance_roots": ["evidence"]}), encoding="utf-8"
+    )
+    (repo / ".gitignore").write_text("evidence/\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", ".guard-rails.json", ".gitignore"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "-m", "provenance roots"], check=True
+    )
+    worktree, sha = _add_worktree(repo, "atk-x")
+    (repo / "evidence").mkdir()
+    (repo / "evidence" / "note.txt").write_text("main copy\n", encoding="utf-8")
+    (worktree / "evidence").mkdir()
+    (worktree / "evidence" / "note.txt").write_text("worktree\n", encoding="utf-8")
+    herdr_log = tmp_path / "herdr.log"
+    monkeypatch.setenv("FAKE_HERDR_LOG", str(herdr_log))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.PROVENANCE_UNVERIFIED
+    assert worktree.exists()
+    assert not herdr_log.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_provenance_matching_twin_allows_removal(tmp_path: Path) -> None:
+    """Positive control for the byte comparison: byte-identical ignored twins
+    pass the provenance check and the worktree is removed."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    (repo / ".guard-rails.json").write_text(
+        json.dumps({"provenance_roots": ["evidence"]}), encoding="utf-8"
+    )
+    (repo / ".gitignore").write_text("evidence/\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repo), "add", ".guard-rails.json", ".gitignore"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-q", "-m", "provenance roots"], check=True
+    )
+    worktree, sha = _add_worktree(repo, "atk-x")
+    for base in (repo, worktree):
+        (base / "evidence").mkdir()
+        (base / "evidence" / "note.txt").write_text("same\n", encoding="utf-8")
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert not worktree.exists()
+
+
+@pytest.mark.parametrize(
+    ("rel", "require_file"),
+    [
+        ("{copy}/mod.py", False),
+        ("sub/../mod.py", False),
+        ("link.py", True),
+        ("missing.py", True),
+        ("sub", True),
+    ],
+    ids=["absolute-in-copy", "dotdot-resolves-inside", "symlink-escape", "missing", "directory"],
+)
+def test_inside_copy_refuses_escape_or_nonfile(
+    tmp_path: Path, rel: str, require_file: bool
+) -> None:
+    """Guard: _inside_copy containment/file checks. Each mutant (drop one
+    check) accepts its path."""
+    copy = tmp_path / "copy"
+    copy.mkdir()
+    (copy / "mod.py").write_text("v = 1\n", encoding="utf-8")
+    (copy / "sub").mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside\n", encoding="utf-8")
+    (copy / "link.py").symlink_to(outside)
+    target = rel.format(copy=copy) if "{copy}" in rel else rel
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land._inside_copy(copy, target, require_file=require_file)
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+def test_junit_counts_keeps_failure_and_error_separate() -> None:
+    """Guard: a testcase with both a failure and an error child counts both
+    (an elif would drop the error and mislabel the mutant as caught)."""
+    root = ET.fromstring(
+        '<testsuite><testcase name="t"><failure/><error/></testcase></testsuite>'
+    )
+    counts = foreman_land._junit_counts(root)
+    assert (counts.total, counts.passing, counts.failures, counts.errors) == (
+        1,
+        0,
+        1,
+        1,
+    )
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_missing_python(tmp_path: Path) -> None:
+    """Guard: missing interpreter → SNAPSHOT_FAILED. Mutant (drop the check)
+    raises FileNotFoundError when pytest is launched."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=tmp_path / "no-python",
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize("kind", ["empty-repo", "plain-dir"])
+def test_mutants_unreadable_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Guard: a worktree whose HEAD cannot be read → SNAPSHOT_FAILED before
+    any snapshot is created. Mutant (drop the full_sha None half) reaches
+    mkdtemp for a plain dir; the head_problem half is masked because read_head
+    only returns a problem together with full_sha None."""
+    target = tmp_path / kind
+    target.mkdir()
+    if kind == "empty-repo":
+        subprocess.run(["git", "init", "-q", str(target)], check=True)
+
+    def forbidden(prefix: str = "") -> str:
+        raise AssertionError("snapshot created for an unreadable HEAD")
+
+    monkeypatch.setattr(foreman_land.tempfile, "mkdtemp", forbidden)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=target,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_clone_failure_cleans_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: clone failure → SNAPSHOT_FAILED, checkout is not attempted, and
+    the temp dir is removed. Mutant (drop either check/cleanup) flips an assert."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    scratch = tmp_path / "scratch"
+
+    def fake_mkdtemp(prefix: str = "") -> str:
+        scratch.mkdir(parents=True, exist_ok=True)
+        return str(scratch)
+
+    monkeypatch.setattr(foreman_land.tempfile, "mkdtemp", fake_mkdtemp)
+    seen: list[list[str]] = []
+    real_git = foreman_land._git
+
+    def fake_git(argv, cwd):
+        seen.append(list(argv))
+        if argv and list(argv[:1]) == ["clone"]:
+            return subprocess.CompletedProcess(list(argv), 1, "", "clone failed")
+        return real_git(argv, cwd)
+
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+    assert not scratch.exists()
+    assert not any(argv[:1] == ["checkout"] for argv in seen)
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_checkout_failure_stops(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: checkout failure → SNAPSHOT_FAILED before any baseline run.
+    Mutant (drop it) reaches the baseline hook."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    real_git = foreman_land._git
+
+    def fake_git(argv, cwd):
+        if argv and list(argv[:2]) == ["checkout", "--detach"]:
+            return subprocess.CompletedProcess(list(argv), 1, "", "checkout failed")
+        return real_git(argv, cwd)
+
+    def forbidden(python, copy, tests, junit):
+        raise AssertionError("baseline ran after a failed checkout")
+
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize("failing", ["reset", "clean"])
+def test_mutants_trial_reset_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Guard: trial reset/clean failures refuse SNAPSHOT_FAILED, and clean
+    still runs after reset. Mutants: ignoring reset or clean, or cleaning
+    before reset, all flip this test."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    seen: list[list[str]] = []
+    real_git = foreman_land._git
+
+    def fake_git(argv, cwd):
+        seen.append(list(argv))
+        if failing == "reset" and list(argv[:2]) == ["reset", "--hard"]:
+            return subprocess.CompletedProcess(list(argv), 1, "", "reset failed")
+        if failing == "clean" and list(argv[:2]) == ["clean", "-fdx"]:
+            return subprocess.CompletedProcess(list(argv), 1, "", "clean failed")
+        return real_git(argv, cwd)
+
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+    reset_at = next(i for i, a in enumerate(seen) if a[:2] == ["reset", "--hard"])
+    clean_at = next(i for i, a in enumerate(seen) if a[:2] == ["clean", "-fdx"])
+    assert reset_at < clean_at
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutant_identical_old_new_missing_target(tmp_path: Path) -> None:
+    """Guard: old == new is reported missing-target without touching code.
+    Mutant (drop the check) applies an identical replacement and runs."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["test_sample.py"],
+        mutants=[("mod.py", "return 1", "return 1")],
+        python=Path(sys.executable),
+    )
+    assert results == [("mod.py", False, "missing-target")]
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_all_skipped_baseline_fails(tmp_path: Path) -> None:
+    """Guard: baseline with no passing test → BASELINE_FAILED. Mutant (drop
+    the passing count) proceeds to the mutant trial."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(
+        worktree,
+        {
+            "test_skip.py": (
+                "import pytest\n\n"
+                "@pytest.mark.skip\n"
+                "def test_a():\n"
+                "    assert True\n"
+            ),
+        },
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_skip.py"],
+            mutants=[("work.py", "x = 1", "x = 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.BASELINE_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("mutant_result", "state"),
+    [
+        ((-1, None), foreman_land.MutantState.MUTANT_TIMEOUT),
+        ((1, None), foreman_land.MutantState.REPORT_UNREADABLE),
+    ],
+    ids=["timeout", "unreadable-report"],
+)
+def test_mutants_run_pytest_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutant_result: tuple[int, None],
+    state: object,
+) -> None:
+    """Guards: mutant timeout → MUTANT_TIMEOUT; unreadable report →
+    REPORT_UNREADABLE. Baseline call runs for real; mutants (drop either
+    check) misclassify the run instead of refusing."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    real_run_pytest = foreman_land._run_pytest
+    calls = {"n": 0}
+
+    def fake_run_pytest(python, copy, tests, junit):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_run_pytest(python, copy, tests, junit)
+        return mutant_result
+
+    monkeypatch.setattr(foreman_land, "_run_pytest", fake_run_pytest)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == state
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutant_teardown_error_classified_test_error(tmp_path: Path) -> None:
+    """Guard: a mutant that makes the suite error (not fail an assertion) is
+    not caught — reason test-error. Mutant (drop the branch) reports
+    all-passed."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(
+        worktree,
+        {
+            "mod.py": "def value():\n    return 1\n",
+            "test_teardown.py": (
+                "import pytest\n"
+                "from mod import value\n\n"
+                "@pytest.fixture\n"
+                "def f():\n"
+                "    yield\n"
+                "    if value() == 2:\n"
+                "        raise RuntimeError('teardown')\n\n"
+                "def test_ok(f):\n"
+                "    assert value() >= 1\n"
+            ),
+        },
+    )
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["test_teardown.py"],
+        mutants=[("mod.py", "return 1", "return 2")],
+        python=Path(sys.executable),
+    )
+    assert results == [("mod.py", False, "test-error")]
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutant_zero_tests_classified_zero_tests(tmp_path: Path) -> None:
+    """Guard: a mutant that leaves pytest with zero tests collected is not
+    caught — reason zero-tests. Mutant (drop the branch) reports all-passed."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(
+        worktree,
+        {
+            "mod.py": "def value():\n    return 1\n",
+            "test_collect.py": (
+                "from mod import value\n\n"
+                "if value() == 1:\n"
+                "    def test_only():\n"
+                "        assert True\n"
+            ),
+        },
+    )
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["test_collect.py"],
+        mutants=[("mod.py", "return 1", "return 2")],
+        python=Path(sys.executable),
+    )
+    assert results == [("mod.py", False, "zero-tests")]
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_validates_all_paths_before_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: mutant paths are validated before the baseline runs. Mutant
+    (drop the pre-baseline call) reaches the baseline hook."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+
+    def forbidden(python, copy, tests, junit):
+        raise AssertionError("baseline ran before mutant paths were validated")
+
+    monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("missing.py", "return 1", "return 1")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_revalidates_target_after_trial_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: per-write _inside_copy re-validation. Trial code marks mod.py
+    skip-worktree and swaps it for a symlink outside the copy; reset keeps the
+    symlink, so the write must refuse SNAPSHOT_FAILED. Mutant (reuse the
+    pre-baseline path) writes through the symlink and returns a mutant result."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    outside = tmp_path / "outside_mod.py"
+    outside.write_text("def value():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setenv("OUTSIDE_MOD", str(outside))
+    _commit_files(
+        worktree,
+        {
+            "mod.py": "def value():\n    return 1\n",
+            "test_tamper.py": (
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                "from mod import value\n\n"
+                "def test_value_and_tamper():\n"
+                "    assert value() == 1\n"
+                "    subprocess.run(\n"
+                "        ['git', 'update-index', '--skip-worktree', 'mod.py'], check=True\n"
+                "    )\n"
+                "    target = Path('mod.py')\n"
+                "    target.unlink()\n"
+                "    target.symlink_to(os.environ['OUTSIDE_MOD'])\n"
+            ),
+        },
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_tamper.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_test_path_containment_before_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: --tests paths are containment-checked before the baseline runs.
+    Mutant (drop the tests loop) reaches the baseline hook."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+
+    def forbidden(python, copy, tests, junit):
+        raise AssertionError("baseline ran after an escaping --tests path")
+
+    monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=[str(tmp_path / "escape_test.py")],
+            mutants=[],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_revalidates_target_after_mutant_trial_tamper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: per-write _inside_copy re-validation against a path invalidated
+    by a mutant trial (not the baseline). Trial code swaps mod.py for an
+    external symlink; reset keeps it, so the second mutant's write must refuse
+    SNAPSHOT_FAILED. Mutant (cache the target validated after baseline) writes
+    through the symlink and returns a result."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    outside = tmp_path / "outside_mod.py"
+    outside.write_text("def value():\n    return 1\n", encoding="utf-8")
+    monkeypatch.setenv("OUTSIDE_MOD", str(outside))
+    _commit_files(
+        worktree,
+        {
+            "mod.py": "def value():\n    return 1\n",
+            "test_tamper.py": (
+                "import os, subprocess\n"
+                "from pathlib import Path\n"
+                "from mod import value\n\n"
+                "def test_value_and_tamper():\n"
+                "    if value() == 2:\n"
+                "        subprocess.run(\n"
+                "            ['git', 'update-index', '--skip-worktree', 'mod.py'], check=True\n"
+                "        )\n"
+                "        target = Path('mod.py')\n"
+                "        target.unlink()\n"
+                "        target.symlink_to(os.environ['OUTSIDE_MOD'])\n"
+                "        return\n"
+                "    assert value() == 1\n"
+            ),
+        },
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_tamper.py"],
+            mutants=[
+                ("mod.py", "return 1", "return 2"),
+                ("mod.py", "return 1", "return 2"),
+            ],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutant_failure_and_teardown_error_not_caught(tmp_path: Path) -> None:
+    """Guard: a report carrying both a failure and an error is test-error, not
+    caught. Mutant (drop no_errors from the caught branch) calls it caught."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(
+        worktree,
+        {
+            "mod.py": "def value():\n    return 1\n",
+            "test_both.py": (
+                "import pytest\n"
+                "from mod import value\n\n"
+                "@pytest.fixture\n"
+                "def f():\n"
+                "    yield\n"
+                "    if value() == 2:\n"
+                "        raise RuntimeError('teardown')\n\n"
+                "def test_fail_and_error(f):\n"
+                "    assert value() == 1\n"
+            ),
+        },
+    )
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["test_both.py"],
+        mutants=[("mod.py", "return 1", "return 2")],
+        python=Path(sys.executable),
+    )
+    assert results == [("mod.py", False, "test-error")]

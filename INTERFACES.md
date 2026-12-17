@@ -1520,7 +1520,7 @@ Machine-wide migration lock: writers share it, the toolkit-home migrator owns it
   - `exclusive(site: str, *, blocking: bool = True) -> Iterator[None]` — Hold the lock exclusively (the migrator).
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_status`, `cmd_hold`, `cmd_observations`
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_validate.py`
+- Tested by: `test/test_foreman_land.py`, `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_validate.py`
 
 ### `agent-scripts/notify.py`
 
@@ -2460,7 +2460,7 @@ Per-worktree backlog provenance: one explicit marker, shared predicates.
   - `inspect_item_worktrees(*, related_files: object, slug: str, cwd: str | Path | None = None, target_branch: str | None = None, warnings: list[str] | None = None) -> list[WorktreeInspection]` — Read-only committed-work facts for every target attributable to ``slug``: linked worktrees marked for the item (marker wins over the branch heuristic), the caller's current checkout when its branch equals the slug, and — only when no attributed worktree exists — each discovered repository's surviving slug branch.
   - `resolve_run_checkout(*, related_files: object, slug: str, in_progress_ids: set[str], target_branch: str | None, cwd: Path | None = None) -> RunCheckout` — The checkout a run for ``slug`` should execute in, or why none may.
   - `read_head(directory: Path) -> tuple[str | None, str | None]` — (HEAD sha, problem) for ``directory``; (None, None) outside any repo.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_work_tracker.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_foreman_land.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_work_tracker.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
 
 ---
 
