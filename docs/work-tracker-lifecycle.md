@@ -6,6 +6,24 @@ about to run one. The triggers and the safety rules stay in the shared
 instructions; this file holds the mechanics. The script enforces most of
 these rules itself and refuses with a message that says what to do.
 
+## Pending items
+
+```bash
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending add '{"id": "<slug>", "description": "<what you are waiting on>", "kind": "<email|chat|approval>", "source_ref": {...}, "context": "<why>", "next_steps": ["..."], "sent_at": "<YYYY-MM-DD, optional>", "due": "<YYYY-MM-DD, optional>"}'
+```
+
+The dashboard counts the wait from `sent_at`, so record it: pass it on
+`pending add` when the ask has already gone out, otherwise patch it in with
+`pending update` right after the send (`{"sent_at": "<YYYY-MM-DD>"}`). Set
+`due` when the item has a date to act by; the dashboard then counts down to
+it instead. An item with neither shows only its creation age, not a wait.
+`null` on `pending update` clears either field.
+
+```bash
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "reply_received"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "resolved", "outcome": "<what happened>"}'
+```
+
 ## Recording blocker relationships at add-time
 
 `add` and `pending add` print one or more reminder lines to stderr after a

@@ -157,6 +157,12 @@ dest = "~/.agent-toolkit/icons"
 src = "docs/work-tracker-lifecycle.md"
 dest = "~/.agent-toolkit/docs/work-tracker-lifecycle.md"
 
+# The backlog-item mechanics the shared instructions point at (adding, names,
+# target repo, worker safety), likewise out of the always-loaded file.
+[[link]]
+src = "docs/backlog-items.md"
+dest = "~/.agent-toolkit/docs/backlog-items.md"
+
 [[link]]
 src = "agent-scripts/agent_toolkit_paths.py"
 dest = "~/.agent-toolkit/scripts/agent_toolkit_paths.py"

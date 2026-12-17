@@ -1,7 +1,19 @@
-# Backlog items: names, target repos and worker safety
+# Backlog items: adding, names, target repos and worker safety
 
-How `work_tracker.py` decides which repository an item targets and whether a
-worker may take it. None of it depends on how the item is named.
+How `work_tracker.py` adds an item, names it, and decides which repository it
+targets and whether a worker may take it. Targeting and worker safety do not
+depend on how the item is named.
+
+## Adding an item
+
+```bash
+python3 ~/.agent-toolkit/scripts/work_tracker.py add '{"id": "<slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
+```
+
+The `id` field is **required**; its slug and prefix rules are under
+`## Names`. Infer all fields from the current conversation. Only include
+files actually relevant to picking up the work later. Omit related_files if
+there is nothing meaningful to put in them (use []).
 
 ## Names
 
@@ -79,3 +91,10 @@ loader, so a malformed value here also stops `ready` and the dashboard's
 safety stamps, not just `launch`.
 
 The file is per machine. Nothing syncs it.
+
+## Proactive backlog offers
+
+Build the verdict from four checks: **recurring or one-off** (has it actually
+happened, how often, and is it still happening? check dates, not all-time
+totals), **likelihood** (a real path, or only a constructed input),
+**impact**, and **rough fix cost**.

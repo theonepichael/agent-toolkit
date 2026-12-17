@@ -224,27 +224,17 @@ turns that the outcome genuinely needs synthesis.
 
 ### Backlog
 
-When the user says "add this as a backlog item" or a variation of it, run:
-
-```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py add '{"id": "<slug>", "summary": "<concise title>", "category": "<bug|feature|chore|research>", "context": "<what was happening>", "next_steps": "<what to pick up from>", "related_files": [{"path": "<abs path>", "note": "<note>"}]}'
-```
-
-The `id` field is **required**: a unique kebab-case slug. Any prefix you
-give it is your own naming habit; beyond grouping the dashboard by a slug's
-first word, no code reads meaning into it.
+When the user says "add this as a backlog item" or a variation of it, run
+`work_tracker.py add`; its shape and field notes are in
+`~/.agent-toolkit/docs/backlog-items.md`.
 
 Which repo an item targets comes from its `related_files` (absolute paths,
 resolved through git), and so does whether a worker may take it: only an
 item whose paths all resolve to one repo, not opted out with `no_worker`,
 and not in a repo listed in `worker_unsafe_repos` in
 `~/.agent-toolkit/data/backlog/config.json`. So put the files the work
-touches in `related_files`. The full rules are in agent-toolkit's
-`docs/backlog-items.md`.
-
-Infer all fields from the current conversation.
-Only include files actually relevant to picking up the work later.
-Omit related_files if there is nothing meaningful to put in them (use []).
+touches in `related_files`. The full rules are in
+`~/.agent-toolkit/docs/backlog-items.md`.
 
 #### Checking for blocker relationships at add-time
 
@@ -293,12 +283,11 @@ it — it can't make you notice something you never put into words in the first 
 Protocol: draft the full add JSON yourself, then offer it as one line with
 your verdict — ``Add to backlog? `<slug>` — <summary>. Verdict: <add |
 out of scope | drop> — <reason>`` — and run the add only on confirmation. Build
-the verdict from four checks: **recurring or one-off** (has it actually
-happened, how often, and is it still happening? check dates, not all-time
-totals), **likelihood** (a real path, or only a constructed input),
-**impact**, and **rough fix cost**. The verdict informs the decision; it
-never replaces the offer, so offer even what you would drop. At most one
-offer per distinct item; if declined, don't re-offer it.
+the verdict from four checks (recurring or one-off, likelihood, impact, rough
+fix cost), detailed in `~/.agent-toolkit/docs/backlog-items.md`. The verdict
+informs the decision; it never replaces the offer, so offer even what you
+would drop. At most one offer per distinct item; if declined, don't
+re-offer it.
 
 #### Proactive capture: rejected ideas
 
@@ -418,25 +407,12 @@ action that depends on someone else's response (e.g. requesting API/access
 approval), offer explicitly — never add silently: "want me to track this as
 a pending item?"
 
-```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending add '{"id": "<slug>", "description": "<what you are waiting on>", "kind": "<email|chat|approval>", "source_ref": {...}, "context": "<why>", "next_steps": ["..."], "sent_at": "<YYYY-MM-DD, optional>", "due": "<YYYY-MM-DD, optional>"}'
-```
-
-The dashboard counts the wait from `sent_at`, so record it: pass it on
-`pending add` when the ask has already gone out, otherwise patch it in with
-`pending update` right after the send (`{"sent_at": "<YYYY-MM-DD>"}`). Set
-`due` when the item has a date to act by; the dashboard then counts down to
-it instead. An item with neither shows only its creation age, not a wait.
-`null` on `pending update` clears either field.
+The pending command shapes and `sent_at`/`due` mechanics are in
+`~/.agent-toolkit/docs/work-tracker-lifecycle.md`.
 
 Status moves one step at a time — `waiting_for_reply` → `reply_received` →
 `resolved` — never jump straight to `resolved`. A reply arriving means it
-needs a look, not that it's closed:
-
-```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "reply_received"}'
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"status": "resolved", "outcome": "<what happened>"}'
-```
+needs a look, not that it's closed.
 
 Same proactive-capture discipline as the backlog section above: if you catch
 yourself narrating a send-and-wait action as an aside instead of asking,
