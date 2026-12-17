@@ -1311,6 +1311,62 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn('herdr agent prompt <agent> "', text, path)
         self.assertGreater(seen, 0)
 
+    @pytest.mark.regression(
+        "foreman-sendback-pointer-loads-skill",
+        "AssertionError: 'Foreman review: read <path> and act on it' != 'Changes requested: read <path> and apply'",
+    )
+    def test_pointers_do_not_load_a_skill(self) -> None:
+        """A pointer tells the worker what to do with the feedback file.
+
+        The old pointers started with the foreman skill name and the word
+        `review` used in one of its trigger phrases (not the whole phrase), so
+        a worker could match the skill instead of doing the rework. Both
+        send-back transports and the launch brief must carry action wording,
+        in every generated foreman copy.
+        """
+        expected_pointer = "Changes requested: read <path> and apply"
+        expected_brief = "Brief: read <path> before your spec and follow it"
+        triggers: set[str] = set()
+        for name, value in vars(gen_skills_params).items():
+            if name.endswith("_DESCRIPTION") and isinstance(value, str):
+                triggers.update(re.findall(r"'([^']*)'", value))
+        self.assertTrue(triggers)
+        self.assertTrue(gs.SKILL_HARNESSES["foreman"])
+
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            path = gs.OUTPUT_PATHS[("foreman", harness)]
+            text = rendered[path]
+            step2 = text.split("## 2.", 1)[1].split("## 3.", 1)[0]
+            step5 = text.split("## 5.", 1)[1].split("## 6.", 1)[0]
+            answer = re.findall(r'answer [^\n]*?--text "([^"]+)"', step5)
+            step5_prompts = re.findall(
+                r'herdr agent prompt <agent> "([^"]+)"', step5, re.DOTALL
+            )
+            step2_prompts = re.findall(
+                r'herdr agent prompt <agent> "([^"]+)"', step2, re.DOTALL
+            )
+            # One ``--text`` and one finished-worker prompt in step 5, and
+            # one launch-brief prompt in step 2. Do not anchor on the payload:
+            # the step-5 prompt deliberately repeats the ``--text`` pointer.
+            self.assertEqual(len(answer), 1, path)
+            self.assertEqual(len(step5_prompts), 1, path)
+            self.assertEqual(len(step2_prompts), 1, path)
+            payloads = [answer[0], step5_prompts[0], step2_prompts[0]]
+            self.assertEqual(answer[0], expected_pointer, path)
+            self.assertEqual(step5_prompts[0], expected_pointer, path)
+            self.assertEqual(
+                " ".join(step2_prompts[0].split()), expected_brief, path
+            )
+            # ANSWER_TEXT_MAX=120 applies to the pointer after <path> is
+            # replaced by the data path, a 40-char max slug and
+            # '-feedback-<n>.md' (L + 77 + digits(n) at max slug).
+            self.assertLessEqual(len(expected_pointer), 40, path)
+            for payload in payloads:
+                flat = payload.lower()
+                for trigger in triggers:
+                    self.assertNotIn(trigger.lower(), flat, f"{path}: {trigger}")
+
     def test_copilot_worker_guidance_in_every_foreman_output(self) -> None:
         """A Copilot worker is launched and landed like pi/agy, asked by picker.
 

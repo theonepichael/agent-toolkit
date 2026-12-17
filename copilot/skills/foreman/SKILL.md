@@ -203,7 +203,7 @@ not valid with pi, agy, or codex.
 - **Write the brief** — read the code the item touches, then write
   `~/.agent-toolkit/data/foreman/<slug>-brief.md` before launch (size target,
   suggested shape; no verifier token path), and prompt after `launch`:
-  `herdr agent prompt <agent> "Foreman brief: read <path> before your spec and
+  `herdr agent prompt <agent> "Brief: read <path> before your spec and
   follow it"`.
 
 - **Unblocking and splitting blockers** — keep slots full: after each
@@ -579,7 +579,7 @@ Send-back depends on the worker's current state:
   pointer with `answer`:
 
   ```bash
-  python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer <agent> --expect-pane <pane> --other --text "Foreman review: read <path> and act on it"
+  python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer <agent> --expect-pane <pane> --other --text "Changes requested: read <path> and apply"
   ```
 
   `--text` is a short pointer, not the payload (≤120 chars, printable ASCII,
@@ -591,7 +591,7 @@ Send-back depends on the worker's current state:
   Copilot workers): send feedback directly via `herdr agent prompt`:
 
   ```bash
-  herdr agent prompt <agent> "Foreman review: read <path> and act on it"
+  herdr agent prompt <agent> "Changes requested: read <path> and apply"
   ```
 
 ## 6. Landing
