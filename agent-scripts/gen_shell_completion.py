@@ -26,19 +26,38 @@ Flags
 
 from __future__ import annotations
 
-import argparse
 import re
 import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
+import failure_contract
 import harness_spec
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+
+class CompletionState(StrEnum):
+    """Completion generator failure states."""
+
+    INVALID_OPTIONS = "invalid-options"
+    CLI_UNAVAILABLE = "cli-unavailable"
+    NATIVE_INVALID = "native-invalid"
+
+
+_ADVICE: dict[CompletionState | failure_contract.SharedState, str] = {
+    CompletionState.INVALID_OPTIONS: "choose one harness when passing --out, then rerun",
+    CompletionState.CLI_UNAVAILABLE: "install or locate the named CLI, then rerun",
+    CompletionState.NATIVE_INVALID: "check the named CLI and its native completion format before retrying",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 DEFAULT_OUT_DIR = Path.home() / ".zsh/completions"
 
@@ -115,7 +134,9 @@ class Node:
     aliases: list[str] = field(default_factory=list)
 
 
-def _run(argv: list[str], *, verbose: bool = False) -> str:
+def _run(
+    argv: list[str], *, verbose: bool = False, raise_unavailable: bool = False
+) -> str:
     try:
         r = subprocess.run(
             argv,
@@ -125,6 +146,8 @@ def _run(argv: list[str], *, verbose: bool = False) -> str:
             check=False,
         )
     except Exception as e:
+        if raise_unavailable and isinstance(e, (OSError, subprocess.SubprocessError)):
+            raise
         cli_common.vprint(
             f"warn: command failed: {' '.join(argv)}: {e}", verbose=verbose
         )
@@ -465,11 +488,11 @@ def build_tree_goflag(cli: str, *, verbose: bool = False) -> Node:
 
 
 def run_native_passthrough(
-    spec: HarnessAdapter, *, verbose: bool = False
+    spec: HarnessAdapter, *, verbose: bool = False, raise_unavailable: bool = False
 ) -> str | None:
     assert spec.native_command is not None
     argv = [spec.cli, *spec.native_command]
-    out = _run(argv, verbose=verbose)
+    out = _run(argv, verbose=verbose, raise_unavailable=raise_unavailable)
     if not out.startswith(f"#compdef {spec.cli}"):
         print(
             f"error: `{' '.join(argv)}` did not emit a `#compdef {spec.cli}` "
@@ -605,9 +628,13 @@ def emit_zsh(root: Node, cli: str) -> str:
 # -- CLI ---------------------------------------------------------------
 
 
-def generate(spec: HarnessAdapter, *, verbose: bool = False) -> str | None:
+def generate(
+    spec: HarnessAdapter, *, verbose: bool = False, raise_unavailable: bool = False
+) -> str | None:
     if spec.format == "native-passthrough":
-        return run_native_passthrough(spec, verbose=verbose)
+        return run_native_passthrough(
+            spec, verbose=verbose, raise_unavailable=raise_unavailable
+        )
 
     probe = run_help(spec.cli, [], verbose=verbose)
     if not probe:
@@ -626,8 +653,10 @@ def generate(spec: HarnessAdapter, *, verbose: bool = False) -> str | None:
     return emit_zsh(root, spec.cli)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def _run_cli() -> int:
+    ap = failure_contract.ContractArgumentParser(
+        script="gen_shell_completion", description=__doc__
+    )
     cli_common.add_verbosity_args(ap)
     ap.add_argument(
         "--harness",
@@ -648,15 +677,29 @@ def main() -> int:
 
     if args.out is not None and args.harness == "all":
         print("error: --out requires a single --harness, not 'all'", file=sys.stderr)
-        return 1
+        raise failure_contract.FailureExit(1, CompletionState.INVALID_OPTIONS)
 
     names = list(HARNESSES) if args.harness == "all" else [args.harness]
-    exit_code = 0
+    state: CompletionState | None = None
     for name in names:
         spec = HARNESSES[name]
-        script = generate(spec, verbose=args.verbose)
+        try:
+            script = generate(spec, verbose=args.verbose, raise_unavailable=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(
+                failure_contract.redact_markers(
+                    f"error: cannot run {spec.cli}: {exc}", "gen_shell_completion"
+                ),
+                file=sys.stderr,
+            )
+            state = state or CompletionState.CLI_UNAVAILABLE
+            continue
         if script is None:
-            exit_code = 1
+            state = state or (
+                CompletionState.NATIVE_INVALID
+                if spec.format == "native-passthrough"
+                else CompletionState.CLI_UNAVAILABLE
+            )
             continue
         if args.stdout:
             sys.stdout.write(script)
@@ -667,8 +710,21 @@ def main() -> int:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(script)
         cli_common.qprint(f"wrote {out_path}", quiet=args.quiet)
-    return exit_code
+    if state is not None:
+        sys.stdout.flush()
+        raise failure_contract.FailureExit(1, state)
+    return 0
+
+
+def main() -> int:
+    """Run without printing a footer for importing callers."""
+    try:
+        return _run_cli()
+    except failure_contract.FailureExit as exc:
+        if exc.state == failure_contract.SharedState.USAGE:
+            raise
+        return int(exc.code)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    failure_contract.run_command("gen_shell_completion", _run_cli, advice=_ADVICE)

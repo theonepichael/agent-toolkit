@@ -22,13 +22,13 @@ changes, fix the docstring and the argparse definition — never
 
 ```sh
 python3 agent-scripts/gen_interfaces.py           # rewrite
-python3 agent-scripts/gen_interfaces.py --check   # 1 = stale, 3 = doc drift
+python3 agent-scripts/gen_interfaces.py --check   # 1 = stale, 3 = contract problem
 ```
 
 `githooks/pre-commit` runs `--check` and blocks the commit on either exit
-code, so a stale inventory cannot land. Exit 3 is the more interesting one:
-it means a skill or command doc still describes a CLI contract the script no
-longer has.
+code, so a stale inventory cannot land. Exit 3 names an invalid doc example,
+a changed fingerprint, or an unreadable declaration/handler; follow the
+footer's next step.
 
 That check is a string comparison, not a reading. A flag can keep its name
 while its behaviour changes underneath, and every doc naming it still

@@ -551,7 +551,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_grill_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_generator_failure_cli.py`, `test/test_grill_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -617,8 +617,10 @@ gen_adversarial_review.py — regenerate the adversarial-review skill copies (on
   - `--stdout` — print the rendered copies, write nothing
   - `--repo-root` — repository root (default: inferred from this script's path)
 - Explicit exit codes: `1`, `2`
-- Depends on: `cli_common.py`, `harness_spec.py`
+- Failure states: `contract-invalid`, `interrupted`, `missing-template`, `render-invalid`, `stale`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`
 - Public classes:
+  - `class GeneratorState(StrEnum)` — Classified adversarial-review generator failures.
   - `class HarnessParams` — One harness's frontmatter block plus its body placeholder values.
 - Public functions:
   - `is_native_tool(params: HarnessParams) -> bool` — Return True for a harness that reaches the script through Pi's tool.
@@ -646,7 +648,11 @@ gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy.
   - `--repo-root` — repository root directory (default: parent of agent-scripts/)
   - `--quiet/-q`
   - `--verbose/-v`
-- Depends on: `cli_common.py`, `harness_spec.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `stale`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`
+- Public classes:
+  - `class HookState(StrEnum)` — Hook generator failure states.
 - Public functions:
   - `compile_hooks(repo_root: Path) -> dict[Path, str]` — Compile declarative hook manifests into target file contents.
 - Tested by: `test/test_gen_hooks.py`, `test/test_gen_permissions.py`
@@ -660,14 +666,16 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
 - CLI (`argparse`): regenerate INTERFACES.md from the harness sources
   - `--quiet/-q`
   - `--verbose/-v`
-  - `--check` — exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a converted script's failure-state declaration is unreadable; else exit 1 if the file on disk is stale
+  - `--check` — exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a failure-state declaration or handler is unreadable; else exit 1 if the file on disk is stale
   - `--stdout` — print the document, write nothing
   - `--update-fingerprints` — recompute and record every in-scope script's contract fingerprint in contract_fingerprints.json, accepting its current behavior as the new baseline — run this only after re-reading the --check diff, never blind
   - `--repo-root` — repository root (default: inferred from this script's path)
   - `--output`
 - Explicit exit codes: `1`, `2`, `3`
+- Failure states: `contract-changed`, `doc-example-invalid`, `handler-unmatched`, `interrupted`, `invalid-root`, `stale`, `unclassified`, `usage`
 - Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`
 - Public classes:
+  - `class InterfaceState(StrEnum)` — Failures reported by the interface inventory CLI.
   - `class CliArgument` — One ``add_argument`` call, reduced to what a reader needs.
   - `class Subcommand` — One ``add_parser`` call and the arguments attached to it.
   - `class CliSpec` — The argparse surface of a module.
@@ -764,9 +772,13 @@ Regenerate the opencode leader-chord table in the parity doc from an opencode bi
   - `REPO_ROOT = Path(__file__).resolve().parent.parent`
   - `PARITY_DOC = REPO_ROOT / 'opencode' / 'CLAUDE_CODE_PARITY.md'`
   - `PACKAGE_JSON = REPO_ROOT / 'opencode' / 'package.json'`
-- Depends on: `harness_spec.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `binary-unavailable`, `extraction-failed`, `fetch-unavailable`, `interrupted`, `stale`, `unclassified`, `unpinned`, `unpinned-drift`, `usage`
+- Depends on: `failure_contract.py`, `harness_spec.py`
 - Exceptions:
   - `class KeybindExtractionError(RuntimeError)` — The opencode keybind table could not be read with confidence.
+- Public classes:
+  - `class KeybindState(StrEnum)` — Keybind generator failure states.
 - Public functions:
   - `pinned_version(package_json: Path) -> str` — The pinned opencode release: the ``@opencode/plugin`` devDependency.
   - `opencode_version(binary: Path) -> str` — The binary's reported version; raises unless it ran and printed one.
@@ -792,9 +804,13 @@ gen_permissions.py — compile the shared bash-permission matrix into every seed
   - `--repo-root` — repository root directory (default: parent of agent-scripts/)
   - `--quiet/-q`
   - `--verbose/-v`
-- Depends on: `cli_common.py`, `permission_matrix.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `generation-invalid`, `interrupted`, `stale`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `permission_matrix.py`
 - Exceptions:
   - `class GenerationError(Exception)` — A target cannot be rendered safely; nothing is written.
+- Public classes:
+  - `class PermissionState(StrEnum)` — Permission generator failure states.
 - Public functions:
   - `to_glob(pattern: str) -> str` — Neutral pattern -> glob for targets whose only wildcard is ``*``.
   - `emit_claude(rules: dict[Tier, tuple[str, ...]]) -> dict[str, list[str]]` — Claude ``permissions`` lists (precedence is deny>ask>allow by design).
@@ -830,8 +846,11 @@ Generate a zsh `#compdef` completion file for a harness CLI.
   - `--stdout` — print to stdout instead of writing
 - Filesystem constants:
   - `DEFAULT_OUT_DIR = Path.home() / '.zsh/completions'`
-- Depends on: `cli_common.py`, `harness_spec.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `cli-unavailable`, `interrupted`, `invalid-options`, `native-invalid`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`
 - Public classes:
+  - `class CompletionState(StrEnum)` — Completion generator failure states.
   - `class HarnessAdapter`
   - `class Option`
   - `class Node`
@@ -847,15 +866,15 @@ Generate a zsh `#compdef` completion file for a harness CLI.
   - `build_tree(cli: str, path: tuple[str, ...], seen: set[tuple[str, ...]], *, verbose: bool = False) -> Node`
   - `collect_goflag_sections(text: str, *, is_root: bool) -> dict[str, list[str]]` — Split go-flag `--help`/`help <name>` output into Flags/Commands blocks.
   - `build_tree_goflag(cli: str, *, verbose: bool = False) -> Node` — Build a 2-level-deep tree: root flags/subcommands, one level of
-  - `run_native_passthrough(spec: HarnessAdapter, *, verbose: bool = False) -> str | None`
+  - `run_native_passthrough(spec: HarnessAdapter, *, verbose: bool = False, raise_unavailable: bool = False) -> str | None`
   - `option_label(opt: Option) -> str`
   - `esc_desc(s: str) -> str`
   - `format_option(opt: Option) -> str`
   - `sanitize(path: tuple[str, ...]) -> str`
   - `needs_function(node: Node) -> bool`
   - `emit_zsh(root: Node, cli: str) -> str`
-  - `generate(spec: HarnessAdapter, *, verbose: bool = False) -> str | None`
-- Tested by: `test/test_gen_shell_completion.py`, `test/test_harness_spec.py`
+  - `generate(spec: HarnessAdapter, *, verbose: bool = False, raise_unavailable: bool = False) -> str | None`
+- Tested by: `test/test_gen_shell_completion.py`, `test/test_generator_failure_cli.py`, `test/test_harness_spec.py`
 
 ### `agent-scripts/gen_skills.py`
 
@@ -870,7 +889,10 @@ gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`
   - `--stdout` — print the rendered copies, write nothing
   - `--repo-root` — repository root (default: inferred from this script's path)
 - Explicit exit codes: `1`, `2`
-- Depends on: `cli_common.py`, `gen_skills_params.py`, `harness_spec.py`
+- Failure states: `interrupted`, `invalid-override`, `missing-template`, `stale`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `gen_skills_params.py`, `harness_spec.py`
+- Public classes:
+  - `class SkillState(StrEnum)` — Classified failures from the skill generator.
 - Public functions:
   - `template_path_for(skill: str, harness: str) -> str` — Return the template path this (skill, harness) pair renders from.
   - `output_path_for(skill: str, harness: str) -> str` — Return the repo-relative file this (skill, harness) pair renders to.
@@ -881,7 +903,7 @@ gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`
   - `render_one(skill: str, harness: str, template_text: str, params: dict) -> str` — Render one (skill, harness) pair's complete file.
   - `render_all(repo_root: Path, skill_params: dict[str, dict[str, dict]]) -> dict[str, str]` — Render every (skill, harness) pair, keyed by its repo-relative output path.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
-- Tested by: `test/test_gen_skills.py`, `test/test_harness_spec.py`
+- Tested by: `test/test_gen_skills.py`, `test/test_generator_failure_cli.py`, `test/test_harness_spec.py`
 
 ### `agent-scripts/gen_skills_params.py`
 

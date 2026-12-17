@@ -69,7 +69,7 @@ Formatting & linting
 
 Files & docs
 - Add a short module docstring to each CLI script listing: flags, env vars, files read/written, and primary exit codes. This discipline is what lets INTERFACES.md be generated from source.
-- INTERFACES.md is the interface inventory for the harness scripts, generated from those docstrings and argparse definitions. Fix the source when an interface changes; do not hand-edit the generated inventory. Regenerate with `python3 agent-scripts/gen_interfaces.py`, or check for staleness with `--check` (exit 1 if the committed file is stale, exit 3 if a doc's own shown command example no longer matches the script's real contract — both are what the test suite and `githooks/pre-commit` assert against).
+- INTERFACES.md is the interface inventory for the harness scripts, generated from those docstrings and argparse definitions. Fix the source when an interface changes; do not hand-edit the generated inventory. Regenerate with `python3 agent-scripts/gen_interfaces.py`, or check for staleness with `--check` (exit 1 if the committed file is stale, exit 3 for a doc example, changed contract, or unreadable declaration/handler — both are what the test suite and `githooks/pre-commit` assert against; follow the footer's next step).
 - User-facing commands are documented in README.md, per harness — that is where behavioral differences between the Claude Code, Copilot, opencode, agy and Pi ports belong.
 - Directory-level agent instructions live in `<dir>/AGENTS.md` with a `CLAUDE.md` symlink beside it (no single filename reaches all five harnesses). Write one only when the directory has a convention an agent would otherwise get wrong; the repo root's AGENTS.md carries the rationale and the index.
 

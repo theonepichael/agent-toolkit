@@ -415,7 +415,10 @@ class ToolSchemaCrossCheckTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
         self.assertIn("malformed marker", proc.stderr)
-        self.assertEqual(proc.stderr.count("\n"), 1, proc.stderr)
+        self.assertEqual(proc.stderr.count("\n"), 3, proc.stderr)
+        self.assertEqual(
+            proc.stderr.splitlines()[-1].partition("reason=")[2], "render-invalid"
+        )
 
 
 if __name__ == "__main__":

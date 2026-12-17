@@ -29,18 +29,33 @@ Requires Python 3.12+.
 
 from __future__ import annotations
 
-import argparse
 import difflib
 import json
 import sys
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 import cli_common
+import failure_contract
 import harness_spec
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+
+class HookState(StrEnum):
+    """Hook generator failure states."""
+
+    STALE = "stale"
+
+
+_ADVICE: dict[HookState | failure_contract.SharedState, str] = {
+    HookState.STALE: "run python3 agent-scripts/gen_hooks.py",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 
 def compile_hooks(repo_root: Path) -> dict[Path, str]:
@@ -279,9 +294,10 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
     return outputs
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Compile lifecycle hooks across Claude, Copilot, and agy from harness_spec.py."
+def _run_cli(argv: list[str] | None = None) -> int:
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_hooks",
+        description="Compile lifecycle hooks across Claude, Copilot, and agy from harness_spec.py.",
     )
     parser.add_argument(
         "--check",
@@ -322,7 +338,12 @@ def main(argv: list[str] | None = None) -> int:
         for path, compiled in outputs.items():
             if not path.exists():
                 stale.append(path)
-                cli_common.vprint(f"Missing file: {path}", verbose=args.verbose)
+                cli_common.vprint(
+                    failure_contract.redact_markers(
+                        f"Missing file: {path}", "gen_hooks"
+                    ),
+                    verbose=args.verbose,
+                )
                 continue
             current = path.read_text(encoding="utf-8")
             if current != compiled:
@@ -333,14 +354,18 @@ def main(argv: list[str] | None = None) -> int:
                     fromfile=f"a/{path.relative_to(repo_root)}",
                     tofile=f"b/{path.relative_to(repo_root)}",
                 )
-                sys.stderr.writelines(diff)
+                text = failure_contract.redact_markers("".join(diff), "gen_hooks")
+                sys.stderr.write(text)
+                if text and not text.endswith("\n"):
+                    sys.stderr.write("\n")
 
         if stale:
             cli_common.qprint(
                 f"gen_hooks.py --check: {len(stale)} file(s) stale.",
                 quiet=args.quiet,
             )
-            return 1
+            sys.stdout.flush()
+            raise failure_contract.FailureExit(1, HookState.STALE)
         return 0
 
     # Write outputs
@@ -352,5 +377,15 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def main(argv: list[str] | None = None) -> int:
+    """Run the generator without a CLI footer for importing callers."""
+    try:
+        return _run_cli(argv)
+    except failure_contract.FailureExit as exc:
+        if exc.state == failure_contract.SharedState.USAGE:
+            raise
+        return int(exc.code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    failure_contract.run_command("gen_hooks", _run_cli, advice=_ADVICE)

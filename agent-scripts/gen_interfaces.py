@@ -23,7 +23,7 @@ documented. See :func:`tracked_files` for why that filter is load-bearing.
 
 Usage:
     python3 agent-scripts/gen_interfaces.py                  rewrite INTERFACES.md
-    python3 agent-scripts/gen_interfaces.py --check           exit 1/3 if it is stale
+    python3 agent-scripts/gen_interfaces.py --check           exit 1 if stale, 3 on contract problems
     python3 agent-scripts/gen_interfaces.py --stdout          print, write nothing
     python3 agent-scripts/gen_interfaces.py --update-fingerprints
                                                                 accept current behavior
@@ -55,17 +55,15 @@ Files written: <repo>/INTERFACES.md (skipped by --check and --stdout);
 Exit codes: 0 success; 1 --check found the file itself stale (fix: rerun
 without --check); 2 bad usage or unreadable input; 3 --check found a doc's
 shown command example drifted from its script's real CLI contract, or a
-script's recorded contract fingerprint no longer matches its live behavior
-(fix: edit the named doc(s), or run --update-fingerprints after reading the
-diff — never regenerate INTERFACES.md to fix this), or a converted script's
-failure-state declaration cannot be read statically (fix the declaration in
-the script source); --update-fingerprints also exits 3 in that last case
-rather than overwriting the recorded baseline.
+script's recorded contract fingerprint no longer matches its live behavior,
+or a declaration or handler cannot be extracted. Follow the failure footer:
+correct invalid examples, re-read affected docs before updating fingerprints,
+or repair the named declaration or extractor. --update-fingerprints also
+exits 3 on an unreadable declaration rather than overwriting the baseline.
 
 Requires Python 3.12+.
 """
 
-import argparse
 import ast
 import difflib
 import json
@@ -75,6 +73,7 @@ import sys
 import tomllib
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
@@ -92,6 +91,33 @@ ROOT_ENTRYPOINTS = (
     "uninstall_exec.py",
 )
 OUTPUT_NAME = "INTERFACES.md"
+
+
+class InterfaceState(StrEnum):
+    """Failures reported by the interface inventory CLI."""
+
+    INVALID_ROOT = "invalid-root"
+    HANDLER_UNMATCHED = "handler-unmatched"
+    DOC_EXAMPLE_INVALID = "doc-example-invalid"
+    CONTRACT_CHANGED = "contract-changed"
+    STALE = "stale"
+
+
+_ADVICE: dict[InterfaceState | failure_contract.SharedState, str] = {
+    InterfaceState.INVALID_ROOT: "provide a repository root containing agent-scripts/",
+    InterfaceState.HANDLER_UNMATCHED: (
+        "inspect the named declaration or handler and repair the script or extractor"
+    ),
+    InterfaceState.DOC_EXAMPLE_INVALID: "correct the named doc examples to match the script",
+    InterfaceState.CONTRACT_CHANGED: (
+        "re-read the named skill docs, correct any drift, then run "
+        "python3 agent-scripts/gen_interfaces.py --update-fingerprints"
+    ),
+    InterfaceState.STALE: "run python3 agent-scripts/gen_interfaces.py",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 # The module an author is pointed at when they are about to write a helper:
 # see render_shared_helpers_pointer.
@@ -2022,7 +2048,7 @@ class FingerprintProblem:
     """One contract-fingerprint failure for ``--check`` to report."""
 
     script: str
-    kind: str  # "unmatched-handler" | "mismatch"
+    kind: str  # "unreadable-declaration" | "unmatched-handler" | "mismatch"
     message: str
 
 
@@ -2377,7 +2403,8 @@ def default_repo_root() -> Path:
 
 def main() -> None:
     """Parse argv, then regenerate, check, or print the interface inventory."""
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_interfaces",
         prog="gen_interfaces",
         description="regenerate INTERFACES.md from the harness sources",
     )
@@ -2388,7 +2415,7 @@ def main() -> None:
         help=(
             "exit 3 (with a report on stderr) if a doc's shown command example "
             "no longer matches its script, a script's contract fingerprint "
-            "drifted, or a converted script's failure-state declaration is "
+            "drifted, or a failure-state declaration or handler is "
             "unreadable; else exit 1 if the file on disk is stale"
         ),
     )
@@ -2423,16 +2450,27 @@ def main() -> None:
 
     repo_root = (args.repo_root or default_repo_root()).resolve()
     if not (repo_root / SCRIPTS_DIR).is_dir():
-        print(f"[gen_interfaces] no {SCRIPTS_DIR}/ under {repo_root}", file=sys.stderr)
-        sys.exit(2)
+        print(
+            failure_contract.redact_markers(
+                f"[gen_interfaces] no {SCRIPTS_DIR}/ under {repo_root}",
+                "gen_interfaces",
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(2, InterfaceState.INVALID_ROOT)
     output = args.output or repo_root / OUTPUT_NAME
 
     if args.update_fingerprints:
         try:
             written = write_contract_fingerprints(repo_root)
         except _UnreadableDeclarationError as exc:
-            print(f"[gen_interfaces] {exc}", file=sys.stderr)
-            sys.exit(3)
+            print(
+                failure_contract.redact_markers(
+                    f"[gen_interfaces] {exc}", "gen_interfaces"
+                ),
+                file=sys.stderr,
+            )
+            raise failure_contract.FailureExit(3, InterfaceState.HANDLER_UNMATCHED)
         cli_common.qprint(
             f"[gen_interfaces] recorded contract fingerprints for {len(written)} "
             f"script(s) in {CONTRACT_FINGERPRINTS_PATH}",
@@ -2449,29 +2487,27 @@ def main() -> None:
         if drift_problems or fingerprint_problems:
             for problem in drift_problems:
                 print(
-                    f"[gen_interfaces] doc drift — edit `{problem.doc}`: "
-                    f"`{problem.invocation}` -> {problem.detail}",
+                    failure_contract.redact_markers(
+                        f"[gen_interfaces] doc drift — edit `{problem.doc}`: "
+                        f"`{problem.invocation}` -> {problem.detail}",
+                        "gen_interfaces",
+                    ),
                     file=sys.stderr,
                 )
             for fp_problem in fingerprint_problems:
-                print(fp_problem.message, file=sys.stderr)
-            has_doc_fix = bool(drift_problems) or any(
-                problem.kind == "mismatch" for problem in fingerprint_problems
-            )
-            if has_doc_fix:
                 print(
-                    "[gen_interfaces] the script's real CLI contract is the source "
-                    "of truth — update the doc(s) above, do not regenerate "
-                    f"{output.name} to fix this",
+                    failure_contract.redact_markers(
+                        fp_problem.message, "gen_interfaces"
+                    ),
                     file=sys.stderr,
                 )
+            if any(p.kind != "mismatch" for p in fingerprint_problems):
+                state = InterfaceState.HANDLER_UNMATCHED
+            elif drift_problems:
+                state = InterfaceState.DOC_EXAMPLE_INVALID
             else:
-                print(
-                    "[gen_interfaces] extraction failed — fix the script source, "
-                    "not the docs",
-                    file=sys.stderr,
-                )
-            sys.exit(3)
+                state = InterfaceState.CONTRACT_CHANGED
+            raise failure_contract.FailureExit(3, state)
         current = output.read_text(encoding="utf-8") if output.is_file() else ""
         if current == document:
             cli_common.qprint(
@@ -2485,17 +2521,20 @@ def main() -> None:
             fromfile=f"{output.name} (on disk)",
             tofile=f"{output.name} (generated)",
         )
-        sys.stderr.writelines(diff)
+        sys.stderr.write(
+            failure_contract.redact_markers("".join(diff), "gen_interfaces")
+        )
         print(
-            f"[gen_interfaces] {output.name} is stale — run "
-            "`python3 agent-scripts/gen_interfaces.py`",
+            failure_contract.redact_markers(
+                f"[gen_interfaces] {output.name} is stale", "gen_interfaces"
+            ),
             file=sys.stderr,
         )
-        sys.exit(1)
+        raise failure_contract.FailureExit(1, InterfaceState.STALE)
 
     output.write_text(document, encoding="utf-8")
     cli_common.qprint(f"[gen_interfaces] wrote {output}", quiet=args.quiet)
 
 
 if __name__ == "__main__":
-    main()
+    failure_contract.run_command("gen_interfaces", main, advice=_ADVICE)

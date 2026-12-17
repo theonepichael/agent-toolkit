@@ -48,9 +48,9 @@ this repo.
   source. Fix the docstrings/argparse definitions when an interface
   changes, not the file directly. Regenerate with
   `python3 agent-scripts/gen_interfaces.py`, or check for staleness with
-  `--check` (exit 1 if the committed file is stale, exit 3 if a doc's own
-  shown command example no longer matches the script's real contract —
-  both are what the test suite asserts).
+  `--check` (exit 1 if the committed file is stale; exit 3 for an invalid
+  doc example, changed contract, or unreadable declaration/handler). Follow
+  the failure footer's next step.
 - **User-facing command/behavior differences across harnesses** (Claude
   Code, Copilot, opencode, agy, Pi, Codex CLI) — `README.md`.
 - **System architecture overview** (component map, cross-harness dispatch,

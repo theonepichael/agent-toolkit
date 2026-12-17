@@ -51,7 +51,6 @@ Exit codes: 0 success; 1 --check found drift (sibling or contract-shape);
 Requires Python 3.12+.
 """
 
-import argparse
 import ast
 import difflib
 import re
@@ -59,13 +58,35 @@ import sys
 import textwrap
 import tokenize
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
+import failure_contract
 import harness_spec
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+
+class GeneratorState(StrEnum):
+    """Classified adversarial-review generator failures."""
+
+    MISSING_TEMPLATE = "missing-template"
+    RENDER_INVALID = "render-invalid"
+    CONTRACT_INVALID = "contract-invalid"
+    STALE = "stale"
+
+
+_ADVICE: dict[GeneratorState | failure_contract.SharedState, str] = {
+    GeneratorState.MISSING_TEMPLATE: "check the repository root and restore its template",
+    GeneratorState.RENDER_INVALID: "correct the named template or parameter error before regenerating",
+    GeneratorState.CONTRACT_INVALID: "correct the named contract or freshness comment before regenerating",
+    GeneratorState.STALE: "run python3 agent-scripts/gen_adversarial_review.py",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 TEMPLATE_PATH = "templates/adversarial_review.md.tmpl"
 INTERFACES_PATH = "INTERFACES.md"
@@ -1273,7 +1294,8 @@ def default_repo_root() -> Path:
 
 def main() -> None:
     """Parse argv, then regenerate, check, or print the skill copies."""
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_adversarial_review",
         prog="gen_adversarial_review",
         description="regenerate the adversarial-review skill copies from one template",
     )
@@ -1300,16 +1322,24 @@ def main() -> None:
     template_file = repo_root / TEMPLATE_PATH
     if not template_file.is_file():
         print(
-            f"[gen_adversarial_review] no {TEMPLATE_PATH} under {repo_root}",
+            failure_contract.redact_markers(
+                f"[gen_adversarial_review] no {TEMPLATE_PATH} under {repo_root}",
+                "gen_adversarial_review",
+            ),
             file=sys.stderr,
         )
-        sys.exit(2)
+        raise failure_contract.FailureExit(2, GeneratorState.MISSING_TEMPLATE)
 
     try:
         rendered = render_all(repo_root)
     except ValueError as exc:
-        print(f"[gen_adversarial_review] {exc}", file=sys.stderr)
-        sys.exit(1)
+        print(
+            failure_contract.redact_markers(
+                f"[gen_adversarial_review] {exc}", "gen_adversarial_review"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(1, GeneratorState.RENDER_INVALID)
 
     if args.stdout:
         for relpath, text in rendered.items():
@@ -1334,7 +1364,11 @@ def main() -> None:
                     fromfile=f"{relpath} (on disk)",
                     tofile=f"{relpath} (generated)",
                 )
-                sys.stderr.writelines(diff)
+                sys.stderr.write(
+                    failure_contract.redact_markers(
+                        "".join(diff), "gen_adversarial_review"
+                    )
+                )
         if not problems and not stale:
             cli_common.qprint(
                 f"[gen_adversarial_review] all {len(rendered)} copies are up to date",
@@ -1342,14 +1376,20 @@ def main() -> None:
             )
             return
         for problem in problems:
-            print(f"[gen_adversarial_review] {problem}", file=sys.stderr)
-        if stale:
             print(
-                f"[gen_adversarial_review] stale: {', '.join(stale)} — run "
-                "`python3 agent-scripts/gen_adversarial_review.py`",
+                failure_contract.redact_markers(
+                    f"[gen_adversarial_review] {problem}", "gen_adversarial_review"
+                ),
                 file=sys.stderr,
             )
-        sys.exit(1)
+        if stale:
+            print(
+                f"[gen_adversarial_review] stale: {', '.join(stale)}",
+                file=sys.stderr,
+            )
+        if problems:
+            raise failure_contract.FailureExit(1, GeneratorState.CONTRACT_INVALID)
+        raise failure_contract.FailureExit(1, GeneratorState.STALE)
 
     for relpath, text in rendered.items():
         out_path = repo_root / relpath
@@ -1361,4 +1401,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    failure_contract.run_command("gen_adversarial_review", main, advice=_ADVICE)

@@ -51,17 +51,36 @@ Exit codes: 0 success; 1 --check found stale output; 2 bad usage.
 Requires Python 3.12+.
 """
 
-import argparse
 import difflib
 import re
 import sys
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
+import failure_contract
 import harness_spec
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
+
+
+class SkillState(StrEnum):
+    """Classified failures from the skill generator."""
+
+    MISSING_TEMPLATE = "missing-template"
+    INVALID_OVERRIDE = "invalid-override"
+    STALE = "stale"
+
+
+_ADVICE: dict[SkillState | failure_contract.SharedState, str] = {
+    SkillState.MISSING_TEMPLATE: "check the repository root and restore its named template",
+    SkillState.INVALID_OVERRIDE: "correct the named template override in gen_skills.py",
+    SkillState.STALE: "run python3 agent-scripts/gen_skills.py",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 SKILLS = (
     "dashboard",
@@ -307,7 +326,8 @@ def default_repo_root() -> Path:
 
 def main() -> None:
     """Parse argv, then regenerate, check, or print the skill copies."""
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_skills",
         prog="gen_skills",
         description="regenerate the dashboard/grill-me/backlog-item/make-skill "
         "copies from one template per skill",
@@ -333,27 +353,33 @@ def main() -> None:
     repo_root = (args.repo_root or default_repo_root()).resolve()
     for skill, relpath in TEMPLATE_PATHS.items():
         if not (repo_root / relpath).is_file():
-            print(f"[gen_skills] no {relpath} under {repo_root}", file=sys.stderr)
-            sys.exit(2)
+            print(
+                failure_contract.redact_markers(
+                    f"[gen_skills] no {relpath} under {repo_root}", "gen_skills"
+                ),
+                file=sys.stderr,
+            )
+            raise failure_contract.FailureExit(2, SkillState.MISSING_TEMPLATE)
     valid_harnesses = set(HARNESSES) | set(SYNTHETIC_HARNESSES)
     for (override_skill, override_harness), relpath in TEMPLATE_PATH_OVERRIDES.items():
-        if override_skill not in SKILLS:
+        if override_skill not in SKILLS or override_harness not in valid_harnesses:
             print(
-                f"[gen_skills] TEMPLATE_PATH_OVERRIDES key names unknown skill "
-                f"{override_skill!r}",
+                failure_contract.redact_markers(
+                    f"[gen_skills] invalid TEMPLATE_PATH_OVERRIDES key: "
+                    f"{(override_skill, override_harness)!r}",
+                    "gen_skills",
+                ),
                 file=sys.stderr,
             )
-            sys.exit(2)
-        if override_harness not in valid_harnesses:
-            print(
-                f"[gen_skills] TEMPLATE_PATH_OVERRIDES key names unknown harness "
-                f"{override_harness!r}",
-                file=sys.stderr,
-            )
-            sys.exit(2)
+            raise failure_contract.FailureExit(2, SkillState.INVALID_OVERRIDE)
         if not (repo_root / relpath).is_file():
-            print(f"[gen_skills] no {relpath} under {repo_root}", file=sys.stderr)
-            sys.exit(2)
+            print(
+                failure_contract.redact_markers(
+                    f"[gen_skills] no {relpath} under {repo_root}", "gen_skills"
+                ),
+                file=sys.stderr,
+            )
+            raise failure_contract.FailureExit(2, SkillState.MISSING_TEMPLATE)
 
     # Imported here (not at module scope) so --stdout/--check/regen all work
     # even before skill_params.py exists during early development; kept
@@ -381,19 +407,17 @@ def main() -> None:
                     fromfile=f"{relpath} (on disk)",
                     tofile=f"{relpath} (generated)",
                 )
-                sys.stderr.writelines(diff)
+                sys.stderr.write(
+                    failure_contract.redact_markers("".join(diff), "gen_skills")
+                )
         if not stale:
             cli_common.qprint(
                 f"[gen_skills] all {len(rendered)} copies are up to date",
                 quiet=args.quiet,
             )
             return
-        print(
-            f"[gen_skills] stale: {', '.join(stale)} — run "
-            "`python3 agent-scripts/gen_skills.py`",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        print(f"[gen_skills] stale: {', '.join(stale)}", file=sys.stderr)
+        raise failure_contract.FailureExit(1, SkillState.STALE)
 
     for relpath, text in rendered.items():
         out_path = repo_root / relpath
@@ -403,4 +427,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    failure_contract.run_command("gen_skills", main, advice=_ADVICE)

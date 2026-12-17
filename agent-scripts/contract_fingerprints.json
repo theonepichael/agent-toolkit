@@ -158,10 +158,11 @@
     "arg (top-level) --stdout: \u2014 print the rendered copies, write nothing",
     "arg (top-level) --verbose/-v: ",
     "exit codes: 1, 2",
+    "failure states: [[\"contract-invalid\", false], [\"interrupted\", false], [\"missing-template\", false], [\"render-invalid\", false], [\"stale\", false], [\"unclassified\", false], [\"usage\", false]]",
     "module docstring: gen_adversarial_review.py \u2014 regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template."
   ],
   "gen_interfaces.py": [
-    "arg (top-level) --check: \u2014 exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a converted script's failure-state declaration is unreadable; else exit 1 if the file on disk is stale",
+    "arg (top-level) --check: \u2014 exit 3 (with a report on stderr) if a doc's shown command example no longer matches its script, a script's contract fingerprint drifted, or a failure-state declaration or handler is unreadable; else exit 1 if the file on disk is stale",
     "arg (top-level) --output: ",
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --repo-root: \u2014 repository root (default: inferred from this script's path)",
@@ -169,6 +170,7 @@
     "arg (top-level) --update-fingerprints: \u2014 recompute and record every in-scope script's contract fingerprint in contract_fingerprints.json, accepting its current behavior as the new baseline \u2014 run this only after re-reading the --check diff, never blind",
     "arg (top-level) --verbose/-v: ",
     "exit codes: 1, 2, 3",
+    "failure states: [[\"contract-changed\", false], [\"doc-example-invalid\", false], [\"handler-unmatched\", false], [\"interrupted\", false], [\"invalid-root\", false], [\"stale\", false], [\"unclassified\", false], [\"usage\", false]]",
     "module docstring: gen_interfaces.py \u2014 regenerate INTERFACES.md mechanically from the sources."
   ],
   "gen_skills.py": [
@@ -178,6 +180,7 @@
     "arg (top-level) --stdout: \u2014 print the rendered copies, write nothing",
     "arg (top-level) --verbose/-v: ",
     "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"invalid-override\", false], [\"missing-template\", false], [\"stale\", false], [\"unclassified\", false], [\"usage\", false]]",
     "module docstring: gen_skills.py \u2014 regenerate the generated skill copies (every skill in `SKILLS`) from one template per skill, plus a shared per-harness capability table. Each skill covers the harnesses listed for it in `SKILL_HARNESSES`: most cover every harness in `harness_spec.ALL_NAMES`; foreman covers only claude/copilot \u2014 see AGENTS.md's \"Harness maintenance tiers\" section."
   ],
   "grill.py": [

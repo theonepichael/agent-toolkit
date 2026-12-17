@@ -8,6 +8,7 @@ short test inputs; the stable tokens are the ``next:``/``reason=``/``fallback=``
 keys and the state names.
 """
 
+import importlib
 import io
 import sys
 import unittest
@@ -436,6 +437,28 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
                 self.assertEqual(
                     failure_contract.shared_next_step_violations(module._ADVICE), []
                 )
+
+    def test_generator_advice_covers_states(self) -> None:
+        shared = {
+            failure_contract.SharedState.USAGE,
+            failure_contract.SharedState.INTERRUPTED,
+            failure_contract.SharedState.UNCLASSIFIED,
+        }
+        for name, enum_name in (
+            ("gen_interfaces", "InterfaceState"),
+            ("gen_skills", "SkillState"),
+            ("gen_adversarial_review", "GeneratorState"),
+            ("gen_permissions", "PermissionState"),
+            ("gen_keybinds", "KeybindState"),
+            ("gen_hooks", "HookState"),
+            ("gen_shell_completion", "CompletionState"),
+        ):
+            with self.subTest(name=name):
+                module = importlib.import_module(name)
+                self.assertTrue(hasattr(module, "_ADVICE"))
+                self.assertTrue(hasattr(module, enum_name))
+                self.assertEqual(set(module._ADVICE), set(getattr(module, enum_name)) | shared)
+                self.assertEqual(failure_contract.shared_next_step_violations(module._ADVICE), [])
 
 
 if __name__ == "__main__":

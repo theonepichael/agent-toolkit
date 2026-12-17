@@ -62,6 +62,23 @@ def states_of(source: str) -> tuple[list[gi.DeclaredState], str | None]:
     return gi.extract_declared_states(parse(source))
 
 
+class GeneratorDeclarationTests(unittest.TestCase):
+    def test_generator_states_and_exit_codes_are_extractable(self) -> None:
+        links = gi.load_link_table(REPO_ROOT)
+        for name in (
+            "gen_interfaces", "gen_skills", "gen_adversarial_review", "gen_hooks",
+            "gen_permissions", "gen_keybinds", "gen_shell_completion",
+        ):
+            with self.subTest(name=name):
+                module = gi.analyze_module(REPO_ROOT / "agent-scripts" / f"{name}.py", REPO_ROOT, set(), links)
+                self.assertIsNone(module.declared_states_error)
+                self.assertTrue(module.declared_states)
+                self.assertIn(1, module.exit_codes)
+                self.assertIn(2, module.exit_codes)
+                if name == "gen_interfaces":
+                    self.assertIn(3, module.exit_codes)
+
+
 class TextHelperTests(unittest.TestCase):
     def test_first_paragraph_collapses_only_the_first_block(self) -> None:
         text = "line one\nline two\n\nsecond paragraph"

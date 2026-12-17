@@ -58,21 +58,38 @@ Requires Python 3.12+.
 
 from __future__ import annotations
 
-import argparse
 import difflib
 import json
 import re
 import shlex
 import sys
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
+import failure_contract
 import permission_matrix as pm
 from permission_matrix import Tier
 
 # Reads and rewrites tracked seeds; --audit-live reads live harness configs.
 TOOLKIT_DATA = "harness-owned"
+
+
+class PermissionState(StrEnum):
+    """Permission generator failure states."""
+
+    GENERATION_INVALID = "generation-invalid"
+    STALE = "stale"
+
+
+_ADVICE: dict[PermissionState | failure_contract.SharedState, str] = {
+    PermissionState.GENERATION_INVALID: "inspect and correct the named matrix or seed error before rerunning",
+    PermissionState.STALE: "run python3 agent-scripts/gen_permissions.py",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 ANCHOR_BEGIN = "// <permission-matrix:begin>"
 ANCHOR_END = "// <permission-matrix:end>"
@@ -826,11 +843,12 @@ def audit_codex(home: Path, seed_text: str) -> tuple[bool, list[str]]:
 # ── CLI ─────────────────────────────────────────────────────────────────────
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
+def _run_cli(argv: list[str] | None = None) -> int:
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_permissions",
         description=(
             "Compile permission_matrix.py into the Claude, opencode, Pi and Codex seeds."
-        )
+        ),
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -870,11 +888,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.audit_live:
             code, lines = audit_live(repo_root, args.home or Path.home())
             print("\n".join(lines))
-            return code
+            if code:
+                raise failure_contract.DeclaredResult(1)
+            return 0
         outputs = compile_permissions(repo_root)
     except GenerationError as exc:
-        print(f"gen_permissions.py: {exc}", file=sys.stderr)
-        return 2
+        print(
+            failure_contract.redact_markers(
+                f"gen_permissions.py: {exc}", "gen_permissions"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(2, PermissionState.GENERATION_INVALID)
 
     if args.stdout:
         for path, content in outputs.items():
@@ -893,7 +918,7 @@ def main(argv: list[str] | None = None) -> int:
                 stale += 1
                 rel = path.relative_to(repo_root)
                 current = have.decode("utf-8", "replace")
-                sys.stderr.writelines(
+                diff = "".join(
                     difflib.unified_diff(
                         current.splitlines(keepends=True),
                         compiled.splitlines(keepends=True),
@@ -901,11 +926,16 @@ def main(argv: list[str] | None = None) -> int:
                         tofile=f"b/{rel}",
                     )
                 )
+                text = failure_contract.redact_markers(diff, "gen_permissions")
+                sys.stderr.write(text)
+                if text and not text.endswith("\n"):
+                    sys.stderr.write("\n")
         if stale:
             cli_common.qprint(
                 f"gen_permissions.py --check: {stale} file(s) stale.", quiet=args.quiet
             )
-            return 1
+            sys.stdout.flush()
+            raise failure_contract.FailureExit(1, PermissionState.STALE)
         return 0
 
     # Re-render each target from a fresh read immediately before writing it.
@@ -919,10 +949,27 @@ def main(argv: list[str] | None = None) -> int:
                     f"Wrote {path.relative_to(repo_root)}", verbose=args.verbose
                 )
     except GenerationError as exc:
-        print(f"gen_permissions.py: {exc}", file=sys.stderr)
-        return 2
+        print(
+            failure_contract.redact_markers(
+                f"gen_permissions.py: {exc}", "gen_permissions"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(2, PermissionState.GENERATION_INVALID)
     return 0
 
 
+def main(argv: list[str] | None = None) -> int:
+    """Run without printing a footer for importing callers."""
+    try:
+        return _run_cli(argv)
+    except failure_contract.DeclaredResult as exc:
+        return int(exc.code)
+    except failure_contract.FailureExit as exc:
+        if exc.state == failure_contract.SharedState.USAGE:
+            raise
+        return int(exc.code)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    failure_contract.run_command("gen_permissions", _run_cli, advice=_ADVICE)

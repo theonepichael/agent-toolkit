@@ -65,14 +65,44 @@ import sys
 import tarfile
 import tempfile
 from collections import defaultdict
+from enum import StrEnum
 from pathlib import Path
 
+import failure_contract
 import harness_spec
 
 # Reads an opencode binary and rewrites one region of a tracked doc; --fetch-pinned
 # downloads into a throwaway temp dir. Touches no toolkit data path -- no
 # ~/.agent-toolkit/data, no ~/.local/state/agent-toolkit.
 TOOLKIT_DATA = "none"
+
+
+class KeybindState(StrEnum):
+    """Keybind generator failure states."""
+
+    BINARY_UNAVAILABLE = "binary-unavailable"
+    FETCH_UNAVAILABLE = "fetch-unavailable"
+    UNPINNED = "unpinned"
+    EXTRACTION_FAILED = "extraction-failed"
+    STALE = "stale"
+    UNPINNED_DRIFT = "unpinned-drift"
+
+
+_ADVICE: dict[KeybindState | failure_contract.SharedState, str] = {
+    KeybindState.BINARY_UNAVAILABLE: "provide an available --binary or use --fetch-pinned",
+    KeybindState.FETCH_UNAVAILABLE: "check npm, network and platform support, or provide --binary",
+    KeybindState.UNPINNED: "use --fetch-pinned, or use --allow-unpinned for a read-only comparison",
+    KeybindState.EXTRACTION_FAILED: "inspect the named binary, package or parity document error and report extraction failures",
+    KeybindState.STALE: (
+        "run python3 agent-scripts/gen_keybinds.py --fetch-pinned, then update "
+        "CORE_LETTERS in test/test_opencode_trust_wiring.py and check whether a "
+        "harness chord is among the new entries"
+    ),
+    KeybindState.UNPINNED_DRIFT: "compare the pinned release with --check --fetch-pinned before deciding whether to regenerate",
+    failure_contract.SharedState.USAGE: "run with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_DOC = REPO_ROOT / "opencode" / "CLAUDE_CODE_PARITY.md"
@@ -136,6 +166,12 @@ PACKED_BINARY = "package/bin/opencode"
 class KeybindExtractionError(RuntimeError):
     """The opencode keybind table could not be read with confidence."""
 
+    def __init__(
+        self, message: str, state: KeybindState = KeybindState.EXTRACTION_FAILED
+    ) -> None:
+        super().__init__(message)
+        self.state = state
+
 
 def pinned_version(package_json: Path) -> str:
     """The pinned opencode release: the ``@opencode/plugin`` devDependency."""
@@ -171,7 +207,7 @@ def opencode_version(binary: Path) -> str:
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise KeybindExtractionError(
-            f"could not run {binary} --version: {exc}"
+            f"could not run {binary} --version: {exc}", KeybindState.BINARY_UNAVAILABLE
         ) from exc
     lines = [
         clean
@@ -194,7 +230,8 @@ def _npm_platform() -> tuple[str, str]:
     if npm_os is None or npm_arch is None:
         raise KeybindExtractionError(
             f"unsupported platform {platform.system()}/{platform.machine()}; "
-            f"pass --binary instead"
+            f"pass --binary instead",
+            KeybindState.FETCH_UNAVAILABLE,
         )
     return npm_os, npm_arch
 
@@ -204,7 +241,9 @@ def fetch_pinned_binary(version: str, dest: Path) -> Path:
     npm_os, npm_arch = _npm_platform()
     npm = shutil.which("npm")
     if npm is None:
-        raise KeybindExtractionError("--fetch-pinned needs npm on PATH")
+        raise KeybindExtractionError(
+            "--fetch-pinned needs npm on PATH", KeybindState.FETCH_UNAVAILABLE
+        )
     spec = f"{CLI_PACKAGE}-{npm_os}-{npm_arch}@{version}"
     result = subprocess.run(
         [npm, "pack", spec, "--pack-destination", str(dest)],
@@ -215,7 +254,8 @@ def fetch_pinned_binary(version: str, dest: Path) -> Path:
     )
     if result.returncode != 0:
         raise KeybindExtractionError(
-            f"npm pack {spec} failed (exit {result.returncode}): {result.stderr.strip()}"
+            f"npm pack {spec} failed (exit {result.returncode}): {result.stderr.strip()}",
+            KeybindState.FETCH_UNAVAILABLE,
         )
     tarballs = sorted(dest.glob("*.tgz"))
     if len(tarballs) != 1:
@@ -242,7 +282,9 @@ def latest_version() -> str:
     """
     npm = shutil.which("npm")
     if npm is None:
-        raise KeybindExtractionError("--fetch-latest needs npm on PATH")
+        raise KeybindExtractionError(
+            "--fetch-latest needs npm on PATH", KeybindState.FETCH_UNAVAILABLE
+        )
     cmd = [npm, "view", CLI_PACKAGE, "dist-tags.latest", "--json"]
     result = subprocess.run(
         cmd, capture_output=True, text=True, timeout=120, check=False
@@ -250,7 +292,8 @@ def latest_version() -> str:
     if result.returncode != 0:
         raise KeybindExtractionError(
             f"npm view {CLI_PACKAGE} dist-tags.latest failed "
-            f"(exit {result.returncode}): {result.stderr.strip()}"
+            f"(exit {result.returncode}): {result.stderr.strip()}",
+            KeybindState.FETCH_UNAVAILABLE,
         )
     try:
         value = json.loads(result.stdout)
@@ -558,7 +601,8 @@ def _resolve_binary(args: argparse.Namespace, pin: str, tmp: Path) -> tuple[Path
     if found is None:
         raise KeybindExtractionError(
             "no opencode binary: not on PATH. Pass --fetch-pinned to download the "
-            "pinned release, or --binary PATH"
+            "pinned release, or --binary PATH",
+            KeybindState.BINARY_UNAVAILABLE,
         )
     return Path(found), False
 
@@ -566,12 +610,17 @@ def _resolve_binary(args: argparse.Namespace, pin: str, tmp: Path) -> tuple[Path
 def _run(args: argparse.Namespace, tmp: Path) -> int:
     pin = pinned_version(PACKAGE_JSON)
     expected = pin
-    if args.fetch_latest:
-        _npm_platform()  # unsupported platform is exit 2 before any npm call
-        expected = latest_version()
-        binary, fetched = fetch_pinned_binary(expected, tmp), True
-    else:
-        binary, fetched = _resolve_binary(args, pin, tmp)
+    try:
+        if args.fetch_latest:
+            _npm_platform()  # unsupported platform is exit 2 before any npm call
+            expected = latest_version()
+            binary, fetched = fetch_pinned_binary(expected, tmp), True
+        else:
+            binary, fetched = _resolve_binary(args, pin, tmp)
+    except (OSError, subprocess.SubprocessError) as exc:
+        if not (args.fetch_latest or args.fetch_pinned):
+            raise
+        raise KeybindExtractionError(str(exc), KeybindState.FETCH_UNAVAILABLE) from exc
     version = opencode_version(binary)
     if fetched and version != expected:
         raise KeybindExtractionError(
@@ -581,12 +630,14 @@ def _run(args: argparse.Namespace, tmp: Path) -> int:
         if not args.check:
             raise KeybindExtractionError(
                 f"refusing to write from opencode {version} ({binary}): the committed "
-                f"table tracks the pinned release {pin}. Use --fetch-pinned"
+                f"table tracks the pinned release {pin}. Use --fetch-pinned",
+                KeybindState.UNPINNED,
             )
         if not args.allow_unpinned:
             raise KeybindExtractionError(
                 f"opencode {version} ({binary}) is not the pinned release {pin}; cannot "
-                f"check. Use --fetch-pinned, or --allow-unpinned to compare anyway"
+                f"check. Use --fetch-pinned, or --allow-unpinned to compare anyway",
+                KeybindState.UNPINNED,
             )
 
     chords = leader_chords(binary)
@@ -646,26 +697,29 @@ def _run(args: argparse.Namespace, tmp: Path) -> int:
                 "match."
             )
             print("\n".join(lines), file=sys.stderr)
-            return 1
+            raise failure_contract.DeclaredResult(1)
         print(
-            f"gen_keybinds: leader-chord table is STALE against {label}.\n"
-            f"  committed: {sorted(_tokens(committed))}\n"
-            f"  binary:    {sorted(chords)}\n"
-            f"Regenerate with: python3 agent-scripts/gen_keybinds.py --fetch-pinned\n"
-            f"Then update CORE_LETTERS in test/test_opencode_trust_wiring.py to match, "
-            f"and check whether a harness chord is among the new entries.",
+            failure_contract.redact_markers(
+                f"gen_keybinds: leader-chord table is STALE against {label}.\n"
+                f"  committed: {sorted(_tokens(committed))}\n"
+                f"  binary:    {sorted(chords)}",
+                "gen_keybinds",
+            ),
             file=sys.stderr,
         )
-        return 1
+        if version != pin:
+            raise failure_contract.FailureExit(1, KeybindState.UNPINNED_DRIFT)
+        raise failure_contract.FailureExit(1, KeybindState.STALE)
 
     PARITY_DOC.write_text(splice_block(existing, body), encoding="utf-8")
     print(f"gen_keybinds: wrote {len(chords)} leader chords to {PARITY_DOC} ({label})")
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Regenerate the opencode leader-chord table in the parity doc."
+def _run_cli(argv: list[str] | None = None) -> int:
+    parser = failure_contract.ContractArgumentParser(
+        script="gen_keybinds",
+        description="Regenerate the opencode leader-chord table in the parity doc.",
     )
     parser.add_argument(
         "--check",
@@ -713,9 +767,29 @@ def main(argv: list[str] | None = None) -> int:
         tarfile.TarError,
         subprocess.SubprocessError,
     ) as exc:
-        print(f"gen_keybinds: {exc}", file=sys.stderr)
-        return 2
+        print(
+            failure_contract.redact_markers(f"gen_keybinds: {exc}", "gen_keybinds"),
+            file=sys.stderr,
+        )
+        state = (
+            exc.state
+            if isinstance(exc, KeybindExtractionError)
+            else KeybindState.EXTRACTION_FAILED
+        )
+        raise failure_contract.FailureExit(2, state)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run without printing a footer for importing callers."""
+    try:
+        return _run_cli(argv)
+    except failure_contract.DeclaredResult as exc:
+        return int(exc.code)
+    except failure_contract.FailureExit as exc:
+        if exc.state == failure_contract.SharedState.USAGE:
+            raise
+        return int(exc.code)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    failure_contract.run_command("gen_keybinds", _run_cli, advice=_ADVICE)

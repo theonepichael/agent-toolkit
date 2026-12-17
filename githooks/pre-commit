@@ -8,7 +8,7 @@
 # first so a forgotten regeneration reports as that, not as a confusing
 # downstream CLI-contract-drift error from gen_interfaces.py reading stale
 # generated content. See agent-scripts/gen_interfaces.py --check for its
-# two distinct exit codes (1 = stale file, 3 = doc drift).
+# two distinct exit codes (1 = stale file, 3 = contract or extraction problem).
 set -uo pipefail
 
 repo_root="$(git rev-parse --show-toplevel)"
@@ -43,8 +43,6 @@ output="$(python3 "$repo_root/agent-scripts/gen_skills.py" --check --repo-root "
 status=$?
 if [ "$status" -ne 0 ]; then
     echo "$output" >&2
-    echo "" >&2
-    echo "pre-commit: a generated skill doc is stale -- run gen_skills.py, then re-stage and commit." >&2
     exit "$status"
 fi
 
@@ -52,8 +50,6 @@ output="$(python3 "$repo_root/agent-scripts/gen_adversarial_review.py" --check -
 status=$?
 if [ "$status" -ne 0 ]; then
     echo "$output" >&2
-    echo "" >&2
-    echo "pre-commit: a generated adversarial-review doc is stale -- run gen_adversarial_review.py, then re-stage and commit." >&2
     exit "$status"
 fi
 
@@ -61,8 +57,6 @@ output="$(python3 "$repo_root/agent-scripts/gen_hooks.py" --check --repo-root "$
 status=$?
 if [ "$status" -ne 0 ]; then
     echo "$output" >&2
-    echo "" >&2
-    echo "pre-commit: a generated hook configuration is stale -- run gen_hooks.py, then re-stage and commit." >&2
     exit "$status"
 fi
 
@@ -70,8 +64,6 @@ output="$(python3 "$repo_root/agent-scripts/gen_permissions.py" --check --repo-r
 status=$?
 if [ "$status" -ne 0 ]; then
     echo "$output" >&2
-    echo "" >&2
-    echo "pre-commit: a generated permission seed is stale -- run gen_permissions.py, then re-stage and commit." >&2
     exit "$status"
 fi
 
@@ -83,9 +75,4 @@ if [ "$status" -eq 0 ]; then
 fi
 
 echo "$output" >&2
-echo "" >&2
-case "$status" in
-    1) echo "pre-commit: INTERFACES.md is stale -- run the command above, then re-stage and commit." >&2 ;;
-    3) echo "pre-commit: a skill/command doc drifted from its script's real CLI contract -- edit the doc(s) named above." >&2 ;;
-esac
 exit "$status"
