@@ -446,7 +446,12 @@ rm -rf -- "$STATE/agent-toolkit/migrations"
 
 This deletion is **irreversible** — inspect the journal first (and back it up
 if its history is wanted). Do **not** remove anything else under the state
-directory: `migration.lock` and `migration-observations.jsonl` belong to the
-still-live migration lock, `baseline.json` and `baseline-snapshot-*.blob` are
-the live `--uninstall` install baseline, and `history.jsonl` / `timing.jsonl` /
-`harness-discovery-*.json` / `trust-sessions/` are live state.
+directory: `$STATE/agent-toolkit/migration.lock`,
+`$STATE/agent-toolkit/migration-observations.jsonl`,
+`$STATE/agent-toolkit/timing.jsonl` and
+`$STATE/agent-toolkit/harness-discovery-*.json` follow `$STATE` and belong to
+live state. The `--uninstall` baseline (`~/.local/state/agent-toolkit/baseline.json`
+and `~/.local/state/agent-toolkit/baseline-snapshot-*.blob`), the install
+history (`~/.local/state/agent-toolkit/history.jsonl`) and opencode's trust
+sessions (`~/.local/state/agent-toolkit/trust-sessions/`) are fixed paths that
+do **not** follow `$STATE`.

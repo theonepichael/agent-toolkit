@@ -31,8 +31,6 @@ self-describing entry — every other repo supplies its
 own config by placing a ``guidance-audit.toml`` at its own repo root,
 auto-discovered by ``--repo-root`` (see ``load_external_doc_set``); this
 module carries no hardcoded knowledge of any other repo's internal layout.
-``MIGRATION.md`` is deliberately never in a doc-set's fixed list: it is
-transient, self-obsoleting migration prose, not evergreen guidance.
 
 Usage:
     guidance_audit.py check --repo-root <path> [--doc-set agent-toolkit]
@@ -223,7 +221,7 @@ class DocSetConfig:
     Real, evidence-based need: post-cutover, the origin repo's own docs legitimately
     cite `work_tracker.py`/`adversarial_review.py`/etc. bare, meaning "the shared
     tool, now hosted in agent-toolkit", as well as shared docs/templates
-    like `MIGRATION.md`, `claude/commands/swarm.md`, or `agent-toolkit/README.md`
+    like `claude/commands/swarm.md`, or `agent-toolkit/README.md`
     -- without this, every one of those reads as a broken reference even though
     the doc is correct."""
     claim_exempt_docs: tuple[str, ...] = ("CHANGELOG.md",)

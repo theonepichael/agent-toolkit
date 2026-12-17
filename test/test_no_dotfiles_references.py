@@ -7,9 +7,6 @@ it must be portable to a machine where no dotfiles checkout exists. This
 guard scans every tracked file (git ls-files) for the word "dotfiles" and
 fails on any hit outside the explicit allowlist below.
 
-MIGRATION.md is excluded wholesale: it is the historical cutover record,
-deliberately kept for the planned work-repo transfer.
-
 Allowlist design: every entry is a *narrow* functional substring, not bare
 "dotfiles" — a hit only passes if the line carries one of that file's
 allowed substrings, each of which names a load-bearing detection of the
@@ -41,7 +38,7 @@ from pytest_shim import pytest  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SELF = "test/test_no_dotfiles_references.py"
-EXCLUDED = {"MIGRATION.md", SELF}
+EXCLUDED = {SELF}
 
 # file -> allowed substrings, each with the functional reason it stays.
 ALLOWLIST: dict[str, tuple[str, ...]] = {

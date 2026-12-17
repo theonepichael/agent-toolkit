@@ -10,21 +10,23 @@ A modular, multi-harness platform for AI agent workflows and paired development 
 
 > **Status: independent.** Every file in this repository, including
 > `claude/CORE_INSTRUCTIONS.md`, is authored directly here — zero external
-> dependency. The GitHub remote is public (since 2026-09-08). See
-> [MIGRATION.md](MIGRATION.md) for the history of how this repo got here.
+> dependency. The GitHub remote is public (since 2026-09-08). The repo began
+> as a snapshot of the operator's personal harness configuration in 2026-09;
+> the cutover to installing from this repository completed 2026-09-07 and the
+> public release followed on 2026-09-08.
 
 ---
 
 ## Features & Capabilities
 
-- **Unified Core Workflows**: Standardized slash commands and skills across harnesses (`/grill-me` for design alignment, `/adversarial-review` for architectural critique, `/spec` for structured specifications, `/backlog-item` for gated TDD lifecycle, `/review-diff` for a cross-model review of the staged diff, `/land` for the commit and merge gates, `/to-tickets` for splitting a plan into linked backlog items, `/standup` for daily progress synthesis, `/dashboard` and `/recap` for work tracking, `/obe-triage` for closing backlog items overtaken by events, `/retro` for turning a session's friction into environment fixes, `/shunt-artifacts` for moving untracked ticket artifacts out of a worktree, `/analyze-sessions` for cost and transcript search, `/guidance-audit` for doc staleness, `/make-skill` for authoring skills). `INTERFACES.md` lists which harnesses carry each one.
+- **Unified Core Workflows**: Standardized slash commands and skills across harnesses — for example `/grill-me` for design alignment, `/adversarial-review` for critique, `/spec` for structured specifications, `/backlog-item` for the gated TDD lifecycle, `/review-diff` for staged-diff review, and `/land` for the commit and merge gates. `INTERFACES.md` lists every skill and which harnesses carry it.
 - **Contract-Gated Backlog**: `work_tracker.py` items can carry `acceptance` criteria cited from a repo's own contract docs, frozen once work starts; `done`/`approve` refuse until a passed gate covers them, and an `independent_verifier` item can only be gate-passed by a session holding its private verifier token file.
 - **Worker Delegation in herdr**: `herdr_queue_runner.py` launches one backlog item at a time into a herdr tab, on a pi, copilot, agy or codex worker, and `/foreman` lets one interactive session schedule those workers, review their work (`watch`, `answer`), and land it (`--handoff`, pi, agy or copilot).
 - **Automated Guard Rails**: Pre-tool hooks and git pre-commit hooks that prevent committing directly to `main` and protect active task checkouts (see [Git hooks](#git-hooks)). A repo can let gitignored provenance folders through that main-checkout protection by listing them in a .guard-rails.json file at its root (`{"provenance_roots": ["reports/local"]}`).
 - **Seed Rewrite Guard**: A pre-commit check refuses a commit whose staged seed would lose SessionStart hook groups relative to HEAD — the lossy-rewrite race that once committed a seed without its matcher-`*` herdr group. Intentional drops use `SEED_HOOK_ALLOW_DROP=1`, never `--no-verify`.
 - **Auto-Formatting on Tool Use**: Automatic Ruff formatting/lint fixing on Python edits.
 - **Shell Completions & Environment Helpers**: Portable `shell/agent-tools.zsh` providing completions, PATH setup, and harness aliases.
-- **Cross-Harness Code Generation**: Generators keep documentation (`INTERFACES.md`) and prompt templates (`templates/*.tmpl`) in sync across all 6 harnesses, compile one bash permission matrix (`permission_matrix.py`) into the Claude, opencode, Pi and Codex permission seeds (`gen_permissions.py`), and compile lifecycle hooks for Claude, Copilot and agy from one manifest (`gen_hooks.py`).
+- **Cross-Harness Code Generation**: Generators keep documentation (`INTERFACES.md`) and prompt templates (`templates/*.tmpl`) in sync across the supported harnesses (`agent-scripts/harness_spec.py`), compile one bash permission matrix (`permission_matrix.py`) into the Claude, opencode, Pi and Codex permission seeds (`gen_permissions.py`), and compile lifecycle hooks for Claude, Copilot and agy from one manifest (`gen_hooks.py`).
 - **Architectural Overview & Progressive Disclosure**: System diagrams, component maps, and lifecycle flows are detailed in [docs/architecture/overview.md](docs/architecture/overview.md), complemented by the [progressive disclosure rubric](docs/architecture/progressive-disclosure-rubric.md).
 
 ---
@@ -39,7 +41,7 @@ Install whichever CLI harness(es) you plan to use:
 | **GitHub Copilot CLI** | `npm install -g @github/copilot` |
 | **OpenCode** | `curl -fsSL https://opencode.ai/install \| bash` |
 | **Google Antigravity (AGY)** | Internal workstation installation |
-| **Pi** | `npm install -g @mariozechner/pi-cli` |
+| **Pi** | `npm install -g @earendil-works/pi-coding-agent` |
 | **Codex CLI** | `npm install -g @openai/codex` |
 
 System tools:
@@ -196,10 +198,11 @@ the difference between a working install and silent fallbacks.
 ### Repo layout vs. your home
 
 The clone's top-level `claude/`, `copilot/`, `opencode/`, `agy/`, `pi/`, and
-`codex/` directories are **shared source** for all six harnesses — this is a
-multi-harness monorepo, so every clone shows all six no matter which harness
-you plan to use. They are not a report of what got installed into your home:
-harness-specific files (skills, commands, config) are written only to the
+`codex/` directories are **shared source** for every supported harness (see
+`agent-scripts/harness_spec.py`) — this is a multi-harness monorepo, so every
+clone shows the full set no matter which harness you plan to use. They are
+not a report of what got installed into your home: harness-specific files
+(skills, commands, config) are written only to the
 destinations of the harness(es) you name with `--harness`, while the shared
 toolkit (`~/.agent-toolkit/`, its state under
 `~/.local/state/agent-toolkit/`, and the `~/.agent-tools.zsh` helper) is

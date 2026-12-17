@@ -102,15 +102,12 @@ FROZEN_SCRIPT_DESTS = frozenset(
     )
 )
 
-# Files where a bare `claude/scripts` mention is legitimate:
-# - MIGRATION.md: historical narrative describing the origin repo's own
-#   claude/scripts (gen_core_instructions.py lives there, not here).
+# Files where a bare `claude/scripts` mention is legitimate: this file's own
+# patterns, frozen dest literals and failure messages necessarily contain the
+# old-path spelling.
 TEXT_SWEEP_ALLOWLIST: frozenset[Path] = frozenset(
     {
-        # this file itself: its patterns, frozen dest literals, and failure
-        # messages necessarily contain the old-path spelling
         Path("test/test_agent_scripts_layout.py"),
-        Path("MIGRATION.md"),
     }
 )
 

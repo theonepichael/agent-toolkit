@@ -5,8 +5,9 @@
 ## Responsibilities & Boundary
 
 This directory is the opencode harness port: generated skills
-(`opencode/skills/`), `opencode/command/`, `opencode/plugin/`, and
-opencode's own config (`opencode.jsonc`). It owns
+(`opencode/skills/`), `opencode/command/`, `opencode/plugin/`,
+`opencode/plugins/`, `opencode/tui/`, and opencode's own config
+(`opencode.jsonc`). It owns
 opencode-specific packaging only — the shared workflow logic these skills
 wrap lives in `agent-scripts/`.
 
@@ -14,8 +15,9 @@ wrap lives in `agent-scripts/`.
 
 - `opencode/command/*` and `opencode/skills/*` are generated from the shared
   `templates/*.tmpl` files. `agent-scripts/gen_skills.py` writes every
-  command except adversarial-review, plus the `spec`, `grill-me`, `review-diff`
-  and `land` skills (its synthetic `opencode-skill` harness: same facts as
+  command except adversarial-review, plus every skill that lists
+  `opencode-skill` in `agent-scripts/gen_skills.py`'s `SKILL_HARNESSES` table
+  (its synthetic `opencode-skill` harness: same facts as
   the command copy, with `name:` frontmatter and no `$ARGUMENTS`, since
   `skill({ name })` passes none). `gen_adversarial_review.py` writes both
   adversarial-review copies. Never hand-edit either directory — edit the
@@ -74,19 +76,20 @@ by `test/test_opencode_ts_checks.py` via `npm run <stage>`:
 |---|---|
 | `test` | `node --import tsx --test --test-concurrency=1 --test-timeout=30000 test/*.test.ts` |
 | `typecheck` | `tsc --noEmit` |
-| `lint` | `oxlint plugin test` |
-| `format:check` | `prettier --check plugin test` |
+| `lint` | see `opencode/package.json` `scripts.lint` |
+| `format:check` | see `opencode/package.json` `scripts.format:check` |
 
 The specs use Node's built-in test runner and strict assertions directly.
-Static imports in `opencode/test/plugins.test.ts` load all three plugin factories
-without invoking their hooks or opencode's runtime registration machinery.
+Static imports in `opencode/test/plugins.test.ts` load the V2 plugin definitions
+directly, checking their `id`/`setup` shape without calling `setup` or
+opencode's runtime registration machinery.
 
 Run the stages from `opencode/`. A fresh worktree has no
 `opencode/node_modules` or `opencode/node_modules/.bin`; the Python gate fails
 rather than skipping until `npm install` or `scripts/bootstrap-worktree.sh` has
-run. Lint and format cover `plugin`, `plugins`, `test`, `tui` and
-`trust-state.ts`, deliberately leaving this file and its `CLAUDE.md` symlink
-outside Prettier's TypeScript path.
+run. Lint and format do not cover the same paths — see `opencode/package.json`
+`scripts` (format covers more than lint) — and both deliberately leave this
+file and its `CLAUDE.md` symlink outside Prettier's TypeScript path.
 
 Regenerate skills with `python3 agent-scripts/gen_skills.py` (and
 `python3 agent-scripts/gen_adversarial_review.py` for adversarial-review).

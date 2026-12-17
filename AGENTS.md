@@ -60,7 +60,7 @@ this repo.
   `opencode/CLAUDE_CODE_PARITY.md`, `pi/CLAUDE_CODE_PARITY.md`,
   `codex/CLAUDE_CODE_PARITY.md`.
 
-- No tracked file may name the origin repo — `test/test_no_dotfiles_references.py`.
+- No tracked file may name the operator's personal configuration repository — `test/test_no_dotfiles_references.py`.
 - Hook commands in `claude/settings*.json` may not force success outside the allowlist — `test/test_hooks_config.py`.
 - `claude/CORE_INSTRUCTIONS.md` is at most 30,000 bytes — `test/test_core_instructions_size.py`.
 
@@ -114,13 +114,16 @@ Every directory carrying agent instructions holds a real `AGENTS.md` and a
 `CLAUDE.md` **symlink** pointing at it. One source of truth, two names.
 
 This is not stylistic. No single filename reaches every harness this repo
-supports — measured 2026-08-30 against the installed binaries (see
-`README.md` for the full table):
+supports — confirmed against the installed binaries (first measured
+2026-08-30, updated as later harnesses were added):
 
 - Claude Code reads `CLAUDE.md` and ignores `AGENTS.md` entirely.
+- Copilot reads either `CLAUDE.md` or `AGENTS.md`.
 - opencode reads `AGENTS.md` and never `CLAUDE.md`.
 - Pi prefers `AGENTS.md`, falling back to `CLAUDE.md`.
-- Copilot reads either.
+- agy loads no project-level file at all.
+- Codex CLI reads `AGENTS.md` (see README's Codex notes for its global
+  instruction path).
 
 `AGENTS.md` is the canonical name because it is the one opencode requires;
 `CLAUDE.md` is a symlink because it is the one Claude Code requires. Both

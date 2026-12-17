@@ -924,7 +924,7 @@ before candidate 7's read API exists.
   changed data sitting under a stale revision. `append_journal_event()` is
   explicitly best-effort: no `fsync`, and it swallows `OSError` with a
   non-fatal warning. There is no reconciliation of a missing/mismatched
-  journal entry against `_meta.json`/items on the next read — the journal
+  journal entry against the work tracker store's metadata and items on the next read — the journal
   is a diagnostic trail, not a source of truth the store repairs against.
   One exception exists in the *current* code: `_sweep_dead_claims()` (used
   by `cmd_render()`) journals *before* its caller bumps the revision and

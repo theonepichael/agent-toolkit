@@ -29,6 +29,6 @@ workflow logic these skills wrap lives in `agent-scripts/`.
 ## Local Conventions
 
 No local test tier of its own — Copilot-specific behavior is covered by
-`agent-scripts/` tests that assert on generated output for all harnesses
-(see `agent-scripts/AGENTS.md`). Regenerate skills with
+tests in `test/` that assert on generated output for all harnesses
+(see `test/AGENTS.md`). Regenerate skills with
 `python3 agent-scripts/gen_skills.py`.

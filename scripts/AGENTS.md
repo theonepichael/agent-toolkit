@@ -15,13 +15,10 @@ toolkit — not harness-runtime code. None of these scripts have a
   step. Safe to rerun on an already-bootstrapped checkout. Run it right after
   `git worktree add` — a fresh worktree has neither `pi/node_modules` nor
   `opencode/node_modules` until this runs.
-- `check_toolkit_paths.py` runs two repository checks for the toolkit-home
-  migration, both enforced by `test/test_check_toolkit_paths.py`:
-  `ownership` classifies every `.claude` path reference as toolkit, harness,
-  or foreign (a new unclassifiable one fails), and `inventory` checks that
-  every `links.toml` entry has a declared kind (`TOOLKIT_DATA` in Python
-  modules, a `NON_PYTHON` row for TypeScript/JavaScript). If it fails, add a
-  rule or a row there; `--report` prints the release-1 work list.
+- `check_toolkit_paths.py` runs the repository checks for the toolkit-home
+  migration, enforced by `test/test_check_toolkit_paths.py`. Its module
+  docstring's Usage block names the subcommands and what each covers —
+  read them there rather than from a copied list in this file.
 - `check_regressions.py` statically checks `@pytest.mark.regression(label, red)`
   usage across test suites, enforcing literal arguments and the non-zero marks
   invariant.

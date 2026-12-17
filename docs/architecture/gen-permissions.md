@@ -88,7 +88,7 @@ had 3 allows where opencode had 86, and only Claude had the
     `~/.claude/settings.json` (or the work seed, by profile marker),
     `~/.config/opencode/opencode.jsonc` and
     `~/.codex/rules/agent-toolkit.rules`. It never touches
-    `settings.local.json`, and it never parses Codex's Starlark beyond
+    `~/.claude/settings.local.json`, and it never parses Codex's Starlark beyond
     counting `prefix_rule(` calls: equality is the judgement, and an
     unreadable or symlinked live file is drift.
   - Exit 2 means an invalid matrix or an unreadable target.

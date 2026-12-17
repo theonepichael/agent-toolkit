@@ -45,7 +45,7 @@ marker:
 ```
 
 Reach for a marker only when the test genuinely needs the real thing —
-`test_pi_ts_checks.py` shelling out to `bun` is the canonical case. Mocking
+`test_pi_ts_checks.py` shelling out to `npm run` is the canonical case. Mocking
 at the subprocess boundary is still the default; the markers are the
 exception, and each one should carry a comment saying why.
 
@@ -98,10 +98,11 @@ entry, with a reason that says which.
 
 ## One directory, two styles — and they are not interchangeable
 
-Every test in the repo lives here now (moved 2026-09-18 off of
+Every Python test module lives here now (moved 2026-09-18 off of
 `agent-scripts/`, where `test_*.py` used to sit colocated with the modules
 they covered — two homes for tests was the actual complaint; the fix was
-consolidating the location, not the style below).
+consolidating the location, not the style below). `agent-scripts/` still
+holds `test_*.py` test-support modules; those are helpers, not tests.
 
 - **Most of `test/`** — pytest. Covers the top-level tooling: the
   installer, uninstall mode, lint gates, and the cross-harness guards.

@@ -33,8 +33,8 @@ An item's target repository is the one its `related_files` resolve to:
   repository. A checkout whose git data lives elsewhere
   (`--separate-git-dir`), and a submodule, do not resolve.
 - Planning artifacts under the `decisions` and `plans` domains (`grill-me`
-  plans/specs and `data/plans` files) are skipped: they describe the work
-  rather than being its target.
+  plans/specs and plan files owned by the planner) are skipped: they
+  describe the work rather than being its target.
 - Every remaining path must resolve, and all of them to the same
   repository. No paths left, a path that does not resolve, or paths in two
   repositories means the item has no single target.

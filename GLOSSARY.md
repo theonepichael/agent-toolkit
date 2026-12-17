@@ -66,6 +66,9 @@ Three distinct senses share this word — know which one a given doc means:
 - **Cross-harness dispatch.** In README.md ("a review whose dispatched
   backend..."), dispatch means picking which harness/backend a request
   runs against — the `adversarial_review.py`/`herdr_queue_runner.py` sense.
+- **External hand-off.** In herdr worker delegation, dispatch means handing a
+  task to an external executor — the sense used under `herdr queue runner`
+  below.
 
 ## `handoff`
 
