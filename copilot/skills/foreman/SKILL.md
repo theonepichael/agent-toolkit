@@ -200,6 +200,12 @@ not valid with pi, agy, or codex.
   sending code or frames to non-Claude providers) and write any into the
   item's acceptance criteria before launch.
 
+- **Write the brief** — read the code the item touches, then write
+  `~/.agent-toolkit/data/foreman/<slug>-brief.md` before launch (size target,
+  suggested shape; no verifier token path), and prompt after `launch`:
+  `herdr agent prompt <agent> "Foreman brief: read <path> before your spec and
+  follow it"`.
+
 - **Unblocking and splitting blockers** — keep slots full: after each
   landing, launch the next eligible non-overlapping item straight away,
   without waiting to be asked. Unblock a
@@ -312,10 +318,15 @@ relying on each worker's own status line.
 
 A report can fire with empty `attention` and `gone` purely because of a cap alert:
 
-- `over_cap`: the cap is reached. Stop the worker, or ask the operator before
-  letting it continue.
+- `over_cap`: the cap is reached. A cap alert comes before all other foreman
+  work: interrupt every worker it covers (naming all workers an aggregate cap
+  covers) and re-arm the watcher on the remaining running workers, then nothing
+  else runs until the cap is raised or the alert is resolved; never leave a
+  running worker unwatched. Ask the operator whether to raise the cap or let it
+  continue; resume only on that yes.
 - `unmeasured` or `incomplete`: the cost, AIC, or calls cannot be fully read.
-  Treat it as fail-closed and find out why before more paid work.
+  Treat it as fail-closed: same stop and re-arm, then find out why before more
+  paid work.
 
 Acknowledge a cost/call/elapsed alert only after acting on it, with `--ack-cost <token>`,
 passing the alert's `ack` token verbatim. An ack snoozes a pi alert for one
@@ -385,8 +396,8 @@ worker: same state file and cap flags, names listed explicitly (no
 `--prefix`), the worker you are handling left out. Skip this when no other
 worker is running.
 
-- Leave a worker out only once it has stopped. Interrupt one that is over
-  its cap first: nothing watches its spend while it is out.
+- Leave a worker out only once it has stopped: never leave a running worker
+  unwatched.
 - Never ack its open report or alert just to keep the others watched.
 - If the new watch reports at once, handle that report too.
 - Once the worker is dealt with, re-arm with it back in the list, passing
@@ -422,6 +433,8 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
+- **Stale docstrings and comments** — docstrings and comments describing the
+  changed code still match the new behaviour.
 - **Fix at the cause** — the diff changes the mechanism the spec's **Root
   cause** line names. A catch, retry, fallback, or special case added
   downstream while the mechanism stays as it was goes back via step 5, as
@@ -627,15 +640,30 @@ skill on the worktree first, telling it code is a send-back: the worker
 only counted them. A file the operator wants committed goes back to the
 worker, never staged into the verified commit here.
 
+Before landing or any send-back/relaunch that can clear it, read the worker's
+digest offers from `~/.agent-toolkit/data/foreman/<slug>-digest.json` and relay them
+to the operator, each with your own verdict from the offer protocol's four
+checks: re-check the worker's evidence (dates, counts, the code path) yourself,
+so the verdict is independently grounded rather than the worker's summary
+repeated.
+
 The foreman lands, never re-entering `land`: rebase onto the **merge target**
 (the default branch, or the item's declared `integration_branch` when one is
 set — `release-1` work merges into `release-1`, never main), then, before the
 fast-forward, re-run the suite **and** every verification command the worker's
 report or `work_tracker.py show <slug>` cites, checking each command's real
 output against the claim — a claim backed only by the worker's summary is not
-landed. Also run at least one negative or mutant case the change's own check
-must reject with a non-zero exit; a check that passes on that case, or fails
-for an unrelated reason, sends the item back. Run
+landed. On a rebase conflict in a generated file (`INTERFACES.md`, generated
+skill copies, `contract_fingerprints.json`), take the branch's side and
+regenerate, then confirm the regenerated diff carries only the branch's
+changes; on a JSON allowlist conflict, three-way merge against the merge base,
+merging each key from both sides so additions and deletions inside a key stay.
+If confirmation fails, abort the rebase and send back or ask the operator;
+unattended runs park on conflicts (step 9). Also run at least one negative or mutant case the
+change's own check must reject with a non-zero exit; a mutant counts as caught
+only when its test actually ran and failed, not when collection, setup or a
+missing file errors, and a check that passes, or fails for an unrelated
+reason, sends it back. Run
 `python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
 and keep every `CI on` line that is not green for your report to the operator: it
 never blocks the landing. Only then fast-forward merge and push.
@@ -652,14 +680,9 @@ after the rebase (and re-run it against the merge target) so any
 contract-file change in the branch — including earlier commits and anything
 the rebase introduces — is caught. Then record `work_tracker.py run` evidence,
 `gate-pass <slug> '{"coverage": {...}}' --verifier-token-file <path>` (pass
-the token-file path, never the token value), `review`, and `approve`. Read the
-worker's digest offers from
-`~/.agent-toolkit/data/foreman/<slug>-digest.json` and relay them to the operator,
-each with your own verdict from the offer protocol's four checks: re-check
-the worker's evidence (dates, counts, the code path) yourself, so the verdict
-is independently grounded rather than the worker's summary repeated.
-After `approve` marks the item done,
-delete the item's own files under `~/.agent-toolkit/data/foreman/` — its exact
+the token-file path, never the token value), `review`, and `approve`. After
+`approve` marks the item done and the digest has been read and relayed (or
+confirmed absent), delete the item's own files under `~/.agent-toolkit/data/foreman/` — its exact
 `<slug>-<purpose>` files and `<slug>/` subdirectory, `.lock` siblings and the
 digest included; match exact names, never a `<slug>-*` glob (longer slugs
 share the prefix), and never a file of an item not done. Before deleting,
@@ -793,12 +816,16 @@ stops the run.
 3. **Review** as step 4. Before answering a commit gate, `authority check
    --run <run> --slug <slug> --action commit`.
 4. **Land** in this order, nothing published before every check passes:
-   rebase → suite, cited commands and a mutant, each run directly and judged
-   by its own exit status (`work_tracker.py run` exits 0 whatever its child
-   did; use it afterwards, only to record the passing commands for gate-pass)
-   → `contract-touch` on the rebased range and against the merge target →
+   read the digest first (offers for the report; design-fork offer parks,
+   step 5) → rebase (conflict parks, step 5) → suite and cited commands, then a
+   mutant, each run directly and judged by its own exit status
+   (`work_tracker.py run` exits 0 whatever its child did; use it afterwards,
+   only to record the passing commands for gate-pass; step 6's mutant rule
+   applies) →
+   `contract-touch` on the rebased range and against the merge target →
    `authority check ... --action merge push gate-pass approve cleanup` →
-   `ci_status.py` (step 6) → fast-forward + push → gate-pass, review, approve → cleanup (step 6). Keep
+   `ci_status.py` (step 6) → fast-forward + push → gate-pass, review,
+   approve → cleanup (step 6). Keep
    the worktree until approve succeeds.
 5. **Park** with `herdr_queue_runner.py park --run <run> --slug <slug>
    --reason <why>`, leave its worker idle at its gate, keep its slug in

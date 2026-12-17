@@ -134,7 +134,7 @@
     "grounded_adversary": {
       "description": "Grounded adversarial critique agent for adversarial_review.py's opencode backend. Read-only codebase exploration (read, grep, glob) allowed; all other tools denied.",
       "mode": "all",
-      "model": "opencode-go/deepseek-v4-flash",
+      "model": "opencode-go/qwen4-max",
       "permission": {
         "*": "deny",
         "read": {
