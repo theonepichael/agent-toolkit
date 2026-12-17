@@ -184,7 +184,7 @@
     "arg mutants --verbose/-v: ",
     "arg mutants --worktree: (required)",
     "exit codes: 1, 2",
-    "failure states: [[\"approve-failed\", false], [\"baseline-failed\", false], [\"branch-delete-failed\", false], [\"close-failed\", false], [\"coverage-mismatch\", false], [\"evidence-failed\", false], [\"gate-pass-failed\", false], [\"interrupted\", false], [\"item-unready\", false], [\"merge-failed\", false], [\"mutant-timeout\", false], [\"provenance-unverified\", false], [\"push-failed\", false], [\"repo-not-allowed\", false], [\"report-unreadable\", false], [\"review-failed\", false], [\"run-not-recorded\", false], [\"run-refused\", false], [\"run-result-unreadable\", false], [\"snapshot-failed\", false], [\"unclassified\", false], [\"usage\", false], [\"worktree-dirty\", false], [\"worktree-remove-failed\", false], [\"wrong-checkout\", false]]",
+    "failure states: [[\"approve-failed\", false], [\"baseline-failed\", false], [\"branch-delete-failed\", false], [\"close-failed\", false], [\"coverage-mismatch\", false], [\"evidence-failed\", false], [\"gate-pass-failed\", false], [\"interrupted\", false], [\"item-unready\", false], [\"merge-failed\", false], [\"mutant-timeout\", false], [\"provenance-unverified\", false], [\"push-failed\", false], [\"repo-not-allowed\", false], [\"report-unreadable\", false], [\"review-failed\", false], [\"run-not-recorded\", false], [\"run-outcome-unknown\", false], [\"run-refused\", false], [\"run-result-unreadable\", false], [\"snapshot-failed\", false], [\"unclassified\", false], [\"usage\", false], [\"worktree-dirty\", false], [\"worktree-remove-failed\", false], [\"wrong-checkout\", false]]",
     "handler land: ",
     "handler mutants: ",
     "subcommand land: land a reviewed item",

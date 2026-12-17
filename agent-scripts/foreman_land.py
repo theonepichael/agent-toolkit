@@ -18,7 +18,9 @@ Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path.
 Exit codes: 0 success; 1 a surviving mutant (``mutants``, no footer); 2 a
 classified failure with a failure-contract footer on stderr; 75 a
-migration-lock refusal.
+migration-lock refusal — during evidence recording the refused write may
+follow the evidence command's execution, so an exit-75 evidence outcome
+reports that the command may have run and must not be rerun.
 
 Requires Python 3.12+.
 """
@@ -70,6 +72,7 @@ class LandState(StrEnum):
     RUN_REFUSED = "run-refused"
     RUN_NOT_RECORDED = "run-not-recorded"
     RUN_RESULT_UNREADABLE = "run-result-unreadable"
+    RUN_OUTCOME_UNKNOWN = "run-outcome-unknown"
     EVIDENCE_FAILED = "evidence-failed"
     GATE_PASS_FAILED = "gate-pass-failed"
     MERGE_FAILED = "merge-failed"
@@ -101,9 +104,10 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
         "merge, push, clean up or complete the landing manually"
     ),
     LandState.ITEM_UNREADY: "start or review the item so it is in-progress or in-review with a required gate before landing",
-    LandState.RUN_REFUSED: "the work_tracker run refused before executing the command; read the error above, correct it, and rerun (the command may not have run)",
+    LandState.RUN_REFUSED: "the work_tracker run exited nonzero without a run result; read the error above, correct it, and rerun (the command may not have run)",
     LandState.RUN_NOT_RECORDED: "the command ran but its run evidence was not recorded; report that and do not rerun the command",
-    LandState.RUN_RESULT_UNREADABLE: "the run result file is missing or malformed; inspect it and rerun",
+    LandState.RUN_RESULT_UNREADABLE: "the run result could not be read; report that and do not rerun the command",
+    LandState.RUN_OUTCOME_UNKNOWN: "the work_tracker run may have executed the command before failing; report that the outcome is unknown and do not rerun the command",
     LandState.EVIDENCE_FAILED: "the evidence command failed (nonzero exit); fix the underlying failure and rerun",
     LandState.GATE_PASS_FAILED: "gate-pass failed; read the error above and rerun from gate-pass",
     LandState.MERGE_FAILED: "the fast-forward merge failed; nothing was pushed; resolve in the main checkout and rerun",
@@ -127,9 +131,11 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
 def _fail(
     message: str,
     state: failure_contract.SharedState | LandState | MutantState,
+    *,
+    code: int = 2,
 ) -> NoReturn:
     print(failure_contract.redact_markers(message, "foreman_land"), file=sys.stderr)
-    raise failure_contract.FailureExit(2, state)
+    raise failure_contract.FailureExit(code, state)
 
 
 @dataclass(frozen=True)
@@ -363,11 +369,17 @@ def _record_evidence(
                 ],
                 capture=False,
             )
-            _raise_on_child_75("work_tracker run", proc.returncode)
+            if proc.returncode == failure_contract.REFUSAL_EXIT_CODE:
+                _fail(
+                    f"work_tracker run exited 75 for evidence #{index} "
+                    f"({cmd!r}); it may have executed the command before failing",
+                    LandState.RUN_OUTCOME_UNKNOWN,
+                    code=proc.returncode,
+                )
             if proc.returncode != 0:
                 _fail(
-                    f"work_tracker run refused before executing evidence "
-                    f"#{index} ({cmd!r})",
+                    f"work_tracker run exited {proc.returncode} without a run "
+                    f"result for evidence #{index} ({cmd!r})",
                     LandState.RUN_REFUSED,
                 )
             try:

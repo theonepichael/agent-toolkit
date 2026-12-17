@@ -609,7 +609,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
 - Filesystem constants:
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
-- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-refused`, `run-result-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
+- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree_provenance.py`
 - Public classes:
   - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.

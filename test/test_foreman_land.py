@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -79,6 +80,8 @@ elif cmd == "run":
     else:
         head = None
     proc = subprocess.run(rest, cwd=cwd)
+    if c.get("exit_after_run") is not None:
+        sys.exit(c["exit_after_run"])
     if not c.get("no_result_file"):
         result = {
             "run_id": c.get("run_id", "run-1234"),
@@ -935,6 +938,7 @@ def test_evidence_result_guards(
     with pytest.raises(failure_contract.FailureExit) as ctx:
         foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
     assert ctx.value.state == state
+    assert ctx.value.code == 2
 
 
 @pytest.mark.allow_real_subprocess
@@ -1144,19 +1148,73 @@ def test_git_status_failure_refused(
 @pytest.mark.allow_real_subprocess
 @pytest.mark.parametrize(
     "control",
-    [{"show_exit": 75}, {"gate_pass_exit": 75}, {"run_exit": 75}],
-    ids=["show", "gate-pass", "run"],
+    [{"show_exit": 75}, {"gate_pass_exit": 75}],
+    ids=["show", "gate-pass"],
 )
 def test_child_75_propagates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, control: dict
 ) -> None:
-    """Guard: child exit 75 raises MigrationLockBusy, not a generic failure.
-    Mutant (drop _raise_on_child_75) reports the generic state instead."""
+    """Guard: show/gate-pass child exit 75 raises MigrationLockBusy, not a
+    generic failure. Mutant (drop _raise_on_child_75) reports the generic state
+    instead."""
     repo, _bare = _init_repo(tmp_path / "repo")
     worktree, sha = _add_worktree(repo, "atk-x")
     _set_control(tmp_path, monkeypatch, control)
     with pytest.raises(migration_lock.MigrationLockBusy):
         foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.regression(
+    "foreman-land-exit75-after-evidence-no-rerun",
+    "AssertionError: assert 'migration-lock' == 'run-outcome-unknown'",
+)
+def test_run_exit_75_after_evidence_runs_prints_safe_footer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """A migration-lock exit 75 after the evidence command ran must report an
+    unknown outcome with exit 75, not advise rerunning the command."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    marker = tmp_path / "evidence-ran"
+    _set_control(tmp_path, monkeypatch, {"exit_after_run": 75})
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(
+        foreman_land, "default_tool_paths", lambda: _tool_paths(tmp_path)
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "foreman_land.py",
+            "land",
+            "atk-x",
+            "--sha",
+            sha,
+            "--agent",
+            "atk-x",
+            "--pane",
+            "pane-1",
+            "--coverage",
+            str(_coverage(tmp_path)),
+            "--verifier-token-file",
+            str(tmp_path / "token"),
+            "--worktree",
+            str(worktree),
+            "--evidence",
+            f"echo ran >> {shlex.quote(str(marker))}",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        foreman_land.main()
+    assert exc.value.code == 75
+    lines = capsys.readouterr().err.rstrip("\n").splitlines()
+    assert lines[-2].startswith("[foreman_land] next: ")
+    assert lines[-1].split("reason=")[1] == "run-outcome-unknown"
+    assert sum(line.startswith("[foreman_land] reason=") for line in lines) == 1
+    assert marker.read_text(encoding="utf-8").splitlines() == ["ran"]
 
 
 @pytest.mark.allow_real_subprocess
