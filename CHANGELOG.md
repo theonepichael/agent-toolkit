@@ -97,6 +97,15 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
   is worker-safe. A malformed config file refuses launches rather than
   reading as empty.
 
+- **`foreman_land.py land` refuses repositories not on an allow list.** The
+  backlog config gains `land_allowed_repos`, empty by default and keyed on
+  the main checkout's directory name like `worker_unsafe_repos`. A listed
+  repository lands as before; an unlisted one, or an unreadable or malformed
+  config, refuses before evidence is recorded or anything is merged, pushed
+  or cleaned up. **Before landing on a machine, list each repository you
+  land**: the foreman skill stops an unlisted repository at its reviewed local
+  branch. Rules: `docs/backlog-items.md`.
+
 ## release-9 — 2026-12-10
 
 - **Clean-break rename 6 (`dev_status` → `work_tracker`):** the backlog tool's

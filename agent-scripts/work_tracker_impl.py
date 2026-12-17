@@ -1049,6 +1049,9 @@ class BacklogConfig:
     worker_unsafe_repos: frozenset[str] = frozenset()
     """Repos a concurrent worker never takes items for (e.g. the harness's
     own repo, or a day-job repo with its own policy)."""
+    land_allowed_repos: frozenset[str] = frozenset()
+    """Repos ``foreman_land.py land`` may merge, push and clean up. Empty by
+    default, so no repository may land until the operator lists it."""
     default_worker_kind: str | None = None
     """Harness a foreman worker launch uses when ``--kind`` is omitted; unset
     means ``pi``. The launcher, which owns the kind list, rejects unknown
@@ -1068,8 +1071,9 @@ def load_backlog_config(path: Path | None = None) -> BacklogConfig:
 
     A file that exists but is unreadable or malformed raises
     :class:`BacklogConfigError` rather than reading as empty: an empty
-    ``worker_unsafe_repos`` makes every resolvable repo worker-safe, so a
-    typo here must never fail open.
+    ``worker_unsafe_repos`` makes every resolvable repo worker-safe, and an
+    empty ``land_allowed_repos`` is the same key in the refuse-all direction,
+    so a typo here must never fail open in either direction.
     """
     path = path if path is not None else backlog_config_path()
     try:
@@ -1084,13 +1088,6 @@ def load_backlog_config(path: Path | None = None) -> BacklogConfig:
         raise BacklogConfigError(f"{path} is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise BacklogConfigError(f"{path} must hold a JSON object")
-    repos = data.get("worker_unsafe_repos", [])
-    if not isinstance(repos, list) or not all(
-        isinstance(repo, str) and repo for repo in repos
-    ):
-        raise BacklogConfigError(
-            f"{path}: worker_unsafe_repos must be a list of non-empty repo names"
-        )
     kind = _optional_config_name(data, "default_worker_kind", path)
     model = _optional_config_name(data, "default_worker_model", path)
     if model is not None and kind is None:
@@ -1099,10 +1096,23 @@ def load_backlog_config(path: Path | None = None) -> BacklogConfig:
             "only ever applies to its configured kind"
         )
     return BacklogConfig(
-        worker_unsafe_repos=frozenset(repos),
+        worker_unsafe_repos=_config_repo_names(data, "worker_unsafe_repos", path),
+        land_allowed_repos=_config_repo_names(data, "land_allowed_repos", path),
         default_worker_kind=kind,
         default_worker_model=model,
     )
+
+
+def _config_repo_names(data: dict[str, object], key: str, path: Path) -> frozenset[str]:
+    """A config key holding a list of non-empty repository names (never null)."""
+    repos = data.get(key, [])
+    if not isinstance(repos, list) or not all(
+        isinstance(repo, str) and repo for repo in repos
+    ):
+        raise BacklogConfigError(
+            f"{path}: {key} must be a list of non-empty repo names"
+        )
+    return frozenset(repos)
 
 
 def _optional_config_name(data: dict[str, object], key: str, path: Path) -> str | None:

@@ -74,6 +74,21 @@ means no such repositories. A file that cannot be read or parsed, or whose
 `worker_unsafe_repos` is not a list of non-empty names, is an error, never
 an empty list.
 
+`land_allowed_repos` lists the repositories `foreman_land.py land` may merge,
+push and clean up:
+
+```json
+{"land_allowed_repos": ["agent-toolkit", "iron-logbook"]}
+```
+
+Names are the main checkout's directory name, the same key
+`worker_unsafe_repos` uses. A missing file or an absent key allows no
+repository to land (the list is empty by default), and a value that is not a
+list of non-empty names is an error like `worker_unsafe_repos`. An unlisted
+repository, or a config that cannot be read or parsed, makes `foreman_land.py
+land` refuse before it records evidence or changes anything; the foreman
+skill stops an unlisted repository at its reviewed local branch.
+
 Two optional keys set this machine's default foreman worker:
 
 ```json
@@ -87,8 +102,9 @@ omitted `--model` only when the launch's kind is `default_worker_kind`, so
 through that harness's model preflight. Each key must be a non-empty string,
 and a model without a kind is an error. An unknown kind refuses the launch
 rather than falling back to `pi`. Every reader of this file shares one
-loader, so a malformed value here also stops `ready` and the dashboard's
-safety stamps, not just `launch`.
+loader, so a malformed value in any key — worker defaults or either repo list
+— also stops `ready`, worker `launch` and `land`, not just the dashboard's
+safety stamps.
 
 The file is per machine. Nothing syncs it.
 

@@ -691,7 +691,11 @@ an `--evidence` command must carry its own `set -o pipefail`. The command
 refuses unless the main checkout is on the merge target and the worktree HEAD
 is the reviewed commit; it records each `--evidence` command through
 `work_tracker.py run` and stops before anything is pushed if any command exits
-non-zero. It gate-passes with the token-file path (never the token value),
+non-zero. It also refuses, before recording any evidence, unless the
+worktree's repository is listed in the backlog config's `land_allowed_repos`
+(empty by default): an unlisted repository stops at the reviewed local branch
+— no merge, push, cleanup or manual completion. It gate-passes with the
+token-file path (never the token value),
 fast-forwards and pushes, then reviews and approves. Each step stops the
 command on failure with a footer naming the step reached and a safe next step;
 after a push it never tells you to undo the push. After approve the command cleans up: it deletes the item's own files under
@@ -849,7 +853,9 @@ stops the run.
    without this item's commits (a failure the item causes is a step 5
    send-back);
    no settle within 2 hours of the later of its watch-state `first_seen_at`
-   and its last send-back; a launch refusal; a worker offer carrying a design
+   and its last send-back; a launch refusal; an unlisted repository refused by
+   `foreman_land.py land` (park at the reviewed local branch, with no merge,
+   push or cleanup); a worker offer carrying a design
    fork. Collect every other offer for the report.
 6. **Stop the run** on any cost alert (`over_cap`, `unmeasured`,
    `incomplete`; never ack one in this mode): land any worker already at its
@@ -876,8 +882,11 @@ An item already on `origin/<merge target>` but not approved, and a local-only
 fast-forward, each continue by completing the remaining steps manually via
 `work_tracker.py`/`herdr_queue_runner.py` — never by re-running
 `foreman_land.py land`, whose preflight refuses once the item is approved or
-the worktree is gone. The landing command's failure footer names the step it
-reached; follow it from there. Any earlier phase restarts its landing from the
+the worktree is gone — unless the repository is not listed in
+`land_allowed_repos`: then it stays parked at its reviewed local branch, with
+no merge, push or cleanup. The landing command's failure footer names the
+step it reached; follow it from there (except `repo-not-allowed`, which stops
+at the branch). Any earlier phase restarts its landing from the
 rebase. Parked items stay parked until the operator runs `unpark`.
 
 ## 10. Relationship to other skills

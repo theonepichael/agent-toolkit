@@ -235,6 +235,20 @@ def _commit_files(worktree: Path, files: dict[str, str]) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _toolkit_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Per-test toolkit home whose config allows the fixture repos."""
+    home = tmp_path / "toolkit-home"
+    config = home / "data" / "backlog" / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        json.dumps({"land_allowed_repos": ["repo", "other", "quiet-repo"]}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(home))
+    return config
+
+
 @pytest.mark.allow_real_subprocess  # git against temp repos; fake tool executables
 def test_wrong_sha_refuses_before_merge(tmp_path: Path) -> None:
     repo, _bare = _init_repo(tmp_path / "repo")
@@ -1223,6 +1237,128 @@ def test_land_step_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         "approve",
         "cited-by",
     ]
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize("config_text", [None, "{}"], ids=["missing-file", "missing-key"])
+def test_land_refuses_repo_not_on_land_allowed_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _toolkit_home: Path,
+    config_text: str | None,
+) -> None:
+    """Default-empty allow list refuses before tracker calls or side effects."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    before = (_rev(repo, "main"), _rev(bare, "main"), _rev(repo, "atk-x"))
+    digest = foreman_land.foreman_dir() / "atk-x-digest.json"
+    digest.parent.mkdir(parents=True, exist_ok=True)
+    digest.write_text('{"offers": []}', encoding="utf-8")
+    if config_text is None:
+        _toolkit_home.unlink(missing_ok=True)
+    else:
+        _toolkit_home.write_text(config_text, encoding="utf-8")
+    log, herdr_log, marker = (tmp_path / n for n in ("wt.log", "herdr.log", "ran"))
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    monkeypatch.setenv("FAKE_HERDR_LOG", str(herdr_log))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, evidence=[f"touch {marker}"])
+        )
+    assert ctx.value.state == foreman_land.LandState.REPO_NOT_ALLOWED
+    assert ctx.value.code == 2
+    assert not log.exists() and not herdr_log.exists() and not marker.exists()
+    assert (_rev(repo, "main"), _rev(bare, "main"), _rev(repo, "atk-x")) == before
+    assert worktree.exists() and digest.exists()
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    "config_bytes", [b"{not json", None], ids=["invalid-json", "unreadable"]
+)
+def test_land_refuses_config_it_cannot_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _toolkit_home: Path,
+    config_bytes: bytes | None,
+) -> None:
+    """Malformed or unreadable config refuses before tracker calls."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    if config_bytes is None:
+        _toolkit_home.unlink()
+        _toolkit_home.mkdir()
+    else:
+        _toolkit_home.write_bytes(config_bytes)
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.REPO_NOT_ALLOWED
+    assert ctx.value.code == 2
+    assert not log.exists() and worktree.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_listed_repo_lands_after_unlisted_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _toolkit_home: Path
+) -> None:
+    """Positive control: empty list refuses, then the listed repo lands."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _toolkit_home.write_text("{}", encoding="utf-8")
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.REPO_NOT_ALLOWED
+    _toolkit_home.write_text('{"land_allowed_repos": ["repo"]}', encoding="utf-8")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert _rev(repo, "main") == sha and _rev(bare, "main") == sha
+    assert not worktree.exists()
+    assert log.read_text(encoding="utf-8").split() == [
+        "show", "run", "gate-pass", "review", "approve",
+    ]
+
+
+@pytest.mark.allow_real_subprocess
+def test_land_keys_allowlist_on_worktree_repo_not_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _toolkit_home: Path
+) -> None:
+    """--worktree from another repo keys the check on the worktree's repo."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    caller, _caller_bare = _init_repo(tmp_path / "other")
+    caller_main = _rev(caller, "main")
+    _toolkit_home.write_text('{"land_allowed_repos": ["other"]}', encoding="utf-8")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(caller, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.REPO_NOT_ALLOWED
+    assert not log.exists() and _rev(caller, "main") == caller_main
+    assert worktree.exists()
+
+
+def test_land_cli_refusal_prints_one_footer(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Guard: the CLI wrapper prints exit 2 and exactly one trailing footer."""
+    def _refuse(**kwargs: object) -> None:
+        raise failure_contract.FailureExit(2, foreman_land.LandState.REPO_NOT_ALLOWED)
+
+    monkeypatch.setattr(foreman_land, "land", _refuse)
+    monkeypatch.setattr(sys, "argv", [
+        "foreman_land.py", "land", "atk-x", "--sha", "x", "--agent", "a",
+        "--pane", "p", "--coverage", "c", "--verifier-token-file", "t",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        foreman_land.main()
+    assert exc.value.code == 2
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[-2].startswith("[foreman_land] next: ")
+    assert lines[-1] == "[foreman_land] reason=repo-not-allowed"
+    assert sum(line.startswith("[foreman_land] reason=") for line in lines) == 1
 
 
 @pytest.mark.allow_real_subprocess

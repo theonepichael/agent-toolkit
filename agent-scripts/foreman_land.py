@@ -12,7 +12,8 @@ Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
 worktree's repository; --quiet/-q, --verbose/-v.
 Env vars: none.
-Files read: the coverage template, the digest, the item's foreman artifacts.
+Files read: the backlog config, the coverage template, the digest, the item's
+foreman artifacts.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path.
 Exit codes: 0 success; 1 a surviving mutant (``mutants``, no footer); 2 a
@@ -44,6 +45,11 @@ import failure_contract
 import guard_rails
 import migration_lock
 import worktree_provenance
+from work_tracker_impl import (
+    BacklogConfigError,
+    load_backlog_config,
+    named_repo_root_for_path,
+)
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -59,6 +65,7 @@ class LandState(StrEnum):
     WRONG_CHECKOUT = "wrong-checkout"
     WORKTREE_DIRTY = "worktree-dirty"
     COVERAGE_MISMATCH = "coverage-mismatch"
+    REPO_NOT_ALLOWED = "repo-not-allowed"
     ITEM_UNREADY = "item-unready"
     RUN_REFUSED = "run-refused"
     RUN_NOT_RECORDED = "run-not-recorded"
@@ -88,6 +95,11 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
     LandState.WRONG_CHECKOUT: "confirm the main checkout is on the merge target and the worktree HEAD is the reviewed commit, then rerun",
     LandState.WORKTREE_DIRTY: "settle the worktree's uncommitted or untracked changes (shunt or commit them) before rerunning",
     LandState.COVERAGE_MISMATCH: "fix the coverage file so its keys are 1..N and every run:<N> index is inside the evidence list, then rerun",
+    LandState.REPO_NOT_ALLOWED: (
+        "stop at the reviewed local branch and report the refusal to the operator; "
+        "land_allowed_repos could not confirm this repository is allowed, so do not "
+        "merge, push, clean up or complete the landing manually"
+    ),
     LandState.ITEM_UNREADY: "start or review the item so it is in-progress or in-review with a required gate before landing",
     LandState.RUN_REFUSED: "the work_tracker run refused before executing the command; read the error above, correct it, and rerun (the command may not have run)",
     LandState.RUN_NOT_RECORDED: "the command ran but its run evidence was not recorded; report that and do not rerun the command",
@@ -503,6 +515,25 @@ def _land_note(message: str, *, quiet: bool) -> None:
     cli_common.qprint(f"[land] {message}", quiet=quiet, file=sys.stderr)
 
 
+def _assert_land_allowed(path: Path) -> None:
+    """Refuse unless ``path``'s repository is on the config's allow list."""
+    root = named_repo_root_for_path(str(path))
+    if root is None:
+        _fail(
+            f"cannot resolve {path} to a repository main checkout",
+            LandState.REPO_NOT_ALLOWED,
+        )
+    try:
+        config = load_backlog_config()
+    except (BacklogConfigError, agent_toolkit_paths.LayoutError) as exc:
+        _fail(f"cannot read the backlog config: {exc}", LandState.REPO_NOT_ALLOWED)
+    if root.name not in config.land_allowed_repos:
+        _fail(
+            f"repository {root.name!r} is not listed in land_allowed_repos",
+            LandState.REPO_NOT_ALLOWED,
+        )
+
+
 def land(
     *,
     slug: str,
@@ -517,19 +548,23 @@ def land(
     cwd: Path | None = None,
     quiet: bool = False,
 ) -> None:
-    """Land a reviewed item; raises ``FailureExit`` on the first failed step."""
+    """Land a reviewed item; raises ``FailureExit`` on the first failed step.
+
+    Refuses with ``REPO_NOT_ALLOWED`` unless the worktree's repository is on
+    the backlog config's ``land_allowed_repos`` list.
+    """
     tools = tool_paths or default_tool_paths()
     requested_cwd = (cwd or Path.cwd()).resolve()
     main = requested_cwd
     if worktree is not None:
         worktree = (requested_cwd / worktree).resolve()
-
-    item = _show_item(tools, slug)
-    criteria = _validate_item(item)
-    if worktree is not None:
         records, problem = worktree_provenance._worktree_records(worktree)
         if problem is None and records:
             main = records[0][0].resolve()
+    _assert_land_allowed(main)
+
+    item = _show_item(tools, slug)
+    criteria = _validate_item(item)
     integration_branch = item.get("integration_branch")
     if not isinstance(integration_branch, str):
         integration_branch = None
