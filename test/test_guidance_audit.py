@@ -178,6 +178,18 @@ class ClaimExtractionTestCase(unittest.TestCase):
         self.assertNotIn("Not A Real Heading", headings)
 
 
+    def test_skipped_claim_classes_with_dead_path_control(self) -> None:
+        text = (
+            "## Claims\n\n"
+            "Skipped: `origin/main`, `origin/<branch>`, `../<repo>-<slug>`, "
+            "`\"~/…\"`, `test/test_install.py::_APPROVED`, `@scope/pkg`, "
+            "`~/.agent-toolkit/scripts/<name>`.\n\n"
+            "Dead: `MISSING.md`.\n"
+        )
+        self.assertEqual([claim.raw for claim in self._claims(text)], ["MISSING.md"])
+        self.assertEqual(len(self._findings(text)), 1)
+
+
 class DiscoveryTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
@@ -980,6 +992,13 @@ class RealRepoSmokeTestCase(unittest.TestCase):
         ("STYLE.md", ".github/SECRET_CHECK.md"),
         ("STYLE.md", "opencode/node_modules"),
         ("STYLE.md", "pi/node_modules"),
+        ("docs/architecture/agent-scripts-modularity-audit.md", "_meta.json"),
+        ("docs/architecture/gen-permissions.md", "settings.local.json"),
+        ("docs/backlog-items.md", "data/plans"),
+        ("docs/fork-machine-updates.md", "dev_status_sync.py"),
+        ("docs/fork-machine-updates.md", "migration.lock"),
+        ("docs/fork-machine-updates.md", "baseline.json"),
+        ("docs/fork-machine-updates.md", "trust-sessions/"),
         ("opencode/AGENTS.md", "opencode/node_modules"),
         ("opencode/AGENTS.md", "opencode/node_modules/.bin"),
         ("pi/AGENTS.md", "docs/skills.md"),
@@ -1022,6 +1041,76 @@ class RealRepoSmokeTestCase(unittest.TestCase):
             unexpected, set(), f"new/unexpected stale claim(s): {unexpected}"
         )
         self.assertGreater(len(result.sections), 0)
+
+
+class InstalledPathsAndDocGlobsTestCase(unittest.TestCase):
+    """Installed `~/.agent-toolkit/...` paths and docs discovery."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.repo = Path(self.tmpdir) / "repo"
+        _init_repo(self.repo)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir)
+
+    def test_core_docs_and_installed_paths(self) -> None:
+        files = {
+            "docs/backlog-items.md": "# Backlog\n\n## Selection\n\nBody.\n",
+            "docs/guide.md": "# Guide\n\n## Section\n\nDead `docs/gone.md`.\n",
+            "docs/sub/deep.md": "# Deep\n\n## Detail\n\nDead `docs/deep-gone.md`.\n",
+            "claude/icons/present.svg": "<svg/>\n",
+            "links.toml": (
+                '[[link]]\nsrc = "docs/backlog-items.md"\n'
+                'dest = "~/.agent-toolkit/docs/backlog-items.md"\n'
+                '[[link]]\nsrc = "docs/no-such-source.md"\n'
+                'dest = "~/.agent-toolkit/docs/broken.md"\n'
+                '[[link]]\nsrc = "claude/icons"\n'
+                'dest = "~/.agent-toolkit/icons"\n'
+            ),
+            "claude/CORE_INSTRUCTIONS.md": (
+                "# CORE\n\n## Usage\n\nValid `~/.agent-toolkit/docs/backlog-items.md`, "
+                "missing `~/.agent-toolkit/docs/missing.md`, "
+                "mapped-missing `~/.agent-toolkit/docs/broken.md`, "
+                "icon `~/.agent-toolkit/icons/present.svg`, "
+                "icon missing `~/.agent-toolkit/icons/nope.svg`.\n"
+            ),
+        }
+        for rel, text in files.items():
+            path = self.repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        _commit_all(self.repo, "fixture")
+
+        result = rg.run_check(self.repo, "agent-toolkit")
+        by_raw = {finding.raw: finding.detail for finding in result.findings}
+        self.assertEqual(
+            set(by_raw),
+            {
+                "~/.agent-toolkit/docs/missing.md",
+                "~/.agent-toolkit/docs/broken.md",
+                "~/.agent-toolkit/icons/nope.svg",
+                "docs/gone.md",
+                "docs/deep-gone.md",
+            },
+        )
+        self.assertIn("links.toml", by_raw["~/.agent-toolkit/docs/missing.md"])
+        self.assertIn("path does not exist", by_raw["~/.agent-toolkit/docs/broken.md"])
+        self.assertIn("path does not exist", by_raw["~/.agent-toolkit/icons/nope.svg"])
+
+    def test_unmapped_installed_path_reported(self) -> None:
+        (self.repo / "README.md").write_text(
+            "# Readme\n\n## Usage\n\nUnmapped `~/.agent-toolkit/docs/missing.md`, "
+            "runtime `~/.agent-toolkit/data/backlog/config.json`.\n",
+            encoding="utf-8",
+        )
+        _commit_all(self.repo, "fixture")
+
+        result = rg.run_check(self.repo, "agent-toolkit")
+        self.assertEqual(
+            [finding.raw for finding in result.findings],
+            ["~/.agent-toolkit/docs/missing.md"],
+        )
 
 
 class ProgressiveDisclosureTestCase(unittest.TestCase):

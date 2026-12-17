@@ -1133,12 +1133,12 @@ guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs.
   - `DEFAULT_REPO_ROOT = Path(__file__).resolve().parents[1]`
 - Explicit exit codes: `2`
 - Failure states: `bad-config`, `checkout-not-found`, `interrupted`, `invalid-input`, `no-doc-set`, `scaffold-conflict`, `unclassified`, `usage`
-- Depends on: `cli_common.py`, `failure_contract.py`, `gen_interfaces.py`, `toolkit_checkout.py`
+- Depends on: `cli_common.py`, `failure_contract.py`, `gen_interfaces.py`, `link_inspect.py`, `toolkit_checkout.py`
 - Exceptions:
-  - `class ConfigError(Exception)` — A guidance-audit.toml or --doc-set resolution problem.
+  - `class ConfigError(Exception)` — A guidance-audit.toml, --doc-set, or links.toml resolution problem.
 - Public classes:
   - `class AuditState(StrEnum)` — Failure states for guidance_audit's CLI boundary.
-  - `class DocSetConfig` — What to scan for one repo: fixed docs, plus where its scripts live.
+  - `class DocSetConfig` — What to scan for one repo: fixed docs (plus built-in discovery globs), and where its scripts live.
   - `class UndocumentedDir`
   - `class Section` — One `##` heading's line range.
   - `class Claim`
@@ -1151,7 +1151,7 @@ guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs.
   - `discover_agents_md(repo_root: Path) -> list[str]` — Return every tracked `AGENTS.md`'s repo-relative path, sorted.
   - `discover_undocumented_dirs(repo_root: Path, threshold: int = UNDOCUMENTED_DIR_THRESHOLD) -> list[UndocumentedDir]` — Flag a top-level directory that looks complex enough to warrant its own `AGENTS.md` but doesn't have one -- the inverse signal from the rest of this module: not "this existing doc is stale" but "no one has written a doc for this yet." Purely a suggestion for a human to weigh; never creates anything.
   - `discover_basename_index(repo_root: Path, agent_toolkit_root: Path | None = None) -> dict[str, list[str]]` — Map every tracked file's basename to its repo-relative path(s).
-  - `discovered_docs(repo_root: Path, doc_set: DocSetConfig) -> list[str]` — Union of the doc-set's fixed docs (only those present) and every auto-discovered `AGENTS.md` -- a fixed doc absent from this repo (e.g.
+  - `discovered_docs(repo_root: Path, doc_set: DocSetConfig) -> list[str]` — Union of the doc-set's fixed docs (only those present), its `doc_globs` matches, and every auto-discovered `AGENTS.md` -- a fixed doc absent from this repo (e.g.
   - `discover_scripts(repo_root: Path, doc_set: DocSetConfig, agent_toolkit_root: Path | None = None) -> dict[str, Path]` — Map every script basename under the doc-set's script directories (plus its root entrypoints) to its path -- the universe of scripts a command citation can legitimately name.
   - `classify_span(text: str, known_scripts: set[str]) -> tuple[str, str, list[str], str | None, str | None] | None` — Classify one code-span's text as a path or command claim, or None if it isn't claim-shaped at all (a bare flag, an env var name, a glob pattern, a generic shell command with no known script in it, ...).
   - `parse_document(doc_relpath: str, text: str, known_scripts: set[str]) -> tuple[list[Section], list[Claim]]` — One pass over a doc's lines: track `##` headings and fenced-code state together, so a `## `-looking line inside a fenced example is never mistaken for a real section boundary.

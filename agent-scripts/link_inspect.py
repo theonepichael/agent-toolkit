@@ -1064,6 +1064,10 @@ COMPOSED_INSTRUCTIONS_MARKER = (
 )
 
 
+PERSONAL_INSTRUCTIONS_REL = "personal-instructions.md"
+COMPOSED_INSTRUCTIONS_REL = "generated/CORE_INSTRUCTIONS.md"
+
+
 def personal_instructions_path(home: Path) -> Path:
     """The user-authored overlay: ``<toolkit-root>/personal-instructions.md``.
 
@@ -1074,14 +1078,12 @@ def personal_instructions_path(home: Path) -> Path:
         root = agent_toolkit_paths.toolkit_root(home)
     except agent_toolkit_paths.LayoutError as exc:
         raise ValueError(str(exc)) from exc
-    return root / "personal-instructions.md"
+    return root / PERSONAL_INSTRUCTIONS_REL
 
 
 def composed_instructions_path(home: Path) -> Path:
     """Where install writes core + overlay: ``<toolkit-root>/generated/``."""
-    return (
-        personal_instructions_path(home).parent / "generated" / "CORE_INSTRUCTIONS.md"
-    )
+    return personal_instructions_path(home).parent / COMPOSED_INSTRUCTIONS_REL
 
 
 def compose_instructions(core_text: str, overlay_text: str) -> str:

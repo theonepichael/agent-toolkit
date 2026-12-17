@@ -4,7 +4,8 @@
 Scans a repo's hand-authored prose documentation (every ``AGENTS.md``, plus a
 per-repo fixed list such as ``README.md``/``STYLE.md``) for three things: (1)
 mechanically-checkable claims in backtick/code-span citations that no longer
-hold — a cited repo-relative path that's gone, or a cited command/flag the
+hold — a cited repo-relative path (or installed ``~/.agent-toolkit/...`` path
+resolved through ``links.toml``) that's gone, or a cited command/flag the
 named script no longer has, (2) progressive disclosure criteria — missing
 paired ``CLAUDE.md`` symlinks, un-signposted child ``AGENTS.md`` files, and
 root ``AGENTS.md`` line-budget violations, and (3) which ``##`` sections have
@@ -48,11 +49,13 @@ omitted), --commit <sha> and --date <YYYY-MM-DD> (mark-reviewed only;
 default to current HEAD / today), --force/-f (scaffold only),
 --quiet/-q, --verbose/-v.
 Env vars: none.
-Files read: every doc named by the active doc-set's config, every script
-under its configured script directories (parsed with `ast`, never imported
-or executed — these tools mutate live state, so auditing them must not run
-them), its sidecar state file if present, and
-`<repo-root>/guidance-audit.toml` if present.
+Files read: every doc named by the active doc-set's config (including its
+documented glob patterns), every script under its configured script
+directories (parsed with `ast`, never imported or executed — these tools
+mutate live state, so auditing them must not run them), its sidecar state
+file if present, `<repo-root>/links.toml` when present (to resolve installed
+`~/.agent-toolkit/...` paths), and `<repo-root>/guidance-audit.toml` if
+present.
 Files written: the active doc-set's sidecar state file
 (`guidance-audit-state.json` at the repo root, by default) by
 `mark-reviewed`, and `<directory>/AGENTS.md` with its sibling `CLAUDE.md`
@@ -82,6 +85,7 @@ from typing import NoReturn
 import cli_common
 import failure_contract
 import gen_interfaces
+import link_inspect
 import toolkit_checkout
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -153,7 +157,21 @@ _SKIP_DIRS = frozenset(
     {".git", "__pycache__", "node_modules", ".venv", ".pytest_cache", ".ruff_cache"}
 )
 
+_TOOLKIT_HOME_TILDE = "~/.agent-toolkit"
+_INSTALLER_MANAGED_REL = frozenset(
+    {link_inspect.PERSONAL_INSTRUCTIONS_REL, link_inspect.COMPOSED_INSTRUCTIONS_REL}
+)
+
+
+def _is_installed_toolkit_path(path_part: str) -> bool:
+    return path_part == _TOOLKIT_HOME_TILDE or path_part.startswith(
+        _TOOLKIT_HOME_TILDE + "/"
+    )
+
+
 ROOT_AGENTS_BUDGET_CONTENT_LINES = 150
+_PLACEHOLDER_RE = re.compile(r"<[^<>]+>")
+_SCOPED_PACKAGE_RE = re.compile(r"@[^/\s]+/[^/\s]+")
 
 AGENTS_MD_TEMPLATE = """# AGENTS.md — {dir_name}
 
@@ -178,7 +196,8 @@ AGENTS_MD_TEMPLATE = """# AGENTS.md — {dir_name}
 
 @dataclass(frozen=True)
 class DocSetConfig:
-    """What to scan for one repo: fixed docs, plus where its scripts live.
+    """What to scan for one repo: fixed docs (plus built-in discovery
+    globs), and where its scripts live.
 
     `AGENTS.md` files are never listed here — they are auto-discovered (see
     :func:`discover_agents_md`) since both repos follow the same
@@ -187,6 +206,10 @@ class DocSetConfig:
 
     fixed_docs: tuple[str, ...]
     script_dirs: tuple[str, ...]
+    doc_globs: tuple[str, ...] = ()
+    """Repo-relative glob patterns for built-in doc discovery. Deliberately
+    absent from the external `guidance-audit.toml` schema: external configs
+    keep their literal `fixed_docs` entries."""
     root_entrypoints: tuple[str, ...] = ("install.py", "uninstall_state.py")
     state_path: str = "guidance-audit-state.json"
     cross_repo_scripts: bool = False
@@ -233,12 +256,14 @@ DOC_SETS: dict[str, DocSetConfig] = {
             "README.md",
             "STYLE.md",
             "GLOSSARY.md",
+            "claude/CORE_INSTRUCTIONS.md",
             "copilot/CLAUDE_CODE_PARITY.md",
             "agy/CLAUDE_CODE_PARITY.md",
             "opencode/CLAUDE_CODE_PARITY.md",
             "pi/CLAUDE_CODE_PARITY.md",
         ),
         script_dirs=("agent-scripts", "scripts"),
+        doc_globs=("docs/**/*.md",),
         claim_exempt_docs=(
             "CHANGELOG.md",
             "copilot/CLAUDE_CODE_PARITY.md",
@@ -269,13 +294,14 @@ _REQUIRED_DOC_SET_KEYS = frozenset({"fixed_docs", "script_dirs"})
 
 
 class ConfigError(Exception):
-    """A guidance-audit.toml or --doc-set resolution problem. Raised by
-    :func:`load_external_doc_set`/:func:`resolve_doc_set`, never by a
-    direct `sys.exit` -- only the CLI command functions translate this
-    into an exit code, so a direct caller (a test, a future script) can
-    catch it as a normal exception instead of capturing stderr and
-    catching `SystemExit`. Carries ``.state`` (an :class:`AuditState`)
-    set at the raise site."""
+    """A guidance-audit.toml, --doc-set, or links.toml resolution problem.
+    Raised by :func:`load_external_doc_set`/:func:`resolve_doc_set`, and by
+    :func:`check_path_claim` when an installed-path claim reads malformed or
+    unreadable `links.toml`; never by a direct
+    `sys.exit` -- only the CLI command functions translate this into an exit
+    code, so a direct caller (a test, a future script) can catch it as a
+    normal exception instead of capturing stderr and catching `SystemExit`.
+    Carries ``.state`` (an :class:`AuditState`) set at the raise site."""
 
     def __init__(
         self, message: str, *, state: AuditState = AuditState.BAD_CONFIG
@@ -504,11 +530,27 @@ def discover_basename_index(
 
 
 def discovered_docs(repo_root: Path, doc_set: DocSetConfig) -> list[str]:
-    """Union of the doc-set's fixed docs (only those present) and every
-    auto-discovered `AGENTS.md` -- a fixed doc absent from this repo (e.g. a
-    `CHANGELOG.md` one repo has and the other doesn't) is silently skipped
-    rather than reported as missing."""
+    """Union of the doc-set's fixed docs (only those present), its
+    `doc_globs` matches, and every auto-discovered `AGENTS.md` -- a fixed doc
+    absent from this repo (e.g. a `CHANGELOG.md` one repo has and the other
+    doesn't) is silently skipped rather than reported as missing.
+
+    `doc_globs` matches are intersected with `_tracked_files` when git
+    answers (dropping an untracked doc); with no git they fall back to a
+    plain filesystem glob.
+    """
     docs = {d for d in doc_set.fixed_docs if (repo_root / d).is_file()}
+    if doc_set.doc_globs:
+        tracked = _tracked_files(repo_root)
+        tracked_set = set(tracked) if tracked is not None else None
+        for pattern in doc_set.doc_globs:
+            for path in repo_root.glob(pattern):
+                if not path.is_file():
+                    continue
+                rel = path.relative_to(repo_root).as_posix()
+                if tracked_set is not None and rel not in tracked_set:
+                    continue
+                docs.add(rel)
     docs.update(discover_agents_md(repo_root))
     return sorted(docs)
 
@@ -595,8 +637,20 @@ def _looks_like_path(candidate: str) -> bool:
     """Report whether a bare (no-whitespace) code-span substring is shaped
     like a repo-relative path claim (never `.py`/`.sh` -- those are always
     routed through the command-claim path instead, whether or not they
-    resolve)."""
-    if not candidate or candidate.startswith(("-", "~", "/", "<", "{", "$")):
+    resolve). Installed `~/.agent-toolkit/...` paths are claim-shaped; every
+    other `~` path stays skipped. Placeholders, ellipses, pytest node ids,
+    scoped package names and remote git refs are never file paths."""
+    if (
+        _PLACEHOLDER_RE.search(candidate)
+        or "…" in candidate
+        or "::" in candidate
+        or _SCOPED_PACKAGE_RE.fullmatch(candidate)
+        or candidate.startswith("origin/")
+    ):
+        return False
+    if _is_installed_toolkit_path(candidate):
+        return True
+    if not candidate or candidate.startswith(("-", "~", "/", "{", "$")):
         return False
     if "+" in candidate:
         return False  # keybinding notation ("Ctrl+Option+Left/Right"), not a path
@@ -727,6 +781,68 @@ def parse_document(
 # ── claim checking ───────────────────────────────────────────────────────────
 
 
+def _read_installed_toolkit_links(repo_root: Path) -> list[tuple[str, Path | None]]:
+    links_path = repo_root / "links.toml"
+    if not os.path.lexists(links_path):
+        return []
+    try:
+        specs = link_inspect.load_links(links_path)
+        managed_dirs = link_inspect.load_managed_dirs(links_path)
+    except (OSError, ValueError, TypeError) as exc:
+        raise ConfigError(f"links.toml: {exc}", state=AuditState.BAD_CONFIG) from exc
+    entries: list[tuple[str, Path | None]] = [
+        (spec.dest, repo_root / spec.src)
+        for spec in specs
+        if _is_installed_toolkit_path(spec.dest)
+    ]
+    entries.extend(
+        (spec.dest, None)
+        for spec in managed_dirs
+        if _is_installed_toolkit_path(spec.dest)
+    )
+    return entries
+
+
+def _resolve_installed_toolkit_path(
+    path_part: str, installed_links: list[tuple[str, Path | None]]
+) -> tuple[Path | None, str | None]:
+    """Resolve one ``~/.agent-toolkit/...`` path through `links.toml`.
+
+    Returns ``(target, detail)``: ``detail`` is a finding message when the
+    path is unmapped or mapped to a missing source; ``target`` is the mapped
+    repo path, or ``None`` for a valid claim with no repo file (runtime or
+    installer-managed paths, or the root).
+    """
+    rel = path_part[len(_TOOLKIT_HOME_TILDE) :].strip("/")
+    if (
+        not rel
+        or rel == "data"
+        or rel.startswith("data/")
+        or rel in _INSTALLER_MANAGED_REL
+    ):
+        return None, None
+    dest = f"{_TOOLKIT_HOME_TILDE}/{rel}"
+    for link_dest, src_path in installed_links:
+        if dest != link_dest:
+            continue
+        if src_path is None:
+            return None, None
+        if src_path.exists():
+            return src_path, None
+        return None, f"path does not exist: `{path_part}`"
+    for link_dest, src_path in installed_links:
+        if (
+            src_path is not None
+            and dest.startswith(link_dest + "/")
+            and src_path.is_dir()
+        ):
+            target = src_path / dest[len(link_dest) + 1 :]
+            if target.exists():
+                return target, None
+            return None, f"path does not exist: `{path_part}`"
+    return None, f"no links.toml entry for installed path: `{path_part}`"
+
+
 def check_path_claim(
     claim: Claim,
     repo_root: Path,
@@ -748,35 +864,50 @@ def check_path_claim(
     ``repo_root`` are checked against ``agent_toolkit_root`` (either directly,
     with an ``agent-toolkit/`` or checkout-basename prefix stripped, or
     under ``agent_toolkit_root.parent``) before being declared broken.
+
+    Installed ``~/.agent-toolkit/...`` paths resolve through `links.toml`
+    (loaded once per :func:`run_check`, or lazily for direct callers).
     """
     path_part, _, fragment = claim.raw.partition("#")
     if not path_part:
         return None
-    target = repo_root / path_part
-    if not target.exists() and agent_toolkit_root is not None:
-        if (agent_toolkit_root / path_part).exists():
-            target = agent_toolkit_root / path_part
-        elif (
-            path_part.startswith(f"{agent_toolkit_root.name}/")
-            and (
-                agent_toolkit_root
-                / path_part.removeprefix(f"{agent_toolkit_root.name}/")
-            ).exists()
-        ):
-            target = agent_toolkit_root / path_part.removeprefix(
-                f"{agent_toolkit_root.name}/"
-            )
-        elif (
-            path_part.startswith("agent-toolkit/")
-            and (agent_toolkit_root / path_part.removeprefix("agent-toolkit/")).exists()
-        ):
-            target = agent_toolkit_root / path_part.removeprefix("agent-toolkit/")
-        elif (agent_toolkit_root.parent / path_part).exists():
-            target = agent_toolkit_root.parent / path_part
-    if not target.exists():
-        if "/" not in path_part and path_part in basename_index:
+    target: Path | None
+    if _is_installed_toolkit_path(path_part):
+        target, detail = _resolve_installed_toolkit_path(
+            path_part, _read_installed_toolkit_links(repo_root)
+        )
+        if detail:
+            return detail
+        if target is None:
             return None
-        return f"path does not exist: `{path_part}`"
+    else:
+        target = repo_root / path_part
+        if not target.exists() and agent_toolkit_root is not None:
+            if (agent_toolkit_root / path_part).exists():
+                target = agent_toolkit_root / path_part
+            elif (
+                path_part.startswith(f"{agent_toolkit_root.name}/")
+                and (
+                    agent_toolkit_root
+                    / path_part.removeprefix(f"{agent_toolkit_root.name}/")
+                ).exists()
+            ):
+                target = agent_toolkit_root / path_part.removeprefix(
+                    f"{agent_toolkit_root.name}/"
+                )
+            elif (
+                path_part.startswith("agent-toolkit/")
+                and (
+                    agent_toolkit_root / path_part.removeprefix("agent-toolkit/")
+                ).exists()
+            ):
+                target = agent_toolkit_root / path_part.removeprefix("agent-toolkit/")
+            elif (agent_toolkit_root.parent / path_part).exists():
+                target = agent_toolkit_root.parent / path_part
+        if not target.exists():
+            if "/" not in path_part and path_part in basename_index:
+                return None
+            return f"path does not exist: `{path_part}`"
     if fragment and target.is_file() and target.suffix == ".md":
         text = target.read_text(encoding="utf-8", errors="replace")
         sections, _ = parse_document(path_part, text, set())
@@ -956,6 +1087,7 @@ def run_check(
     known_basenames = set(scripts)
     cross_repo_root = agent_toolkit_root if doc_set.cross_repo_scripts else None
     basename_index = discover_basename_index(repo_root, cross_repo_root)
+
     state = load_state(repo_root, doc_set)
     cli_cache: dict[Path, gen_interfaces.CliSpec | None] = {}
     findings: list[Finding] = []
@@ -969,10 +1101,19 @@ def run_check(
 
         for claim in claims:
             detail = (
-                check_path_claim(claim, repo_root, basename_index, cross_repo_root)
+                check_path_claim(
+                    claim,
+                    repo_root,
+                    basename_index,
+                    cross_repo_root,
+                )
                 if claim.kind == "path"
                 else check_command_claim(
-                    claim, scripts, cli_cache, repo_root, basename_index
+                    claim,
+                    scripts,
+                    cli_cache,
+                    repo_root,
+                    basename_index,
                 )
             )
             if detail:
