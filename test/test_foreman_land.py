@@ -337,6 +337,64 @@ def test_full_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls[0] == ["close", "atk-x", "--expect-pane", "pane-1"]
 
 
+@pytest.mark.allow_real_subprocess  # git against temp repos; fake tool executables
+def test_land_with_worktree_from_other_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """--worktree from another repo lands in the worktree's repo only."""
+    repo, bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    caller, caller_bare = _init_repo(tmp_path / "other")
+    caller_main = _rev(caller, "main")
+    caller_remote_main = _rev(caller_bare, "main")
+    log = tmp_path / "herdr.log"
+    monkeypatch.setenv("FAKE_HERDR_LOG", str(log))
+
+    foreman_land.land(**_land_kwargs(caller, worktree, sha, tmp_path))
+
+    assert _rev(repo, "main") == sha
+    assert _rev(bare, "main") == sha
+    assert _rev(caller, "main") == caller_main
+    assert _rev(caller_bare, "main") == caller_remote_main
+    assert not worktree.exists()
+    branches = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--list", "atk-x"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert branches == ""
+    listed = subprocess.run(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    ).stdout
+    assert str(worktree) not in listed
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert calls == [["close", "atk-x", "--expect-pane", "pane-1"]]
+
+
+@pytest.mark.allow_real_subprocess  # git against temp repos; fake tool executables
+def test_land_without_worktree_from_other_repo_names_searched_repo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """No --worktree from another repo refuses and names that repo."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    caller, _caller_bare = _init_repo(tmp_path / "other")
+    wt_log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(wt_log))
+
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(caller, worktree, sha, tmp_path, worktree=None)
+        )
+
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert ctx.value.code == 2
+    assert str(caller.resolve()) in capsys.readouterr().err
+    assert wt_log.read_text().splitlines() == ["show"]
+
+
 @pytest.mark.allow_real_subprocess
 def test_land_step_records_and_quiet(
     tmp_path: Path,

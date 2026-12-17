@@ -9,7 +9,8 @@ Usage:
         --mutant <file> <old> <new> [--mutant ...]
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
-the worktree path (still attributable to the slug); --quiet/-q, --verbose/-v.
+the worktree path (still attributable to the slug) and makes land use that
+worktree's repository; --quiet/-q, --verbose/-v.
 Env vars: none.
 Files read: the coverage template, the digest, the item's foreman artifacts.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
@@ -189,7 +190,9 @@ def _resolve_worktree(
     a marker the branch must be ``slug``."""
     records, problem = worktree_provenance._worktree_records(cwd)
     if problem is not None:
-        _fail(f"git worktree list: {problem}", LandState.WRONG_CHECKOUT)
+        _fail(
+            f"git worktree list: {problem} (searched {cwd})", LandState.WRONG_CHECKOUT
+        )
     by_branch = {p.resolve(): b for p, b, _prunable in records if b}
     candidate = worktree_opt
     if candidate is None:
@@ -198,7 +201,9 @@ def _resolve_worktree(
                 candidate = path
                 break
     if candidate is None or not candidate.is_dir():
-        _fail(f"no worktree found for {slug}", LandState.WRONG_CHECKOUT)
+        _fail(
+            f"no worktree found for {slug} (searched {cwd})", LandState.WRONG_CHECKOUT
+        )
     branch = by_branch.get(candidate.resolve())
     marker = worktree_provenance.read_marker_for_worktree(candidate)
     if marker is not None:
@@ -218,7 +223,10 @@ def _resolve_worktree(
 def _full_sha(cwd: Path, sha: str) -> str:
     proc = _git(["rev-parse", "--verify", f"{sha}^{{commit}}"], cwd)
     if proc is None or proc.returncode != 0 or not proc.stdout.strip():
-        _fail(f"cannot resolve {sha!r} to a commit", LandState.WRONG_CHECKOUT)
+        _fail(
+            f"cannot resolve {sha!r} to a commit (searched {cwd})",
+            LandState.WRONG_CHECKOUT,
+        )
     return proc.stdout.strip()
 
 
@@ -511,10 +519,17 @@ def land(
 ) -> None:
     """Land a reviewed item; raises ``FailureExit`` on the first failed step."""
     tools = tool_paths or default_tool_paths()
-    main = (cwd or Path.cwd()).resolve()
+    requested_cwd = (cwd or Path.cwd()).resolve()
+    main = requested_cwd
+    if worktree is not None:
+        worktree = (requested_cwd / worktree).resolve()
 
     item = _show_item(tools, slug)
     criteria = _validate_item(item)
+    if worktree is not None:
+        records, problem = worktree_provenance._worktree_records(worktree)
+        if problem is None and records:
+            main = records[0][0].resolve()
     integration_branch = item.get("integration_branch")
     if not isinstance(integration_branch, str):
         integration_branch = None
@@ -522,7 +537,7 @@ def land(
     if _current_branch(main) != target:
         _fail(
             f"main checkout is on {_current_branch(main)!r}, not the merge target "
-            f"{target!r}",
+            f"{target!r} (searched {main})",
             LandState.WRONG_CHECKOUT,
         )
     worktree_path, worktree_branch = _resolve_worktree(main, slug, worktree)
@@ -828,7 +843,12 @@ def build_parser() -> argparse.ArgumentParser:
     land_parser.add_argument("--coverage", required=True, metavar="<file>")
     land_parser.add_argument("--verifier-token-file", required=True, metavar="<file>")
     land_parser.add_argument("--evidence", action="append", default=[], metavar="<cmd>")
-    land_parser.add_argument("--worktree", default=None, metavar="<path>")
+    land_parser.add_argument(
+        "--worktree",
+        default=None,
+        metavar="<path>",
+        help="item worktree; land against its repository, not the caller's",
+    )
 
     mutants_parser = subparsers.add_parser(
         "mutants", help="run a mutation check", parents=[verbosity_parent]

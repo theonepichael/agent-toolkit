@@ -600,6 +600,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
     - `--pane` (required)
     - `--coverage` (required)
     - `--verifier-token-file` (required)
+    - `--worktree` — item worktree; land against its repository, not the caller's
   - `mutants --worktree <path> --tests <file> --mutant <MUTANT>` — run a mutation check
     - `--worktree` (required)
     - `--tests` (required)

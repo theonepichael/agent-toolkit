@@ -176,7 +176,7 @@
     "arg land --sha: (required)",
     "arg land --verbose/-v: ",
     "arg land --verifier-token-file: (required)",
-    "arg land --worktree: ",
+    "arg land --worktree: \u2014 item worktree; land against its repository, not the caller's",
     "arg land slug: ",
     "arg mutants --mutant: (required)",
     "arg mutants --quiet/-q: ",
