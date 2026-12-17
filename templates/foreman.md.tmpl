@@ -60,8 +60,7 @@ call cap, send-back, approve and close — as a pi worker does (drill of
   that `done`/`idle` back until the last running step finishes, so a timeout
   (`124`) with the worker sitting at `idle`/`done` in `all` is **not** a
   settle: keep waiting. When that database cannot be read or has an unrecognised shape, `watch` exits
-  `2` — inspect the session record or the pane and launch state instead of
-  treating the worker as finished.
+  `2`; never treat that as the worker being finished.
 - **Permission prompts take send-keys, not answer.** `answer` drives only
   question-tool pickers, not agy's own "Run this command?" permission prompt.
   Approving one takes a single `herdr agent send-keys <pane> enter` with option 1
@@ -70,8 +69,8 @@ call cap, send-back, approve and close — as a pi worker does (drill of
 - **A refused prompt receipt means the prompt was already submitted.** agy
   prompt delivery is confirmed from agy's own submission log, so an
   unconfirmed launch fails with `prompt_unconfirmed` after exactly one
-  submission — the tab is left live with nothing re-sent. Inspect that tab
-  instead of relaunching, or the item gets two workers.
+  submission — the tab is left live with nothing re-sent; relaunching would
+  give the item two workers.
 
 ### Known limitations: Copilot workers
 
@@ -245,8 +244,7 @@ is absent.) A refusal acknowledges nothing by
 itself, so whatever it reported is still pending and the next run re-reports it
 — subject to the same current-state-only caveat above, since a block that
 resolves between invocations is not reported. `--ack`/`--ack-cost` values you
-pass to that run are still saved. Fix or drop the named agent, then watch
-again.
+pass to that run are still saved.
 
 ### Copilot turn failures
 

@@ -550,7 +550,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_generator_failure_cli.py`, `test/test_grill_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_decision_registry_footer.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_generator_failure_cli.py`, `test/test_grill_footer.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -1251,11 +1251,13 @@ Launch supported agents in herdr tabs to work backlog items.
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
+- Failure states: `herdr-drift`, `herdr-refused`, `interrupted`, `invalid`, `item-state`, `live-tab`, `precondition`, `probe-failed`, `prompt-unconfirmed`, `store-unreadable`, `unclassified`, `usage`, `watch-locked`, `watch-refused`, `wrong-target`
 - Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
 - Public classes:
+  - `class QueueState(StrEnum)` — The failure states ``herdr_queue_runner.py`` can name in its footer.
   - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
   - `class CopilotTurnError` — One Copilot session's current, unread failure, or a problem reading it.
   - `class CopilotFirstWrite` — One Copilot session's time from session start to its first file write.
@@ -1318,8 +1320,9 @@ Launch supported agents in herdr tabs to work backlog items.
   - `codex_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool` — Whether a new or grown rollout carries this probe's unique marker.
   - `confirm_session_prompt_receipt(*, kind: str, tab: str, prompt: str, baseline: PromptReceiptBaseline, timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S) -> None` — Wait for a structured receipt; never resend or read a pane.
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
+  - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
 - Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`
-- Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
 

@@ -141,6 +141,15 @@ run's park ledger. A write the migration lock refuses exits 75.
 ``default_worker_model``; an unknown configured kind or an unreadable config
 exits 2 before anything is created.
 
+Failure contract. A failure ends stderr with exactly one footer
+(``[herdr_queue_runner] next: …`` then ``[herdr_queue_runner] reason=<state>``)
+so the calling agent gets the recovery step. Answer commands print no footer:
+``answer`` and ``handoff`` (every exit) and a denied ``authority check`` (exit 1)
+are answers, not failures. Exit codes are unchanged: 0 success, 1 a refusal,
+2 usage, a ``watch``/``answer``/``handoff`` refusal, or a ``launch`` config
+error, 3/4/5 ``answer``/``handoff`` outcomes, 75 a migration-lock refusal,
+124 a ``watch`` timeout.
+
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--model <model>]
                              [--reasoning-effort <level>]
@@ -363,7 +372,12 @@ def _append_launch_record(
     except migration_lock.MigrationLockBusy as exc:
         migration_lock.observe("launch-log", "refused-telemetry", str(exc), quiet=True)
     except Exception as exc:
-        print(f"[launch-log] append failed (non-fatal): {exc}", file=sys.stderr)
+        print(
+            failure_contract.redact_markers(
+                f"[launch-log] append failed (non-fatal): {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
 
 
 @contextlib.contextmanager
@@ -482,7 +496,13 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
         migration_lock.observe("launch-log", "refused-telemetry", str(exc), quiet=True)
         return False
     except Exception as exc:
-        print(f"[launch-log] backfill failed (non-fatal): {exc}", file=sys.stderr)
+        print(
+            failure_contract.redact_markers(
+                f"[launch-log] backfill failed (non-fatal): {exc}",
+                "herdr_queue_runner",
+            ),
+            file=sys.stderr,
+        )
         return False
 
 
@@ -510,10 +530,93 @@ def is_inside_git_repo(path: Path) -> bool:
     return False
 
 
-class RefusedError(RuntimeError):
-    """A launch that must not proceed, with a reason fit to show the user."""
+class QueueState(StrEnum):
+    """The failure states ``herdr_queue_runner.py`` can name in its footer.
 
-    def __init__(self, message: str, *, code: str | None = None) -> None:
+    One member per distinct next step; the advice lives in :data:`_ADVICE`.
+    ``usage``, ``interrupted`` and ``unclassified`` are the shared states every
+    converted script carries. The migration-lock states are passthrough
+    (handled by :func:`failure_contract.print_migration_lock_refusal`) and are
+    not here.
+    """
+
+    INVALID = "invalid"
+    HERDR_REFUSED = "herdr-refused"
+    HERDR_DRIFT = "herdr-drift"
+    WRONG_TARGET = "wrong-target"
+    ITEM_STATE = "item-state"
+    WATCH_REFUSED = "watch-refused"
+    WATCH_LOCKED = "watch-locked"
+    PROMPT_UNCONFIRMED = "prompt-unconfirmed"
+    LIVE_TAB = "live-tab"
+    PROBE_FAILED = "probe-failed"
+    STORE_UNREADABLE = "store-unreadable"
+    PRECONDITION = "precondition"
+
+
+# ``INVALID`` and ``USAGE`` both tell the caller to correct something and
+# rerun, but they are not the same next step and never share advice text:
+# ``USAGE`` always points at ``--help`` (an argument *shape* error), while
+# ``INVALID`` points at the field or value the message names (a semantic input
+# error). No two states below share advice text, so
+# ``failure_contract.shared_next_step_violations`` has nothing to flag.
+_ADVICE: dict[QueueState | failure_contract.SharedState, str] = {
+    QueueState.INVALID: "correct the input named above and rerun",
+    QueueState.HERDR_REFUSED: "retry once herdr answers",
+    QueueState.HERDR_DRIFT: ("report that herdr's output shape changed; do not retry"),
+    QueueState.WRONG_TARGET: (
+        "inspect the pane, tab and agent named above, send nothing, and do not "
+        "close or relaunch"
+    ),
+    QueueState.ITEM_STATE: (
+        "read the item named above and fix its state (or ask the operator), then rerun"
+    ),
+    QueueState.WATCH_REFUSED: (
+        "inspect the agent record the message names, fix or drop that agent, "
+        "then re-arm the watcher"
+    ),
+    QueueState.WATCH_LOCKED: (
+        "stop for operator reconciliation and keep the existing watcher untouched"
+    ),
+    QueueState.PROMPT_UNCONFIRMED: (
+        "inspect the tab named above before relaunching; the prompt was already "
+        "submitted and is not re-sent"
+    ),
+    QueueState.LIVE_TAB: (
+        "the tab holds a live agent that got no prompt; close it or prompt it by "
+        "hand -- do not relaunch"
+    ),
+    QueueState.PROBE_FAILED: (
+        "read the FAIL reason above, fix the worker harness, and re-probe before "
+        "launching"
+    ),
+    QueueState.STORE_UNREADABLE: (
+        "stop and report the file and error above; do not edit, recreate or "
+        "restore it yourself"
+    ),
+    QueueState.PRECONDITION: "fix the environment named above, then rerun",
+    failure_contract.SharedState.USAGE: (
+        "run with --help, correct the arguments, then rerun"
+    ),
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
+
+
+class RefusedError(RuntimeError):
+    """A launch that must not proceed, with a reason fit to show the user.
+
+    Carries ``state`` (a :class:`QueueState`) set where it is raised, plus
+    ``code`` (herdr's own ``error.code``, when parseable).
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        state: QueueState | failure_contract.SharedState = QueueState.INVALID,
+    ) -> None:
         super().__init__(message)
         self.code = code
         """herdr's own ``error.code`` for this failure, when parseable (see
@@ -521,6 +624,40 @@ class RefusedError(RuntimeError):
         differently-shaped stderr -- deliberately not passed to
         ``super().__init__`` so ``.args``/``str()`` stay exactly the message,
         unaffected by this attribute."""
+        self.state = state
+
+
+def _die(
+    msg: str, *, state: QueueState | failure_contract.SharedState, code: int = 1
+) -> NoReturn:
+    """Print ``msg`` (redacted, ``[herdr_queue_runner]``-prefixed) and raise a
+    classified failure exit. The prefix is added before redaction so a message
+    of ``reason=forged`` cannot become a forged footer."""
+    print(
+        failure_contract.redact_markers(
+            f"[herdr_queue_runner] {msg}", "herdr_queue_runner"
+        ),
+        file=sys.stderr,
+    )
+    raise failure_contract.FailureExit(code, state)
+
+
+_CHILD_FOOTER_RE = re.compile(r"^\[[^\]]+\]\s*(?:next:|reason=|fallback=)")
+
+
+def _strip_child_footer(text: str) -> str:
+    """Remove a converted child's footer lines before re-embedding its stderr.
+
+    A child script under the failure contract (``work_tracker worktree --json``
+    here) ends its stderr with ``[<script>] next: …`` / ``[<script>] reason=…``.
+    Re-embedding that text into this script's own message would put a second
+    footer on stderr, so every footer-marker line is removed (not just the
+    trailing pair -- a bootstrap step may have emitted its own markers earlier);
+    the child's plain message lines are kept.
+    """
+    return "\n".join(
+        line for line in text.splitlines() if not _CHILD_FOOTER_RE.match(line.lstrip())
+    )
 
 
 def _parse_herdr_error_code(stderr: str) -> str | None:
@@ -554,7 +691,8 @@ def require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None:
     if env.get("HERDR_ENV") != "1":
         raise RefusedError(
             "not running inside herdr (HERDR_ENV is not exactly '1'), so there "
-            "is no session to launch into"
+            "is no session to launch into",
+            state=QueueState.PRECONDITION,
         )
 
 
@@ -597,7 +735,8 @@ def _require_worker_safe(item: Mapping[str, object], slug: str) -> None:
     if not safe:
         raise RefusedError(
             f"'{slug}' is not safe for a worker: {reason}. Work it in a normal "
-            "session instead."
+            "session instead.",
+            state=QueueState.ITEM_STATE,
         )
 
 
@@ -822,17 +961,29 @@ def parse_agent_listing_strict(
     ``state_change_seq`` is malformed.
     """
     if not isinstance(listing, dict):
-        raise RefusedError("malformed agent listing: not a JSON object")
+        raise RefusedError(
+            "malformed agent listing: not a JSON object",
+            state=QueueState.HERDR_DRIFT,
+        )
     result = listing.get("result")
     if not isinstance(result, dict):
-        raise RefusedError("malformed agent listing: missing 'result' object")
+        raise RefusedError(
+            "malformed agent listing: missing 'result' object",
+            state=QueueState.HERDR_DRIFT,
+        )
     agents = result.get("agents")
     if not isinstance(agents, list):
-        raise RefusedError("malformed agent listing: 'result.agents' is not a list")
+        raise RefusedError(
+            "malformed agent listing: 'result.agents' is not a list",
+            state=QueueState.HERDR_DRIFT,
+        )
     records: list[dict[str, object]] = []
     for raw in agents:
         if not isinstance(raw, dict):
-            raise RefusedError("malformed agent listing: agent record is not an object")
+            raise RefusedError(
+                "malformed agent listing: agent record is not an object",
+                state=QueueState.HERDR_DRIFT,
+            )
         name = raw.get("name")
         if name is None:
             continue  # unnamed/foreign agent: not watchable by name
@@ -846,7 +997,8 @@ def parse_agent_listing_strict(
         ):
             raise RefusedError(
                 f"malformed agent listing: record {name!r} lacks a string name, "
-                "string agent_status, or integer state_change_seq"
+                "string agent_status, or integer state_change_seq",
+                state=QueueState.HERDR_DRIFT,
             )
         records.append(
             {
@@ -1189,13 +1341,21 @@ def _empty_watch_state() -> dict[str, object]:
 def _validate_watch_state(state: object) -> dict[str, object]:
     """Type/key-check a parsed watch state; refuse anything that isn't the real shape."""
     if not isinstance(state, dict):
-        raise RefusedError("corrupt watch state: not a JSON object")
+        raise RefusedError(
+            "corrupt watch state: not a JSON object", state=QueueState.STORE_UNREADABLE
+        )
     agents = state.get("agents")
     if not isinstance(agents, dict):
-        raise RefusedError("corrupt watch state: 'agents' is not an object")
+        raise RefusedError(
+            "corrupt watch state: 'agents' is not an object",
+            state=QueueState.STORE_UNREADABLE,
+        )
     for name, rec in agents.items():
         if not isinstance(name, str) or not isinstance(rec, dict):
-            raise RefusedError("corrupt watch state: invalid agent entry")
+            raise RefusedError(
+                "corrupt watch state: invalid agent entry",
+                state=QueueState.STORE_UNREADABLE,
+            )
         acked = rec.get("acked_seq")
         first = rec.get("first_seen_at")
         ever = rec.get("ever_working")
@@ -1208,7 +1368,8 @@ def _validate_watch_state(state: object) -> dict[str, object]:
         ):
             raise RefusedError(
                 "corrupt watch state: agent entry missing acked_seq/"
-                "first_seen_at/ever_working"
+                "first_seen_at/ever_working",
+                state=QueueState.STORE_UNREADABLE,
             )
         error_ack = rec.get("error_ack")
         if error_ack is not None and not (
@@ -1220,18 +1381,25 @@ def _validate_watch_state(state: object) -> dict[str, object]:
             and isinstance(error_ack.get("acked_at"), (int, float))
             and not isinstance(error_ack.get("acked_at"), bool)
         ):
-            raise RefusedError("corrupt watch state: invalid error_ack")
+            raise RefusedError(
+                "corrupt watch state: invalid error_ack",
+                state=QueueState.STORE_UNREADABLE,
+            )
     membership = state.get("membership")
     pending_gone = state.get("pending_gone")
     if not isinstance(membership, list) or not all(
         isinstance(m, str) for m in membership
     ):
-        raise RefusedError("corrupt watch state: 'membership' is not a list of strings")
+        raise RefusedError(
+            "corrupt watch state: 'membership' is not a list of strings",
+            state=QueueState.STORE_UNREADABLE,
+        )
     if not isinstance(pending_gone, list) or not all(
         isinstance(m, str) for m in pending_gone
     ):
         raise RefusedError(
-            "corrupt watch state: 'pending_gone' is not a list of strings"
+            "corrupt watch state: 'pending_gone' is not a list of strings",
+            state=QueueState.STORE_UNREADABLE,
         )
     validated: dict[str, object] = {
         "agents": agents,
@@ -1246,7 +1414,10 @@ def _validate_watch_state(state: object) -> dict[str, object]:
 def _validate_cost_acks(acks: object) -> dict[str, dict[str, object]]:
     """Type-check the optional ``cost_acks`` map (absent in older state files)."""
     if not isinstance(acks, dict):
-        raise RefusedError("corrupt watch state: 'cost_acks' is not an object")
+        raise RefusedError(
+            "corrupt watch state: 'cost_acks' is not an object",
+            state=QueueState.STORE_UNREADABLE,
+        )
     for subject, ack in acks.items():
         ok = (
             isinstance(subject, str)
@@ -1268,7 +1439,8 @@ def _validate_cost_acks(acks: object) -> dict[str, dict[str, object]]:
         )
         if not ok:
             raise RefusedError(
-                f"corrupt watch state: invalid cost_acks entry {subject!r}"
+                f"corrupt watch state: invalid cost_acks entry {subject!r}",
+                state=QueueState.STORE_UNREADABLE,
             )
     return acks
 
@@ -1285,11 +1457,16 @@ def _load_watch_state(path: Path) -> dict[str, object]:
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise RefusedError(f"cannot read watch state {path}: {exc}") from exc
+        raise RefusedError(
+            f"cannot read watch state {path}: {exc}", state=QueueState.STORE_UNREADABLE
+        ) from exc
     try:
         state = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise RefusedError(f"corrupt watch state {path}: not valid JSON") from exc
+        raise RefusedError(
+            f"corrupt watch state {path}: not valid JSON",
+            state=QueueState.STORE_UNREADABLE,
+        ) from exc
     return _validate_watch_state(state)
 
 
@@ -1314,13 +1491,15 @@ def _watch_lock(state_path: Path) -> Iterator[None]:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RefusedError(
-                f"watch state {state_path} is locked by another watcher"
+                f"watch state {state_path} is locked by another watcher",
+                state=QueueState.WATCH_LOCKED,
             ) from exc
         except OSError as exc:
             # Not contention: the lock itself could not be taken. Say so
             # instead of blaming a second watcher that may not exist.
             raise RefusedError(
-                f"watch state {state_path}: cannot lock {lock_path}: {exc}"
+                f"watch state {state_path}: cannot lock {lock_path}: {exc}",
+                state=QueueState.PRECONDITION,
             ) from exc
         yield
     finally:
@@ -2746,7 +2925,8 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 _save_watch_state(state_path, state)
                 print(json.dumps({**report, "refused": refusals}, indent=2))
                 raise RefusedError(
-                    "; ".join(refusals[name] for name in sorted(refusals))
+                    "; ".join(refusals[name] for name in sorted(refusals)),
+                    state=QueueState.WATCH_REFUSED,
                 )
 
             if (
@@ -2766,7 +2946,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             _save_watch_state(state_path, state)
             if time.monotonic() >= deadline:
                 print(json.dumps({**report, "timeout": True}, indent=2))
-                raise SystemExit(WATCH_TIMEOUT_EXIT)
+                raise failure_contract.DeclaredResult(WATCH_TIMEOUT_EXIT)
             time.sleep(poll)
 
 
@@ -2775,13 +2955,13 @@ def cmd_watch(args: argparse.Namespace) -> None:
 
     An agy worker's ``done``/``idle`` is held back while its own conversation
     database still has a running step; when that database cannot be read, the
-    report goes out with a ``refused`` map and the command exits 2.
+    report goes out with a ``refused`` map and the command exits 2 (a failure:
+    stderr ends with one footer).
     """
     try:
         _cmd_watch(args)
     except RefusedError as exc:
-        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
-        raise SystemExit(2) from exc
+        _die(str(exc), state=exc.state, code=2)
 
 
 # ── worker session log ────────────────────────────────
@@ -4150,7 +4330,7 @@ def _answer_outcome(
             }
         )
     )
-    raise SystemExit(code)
+    raise failure_contract.DeclaredResult(code)
 
 
 def _poll_until(
@@ -4891,7 +5071,8 @@ def cmd_answer(args: argparse.Namespace) -> None:
     esc was sent, 5 the answer may not have landed (``answered_elsewhere``
     when someone else answered first, or ``submitted_unconfirmed`` when the
     tool took it, or the prompt was sent, but the worker's log never
-    recorded it).
+    recorded it). Every nonzero exit here is an answer, not a failure, so
+    ``answer`` prints no failure footer.
 
     Every JSON outcome carries a ``state`` from ``OutcomeState`` alongside the
     unchanged ``result``, ``input_sent`` and ``reason``. Each state's next
@@ -4933,10 +5114,15 @@ def cmd_answer(args: argparse.Namespace) -> None:
                 }
             )
         )
-        raise SystemExit(oc.code) from oc
+        raise failure_contract.DeclaredResult(oc.code) from oc
     except RefusedError as exc:
-        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
-        raise SystemExit(2) from exc
+        print(
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.DeclaredResult(2) from exc
 
 
 def cmd_handoff(args: argparse.Namespace) -> None:
@@ -4948,7 +5134,8 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     The visible pane is the fallback. Exit 0 with the line, 2 when the record
     refuses to be read (agy's transcript is unreadable or unrecognised), 3 with
     ``needs_manual`` when nothing carries one (``no-line``) or the pane does not
-    match (``wrong-worker``).
+    match (``wrong-worker``). Every nonzero exit here is an answer, not a
+    failure, so ``handoff`` prints no failure footer.
 
     Every JSON outcome carries a ``state`` from ``OutcomeState``. Each state's
     next step:
@@ -4962,8 +5149,13 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     try:
         _run_handoff(args)
     except RefusedError as exc:
-        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
-        raise SystemExit(2) from exc
+        print(
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.DeclaredResult(2) from exc
 
 
 def _run_handoff(args: argparse.Namespace) -> None:
@@ -5127,16 +5319,26 @@ def _close_snapshot(
     try:
         info = parse_agent_get(herdr(build_agent_get_argv(agent)))
     except RefusedError as exc:
-        raise RefusedError(f"no live agent {agent!r} ({exc}); nothing closed") from exc
+        raise RefusedError(
+            f"no live agent {agent!r} ({exc}); nothing closed",
+            state=QueueState.WRONG_TARGET,
+        ) from exc
     if info is None:
-        raise RefusedError(f"agent get for {agent!r} returned no recognizable status")
+        raise RefusedError(
+            f"agent get for {agent!r} returned no recognizable status",
+            state=QueueState.HERDR_DRIFT,
+        )
     if not info["pane"] or info["pane"] != expect_pane:
         raise RefusedError(
             f"agent {agent!r} is in pane {info['pane']!r}, expected {expect_pane!r}; "
-            "nothing closed"
+            "nothing closed",
+            state=QueueState.WRONG_TARGET,
         )
     if not info["tab"]:
-        raise RefusedError(f"agent {agent!r} reports no tab id; nothing closed")
+        raise RefusedError(
+            f"agent {agent!r} reports no tab id; nothing closed",
+            state=QueueState.WRONG_TARGET,
+        )
 
     matches = _items_for_agent(agent)
     item = matches[0] if len(matches) == 1 else None
@@ -5144,7 +5346,8 @@ def _close_snapshot(
         what = "no backlog item" if not matches else f"{len(matches)} backlog items"
         raise RefusedError(
             f"{what} map to agent {agent!r}; refusing to guess (pass --force to "
-            "close anyway)"
+            "close anyway)",
+            state=QueueState.ITEM_STATE,
         )
     if not force:
         status = item.get("status") if item else None
@@ -5152,31 +5355,39 @@ def _close_snapshot(
             raise RefusedError(
                 f"item {item['id']!r} is {status!r}, not closed -- "  # type: ignore[index]
                 "land and approve it (done), or close it as obe, "
-                "before closing its worker"
+                "before closing its worker",
+                state=QueueState.ITEM_STATE,
             )
         if info["status"] not in CLOSABLE_AGENT_STATUSES:
             raise RefusedError(
                 f"agent {agent!r} is {info['status']!r}; only an idle or done "
-                "worker's tab is closed"
+                "worker's tab is closed",
+                state=QueueState.WRONG_TARGET,
             )
 
     try:
         tab = parse_tab_get(herdr(["tab", "get", info["tab"]]))
     except RefusedError as exc:
         raise RefusedError(
-            f"tab {info['tab']!r} is gone ({exc}); nothing closed"
+            f"tab {info['tab']!r} is gone ({exc}); nothing closed",
+            state=QueueState.WRONG_TARGET,
         ) from exc
     if tab is None:
-        raise RefusedError(f"tab get for {info['tab']!r} returned no recognizable tab")
+        raise RefusedError(
+            f"tab get for {info['tab']!r} returned no recognizable tab",
+            state=QueueState.HERDR_DRIFT,
+        )
     if tab["pane_count"] != 1:
         raise RefusedError(
             f"tab {info['tab']!r} holds {tab['pane_count']} panes; closing it would "
-            "take another pane with it"
+            "take another pane with it",
+            state=QueueState.WRONG_TARGET,
         )
     if item is not None and tab["label"] != item["id"]:
         raise RefusedError(
             f"tab {info['tab']!r} is labelled {tab['label']!r}, not {item['id']!r}; "
-            "it is not this worker's tab"
+            "it is not this worker's tab",
+            state=QueueState.WRONG_TARGET,
         )
     return info, tab, item
 
@@ -5209,7 +5420,8 @@ def cmd_close(args: argparse.Namespace) -> None:
     )
     if identity_changed or state_changed:
         raise RefusedError(
-            f"agent {args.agent!r} changed between checks; nothing closed"
+            f"agent {args.agent!r} changed between checks; nothing closed",
+            state=QueueState.WRONG_TARGET,
         )
     herdr(["tab", "close", info["tab"]])
     print(
@@ -5248,7 +5460,8 @@ def wait_agent_deregistered(
         time.sleep(DEREGISTER_INTERVAL_S)
     raise RefusedError(
         f"agent '{name}' is still registered after its tab closed. "
-        f"{retry_advice} or attach manually: herdr agent attach {name}"
+        f"{retry_advice} or attach manually: herdr agent attach {name}",
+        state=QueueState.PRECONDITION,
     )
 
 
@@ -5304,16 +5517,22 @@ def prepare_worker_worktree(slug: str) -> str:
     )
     if result.returncode != 0:
         raise RefusedError(
-            f"worktree setup failed for {slug!r}: {result.stderr.strip()}"
+            f"worktree setup failed for {slug!r}: "
+            f"{_strip_child_footer(result.stderr).strip()}",
+            state=QueueState.PRECONDITION,
         )
     try:
         payload = json.loads(result.stdout)
         actual = Path(payload["worktree_path"]).resolve()
     except (ValueError, KeyError, TypeError) as exc:
-        raise RefusedError("worktree setup returned no valid path") from exc
+        raise RefusedError(
+            "worktree setup returned no valid path",
+            state=QueueState.PRECONDITION,
+        ) from exc
     if actual != config.worktree_path:
         raise RefusedError(
-            f"worktree setup returned {actual}, expected {config.worktree_path}"
+            f"worktree setup returned {actual}, expected {config.worktree_path}",
+            state=QueueState.PRECONDITION,
         )
     return str(actual)
 
@@ -5324,7 +5543,10 @@ def codex_writable_roots() -> list[str]:
         ["uv", "cache", "dir"], capture_output=True, text=True, check=False
     )
     if cache.returncode != 0 or not cache.stdout.strip():
-        raise RefusedError(f"cannot resolve uv cache: {cache.stderr.strip()}")
+        raise RefusedError(
+            f"cannot resolve uv cache: {cache.stderr.strip()}",
+            state=QueueState.PRECONDITION,
+        )
     return [
         str(agent_toolkit_paths.path_for("work-items").parent),
         str(cli_common.state_dir() / "agent-toolkit"),
@@ -5396,6 +5618,7 @@ def spawn_in_new_tab(
                         f"agent startup across fresh tabs (name={name!r}); "
                         "check `herdr status`",
                         code=refusal.code,
+                        state=QueueState.HERDR_REFUSED,
                     ) from refusal
                 raise refusal
             print(
@@ -5425,8 +5648,21 @@ def spawn_in_new_tab(
                     f"started an agent with no prompt: {exc}. Close that tab "
                     "or prompt it by hand.",
                     code=exc.code,
+                    state=QueueState.LIVE_TAB,
                 ) from exc
-        herdr(["agent", "prompt", name, prompt])
+        try:
+            herdr(["agent", "prompt", name, prompt])
+        except RefusedError as exc:
+            # A failed `agent prompt` means the agent DID start and the prompt
+            # may or may not have been delivered. Never advise retrying the
+            # launch; inspect the tab before relaunching.
+            raise RefusedError(
+                f"herdr agent prompt failed for {name!r}: {exc}; the tab "
+                f"{tab} (pane {pane}) holds a live agent whose prompt delivery "
+                "is unconfirmed -- inspect the tab, do not relaunch",
+                code=exc.code,
+                state=QueueState.PROMPT_UNCONFIRMED,
+            ) from exc
         if kind == "agy":
             confirm_agy_prompt_receipt(
                 pane=pane,
@@ -5471,12 +5707,22 @@ def herdr(argv: list[str]) -> dict[str, object]:
             # drifted. Purely descriptive: this function has no notion of
             # what, if anything, a caller would have retried.
             print(
-                f"[herdr_queue_runner] herdr {argv[0]} {argv[1]} returned a JSON "
-                f"error with no recognized 'code' field: {result.stderr.strip()}",
+                failure_contract.redact_markers(
+                    f"[herdr_queue_runner] herdr {argv[0]} {argv[1]} returned a "
+                    f"JSON error with no recognized 'code' field: "
+                    f"{result.stderr.strip()}",
+                    "herdr_queue_runner",
+                ),
                 file=sys.stderr,
             )
+        state = {
+            "agent_not_ready": QueueState.PRECONDITION,
+            "agent_name_taken": QueueState.WRONG_TARGET,
+        }.get(code, QueueState.HERDR_REFUSED)
         raise RefusedError(
-            f"herdr {' '.join(argv)} failed: {result.stderr.strip()}", code=code
+            f"herdr {' '.join(argv)} failed: {result.stderr.strip()}",
+            code=code,
+            state=state,
         )
     if len(argv) >= 2 and argv[0] == "pane" and argv[1] == "read":
         return {"result": {"text": result.stdout}}
@@ -5493,7 +5739,8 @@ def herdr(argv: list[str]) -> dict[str, object]:
         return json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise RefusedError(
-            f"herdr {' '.join(argv)} returned unparseable output: {exc}"
+            f"herdr {' '.join(argv)} returned unparseable output: {exc}",
+            state=QueueState.HERDR_DRIFT,
         ) from exc
 
 
@@ -5529,6 +5776,7 @@ def trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedEr
         return RefusedError(
             f"{exc}; cannot read agy trust settings to diagnose: {settings_exc}",
             code=exc.code,
+            state=QueueState.PRECONDITION,
         )
     resolved = str(Path(cwd).resolve())
     if resolved in trusted:
@@ -5538,6 +5786,7 @@ def trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedEr
         "trustedWorkspaces, so its workspace-trust prompt is a possible cause "
         "(auto-trust did not take effect); check that file, then retry",
         code=exc.code,
+        state=QueueState.PRECONDITION,
     )
 
 
@@ -5773,22 +6022,26 @@ def probe_agy_login(
         # A timeout still carries whatever agy managed to print before it hung.
         raise RefusedError(
             f"cannot confirm agy login: `agy usage` did not finish within "
-            f"{timeout_s:g}s{_excerpt(exc.stderr, exc.stdout)}"
+            f"{timeout_s:g}s{_excerpt(exc.stderr, exc.stdout)}",
+            state=QueueState.PRECONDITION,
         ) from exc
     except subprocess.CalledProcessError as exc:
         raise RefusedError(
             f"cannot confirm agy login: `agy usage` exited {exc.returncode}"
-            f"{_excerpt(exc.stderr, exc.stdout)}"
+            f"{_excerpt(exc.stderr, exc.stdout)}",
+            state=QueueState.PRECONDITION,
         ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise RefusedError(
-            f"cannot confirm agy login: `agy usage` could not run: {exc}"
+            f"cannot confirm agy login: `agy usage` could not run: {exc}",
+            state=QueueState.PRECONDITION,
         ) from exc
     if result.returncode == 0:
         return
     raise RefusedError(
         f"cannot confirm agy login: `agy usage` exited {result.returncode}"
-        f"{_excerpt(result.stderr, result.stdout)}"
+        f"{_excerpt(result.stderr, result.stdout)}",
+        state=QueueState.PRECONDITION,
     )
 
 
@@ -5807,7 +6060,7 @@ def trust_agy_dir(dir_path: str) -> None:
     try:
         agy_workspace_trust.ensure_trusted(dir_path)
     except agy_workspace_trust.TrustSettingsError as exc:
-        raise RefusedError(str(exc)) from exc
+        raise RefusedError(str(exc), state=QueueState.PRECONDITION) from exc
 
 
 def prune_agy_trust_entries() -> None:
@@ -5821,7 +6074,11 @@ def prune_agy_trust_entries() -> None:
         agy_workspace_trust.prune_trusted()
     except agy_workspace_trust.TrustSettingsError as exc:
         print(
-            f"[herdr_queue_runner] warning: cannot prune agy trusted workspaces: {exc}",
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] warning: cannot prune agy trusted "
+                f"workspaces: {exc}",
+                "herdr_queue_runner",
+            ),
             file=sys.stderr,
         )
 
@@ -6127,6 +6384,7 @@ def confirm_session_prompt_receipt(
         "prompt was already submitted and is not being re-sent here; inspect "
         "the tab before relaunching (prompt_unconfirmed).",
         code="prompt_unconfirmed",
+        state=QueueState.PROMPT_UNCONFIRMED,
     )
 
 
@@ -6167,6 +6425,7 @@ def confirm_agy_prompt_receipt(
             f"{exc}. The prompt was already submitted and is not being re-sent "
             "here; inspect the tab before relaunching (prompt_unconfirmed).",
             code="prompt_unconfirmed",
+            state=QueueState.PROMPT_UNCONFIRMED,
         ) from exc
     if confirmed:
         return
@@ -6187,6 +6446,7 @@ def confirm_agy_prompt_receipt(
         "not being re-sent here; inspect the tab before relaunching "
         "(prompt_unconfirmed).",
         code="prompt_unconfirmed",
+        state=QueueState.PROMPT_UNCONFIRMED,
     )
 
 
@@ -6219,7 +6479,12 @@ def cmd_launch(args: argparse.Namespace) -> None:
         try:
             cli_common.validate_pinned_model(kind, args.model)
         except cli_common.ModelCatalogueError as exc:
-            raise RefusedError(str(exc), code=exc.code) from exc
+            state = (
+                QueueState.INVALID
+                if exc.code == "model_not_in_catalogue"
+                else QueueState.PRECONDITION
+            )
+            raise RefusedError(str(exc), code=exc.code, state=state) from exc
 
     cwd = args.cwd or os.getcwd()
     writable_roots: list[str] | None = None
@@ -6345,8 +6610,11 @@ def cmd_probe(args: argparse.Namespace) -> None:
             )
         print(f"probe {kind}: PASS")
     except Exception as exc:
-        print(f"probe {kind}: FAIL ({exc})", file=sys.stderr)
-        raise SystemExit(1) from exc
+        # The probe's contract is PASS/FAIL: it has already closed the scratch
+        # tab in ``finally``, so an inner state's recovery (inspect the tab)
+        # would point at a closed tab. Flatten to one probe state; the FAIL
+        # line above carries the specific cause.
+        _die(f"probe {kind}: FAIL ({exc})", state=QueueState.PROBE_FAILED)
     finally:
         if tab_id:
             with contextlib.suppress(RefusedError):
@@ -6358,8 +6626,11 @@ def cmd_probe(args: argparse.Namespace) -> None:
                     agy_workspace_trust.remove_trusted(scratch_dir)
                 except Exception as exc:
                     print(
-                        f"[herdr_queue_runner] warning: failed to untrust probe dir "
-                        f"{scratch_dir}: {exc}",
+                        failure_contract.redact_markers(
+                            f"[herdr_queue_runner] warning: failed to untrust "
+                            f"probe dir {scratch_dir}: {exc}",
+                            "herdr_queue_runner",
+                        ),
                         file=sys.stderr,
                     )
 
@@ -6388,8 +6659,23 @@ def cmd_authority_grant(args: argparse.Namespace) -> None:
 
 
 def cmd_authority_check(args: argparse.Namespace) -> None:
-    """Exit 0 only when the run's grant covers every action for the item."""
-    _foreman_call(lambda: foreman_authority.check(args.run, args.slug, args.action))
+    """Exit 0 only when the run's grant covers every action for the item.
+
+    A denied check (any :class:`foreman_authority.AuthorityError`: expired,
+    expiring, no item, wrong repo, uncovered action, or an unreadable grant
+    file) is an answer, not a failure: the reason is printed to stderr and the
+    command exits 1 with no failure footer.
+    """
+    try:
+        _foreman_call(lambda: foreman_authority.check(args.run, args.slug, args.action))
+    except RefusedError as exc:
+        print(
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.DeclaredResult(1) from exc
 
 
 def cmd_authority_show(args: argparse.Namespace) -> None:
@@ -6498,9 +6784,12 @@ def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
     unpark.set_defaults(func=cmd_unpark)
 
 
-def main() -> None:
-    """Parse arguments and dispatch."""
-    parser = argparse.ArgumentParser(description=__doc__)
+def build_parser() -> argparse.ArgumentParser:
+    """Build the CLI parser; usage errors carry ``reason=usage`` via the
+    contract parser class."""
+    parser = failure_contract.ContractArgumentParser(
+        script="herdr_queue_runner", description=__doc__
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     launch = sub.add_parser("launch", help="start a worker on one backlog item")
@@ -6772,12 +7061,17 @@ def main() -> None:
 
     _add_foreman_parsers(sub)
 
+    return parser
+
+
+def _run_main() -> None:
+    parser = build_parser()
     args = parser.parse_args()
     if args.command == "launch":
         try:
             resolve_launch_target(args)
         except RefusedError as exc:
-            parser.error(str(exc))
+            _die(str(exc), state=exc.state, code=2)
         if args.kind in ("agy", "codex", "copilot") and args.cwd is not None:
             parser.error(f"--kind {args.kind} resolves the worktree; omit --cwd")
         if args.handoff and args.kind not in ("pi", "agy", "copilot"):
@@ -6797,9 +7091,21 @@ def main() -> None:
             parser.error("--text is only valid with --other")
     try:
         args.func(args)
-    except (work_tracker_storage.StoreLoadError, RefusedError) as exc:
-        print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
-        raise SystemExit(1) from exc
+    except work_tracker_storage.StoreLoadError as exc:
+        _die(str(exc), state=QueueState.STORE_UNREADABLE)
+    except RefusedError as exc:
+        _die(str(exc), state=exc.state)
+
+
+def main() -> None:
+    """Parse arguments and dispatch; a failure ends stderr with one footer."""
+    try:
+        failure_contract.run_command(
+            "herdr_queue_runner",
+            _run_main,
+            advice=_ADVICE,
+            passthrough=(migration_lock.MigrationLockBusy,),
+        )
     except migration_lock.MigrationLockBusy as exc:
         failure_contract.print_migration_lock_refusal(
             "herdr_queue_runner", str(exc), state=exc.state

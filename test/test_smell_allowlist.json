@@ -1229,40 +1229,6 @@
       "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
-  "agent-scripts/herdr_queue_runner.py": [
-    {
-      "fingerprint": "raise SystemExit in _answer_outcome",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in cmd_watch",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in cmd_answer",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in cmd_answer",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in cmd_handoff",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in cmd_probe",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in main",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "raise SystemExit in _cmd_watch",
-      "reason": "Legacy exit site frozen by the ratchet; classified when herdr_queue_runner.py adopts the failure contract"
-    }
-  ],
   "agent-scripts/migration_lock.py": [
     {
       "fingerprint": "sys.exit in <module>",
