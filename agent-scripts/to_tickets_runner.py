@@ -404,7 +404,7 @@ def cmd_run(args: argparse.Namespace) -> None:
     batch_path = Path(args.batch_file).expanduser()
     try:
         created = run_batch(batch_path)
-    except (BatchError, SlugCollisionError) as e:
+    except (work_tracker_storage.StoreLoadError, BatchError, SlugCollisionError) as e:
         print(f"[to-tickets] {e}", file=sys.stderr)
         sys.exit(1)
     except work_tracker_storage.MachineIdError as e:

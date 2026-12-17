@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Literal
 
 import cli_common
+import work_tracker_storage
 import worktree_provenance
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -157,6 +158,8 @@ def resolve_backlog_item(
         import work_tracker_storage
 
         items = work_tracker_storage.load_items(items_path)
+    except work_tracker_storage.StoreLoadError:
+        raise
     except Exception:
         return None
 
@@ -176,6 +179,8 @@ def resolve_backlog_item(
                 for item in items:
                     if item.get("id") == resolved_slug:
                         return item
+        except work_tracker_storage.StoreLoadError:
+            raise
         except Exception:
             pass
 
@@ -721,7 +726,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 print(json.dumps(result_payload(result), indent=2))
             else:
                 print(str(result.worktree_path))
-        except WorktreeError as err:
+        except (work_tracker_storage.StoreLoadError, WorktreeError) as err:
             print(f"[worktree] error: {err}", file=sys.stderr)
             sys.exit(1)
 

@@ -79,8 +79,7 @@ Otherwise (item is open): call the `work_tracker` tool with `action: "start",
 slug: "<resolved slug>"`. On a main/master checkout, `start` now refuses
 (worktree guard) unless the typed tool is given the fresh worktree via `cwd` —
 do step 3 first, then call `start` with `cwd` set to that worktree path.
-If `start` fails naming this machine's id file, call `work_tracker` with
-`action: "machine_id", repair: true` and retry; never edit the id file by hand.
+Never edit this machine's id file by hand.
 
 ## 3. Branch
 Create or reuse a dedicated worktree and bootstrap dependencies by calling

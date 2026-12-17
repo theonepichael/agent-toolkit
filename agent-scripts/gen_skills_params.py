@@ -767,8 +767,7 @@ user instruction.
 Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
-If `start` instead exits 3 naming this machine's id file, run
-`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
+Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the `spec` skill (Skill tool) with the item's context/next_steps
 as the task and the item's slug as its topic slug, so it saves
@@ -911,8 +910,7 @@ user instruction.
 Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
-If `start` instead exits 3 naming this machine's id file, run
-`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
+Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the `spec` skill (its `skill` tool) with the item's
 context/next_steps as the task and the item's slug as its topic slug, so it saves
@@ -1112,8 +1110,7 @@ user instruction.
 Otherwise (item is open): run `work_tracker.py start $ARGUMENTS` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
-If `start` instead exits 3 naming this machine's id file, run
-`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
+Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Load the `spec` skill via opencode's native skill tool
 (`skill({ name: "spec" })`) with the item's context/next_steps as the task
@@ -1246,8 +1243,7 @@ user instruction.
 Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
-If `start` instead exits 3 naming this machine's id file, run
-`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
+Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the spec skill with the item's context/next_steps as the task
 and the item's slug as its topic slug, so it saves
@@ -1441,8 +1437,7 @@ user instruction.
 Otherwise (item is open): run `work_tracker.py start <slug|N>` (`--if-rev <N>`
 for numeric ids). On a main/master checkout, `start` now refuses (worktree
 guard) — do step 3 first, then run `start` from inside the fresh worktree.
-If `start` instead exits 3 naming this machine's id file, run
-`work_tracker.py machine-id --repair` and retry; never edit the id file by hand.""",
+Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Delegate to the spec skill with the item's context/next_steps as the task
 and the item's slug as its topic slug, so it saves
@@ -1621,9 +1616,7 @@ Otherwise (item is open): call the `work_tracker` tool with `action: "start",
 slug: "<resolved slug>"` (or the bash fallback named in step 1). On a
 main/master checkout, `start` now refuses (worktree guard), and the typed tool
 has no `--allow-main` escape hatch — do step 3 first, then run `start` from
-inside the fresh worktree. If `start` fails naming this machine's id file, call
-`work_tracker` with `action: "machine_id", repair: true` and retry; never edit
-the id file by hand.""",
+inside the fresh worktree. Never edit this machine's id file by hand.""",
         "STEP5_BODY": """\
 Load the `spec` skill via `/skill:spec` with the item's context/next_steps
 as the task and the item's slug as its topic slug, so it saves

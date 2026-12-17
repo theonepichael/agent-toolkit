@@ -954,11 +954,9 @@ class BacklogTestCase(BacklogFixture):
     def test_15_corrupted_json_fails_loudly(self):
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.items_file.write_text("{not valid json")
-        err = io.StringIO()
-        with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
+        with self.assertRaises(work_tracker_storage.StoreLoadError) as cm:
             work_tracker.load_items()
-        self.assertEqual(cm.exception.code, 1)
-        self.assertIn("corrupted", err.getvalue())
+        self.assertIn("corrupted", str(cm.exception))
 
     # ── 16: category tag rendered as bracketed prefix ─────────────────────────
 

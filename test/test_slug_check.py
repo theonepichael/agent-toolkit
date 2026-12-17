@@ -180,6 +180,15 @@ class LeakRefusalTestCase(SlugCheckFixture):
         self.assertEqual(code, 1)
         self.assertIn("notes.md:1: atk-archived", out)
 
+    def test_corrupt_archive_exits_2_with_store_unreadable_footer(self):
+        self.write_items("atk-live")
+        (self.data_dir / "items-archive.json").write_text("{not json")
+        self.stage("notes.md", "about atk-live\n")
+        code, out, err = self.slug_check()
+        self.assertEqual(code, 2)
+        self.assertNotIn("notes.md:1: atk-live", out)
+        self.assertTrue(err.rstrip("\n").endswith("[work_tracker] reason=store-unreadable"))
+
     def test_numeric_slug_resolves_and_never_matches_digits(self):
         self.write_items("atk-one")
         self.stage("count.md", "there are 1 items\n")

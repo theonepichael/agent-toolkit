@@ -47,7 +47,9 @@ from pathlib import Path
 from typing import Final, Protocol, cast
 
 import cli_common
+import failure_contract
 import harness_spec
+import migration_lock
 import rename_transition  # rename-transition: remove after the clean-break renames
 import work_tracker_commands
 import work_tracker_formatting
@@ -312,8 +314,14 @@ class PendingUpdateRequest:
 
 
 class BacklogMutationError(Exception):
-    """Base class for all typed mutation refusals."""
+    """Base class for all typed mutation refusals.
 
+    ``state`` names the failure state the CLI footer prints; the class default
+    is the generic "correct the input named above and rerun" case, and a
+    subclass or an individual raise overrides it where the recovery differs.
+    """
+
+    state: str = "invalid"
     message: str
     exit_code: int = 1
     items: Sequence[BacklogItem] | None = None
@@ -325,6 +333,7 @@ class BacklogMutationError(Exception):
         message: str,
         *,
         exit_code: int = 1,
+        state: str | None = None,
         items: Sequence[BacklogItem] | None = None,
         pending_items: Sequence[PendingItem] | None = None,
         rev: int | None = None,
@@ -332,6 +341,7 @@ class BacklogMutationError(Exception):
         super().__init__(message)
         self.message = message
         self.exit_code = exit_code
+        self.state = state if state is not None else type(self).state
         self.items = items
         self.pending_items = pending_items
         self.rev = rev
@@ -340,9 +350,13 @@ class BacklogMutationError(Exception):
 class RevisionConflictError(BacklogMutationError):
     """Refusal when --if-rev is missing or stale on numeric position mutations."""
 
+    state = "revision-conflict"
+
 
 class GateUnmetError(BacklogMutationError):
     """Refusal when completing an item whose verification gate is unmet."""
+
+    state = "gate-unmet"
 
 
 class NotFoundError(BacklogMutationError):
@@ -352,6 +366,8 @@ class NotFoundError(BacklogMutationError):
 class ClaimCollisionError(BacklogMutationError):
     """Refusal when start is attempted on an item actively claimed elsewhere."""
 
+    state = "claim-collision"
+
 
 class DuplicateSlugError(BacklogMutationError):
     """Refusal when a proposed slug collides with an existing item or pool."""
@@ -360,6 +376,8 @@ class DuplicateSlugError(BacklogMutationError):
 class InvalidItemStateError(BacklogMutationError):
     """Refusal when an item's current state forbids the requested transition."""
 
+    state = "item-state"
+
 
 class ValidationError(BacklogMutationError):
     """Refusal when request payload fails semantic validation rules."""
@@ -367,6 +385,8 @@ class ValidationError(BacklogMutationError):
 
 class CycleError(ValidationError):
     """Refusal when adding a dependency would create a cycle."""
+
+    state = "cycle"
 
 
 # ── Pure Helpers ──────────────────────────────────────────────────────────────
@@ -505,7 +525,8 @@ def _refuse_obe_blockers(
     if obe:
         raise ValidationError(
             f"[{cmd}] blocked_by names an OBE item: {', '.join(obe)} -- "
-            "'reopen' it first if it is still needed"
+            "'reopen' it first if it is still needed",
+            state="obe-blocker",
         )
 
 
@@ -662,7 +683,8 @@ def require_kind(cmd: str, arg: str, kind: str, expected: str) -> None:
             else "update/start/done/block/unblock"
         )
         raise ValidationError(
-            f"[{cmd}] position {arg} is a {kind} item — use '{other}' instead"
+            f"[{cmd}] position {arg} is a {kind} item — use '{other}' instead",
+            state="wrong-command",
         )
 
 
@@ -1348,16 +1370,19 @@ def _raise_on_prepass(
     if isinstance(verdict, _PrepassReadFailure):
         raise InvalidItemStateError(
             f"[{cmd}] {slug}: refusing — committed-work precheck could not read "
-            "the backlog store — retry"
+            "the backlog store — retry",
+            state="retry",
         )
     if verdict.integration_branch != item.get("integration_branch"):
         raise InvalidItemStateError(
             f"[{cmd}] {slug}: refusing — integration_branch changed while the "
-            "committed-work check ran — retry"
+            "committed-work check ran — retry",
+            state="retry",
         )
     if verdict.refusals:
         raise InvalidItemStateError(
-            _committed_work_message(cmd, slug, verdict.refusals)
+            _committed_work_message(cmd, slug, verdict.refusals),
+            state="committed-work",
         )
 
 
@@ -1826,29 +1851,46 @@ def _gate_covers_acceptance(item: Mapping[str, object]) -> bool:
     return all(t in gate_criteria for t in acc_texts)
 
 
-def _completion_acceptance_block(cmd: str, item: Mapping[str, object]) -> str | None:
-    """Refusal message when acceptance blocks a done-transition; None = allow."""
+def _completion_acceptance_block(
+    cmd: str, item: Mapping[str, object]
+) -> tuple[str, str] | None:
+    """Refusal ``(message, state)`` when acceptance blocks a done-transition.
+
+    ``None`` = allow. The state tells the footer's next step apart: a gate that
+    is required but unpassed needs evidence + ``gate-pass``; a gate that does
+    not cover acceptance needs ``gate-set``; a missing independent verifier
+    needs a handoff.
+    """
     if not _has_acceptance(item):
         return None
     gate = item.get("gate")
     if not isinstance(gate, dict) or not gate.get("required"):
         return (
-            f"[{cmd}] {item.get('id', '?')} has acceptance criteria but no required "
-            "gate covering them -- run 'gate-set' with the acceptance texts plus "
-            "any worker extras, then 'gate-pass'."
+            (
+                f"[{cmd}] {item.get('id', '?')} has acceptance criteria but no required "
+                "gate covering them -- run 'gate-set' with the acceptance texts plus "
+                "any worker extras, then 'gate-pass'."
+            ),
+            "gate-setup",
         )
     if gate.get("passed_at") is None:
         return (
-            f"[{cmd}] {item.get('id', '?')} has an unmet gate -- record evidence "
-            "and 'gate-pass' before completing."
+            (
+                f"[{cmd}] {item.get('id', '?')} has an unmet gate -- record evidence "
+                "and 'gate-pass' before completing."
+            ),
+            "gate-unmet",
         )
     acc_texts = _acceptance_texts(item.get("acceptance"))
     gate_criteria = set(gate.get("criteria") or [])
     missing = [t for t in acc_texts if t not in gate_criteria]
     if missing:
         return (
-            f"[{cmd}] {item.get('id', '?')} gate does not cover every acceptance "
-            f"criterion; missing: {missing}"
+            (
+                f"[{cmd}] {item.get('id', '?')} gate does not cover every acceptance "
+                f"criterion; missing: {missing}"
+            ),
+            "gate-setup",
         )
     acc = item.get("acceptance")
     if (
@@ -1857,8 +1899,11 @@ def _completion_acceptance_block(cmd: str, item: Mapping[str, object]) -> str | 
         and not gate.get("verified_by")
     ):
         return (
-            f"[{cmd}] {item.get('id', '?')} requires an independent verifier -- "
-            "a verifier token must pass 'gate-pass' first."
+            (
+                f"[{cmd}] {item.get('id', '?')} requires an independent verifier -- "
+                "a verifier token must pass 'gate-pass' first."
+            ),
+            "verifier",
         )
     return None
 
@@ -2497,8 +2542,8 @@ def done_item(
             raise GateUnmetError(gate_msg)
 
         acc_block = _completion_acceptance_block("done", item)
-        if acc_block:
-            raise GateUnmetError(acc_block)
+        if acc_block is not None:
+            raise GateUnmetError(acc_block[0], state=acc_block[1])
 
         _raise_on_prepass("done", slug, item, pre_verdict)
 
@@ -2642,7 +2687,8 @@ def obe_item(
             # never ran for the item about to be closed.
             raise InvalidItemStateError(
                 f"[obe] {slug}: refusing — the item changed while the "
-                "committed-work check ran — retry"
+                "committed-work check ran — retry",
+                state="retry",
             )
         _raise_on_prepass("obe", slug, item, pre_verdict)
 
@@ -2811,8 +2857,8 @@ def approve_item(
             raise GateUnmetError(gate_msg)
 
         acc_block = _completion_acceptance_block("approve", item)
-        if acc_block:
-            raise GateUnmetError(acc_block)
+        if acc_block is not None:
+            raise GateUnmetError(acc_block[0], state=acc_block[1])
 
         _raise_on_prepass("approve", slug, item, pre_verdict)
 
@@ -3049,7 +3095,8 @@ def sendback_item(
         )
         if not appended:
             raise BacklogMutationError(
-                f"[sendback] failed to append journal event for {slug}"
+                f"[sendback] failed to append journal event for {slug}",
+                state="sendback-unrecorded",
             )
 
     return SendbackResult(
@@ -3558,7 +3605,8 @@ def set_acceptance(
         frozen = _acceptance_frozen(item)
         if frozen and not request.operator_override:
             raise InvalidItemStateError(
-                "[acceptance-set] acceptance is frozen once work has started"
+                "[acceptance-set] acceptance is frozen once work has started",
+                state="acceptance-frozen",
             )
 
         if (
@@ -3752,7 +3800,8 @@ def pass_gate(
             )
             if token is None or not _token_matches(item, token):
                 raise ValidationError(
-                    "[gate-pass] independent verifier required: no valid verifier token"
+                    "[gate-pass] independent verifier required: no valid verifier token",
+                    state="verifier",
                 )
 
         kinds = {entry["kind"] for entry in covered.values()}
@@ -3958,35 +4007,42 @@ def _load_universe(items_path: Path | None) -> list[dict[str, object]]:
     """Backlog items validated strictly — the fail-closed universe loader.
 
     ``work_tracker_storage.load_items`` answers ``[]`` for a missing file and
-    ``sys.exit(1)`` on decode errors; either would let ``slug-check`` pass
-    clean over a broken store, so this boundary validates the parsed
+    raises ``StoreLoadError`` on decode errors; either would let ``slug-check``
+    pass clean over a broken store, so this boundary validates the parsed
     structure itself: schema_version 2, an ``items`` list, and a string
     ``id`` on every entry. A well-formed empty store is legitimately clean;
     anything else is an error, never an empty universe.
     """
     target = items_path or work_tracker_storage.items_file()
     if not target.exists():
-        raise ValidationError(f"[slug-check] backlog store not found: {target}")
+        raise ValidationError(
+            f"[slug-check] backlog store not found: {target}",
+            state="store-unreadable",
+        )
     try:
         data = json.loads(target.read_text())
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         raise ValidationError(
-            f"[slug-check] backlog store unreadable at {target}: {e}"
+            f"[slug-check] backlog store unreadable at {target}: {e}",
+            state="store-unreadable",
         ) from e
     if not isinstance(data, dict) or data.get("schema_version") != 2:
         raise ValidationError(
-            f"[slug-check] backlog store at {target} is not schema_version 2"
+            f"[slug-check] backlog store at {target} is not schema_version 2",
+            state="store-unreadable",
         )
     items = data.get("items")
     if not isinstance(items, list):
         raise ValidationError(
-            f"[slug-check] backlog store at {target} has no items list"
+            f"[slug-check] backlog store at {target} has no items list",
+            state="store-unreadable",
         )
     for entry in items:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             raise ValidationError(
                 f"[slug-check] backlog store at {target} has an entry "
-                "without a string id"
+                "without a string id",
+                state="store-unreadable",
             )
     return items
 
@@ -3995,8 +4051,11 @@ def _load_pending_safe(pending_path: Path | None) -> list[dict[str, object]]:
     """Pending items for id resolution; decode failures become typed errors."""
     try:
         return list(work_tracker_storage.load_pending(pending_path))
-    except SystemExit as exc:
-        raise ValidationError("[slug-check] pending-items store unreadable") from exc
+    except work_tracker_storage.StoreLoadError as exc:
+        raise ValidationError(
+            f"[slug-check] pending-items store unreadable: {exc}",
+            state="store-unreadable",
+        ) from exc
 
 
 def _is_zero_oid(oid: str) -> bool:
@@ -4284,7 +4343,13 @@ def slug_check(
     paths = _storage_bundle(items_path)
     items = _load_universe(paths["items_path"])
     pending_items = _load_pending_safe(paths["pending_path"])
-    archived = work_tracker_storage.archived_ids(paths.get("archive_path"))
+    try:
+        archived = work_tracker_storage.archived_ids(paths.get("archive_path"))
+    except work_tracker_storage.StoreLoadError as exc:
+        raise ValidationError(
+            f"[slug-check] archive store unreadable: {exc}",
+            state="store-unreadable",
+        ) from exc
     universe: set[str] = {str(i["id"]) for i in items} | archived
     resolved: str | None = None
     if slug_or_id in archived:
@@ -4683,7 +4748,8 @@ def run_item(
     cmd_list = list(command)
     if not cmd_list:
         raise ValidationError(
-            "[run] no command given -- usage: work_tracker run <id> -- <command...>"
+            "[run] no command given -- usage: work_tracker run <id> -- <command...>",
+            state="usage",
         )
 
     paths = _storage_bundle(items_path)
@@ -4746,11 +4812,27 @@ def run_item(
         "head": head,
     }
 
-    # Brief lock 2: append evidence row
-    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        appended = work_tracker_storage.append_run_record(
-            record, runs_file=paths["runs_path"]
-        )
+    # Brief lock 2: append evidence row. The subprocess already ran, so a
+    # migration-lock refusal here must not say to rerun the command.
+    try:
+        with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
+            appended = work_tracker_storage.append_run_record(
+                record, runs_file=paths["runs_path"]
+            )
+    except migration_lock.MigrationLockBusy as exc:
+        if exc.state is failure_contract.SharedState.MIGRATION_LOCK:
+            detail = (
+                f"the migration lock {migration_lock.lock_path()} is held "
+                "(a migration is running)"
+            )
+        else:
+            detail = str(exc)
+        raise BacklogMutationError(
+            f"[run] {detail}; the command already ran, so its run evidence was "
+            "not recorded — report that, and do not rerun the command",
+            exit_code=failure_contract.REFUSAL_EXIT_CODE,
+            state="run-append-refused",
+        ) from None
 
     return RunResult(
         run_id=record["run_id"],

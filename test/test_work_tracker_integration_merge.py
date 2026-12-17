@@ -612,3 +612,37 @@ def test_integration_merge_fails_closed_when_merged_head_is_unknown(
     assert tmp_cwd.name.startswith("merge-release-1-")
     assert not tmp_cwd.exists()
     assert len(_git("worktree", "list", cwd=repo).splitlines()) == 1
+
+
+def test_integration_merge_conflict_exits_merge_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """A real merge conflict ends with one ``merge-conflict`` footer, exit 1."""
+    repo = _init_repo(tmp_path / "repo")
+    _git("branch", "release-1", cwd=repo)
+    _git("branch", "atk-conflict", "release-1", cwd=repo)
+    feat_wt = tmp_path / "feat-wt"
+    _git("worktree", "add", "-q", str(feat_wt), "atk-conflict", cwd=repo)
+    # Release and feature each change the same line, so the merge conflicts.
+    _git("checkout", "-q", "release-1", cwd=repo)
+    (repo / "f.txt").write_text("release side\n")
+    _git("add", "f.txt", cwd=repo)
+    _git("commit", "-q", "-m", "release change", cwd=repo)
+    _git("checkout", "-q", "main", cwd=repo)
+    (feat_wt / "f.txt").write_text("feature side\n")
+    _git("add", "f.txt", cwd=feat_wt)
+    _git("commit", "-q", "-m", "feature change", cwd=feat_wt)
+
+    _create_item("atk-conflict", "release-1", repo / "f.txt", monkeypatch)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["work_tracker.py", "integration-merge", "atk-conflict", "--repo", str(repo)],
+    )
+    with pytest.raises(SystemExit) as exc:
+        work_tracker_impl.main()
+    assert exc.value.code == 1
+    assert exc.value.state == "merge-conflict"
+    err = capsys.readouterr().err
+    assert err.rstrip("\n").endswith("[work_tracker] reason=merge-conflict")
+    assert err.count("reason=") == 1

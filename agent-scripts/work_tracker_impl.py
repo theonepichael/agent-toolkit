@@ -41,7 +41,9 @@ Exit codes
   3  this machine's id is unavailable (see "Machine identity" above)
   75 a write was refused by the migration lock; the footer names the case
      ``migration-lock`` (held) or ``lock-unusable`` (unusable) — see
-     migration_lock.py
+     migration_lock.py — or, for ``run``'s post-command evidence append,
+     ``run-append-refused`` (the command already ran, so its evidence was
+     not recorded)
 
 Requires Python 3.12+.
 """
@@ -62,6 +64,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn, TextIO, cast
 
@@ -407,6 +410,7 @@ def _check_worktree_guard(allow_main: bool = False, quiet: bool = False) -> None
     """Check that start is not being executed from the main branch root of a git repository."""
     if allow_main:
         return
+    is_main = False
     try:
         res = cli_common.run_git(
             [
@@ -430,16 +434,16 @@ def _check_worktree_guard(allow_main: bool = False, quiet: bool = False) -> None
         common_path = Path(git_common_dir).resolve()
         dir_path = Path(git_dir).resolve()
         is_main_worktree = common_path == dir_path
-        if is_main_worktree and branch in ("main", "master"):
-            print(
-                "[start] Refusing to start item on main/master checkout in a git repository.\n"
-                "Create a dedicated worktree first (`python3 ~/.agent-toolkit/scripts/worktree.py <slug>`), "
-                "or pass --allow-main to override.",
-                file=sys.stderr,
-            )
-            sys.exit(1)
+        is_main = is_main_worktree and branch in ("main", "master")
     except Exception:
-        pass
+        return
+    if is_main:
+        _die(
+            "[start] Refusing to start item on main/master checkout in a git repository.\n"
+            "Create a dedicated worktree first (`python3 ~/.agent-toolkit/scripts/worktree.py <slug>`), "
+            "or pass --allow-main to override.",
+            state=TrackerState.MAIN_CHECKOUT,
+        )
 
 
 def _category_tag(category: str) -> str:
@@ -516,14 +520,19 @@ def _parse_json_arg(raw: str, context: str) -> dict[str, object]:
         The decoded JSON object.
 
     Raises:
-        SystemExit: If ``raw`` isn't valid JSON. Exits with status 1 after
-            printing to stderr.
+        failure_contract.FailureExit: If ``raw`` isn't valid JSON (state
+            ``invalid``, exit 1).
     """
     try:
-        return cast(dict[str, object], json.loads(raw))
+        data = json.loads(raw)
     except json.JSONDecodeError as e:
-        print(f"[{context}] invalid JSON: {e}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[{context}] invalid JSON: {e}", state=TrackerState.INVALID)
+    if not isinstance(data, dict):
+        _die(
+            f"[{context}] JSON must be an object, got {type(data).__name__}",
+            state=TrackerState.INVALID,
+        )
+    return cast(dict[str, object], data)
 
 
 def _str_field(patch: dict[str, object], key: str, default: str = "") -> str:
@@ -556,7 +565,8 @@ def _list_field(patch: dict[str, object], key: str) -> list[object]:
     iterable``.
 
     A non-null, non-list value (e.g. a string) is rejected with a
-    :class:`SystemExit`. Previously it was passed through via ``cast`` and
+    ``failure_contract.FailureExit`` (state ``invalid``). Previously it was
+    passed through via ``cast`` and
     the next iteration walked the string one character at a time, corrupting
     stored state silently on update.
     """
@@ -564,11 +574,10 @@ def _list_field(patch: dict[str, object], key: str) -> list[object]:
     if value is None:
         return []
     if not isinstance(value, list):
-        print(
+        _die(
             f"field '{key}' must be a list, got {type(value).__name__}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
     return cast(list[object], value)
 
 
@@ -598,19 +607,17 @@ def _normalize_next_steps(value: object) -> str | list[str]:
     if isinstance(value, list):
         for idx, step in enumerate(value):
             if not isinstance(step, str):
-                print(
+                _die(
                     f"field 'next_steps' element {idx} must be a string, "
                     f"got {type(step).__name__}",
-                    file=sys.stderr,
+                    state=TrackerState.INVALID,
                 )
-                sys.exit(1)
         return cast(list[str], value)
-    print(
+    _die(
         f"field 'next_steps' must be a string or a list of strings, "
         f"got {type(value).__name__}",
-        file=sys.stderr,
+        state=TrackerState.INVALID,
     )
-    sys.exit(1)
 
 
 def _dict_field(patch: dict[str, object], key: str) -> dict[str, object]:
@@ -640,17 +647,16 @@ def _reject_null_fields(
         fields: Field names that must not be explicit null in ``patch``.
 
     Raises:
-        SystemExit: If any of ``fields`` is present in ``patch`` with
-            value ``None``. Exits with status 1 after printing to stderr.
+        failure_contract.FailureExit: If any of ``fields`` is present in
+            ``patch`` with value ``None`` (state ``invalid``, exit 1).
     """
     nulled = sorted(f for f in fields if f in patch and patch[f] is None)
     if nulled:
-        print(
+        _die(
             f"[{cmd}] field(s) cannot be null: {', '.join(nulled)} "
             "— omit the field to leave it unchanged",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
 
 # ── I/O ───────────────────────────────────────────────────────────────────────
@@ -703,6 +709,119 @@ def backlog_lock(*, require_identity: bool = True) -> Iterator[None]:
 
 
 MACHINE_ID_EXIT_CODE = 3
+
+
+class TrackerState(StrEnum):
+    """The failure states ``work_tracker.py`` can name in its footer.
+
+    One member per distinct next step; the advice lives in :data:`_ADVICE`.
+    ``interrupted`` and ``unclassified`` are the shared states every converted
+    script carries. The migration-lock states are passthrough (handled by
+    :func:`failure_contract.print_migration_lock_refusal`) and are not here.
+    """
+
+    INVALID = "invalid"
+    WRONG_COMMAND = "wrong-command"
+    ITEM_STATE = "item-state"
+    ACCEPTANCE_FROZEN = "acceptance-frozen"
+    OBE_BLOCKER = "obe-blocker"
+    REVISION_CONFLICT = "revision-conflict"
+    GATE_UNMET = "gate-unmet"
+    GATE_SETUP = "gate-setup"
+    VERIFIER = "verifier"
+    CLAIM_COLLISION = "claim-collision"
+    CYCLE = "cycle"
+    COMMITTED_WORK = "committed-work"
+    RETRY = "retry"
+    MAIN_CHECKOUT = "main-checkout"
+    MACHINE_ID = "machine-id"
+    MACHINE_ID_UNREPAIRABLE = "machine-id-unrepairable"
+    CONFIG = "config"
+    STORE_UNREADABLE = "store-unreadable"
+    RUN_APPEND_REFUSED = "run-append-refused"
+    PUSH_FAILED = "push-failed"
+    SENDBACK_UNRECORDED = "sendback-unrecorded"
+    MERGE_CONFLICT = "merge-conflict"
+    GIT_FAILED = "git-failed"
+    USAGE = "usage"
+    INTERRUPTED = "interrupted"
+    UNCLASSIFIED = "unclassified"
+
+
+_ADVICE: dict[TrackerState, str] = {
+    TrackerState.INVALID: "correct the input named above and rerun",
+    TrackerState.WRONG_COMMAND: "use the command named above instead",
+    TrackerState.ITEM_STATE: (
+        "the item is not in a status this command applies to — the message "
+        "above names the right command, or says there is nothing to do"
+    ),
+    TrackerState.ACCEPTANCE_FROZEN: (
+        "acceptance is frozen once work has started — only the operator may "
+        "override (--operator-override)"
+    ),
+    TrackerState.OBE_BLOCKER: "reopen the OBE item first, or drop it from blocked_by",
+    TrackerState.REVISION_CONFLICT: (
+        "find the item's number in the dashboard above, then rerun with that "
+        "number and its --if-rev"
+    ),
+    TrackerState.GATE_UNMET: (
+        "record run evidence, then pass the gate; see the criteria above"
+    ),
+    TrackerState.GATE_SETUP: (
+        "the gate does not cover acceptance — run gate-set with every "
+        "acceptance text first"
+    ),
+    TrackerState.VERIFIER: (
+        "an independent verifier must act — supply the verifier token, or have "
+        "the verifier run gate-pass with its token"
+    ),
+    TrackerState.CLAIM_COLLISION: (
+        "rerun with --force only on explicit user instruction, or have the "
+        "claiming session release it"
+    ),
+    TrackerState.CYCLE: "remove the dependency that would create the cycle and rerun",
+    TrackerState.COMMITTED_WORK: "commit or merge the item's local work first",
+    TrackerState.RETRY: "retry — the store read or a concurrent change raced",
+    TrackerState.MAIN_CHECKOUT: (
+        "create the item's worktree and rerun start from inside it; --allow-main "
+        "only if the user says so"
+    ),
+    TrackerState.MACHINE_ID: (
+        "repair the machine id (machine-id --repair), then rerun the command; "
+        "never edit the id file by hand"
+    ),
+    TrackerState.MACHINE_ID_UNREPAIRABLE: (
+        "the id file could not be repaired (permissions or ownership — see the "
+        "message above); report it and stop, do not retry the repair"
+    ),
+    TrackerState.CONFIG: "fix the config file named above",
+    TrackerState.STORE_UNREADABLE: (
+        "stop and report the file and error above; do not edit, recreate or "
+        "restore the store yourself"
+    ),
+    TrackerState.RUN_APPEND_REFUSED: (
+        "the command already ran; report that its run evidence was not recorded, "
+        "and do not rerun the command"
+    ),
+    TrackerState.PUSH_FAILED: (
+        "the merge completed locally; push the branch separately, or fix the "
+        "remote and push again (do not re-merge)"
+    ),
+    TrackerState.SENDBACK_UNRECORDED: (
+        "report that the send-back was not recorded, and do not tell the worker "
+        "about it"
+    ),
+    TrackerState.MERGE_CONFLICT: (
+        "merge the integration branch into the item's branch, resolve and "
+        "commit there, then rerun"
+    ),
+    TrackerState.GIT_FAILED: "fix the git error shown above, then rerun",
+    TrackerState.USAGE: (
+        "name the command (or subcommand/argument) you meant; --help lists them"
+    ),
+    TrackerState.INTERRUPTED: "rerun if the interruption was not deliberate",
+    TrackerState.UNCLASSIFIED: "stop and report the error above",
+}
 
 
 def _sweep_identity_problem() -> str | None:
@@ -2476,11 +2595,10 @@ def cmd_worktree(args: argparse.Namespace) -> None:
     import worktree
 
     if not args.item and not args.repo:
-        print(
+        _die_exit_2(
             "[work_tracker] error: either a backlog item slug/id or --repo must be provided",
-            file=sys.stderr,
+            state=TrackerState.USAGE,
         )
-        sys.exit(2)
 
     try:
         config = worktree.resolve_worktree_config(
@@ -2506,8 +2624,7 @@ def cmd_worktree(args: argparse.Namespace) -> None:
         else:
             print(str(result.worktree_path))
     except worktree.WorktreeError as err:
-        print(f"[worktree] error: {err}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[worktree] error: {err}", state=TrackerState.INVALID)
 
 
 def cmd_integration_merge(args: argparse.Namespace) -> None:
@@ -2524,43 +2641,38 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
     try:
         kind, slug = resolve_id(args.id, items, pending)
     except NotFoundError as err:
-        print(f"[integration-merge] error: {err}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[integration-merge] error: {err}", state=TrackerState.INVALID)
 
     if kind != "backlog":
-        print(
+        _die(
             f"[integration-merge] error: '{args.id}' is a pending item; only backlog items can be merged",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     matched = next((it for it in items if it["id"] == slug), None)
     if matched is None:
-        print(
+        _die(
             f"[integration-merge] error: backlog item '{slug}' not found",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     target_branch = matched.get("integration_branch")
     if not target_branch:
-        print(
+        _die(
             f"[integration-merge] error: item '{slug}' does not declare an integration_branch; "
             "integration-merge only applies to integration-branch work.",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     # Resolve repo
     repo_root: Path | None = None
     if getattr(args, "repo", None):
         repo_root = worktree.find_repo_for_path(Path(args.repo))
         if repo_root is None:
-            print(
+            _die(
                 f"[integration-merge] error: specified --repo is not inside a git repository: {args.repo}",
-                file=sys.stderr,
+                state=TrackerState.INVALID,
             )
-            sys.exit(1)
     else:
         repos: set[Path] = set()
         for rf in matched.get("related_files", []):
@@ -2576,11 +2688,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 repo_root = cwd_repo
 
     if repo_root is None:
-        print(
+        _die(
             f"[integration-merge] error: could not determine target repository for item '{slug}'; specify --repo <path>",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     source_branch = getattr(args, "branch", None) or slug
 
@@ -2604,18 +2715,16 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                     if cp_mk is not None
                     else "git timed out or could not run"
                 )
-                print(
+                _die(
                     f"[integration-merge] error creating local branch '{source_branch}' from 'origin/{source_branch}' "
                     f"(git branch {source_branch} origin/{source_branch}): {detail}",
-                    file=sys.stderr,
+                    state=TrackerState.GIT_FAILED,
                 )
-                sys.exit(1)
         else:
-            print(
+            _die(
                 f"[integration-merge] error: source branch '{source_branch}' not found in {repo_root}",
-                file=sys.stderr,
+                state=TrackerState.INVALID,
             )
-            sys.exit(1)
 
     # Verify target integration branch
     cp = cli_common.run_git(
@@ -2636,18 +2745,16 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                     if cp_mk is not None
                     else "git timed out or could not run"
                 )
-                print(
+                _die(
                     f"[integration-merge] error creating local branch '{target_branch}' from 'origin/{target_branch}' "
                     f"(git branch {target_branch} origin/{target_branch}): {detail}",
-                    file=sys.stderr,
+                    state=TrackerState.GIT_FAILED,
                 )
-                sys.exit(1)
         else:
-            print(
+            _die(
                 f"[integration-merge] error: target integration branch '{target_branch}' not found in {repo_root}",
-                file=sys.stderr,
+                state=TrackerState.INVALID,
             )
-            sys.exit(1)
 
     # Refuse if target branch is checked out in any worktree. A git that could
     # not answer must not read as "checked out nowhere": skipping this precheck
@@ -2659,12 +2766,11 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             if wt_cp is not None
             else "git timed out or could not run"
         )
-        print(
+        _die(
             f"[integration-merge] error listing worktrees to check whether '{target_branch}' is checked out "
             f"(git worktree list --porcelain): {detail}",
-            file=sys.stderr,
+            state=TrackerState.GIT_FAILED,
         )
-        sys.exit(1)
     current_wt: str | None = None
     for line in wt_cp.stdout.splitlines():
         if line.startswith("worktree "):
@@ -2673,12 +2779,11 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             b = line[len("branch ") :].strip()
             if b in (f"refs/heads/{target_branch}", target_branch):
                 wt_desc = f" ({current_wt})" if current_wt else ""
-                print(
+                _die(
                     f"[integration-merge] error: target branch '{target_branch}' is currently checked out in a worktree{wt_desc}; "
                     "refusing to merge because updating its ref would desync that checkout's index and files.",
-                    file=sys.stderr,
+                    state=TrackerState.INVALID,
                 )
-                sys.exit(1)
 
     cp_target_sha = cli_common.run_git(
         ["rev-parse", f"refs/heads/{target_branch}"], cwd=repo_root
@@ -2689,11 +2794,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             if cp_target_sha is not None
             else "git timed out or could not run"
         )
-        print(
+        _die(
             f"[integration-merge] error resolving target branch sha: {detail}",
-            file=sys.stderr,
+            state=TrackerState.GIT_FAILED,
         )
-        sys.exit(1)
     target_old_sha = cp_target_sha.stdout.strip()
 
     # Check if already merged
@@ -2711,12 +2815,11 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
             if cp_ancestor is not None
             else "git timed out or could not run"
         )
-        print(
+        _die(
             f"[integration-merge] error checking whether '{source_branch}' is already merged into '{target_branch}' "
             f"(git merge-base --is-ancestor): {detail}",
-            file=sys.stderr,
+            state=TrackerState.GIT_FAILED,
         )
-        sys.exit(1)
     if cp_ancestor.returncode == 0:
         pushed = False
         if getattr(args, "push", False):
@@ -2729,11 +2832,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                     if cp_push is not None
                     else "git timed out or could not run"
                 )
-                print(
+                _die(
                     f"[integration-merge] error pushing to origin: {detail}",
-                    file=sys.stderr,
+                    state=TrackerState.PUSH_FAILED,
                 )
-                sys.exit(1)
             pushed = True
         if not getattr(args, "quiet", False):
             print(
@@ -2755,11 +2857,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 if res is not None
                 else "git timed out or could not run"
             )
-            print(
+            _die(
                 f"[integration-merge] error creating temporary worktree: {detail}",
-                file=sys.stderr,
+                state=TrackerState.GIT_FAILED,
             )
-            sys.exit(1)
 
         res_merge = cli_common.run_git(
             [
@@ -2778,12 +2879,11 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 if res_merge is not None
                 else "git timed out or could not run"
             )
-            print(
+            _die(
                 f"[integration-merge] error: merge conflict or failure merging '{source_branch}' into '{target_branch}':\n"
                 f"{detail}",
-                file=sys.stderr,
+                state=TrackerState.MERGE_CONFLICT,
             )
-            sys.exit(1)
 
         res_head = cli_common.run_git(["rev-parse", "HEAD"], cwd=tmp_dir)
         if res_head is None or res_head.returncode != 0 or not res_head.stdout.strip():
@@ -2796,12 +2896,11 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 )
             else:
                 detail = res_head.stderr.strip() or "git rev-parse HEAD printed nothing"
-            print(
+            _die(
                 f"[integration-merge] error resolving the merged commit in the temporary worktree "
                 f"(git rev-parse HEAD): {detail}",
-                file=sys.stderr,
+                state=TrackerState.GIT_FAILED,
             )
-            sys.exit(1)
         new_head = res_head.stdout.strip()
         res_update = cli_common.run_git(
             ["update-ref", f"refs/heads/{target_branch}", new_head, target_old_sha],
@@ -2813,11 +2912,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                 if res_update is not None
                 else "git timed out or could not run"
             )
-            print(
+            _die(
                 f"[integration-merge] error updating branch '{target_branch}': {detail}",
-                file=sys.stderr,
+                state=TrackerState.GIT_FAILED,
             )
-            sys.exit(1)
     finally:
         cli_common.run_git(
             ["worktree", "remove", "--force", str(tmp_dir)], cwd=repo_root
@@ -2838,11 +2936,10 @@ def cmd_integration_merge(args: argparse.Namespace) -> None:
                     if res_push is not None
                     else "git timed out or could not run"
                 )
-                print(
+                _die(
                     f"[integration-merge] error pushing to origin: {detail}",
-                    file=sys.stderr,
+                    state=TrackerState.PUSH_FAILED,
                 )
-                sys.exit(1)
             pushed = True
         else:
             print(
@@ -2878,23 +2975,46 @@ def confirm_resolution(
     ref = f"{arg} → " if str(arg) != item["id"] else ""
     summary = cast(dict[str, object], item).get(summary_key, "")
     cli_common.qprint(
-        f"[{cmd}] {ref}{item['id']}: {summary}",
+        failure_contract.redact_markers(
+            f"[{cmd}] {ref}{item['id']}: {summary}", "work_tracker"
+        ),
         quiet=(quiet or _agent_quiet()),
         file=sys.stderr,
     )
 
 
+def _die(
+    msg: str, *, state: TrackerState = TrackerState.INVALID, code: int = 1
+) -> NoReturn:
+    """Print ``msg`` (redacted) to stderr and raise a classified failure exit.
+
+    The one helper the subcommand handlers use for a direct refusal: it keeps
+    the message redacted (no forged marker) and lets :func:`failure_contract.run_command`
+    print the single footer.
+    """
+    print(failure_contract.redact_markers(msg, "work_tracker"), file=sys.stderr)
+    raise failure_contract.FailureExit(code, state)
+
+
+def _die_exit_2(msg: str, *, state: TrackerState) -> NoReturn:
+    """Like :func:`_die`, but the documented exit code 2 (usage/store errors).
+
+    Kept separate so the literal ``2`` stays visible to ``gen_interfaces``'s
+    exit-code inventory (a ``code=`` variable would hide it).
+    """
+    print(failure_contract.redact_markers(msg, "work_tracker"), file=sys.stderr)
+    raise failure_contract.FailureExit(2, state)
+
+
 def _handle_mutation_error(cmd: str, err: BacklogMutationError) -> NoReturn:
+    print(failure_contract.redact_markers(err.message, "work_tracker"), file=sys.stderr)
     if (
         isinstance(err, RevisionConflictError)
         and err.items is not None
         and err.pending_items is not None
     ):
-        print(err.message, file=sys.stderr)
         render(list(err.items), list(err.pending_items), rev=err.rev)
-        sys.exit(err.exit_code)
-    print(err.message, file=sys.stderr)
-    sys.exit(err.exit_code)
+    raise failure_contract.FailureExit(err.exit_code, err.state)
 
 
 def _render_mutation_result(
@@ -3088,8 +3208,7 @@ def cmd_ready(args: argparse.Namespace) -> None:
         repo_arg = args.repo
         if not repo_arg.strip():
             _root, reason = resolve_cli_repo_path(repo_arg)
-            print(f"[ready] error: {reason}", file=sys.stderr)
-            sys.exit(1)
+            _die(f"[ready] error: {reason}", state=TrackerState.INVALID)
         path_like = (
             "/" in repo_arg
             or repo_arg in (".", "..")
@@ -3098,11 +3217,7 @@ def cmd_ready(args: argparse.Namespace) -> None:
         if path_like:
             repo_root, reason = resolve_cli_repo_path(repo_arg)
             if repo_root is None:
-                print(
-                    f"[ready] error: {reason}",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
+                _die(f"[ready] error: {reason}", state=TrackerState.INVALID)
         else:
             repo_name = repo_arg
 
@@ -3304,8 +3419,7 @@ def cmd_show(args: argparse.Namespace) -> None:
             else:
                 _handle_mutation_error("show", exc)
         if item is None:
-            print(f"[show] not found: {slug}", file=sys.stderr)
-            sys.exit(1)
+            _die(f"[show] not found: {slug}", state=TrackerState.INVALID)
         print(f"# rev={load_rev()}", file=sys.stderr)
         if archived:
             print("# [archived]", file=sys.stderr)
@@ -3329,16 +3443,16 @@ def _load_store_readonly(
 ) -> object | None:
     """Load one store via its read helper, recording a problem on failure.
 
-    ``load_items``/``load_pending`` call ``sys.exit(1)`` on a corrupt or
-    wrong-schema store rather than raising, so a validator must catch that
-    and report it as a problem instead of aborting the whole check set.
+    ``load_items``/``load_pending`` raise :class:`work_tracker_storage.StoreLoadError`
+    on a corrupt or wrong-schema store, so a validator must catch that and
+    report it as a problem instead of aborting the whole check set.
     A missing store is not an error: both helpers return ``[]`` for it, and
     an empty store is a valid (if unusual) post-migration state.
     """
     try:
         return loader()
-    except SystemExit:
-        problems.append(f"{label}: failed to parse or schema-check (see stderr)")
+    except work_tracker_storage.StoreLoadError as exc:
+        problems.append(f"{label}: {exc}")
         return None
 
 
@@ -3350,8 +3464,8 @@ def _validate_out_of_scope_store() -> list[str]:
         return problems
     try:
         work_tracker_storage.load_out_of_scope_index()
-    except (json.JSONDecodeError, ValueError) as e:
-        problems.append(f"out-of-scope index at {index_file} is not valid JSON ({e})")
+    except work_tracker_storage.StoreLoadError as e:
+        problems.append(str(e))
     return problems
 
 
@@ -3504,12 +3618,15 @@ def cmd_validate(args: argparse.Namespace) -> None:
     warnings.extend(_resolve_related_files(items))
 
     for warning in warnings:
-        print(warning, file=sys.stderr)
+        print(failure_contract.redact_markers(warning, "work_tracker"), file=sys.stderr)
     if problems:
         for problem in problems:
-            print(problem, file=sys.stderr)
+            print(
+                failure_contract.redact_markers(problem, "work_tracker"),
+                file=sys.stderr,
+            )
         print(f"validate: FAILED ({len(problems)} problem(s))", file=sys.stderr)
-        sys.exit(1)
+        raise failure_contract.DeclaredResult(1)
     print(
         "validate: passed -- every store parsed and schema-checked; "
         "dashboard rendered; sessions listed; batches validated",
@@ -3533,11 +3650,10 @@ def cmd_add(args: argparse.Namespace) -> None:
             suggestion = "my-item"
         if "-" not in suggestion:
             suggestion = f"item-{suggestion}"
-        print(
+        _die(
             f"[add] 'id' is required — suggested slug: {suggestion}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     req = NewItemRequest(
         id=slug,
@@ -3583,96 +3699,86 @@ def cmd_update(args: argparse.Namespace) -> None:
 
     bad = set(patch) & IMMUTABLE_FIELDS
     if bad:
-        print(
+        _die(
             f"[update] cannot modify immutable field(s): {', '.join(sorted(bad))}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     review_only_fields = {"review_feedback", "review_content_hash"} & set(patch)
     if review_only_fields:
-        print(
+        _die(
             f"[update] cannot modify {', '.join(sorted(review_only_fields))} "
             "directly -- use 'review <id>' to submit for review, "
             "'approve <id>' to accept, or 'reject <id> <feedback>' to send "
             "back with feedback.",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     if "gate" in patch:
-        print(
+        _die(
             "[update] cannot modify 'gate' directly -- use 'gate-set <id> "
             '\'{"required": true, "criteria": [...]}\'\' to classify or '
             "'gate-pass <id>' to record a pass.",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     if "status" in patch:
-        print(
+        _die(
             "[update] cannot modify 'status' directly — lifecycle moves go "
             "through the command for the edge: 'start' (-> in-progress), "
             "'review' (-> in-review), 'approve'/'reject' (from in-review), "
             "'done' (-> done), 'obe' (-> obe), or 'reopen' (-> open). "
             "update's raw merge bypasses the claim-collision, worktree, review-cycle, and gate "
             "checks those commands enforce.",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     if "claimed_by" in patch:
-        print(
+        _die(
             "[update] cannot modify 'claimed_by' directly — there is no "
             "manual patch equivalent: claims are minted by 'start' and "
             "released by 'reopen'/'done' (and the automatic dead-claim "
             "sweep on read paths).",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     if "acceptance" in patch:
-        print(
+        _die(
             "[update] cannot modify 'acceptance' directly — use "
             "'acceptance-set <id>' to set or replace it (frozen once work "
             "starts).",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     if "obe" in patch:
-        print(
+        _die(
             "[update] cannot modify 'obe' directly — it is the record 'obe <id>' "
             "writes when it closes an item and 'reopen' clears.",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     if "worked_by" in patch:
-        print(
+        _die(
             "[update] cannot modify 'worked_by' directly — it is the item's "
             "informational work log, appended by 'start' and 'reject'.",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     unknown = set(patch) - BACKLOG_MUTABLE_FIELDS - IMMUTABLE_FIELDS
     if unknown:
-        print(
+        _die(
             f"[update] unrecognized field(s): {', '.join(sorted(unknown))}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     if "blocked_by" in patch:
-        print(
+        _die(
             "[update] cannot modify 'blocked_by' directly — use "
             "'block <id> <blocker>' to add or 'unblock <id> <blocker>' to "
             "remove. update's raw merge bypasses block/unblock's existence, "
             "self-block, and cycle checks.",
-            file=sys.stderr,
+            state=TrackerState.WRONG_COMMAND,
         )
-        sys.exit(1)
 
     _reject_null_fields(
         "update",
@@ -3911,8 +4017,10 @@ def cmd_reject(args: argparse.Namespace) -> None:
     """Handle ``reject``: send an in-review item back to in-progress with feedback."""
     feedback = args.feedback.strip()
     if not feedback:
-        print("[reject] feedback is required and cannot be empty", file=sys.stderr)
-        sys.exit(1)
+        _die(
+            "[reject] feedback is required and cannot be empty",
+            state=TrackerState.INVALID,
+        )
     try:
         res = reject_item(
             args.id,
@@ -3972,25 +4080,22 @@ def cmd_gate_set(args: argparse.Namespace) -> None:
     patch = _parse_json_arg(args.json, "gate-set")
 
     if "required" not in patch or not isinstance(patch["required"], bool):
-        print("[gate-set] 'required' (bool) is required", file=sys.stderr)
-        sys.exit(1)
+        _die("[gate-set] 'required' (bool) is required", state=TrackerState.INVALID)
     required = cast(bool, patch["required"])
 
     criteria_raw = _list_field(patch, "criteria")
     if not all(isinstance(c, str) and c.strip() for c in criteria_raw):
-        print(
+        _die(
             "[gate-set] 'criteria' must be a list of non-empty strings",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
     criteria = tuple(cast(list[str], criteria_raw))
 
     if required and not criteria:
-        print(
+        _die(
             "[gate-set] 'criteria' cannot be empty when required=true",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     req = GateSetRequest(required=required, criteria=criteria)
     try:
@@ -4110,7 +4215,7 @@ def cmd_verifier_check(args: argparse.Namespace) -> None:
         _handle_mutation_error("verifier-check", exc)
     print(result)
     if result != "valid":
-        sys.exit(1)
+        raise failure_contract.DeclaredResult(1)
 
 
 def cmd_contract_touch(args: argparse.Namespace) -> None:
@@ -4154,8 +4259,7 @@ def cmd_slug_check(args: argparse.Namespace) -> None:
             overrides=overrides,
         )
     except BacklogMutationError as exc:
-        print(f"[slug-check] {exc.message}", file=sys.stderr)
-        sys.exit(2)
+        _die_exit_2(f"[slug-check] {exc.message}", state=exc.state)
     for finding, reason in zip(res.overridden, res.override_reasons):
         print(
             f"overridden: {finding.path}:{finding.line}:{finding.item_id} "
@@ -4168,7 +4272,7 @@ def cmd_slug_check(args: argparse.Namespace) -> None:
             f"slug-check: {len(res.remaining)} finding(s) remain; "
             f"staged-diff sha256={res.diff_sha256}"
         )
-        sys.exit(1)
+        raise failure_contract.DeclaredResult(1)
     if res.overridden:
         print(
             f"slug-check: {len(res.overridden)} finding(s) overridden; "
@@ -4226,22 +4330,23 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
     """
     candidates = [str(p) for p in getattr(args, "paths", None) or []]
     if not candidates:
-        print(
+        _die_exit_2(
             "[cited-by] no paths given -- usage: work_tracker cited-by <path>...",
-            file=sys.stderr,
+            state=TrackerState.USAGE,
         )
-        sys.exit(2)
     try:
         with backlog_lock(require_identity=False):
             items = load_all_items()
     except migration_lock.MigrationLockBusy:
         raise
-    except SystemExit:
-        print("[cited-by] store unreadable; delete nothing.", file=sys.stderr)
-        sys.exit(2)
+    except work_tracker_storage.StoreLoadError as exc:
+        _die_exit_2(
+            f"[cited-by] {exc}; delete nothing.", state=TrackerState.STORE_UNREADABLE
+        )
     except Exception as exc:
-        print(f"[cited-by] {exc}; delete nothing.", file=sys.stderr)
-        sys.exit(2)
+        _die_exit_2(
+            f"[cited-by] {exc}; delete nothing.", state=TrackerState.STORE_UNREADABLE
+        )
 
     open_cited = False
     for candidate in candidates:
@@ -4263,7 +4368,7 @@ def cmd_cited_by(args: argparse.Namespace) -> None:
                 else:
                     print(f"  {slug} {status} -> {cited}")
     if open_cited:
-        sys.exit(1)
+        raise failure_contract.DeclaredResult(1)
 
 
 def cmd_run(args: argparse.Namespace) -> None:
@@ -4288,11 +4393,10 @@ def cmd_run(args: argparse.Namespace) -> None:
     """
     command = list(args.command or [])
     if not command:
-        print(
+        _die(
             "[run] no command given -- usage: work_tracker run <id> -- <command...>",
-            file=sys.stderr,
+            state=TrackerState.USAGE,
         )
-        sys.exit(1)
 
     try:
         res = run_item(
@@ -4563,19 +4667,20 @@ def _read_reason_file(cmd: str, path_str: str) -> str:
     """
     path = Path(path_str).expanduser()
     if not path.exists():
-        print(f"[{cmd}] reason file not found: {path}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[{cmd}] reason file not found: {path}", state=TrackerState.INVALID)
     if not path.is_file():
-        print(f"[{cmd}] reason file is not a regular file: {path}", file=sys.stderr)
-        sys.exit(1)
+        _die(
+            f"[{cmd}] reason file is not a regular file: {path}",
+            state=TrackerState.INVALID,
+        )
     try:
         text = path.read_text()
     except OSError as e:
-        print(f"[{cmd}] reason file unreadable: {path} ({e})", file=sys.stderr)
-        sys.exit(1)
+        _die(
+            f"[{cmd}] reason file unreadable: {path} ({e})", state=TrackerState.INVALID
+        )
     if not text.strip():
-        print(f"[{cmd}] reason file is empty: {path}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[{cmd}] reason file is empty: {path}", state=TrackerState.INVALID)
     return text
 
 
@@ -4584,8 +4689,7 @@ def cmd_out_of_scope_add(args: argparse.Namespace) -> None:
     slug = args.concept_slug
     err = validate_slug(slug, "out-of-scope add")
     if err:
-        print(err, file=sys.stderr)
-        sys.exit(1)
+        _die(err, state=TrackerState.INVALID)
 
     reason = _read_reason_file("out-of-scope", args.reason_file)
     related_items = list(args.related_item or [])
@@ -4594,23 +4698,21 @@ def cmd_out_of_scope_add(args: argparse.Namespace) -> None:
         index = _load_out_of_scope_index()
         md_path = _out_of_scope_md_path(slug)
         if slug in index or md_path.exists():
-            print(
+            _die(
                 f"[out-of-scope add] '{slug}' already exists — use "
                 "'out-of-scope link' to add a referencing item, or "
                 "'out-of-scope remove' first to start over",
-                file=sys.stderr,
+                state=TrackerState.INVALID,
             )
-            sys.exit(1)
 
         if related_items:
             item_index = build_index(load_items())
             for related in related_items:
                 if related not in item_index:
-                    print(
+                    _die(
                         f"[out-of-scope add] related-item not found: {related}",
-                        file=sys.stderr,
+                        state=TrackerState.INVALID,
                     )
-                    sys.exit(1)
 
         rejected = today()
         content = f"# {slug}\n\nRejected: {rejected}\n\n{reason}"
@@ -4626,14 +4728,12 @@ def cmd_out_of_scope_link(args: argparse.Namespace) -> None:
     with out_of_scope_lock():
         index = _load_out_of_scope_index()
         if slug not in index:
-            print(f"[out-of-scope link] not found: {slug}", file=sys.stderr)
-            sys.exit(1)
+            _die(f"[out-of-scope link] not found: {slug}", state=TrackerState.INVALID)
         if backlog_slug not in build_index(load_items()):
-            print(
+            _die(
                 f"[out-of-scope link] not a current backlog slug: {backlog_slug}",
-                file=sys.stderr,
+                state=TrackerState.INVALID,
             )
-            sys.exit(1)
 
         related = cast(list[str], index[slug].setdefault("related_items", []))
         if backlog_slug not in related:
@@ -4648,8 +4748,7 @@ def cmd_out_of_scope_unlink(args: argparse.Namespace) -> None:
     with out_of_scope_lock():
         index = _load_out_of_scope_index()
         if slug not in index:
-            print(f"[out-of-scope unlink] not found: {slug}", file=sys.stderr)
-            sys.exit(1)
+            _die(f"[out-of-scope unlink] not found: {slug}", state=TrackerState.INVALID)
 
         related = cast(list[str], index[slug].setdefault("related_items", []))
         if backlog_slug in related:
@@ -4666,8 +4765,7 @@ def cmd_out_of_scope_remove(args: argparse.Namespace) -> None:
         had_entry = slug in index
         had_md = md_path.exists()
         if not had_entry and not had_md:
-            print(f"[out-of-scope remove] not found: {slug}", file=sys.stderr)
-            sys.exit(1)
+            _die(f"[out-of-scope remove] not found: {slug}", state=TrackerState.INVALID)
 
         if had_md:
             md_path.unlink(missing_ok=True)
@@ -4698,8 +4796,7 @@ def cmd_out_of_scope_show(args: argparse.Namespace) -> None:
     md_path = _out_of_scope_md_path(slug)
     entry = index.get(slug)
     if entry is None and not md_path.exists():
-        print(f"[out-of-scope show] not found: {slug}", file=sys.stderr)
-        sys.exit(1)
+        _die(f"[out-of-scope show] not found: {slug}", state=TrackerState.INVALID)
 
     if md_path.exists():
         print(md_path.read_text())
@@ -4727,26 +4824,22 @@ def cmd_pending_add(args: argparse.Namespace) -> None:
 
     slug = _str_field(patch, "id").strip()
     if not slug:
-        print("[pending add] 'id' is required", file=sys.stderr)
-        sys.exit(1)
+        _die("[pending add] 'id' is required", state=TrackerState.INVALID)
     err = validate_slug(slug, "pending add")
     if err:
-        print(err, file=sys.stderr)
-        sys.exit(1)
+        _die(err, state=TrackerState.INVALID)
 
     description = _str_field(patch, "description").strip()
     if not description:
-        print("[pending add] 'description' is required", file=sys.stderr)
-        sys.exit(1)
+        _die("[pending add] 'description' is required", state=TrackerState.INVALID)
 
     kind = _str_field(patch, "kind")
     if kind not in VALID_PENDING_KINDS:
-        print(
+        _die(
             f"[pending add] invalid kind '{kind}' — one of: "
             f"{', '.join(sorted(VALID_PENDING_KINDS))}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     req = PendingAddRequest(
         id=slug,
@@ -4796,18 +4889,16 @@ def cmd_pending_update(args: argparse.Namespace) -> None:
 
     bad = set(patch) - PENDING_MUTABLE_FIELDS
     if bad:
-        print(
+        _die(
             f"[pending update] cannot update field(s): {', '.join(sorted(bad))}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
     if "status" in patch and patch["status"] not in VALID_PENDING_STATUSES:
-        print(
+        _die(
             f"[pending update] invalid status '{patch['status']}' — one of: "
             f"{', '.join(sorted(VALID_PENDING_STATUSES))}",
-            file=sys.stderr,
+            state=TrackerState.INVALID,
         )
-        sys.exit(1)
 
     _reject_null_fields(
         "pending update",
@@ -6011,17 +6102,47 @@ def main() -> None:
     # at the single write site; a detached recap child sets its own (above).
     with llm_backends.call_attribution(f"work_tracker:{args.cmd}"):
         try:
-            _dispatch_command(parser, args)
-        except work_tracker_storage.MachineIdError as exc:
-            print(f"[{args.cmd}] {exc}", file=sys.stderr)
-            sys.exit(MACHINE_ID_EXIT_CODE)
+            failure_contract.run_command(
+                "work_tracker",
+                lambda: _dispatch_main(parser, args),
+                advice=_ADVICE,
+                passthrough=(migration_lock.MigrationLockBusy,),
+            )
         except migration_lock.MigrationLockBusy as exc:
             failure_contract.print_migration_lock_refusal(
                 "work_tracker", str(exc), state=exc.state, prefix=args.cmd
             )
-        except BacklogConfigError as exc:
-            print(f"[{args.cmd}] {exc}", file=sys.stderr)
-            sys.exit(1)
+
+
+def _dispatch_main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Run the parsed subcommand, translating the three non-mutation refusals.
+
+    Lives inside :func:`failure_contract.run_command`'s callable (the
+    ``adversarial_review`` ``_run`` pattern) so ``MachineIdError``,
+    ``BacklogConfigError`` and ``StoreLoadError`` become classified footers with
+    their real exit codes rather than falling through to ``unclassified``.
+    The migration-lock refusal is passthrough, handled by ``main`` outside the
+    wrapper, so it keeps its own single footer.
+    """
+    try:
+        _dispatch_command(parser, args)
+    except work_tracker_storage.MachineIdError as exc:
+        # The plain message (no ``--repair`` hint) is stored on the error; the
+        # footer's ``next:`` carries the repair step, and a failing repair must
+        # not point back at ``--repair``.
+        _die(
+            f"[{args.cmd}] {exc.plain_message}",
+            state=(
+                TrackerState.MACHINE_ID_UNREPAIRABLE
+                if args.cmd == "machine-id" and getattr(args, "repair", False)
+                else TrackerState.MACHINE_ID
+            ),
+            code=MACHINE_ID_EXIT_CODE,
+        )
+    except BacklogConfigError as exc:
+        _die(f"[{args.cmd}] {exc}", state=TrackerState.CONFIG)
+    except work_tracker_storage.StoreLoadError as exc:
+        _die(f"[{args.cmd}] {exc}", state=TrackerState.STORE_UNREADABLE)
 
 
 def _dispatch_command(
@@ -6044,7 +6165,7 @@ def _dispatch_command(
                 pending_dispatch[args.pending_cmd](args)
         else:
             parser.pending_parser.print_help()  # type: ignore[attr-defined]
-            sys.exit(1)
+            raise failure_contract.FailureExit(1, TrackerState.USAGE)
     elif args.cmd == "out-of-scope":
         oos_dispatch: dict[str, Callable[[argparse.Namespace], None]] = {
             "add": cmd_out_of_scope_add,
@@ -6064,13 +6185,13 @@ def _dispatch_command(
                 oos_dispatch[args.oos_cmd](args)
         else:
             parser.out_of_scope_parser.print_help()  # type: ignore[attr-defined]
-            sys.exit(1)
+            raise failure_contract.FailureExit(1, TrackerState.USAGE)
     elif args.cmd in dispatch:
         with cli_common.timing_span("command", script="work_tracker", command=args.cmd):
             dispatch[args.cmd](args)
     else:
         parser.print_help()
-        sys.exit(1)
+        raise failure_contract.FailureExit(1, TrackerState.USAGE)
 
 
 if __name__ == "__main__":

@@ -210,6 +210,17 @@ class MachineIdError(RuntimeError):
     def __init__(self, message: str, path: Path) -> None:
         super().__init__(f"{message} (repair: {MACHINE_ID_REPAIR_HINT})")
         self.path = path
+        self.plain_message = message
+
+
+class StoreLoadError(RuntimeError):
+    """A toolkit store failed to load: missing, unreadable, or wrong envelope.
+
+    Raised (never exited, never printed) by the store loaders so a damaged
+    store is never read as empty or written over; the CLI maps it to a
+    classified ``store-unreadable`` footer. The message names the file and the
+    cause.
+    """
 
 
 def _read_machine_id(path: Path) -> str | None:
@@ -410,7 +421,7 @@ def repair_machine_id(
             except OSError as exc:
                 raise MachineIdError(
                     f"cannot read machine id {mid_file}: {exc}; fix the file's "
-                    "permissions or ownership and retry (an unreadable id is never "
+                    "permissions or ownership (an unreadable id is never "
                     "replaced, because it may be valid)",
                     mid_file,
                 ) from exc
@@ -468,19 +479,18 @@ def load_items(path: Path | None = None) -> list[BacklogItem]:
     try:
         data = json.loads(target.read_text())
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        print(
-            f"backlog file corrupted at {target}; restore from backup. ({e})",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        raise StoreLoadError(
+            f"backlog file corrupted at {target}; restore from backup. ({e})"
+        ) from e
     if not isinstance(data, dict) or data.get("schema_version") != 2:
-        print(
+        raise StoreLoadError(
             f"backlog file at {target} is not schema_version 2; "
-            "check file or run migration.",
-            file=sys.stderr,
+            "check file or run migration."
         )
-        sys.exit(1)
-    return cast(list[BacklogItem], data.get("items", []))
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise StoreLoadError(f"backlog file at {target} has no items list")
+    return cast(list[BacklogItem], items)
 
 
 def save_items(items: list[BacklogItem], path: Path | None = None) -> None:
@@ -498,19 +508,18 @@ def load_archive(path: Path | None = None) -> list[BacklogItem]:
     try:
         data = json.loads(target.read_text())
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        print(
-            f"archive file corrupted at {target}; restore from backup. ({e})",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        raise StoreLoadError(
+            f"archive file corrupted at {target}; restore from backup. ({e})"
+        ) from e
     if not isinstance(data, dict) or data.get("schema_version") != 2:
-        print(
+        raise StoreLoadError(
             f"archive file at {target} is not schema_version 2; "
-            "check file or run migration.",
-            file=sys.stderr,
+            "check file or run migration."
         )
-        sys.exit(1)
-    return cast(list[BacklogItem], data.get("items", []))
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise StoreLoadError(f"archive file at {target} has no items list")
+    return cast(list[BacklogItem], items)
 
 
 def save_archive(items: list[BacklogItem], path: Path | None = None) -> None:
@@ -550,19 +559,18 @@ def load_pending(path: Path | None = None) -> list[PendingItem]:
     try:
         data = json.loads(target.read_text())
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        print(
-            f"pending-items file corrupted at {target}; restore from backup. ({e})",
-            file=sys.stderr,
-        )
-        sys.exit(1)
+        raise StoreLoadError(
+            f"pending-items file corrupted at {target}; restore from backup. ({e})"
+        ) from e
     if not isinstance(data, dict) or data.get("schema_version") != 1:
-        print(
+        raise StoreLoadError(
             f"pending-items file at {target} is not schema_version 1; "
-            "check file or run migration.",
-            file=sys.stderr,
+            "check file or run migration."
         )
-        sys.exit(1)
-    return cast(list[PendingItem], data.get("items", []))
+    items = data.get("items")
+    if not isinstance(items, list):
+        raise StoreLoadError(f"pending-items file at {target} has no items list")
+    return cast(list[PendingItem], items)
 
 
 def save_pending(pending_items: list[PendingItem], path: Path | None = None) -> None:
@@ -781,7 +789,15 @@ def load_out_of_scope_index(path: Path | None = None) -> dict[str, dict[str, obj
     target = path or _out_of_scope_index_file()
     if not target.exists():
         return {}
-    return cast(dict[str, dict[str, object]], json.loads(target.read_text()))
+    try:
+        data = json.loads(target.read_text())
+    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
+        raise StoreLoadError(
+            f"out-of-scope index corrupted at {target}; restore from backup. ({e})"
+        ) from e
+    if not isinstance(data, dict):
+        raise StoreLoadError(f"out-of-scope index at {target} is not a JSON object")
+    return cast(dict[str, dict[str, object]], data)
 
 
 _load_out_of_scope_index = load_out_of_scope_index

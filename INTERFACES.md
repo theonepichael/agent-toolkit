@@ -211,7 +211,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -549,7 +549,7 @@ Shared failure-state contract for agent-run scripts.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
   - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
-- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`
 
 ### `agent-scripts/fault_checkpoint.py`
 
@@ -1466,7 +1466,7 @@ Machine-wide migration lock: writers share it, the toolkit-home migrator owns it
   - `exclusive(site: str, *, blocking: bool = True) -> Iterator[None]` — Hold the lock exclusively (the migrator).
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_status`, `cmd_hold`, `cmd_observations`
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`, `test/test_work_tracker_validate.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_rename_transition.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_validate.py`
 
 ### `agent-scripts/notify.py`
 
@@ -2042,10 +2042,12 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `out-of-scope show <concept-slug>` — print a rejected concept's full record
 - Environment: `WORK_TRACKER_AGENT`, `WORK_TRACKER_RECAP_AGY_MODEL`, `WORK_TRACKER_RECAP_DEBOUNCE_SECONDS`, `WORK_TRACKER_RECAP_DISABLE`, `WORK_TRACKER_RECAP_TIMEOUT_SECONDS`
 - Explicit exit codes: `1`, `2`
+- Failure states: `acceptance-frozen`, `claim-collision`, `committed-work`, `config`, `cycle`, `gate-setup`, `gate-unmet`, `git-failed`, `interrupted`, `invalid`, `item-state`, `machine-id`, `machine-id-unrepairable`, `main-checkout`, `merge-conflict`, `obe-blocker`, `push-failed`, `retry`, `revision-conflict`, `run-append-refused`, `sendback-unrecorded`, `store-unreadable`, `unclassified`, `usage`, `verifier`, `wrong-command`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `grill.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `to_tickets_runner.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_mutation.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
 - Exceptions:
   - `class BacklogConfigError(RuntimeError)` — The backlog config file exists but cannot be trusted.
 - Public classes:
+  - `class TrackerState(StrEnum)` — The failure states ``work_tracker.py`` can name in its footer.
   - `class BacklogConfig` — User settings for backlog routing, from ``<work-items>/config.json``.
 - Public functions:
   - `format_compact_confirmation(cmd: str, slug: str, status: str, rev: int, ref: str | int | None = None, detail: str = '') -> str` — Format a single-line structured confirmation for mutating commands under compact mode.
@@ -2079,7 +2081,7 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `format_run_rows(runs: list[RunRecord]) -> list[str]` — One ``runs`` listing line per record, naming the commit and checkout.
   - `build_parser() -> argparse.ArgumentParser` — Build the full argument parser for every subcommand.
 - Subcommand handlers: `cmd_internal_regen`, `cmd_recap`, `cmd_worktree`, `cmd_integration_merge`, `cmd_render`, `cmd_ready`, `cmd_list`, `cmd_show`, `cmd_validate`, `cmd_add`, `cmd_update`, `cmd_start`, `cmd_done`, `cmd_obe`, `cmd_reopen`, `cmd_review`, `cmd_approve`, `cmd_reject`, `cmd_sendback`, `cmd_gate_set`, `cmd_gate_pass`, `cmd_acceptance_set`, `cmd_verifier_check`, `cmd_contract_touch`, `cmd_slug_check`, `cmd_cited_by`, `cmd_run`, `cmd_machine_id`, `cmd_runs`, `cmd_backfill_gate`, `cmd_rename`, `cmd_block`, `cmd_unblock`, `cmd_out_of_scope_add`, `cmd_out_of_scope_link`, `cmd_out_of_scope_unlink`, `cmd_out_of_scope_remove`, `cmd_out_of_scope_list`, `cmd_out_of_scope_show`, `cmd_pending_add`, `cmd_pending_update`, `cmd_pending_list`, `cmd_remove`, `cmd_prune`, `cmd_archive`
-- Tested by: `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_storage.py`, `test/test_work_tracker_validate.py`
+- Tested by: `test/test_path_for_per_use.py`, `test/test_slug_check.py`, `test/test_sweep_dead_claims.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_storage.py`, `test/test_work_tracker_validate.py`
 
 ### `agent-scripts/work_tracker_commands.py`
 
@@ -2121,7 +2123,7 @@ Typed mutation service and transaction manager for work_tracker (Candidate 12).
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `AGY_SESSION`, `AI_AGENT`, `ANTHROPIC_CLI`, `ANTIGRAVITY`, `ANTIGRAVITY_AGENT`, `ANTIGRAVITY_CONVERSATION_ID`, `CLAUDE_CODE`, `COPILOT`, `COPILOT_CLI`, `GITHUB_COPILOT`, `OPENCODE`, `OPENCODE_GATEWAY`, `PI_CODING_AGENT`, `PI_SESSION`, `WORK_TRACKER_CLAIM_TTL_SECONDS`, `WORK_TRACKER_HARNESS`, `WORK_TRACKER_VERIFIER_TOKEN_FILE`
-- Depends on: `cli_common.py`, `harness_spec.py`, `rename_transition.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree_provenance.py`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`, `migration_lock.py`, `rename_transition.py`, `work_tracker_commands.py`, `work_tracker_formatting.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree_provenance.py`
 - Exceptions:
   - `class BacklogMutationError(Exception)` — Base class for all typed mutation refusals.
   - `class RevisionConflictError(BacklogMutationError)` — Refusal when --if-rev is missing or stale on numeric position mutations.
@@ -2179,7 +2181,7 @@ Typed mutation service and transaction manager for work_tracker (Candidate 12).
   - `add_pending_item(request: PendingAddRequest, *, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Track a new waiting-on-someone-else item.
   - `update_pending_item(slug_or_id: str, request: PendingUpdateRequest, *, if_rev: int | None = None, verbose: bool = False, items_path: Path | None = None) -> MutationResult` — Merge an update request into a pending item.
   - `mutation_transaction(*, items_path: Path | None = None, verbose: bool = False) -> Iterator[BacklogTransaction]` — Hold backlog_lock once for batch operations; yields BacklogTransaction.
-- Tested by: `test/test_harness_spec.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_slug_check.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`
+- Tested by: `test/test_harness_spec.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_slug_check.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`
 
 ### `agent-scripts/work_tracker_read.py`
 
@@ -2208,10 +2210,10 @@ Backlog persistence, lock coordination, and journal primitives.
 - Installed at: `~/.agent-toolkit/scripts/work_tracker_storage.py` (all harnesses)
 - Entrypoint: not executable, no shebang
 - CLI: none (library module).
-- Explicit exit codes: `1`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `fault_checkpoint.py`, `migration_lock.py`, `work_tracker_types.py`
 - Exceptions:
   - `class MachineIdError(RuntimeError)` — This machine's id file cannot be read, is invalid, or cannot be created.
+  - `class StoreLoadError(RuntimeError)` — A toolkit store failed to load: missing, unreadable, or wrong envelope.
   - `class BacklogLockStoreMismatch(RuntimeError)` — A nested backlog operation targeted a different store than the outer one.
 - Public classes:
   - `class MachineIdRepair` — What ``repair_machine_id`` did.
@@ -2264,7 +2266,7 @@ Backlog persistence, lock coordination, and journal primitives.
   - `append_run_record(record: RunRecord, *, runs_file: Path | None = None, data_dir: Path | None = None) -> bool` — Append one run-evidence row to :func:`runs_file` (best-effort).
   - `load_recap_cache(path: Path | None = None) -> dict[str, object] | None` — Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed.
   - `save_recap_cache(backend: str, text: str, board_fingerprint: str, path: Path | None = None) -> None` — Atomically persist a recap result.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`
 
 ### `agent-scripts/work_tracker_types.py`
 
@@ -2373,7 +2375,7 @@ worktree.py — automated worktree creation and dependency bootstrapping.
   - `bootstrap_worktree(worktree_path: Path, *, quiet: bool = False) -> tuple[bool, list[str] | None, list[str]]` — Execute dependency bootstrapping for the target worktree.
   - `create_and_bootstrap_worktree(config: WorktreeConfig) -> WorktreeResult` — Create or reuse a git worktree and bootstrap dependencies.
   - `build_parser() -> argparse.ArgumentParser` — Build command-line parser for worktree.py.
-- Tested by: `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`
+- Tested by: `test/test_work_tracker_footer.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`
 
 ### `agent-scripts/worktree_provenance.py`
 
@@ -2398,7 +2400,7 @@ Per-worktree backlog provenance: one explicit marker, shared predicates.
   - `inspect_item_worktrees(*, related_files: object, slug: str, cwd: str | Path | None = None, target_branch: str | None = None, warnings: list[str] | None = None) -> list[WorktreeInspection]` — Read-only committed-work facts for every target attributable to ``slug``: linked worktrees marked for the item (marker wins over the branch heuristic), the caller's current checkout when its branch equals the slug, and — only when no attributed worktree exists — each discovered repository's surviving slug branch.
   - `resolve_run_checkout(*, related_files: object, slug: str, in_progress_ids: set[str], target_branch: str | None, cwd: Path | None = None) -> RunCheckout` — The checkout a run for ``slug`` should execute in, or why none may.
   - `read_head(directory: Path) -> tuple[str | None, str | None]` — (HEAD sha, problem) for ``directory``; (None, None) outside any repo.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_work_tracker.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_git_layer.py`, `test/test_ticket_artifacts.py`, `test/test_work_tracker.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_run_cwd.py`, `test/test_worktree.py`, `test/test_worktree_provenance.py`
 
 ---
 
@@ -2631,6 +2633,7 @@ are copy-once seeds for exactly that reason.
 | `pi/test/question-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/render-picker-fixtures.ts` | not symlinked by `links.toml` |
 | `pi/test/ruff-format-on-edit.test.ts` | not symlinked by `links.toml` |
+| `pi/test/script-output.test.ts` | not symlinked by `links.toml` |
 | `pi/test/standup-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/test-env.test.ts` | not symlinked by `links.toml` |
 | `pi/test/to-tickets-tool.test.ts` | not symlinked by `links.toml` |

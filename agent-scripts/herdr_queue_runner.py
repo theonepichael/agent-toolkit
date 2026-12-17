@@ -216,6 +216,7 @@ import guard_rails  # noqa: E402
 import herdr_picker  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
+import work_tracker_storage  # noqa: E402
 from work_tracker_impl import (  # noqa: E402
     BacklogConfigError,
     load_backlog_config,
@@ -4653,7 +4654,6 @@ def load_backlog_items() -> list[dict[str, object]]:
     The test seam for `close`: a worker's item may have been archived by the
     time its tab is closed, so live and archived items both count (live wins).
     """
-    import work_tracker_storage
 
     return [dict(item) for item in work_tracker_storage.load_all_items()]
 
@@ -6353,7 +6353,7 @@ def main() -> None:
             parser.error("--text is only valid with --other")
     try:
         args.func(args)
-    except RefusedError as exc:
+    except (work_tracker_storage.StoreLoadError, RefusedError) as exc:
         print(f"[herdr_queue_runner] {exc}", file=sys.stderr)
         raise SystemExit(1) from exc
     except migration_lock.MigrationLockBusy as exc:
