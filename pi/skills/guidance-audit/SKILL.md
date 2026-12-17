@@ -16,10 +16,8 @@ never as a side effect of an unrelated task.
    ```
    The tool auto-discovers `<repo-root>/guidance-audit.toml` when the
    target repo carries one (its own doc-set config, owned by that repo —
-   agent-toolkit hardcodes no other repo's layout). If it fails, follow
-   its `next:` line on stderr (for a repo without `guidance-audit.toml`,
-   that is informational, not a tool failure; with no footer or
-   `unclassified`, stop and report); otherwise proceed to step 3.
+   agent-toolkit hardcodes no other repo's layout). If it succeeds,
+   proceed to step 3.
 
 3. Show the full findings list verbatim — doc:line, the cited text, and why
    it's broken. Every finding is a mechanical fact (a path or flag that does

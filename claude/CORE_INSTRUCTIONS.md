@@ -145,6 +145,12 @@ it — but don't add new schema/state/commands until there's evidence the
 conflated case is common. A narrow, reversible fix that surfaces the signal
 without new state is usually the better first move.
 
+### When a toolkit script fails
+
+Unless the skill says otherwise, do its stderr footer's `next:` step if
+within your task. Otherwise, or with no footer or `reason=unclassified`, stop
+and report.
+
 ### Keeping skill docs in sync with their scripts
 
 A flag or subcommand can keep its name while its real behavior changes
@@ -343,10 +349,8 @@ always apply:
 - Under `WORK_TRACKER_AGENT=1` the confirmation line is already on screen: do
   not narrate it back, but check its `slug`, `ref` and `detail` name the item
   you meant.
-- Exit code 75 from any toolkit script means the migration lock refused the
-  write and nothing was written. Never work around it — no hand-edits to the
-  stores, no retry loop; the footer's reason names the case (`migration-lock`
-  = held, `lock-unusable` = unusable) and says what to do.
+- Exit code 75: the migration lock refused a store write; never hand-edit
+  stores or retry in a loop.
 
 If the item's work touched a real project repo and left actual file
 changes, offer to commit — and if the repo has a remote, offer to push too
