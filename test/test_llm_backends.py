@@ -280,6 +280,87 @@ class AvailableBackendsTests(unittest.TestCase):
         self.assertNotIn("opencode", daemon_calls)
 
 
+def _ss_line(name: str, pid: int, port: int) -> str:
+    """One `ss -lptn` row for a listener owned by process ``name``."""
+    return (
+        f"LISTEN 0      512         127.0.0.1:{port}      0.0.0.0:*    "
+        f'users:(("{name}",pid={pid},fd=7))'
+    )
+
+
+class DaemonListeningTests(unittest.TestCase):
+    """`daemon_listening` must not count a review's own private server."""
+
+    STDIO = ["/usr/bin/opencode", "serve", "--stdio", "--port", "0"]
+    SERVICE = ["/usr/bin/opencode", "serve", "--service"]
+
+    def _listening(
+        self, rows: list[str], argv_by_pid: dict[int, list[str] | None]
+    ) -> bool:
+        listing = "State Recv-Q Send-Q Local Peer Process\n" + "\n".join(rows)
+        done = subprocess.CompletedProcess(["ss"], 0, stdout=listing, stderr="")
+        with (
+            patch("shutil.which", return_value="/usr/bin/ss"),
+            patch.object(llm_backends.subprocess, "run", return_value=done),
+            patch.object(
+                llm_backends,
+                "_process_argv",
+                side_effect=lambda pid: argv_by_pid.get(pid),
+                create=True,
+            ),
+        ):
+            return llm_backends.daemon_listening("opencode")
+
+    def test_private_stdio_server_of_a_concurrent_review_is_not_a_daemon(
+        self,
+    ) -> None:
+        self.assertFalse(
+            self._listening([_ss_line("opencode", 101, 44689)], {101: self.STDIO})
+        )
+
+    def test_background_service_is_a_daemon(self) -> None:
+        self.assertTrue(
+            self._listening([_ss_line("opencode", 102, 4096)], {102: self.SERVICE})
+        )
+
+    def test_service_beside_a_private_server_is_still_a_daemon(self) -> None:
+        rows = [_ss_line("opencode", 101, 44689), _ss_line("opencode", 102, 4096)]
+        self.assertTrue(self._listening(rows, {101: self.STDIO, 102: self.SERVICE}))
+
+    def test_unreadable_command_line_counts_as_a_daemon(self) -> None:
+        self.assertTrue(self._listening([_ss_line("opencode", 103, 5000)], {103: None}))
+
+    def test_failed_ss_keeps_the_name_check(self) -> None:
+        listing = _ss_line("opencode", 101, 44689)
+        done = subprocess.CompletedProcess(["ss"], 1, stdout=listing, stderr="")
+        with (
+            patch("shutil.which", return_value="/usr/bin/ss"),
+            patch.object(llm_backends.subprocess, "run", return_value=done),
+            patch.object(
+                llm_backends, "_process_argv", return_value=self.STDIO, create=True
+            ),
+        ):
+            self.assertTrue(llm_backends.daemon_listening("opencode"))
+
+    @unittest.skipUnless(Path("/proc/self/cmdline").exists(), "needs /proc")
+    def test_process_argv_reads_a_real_command_line(self) -> None:
+        argv = llm_backends._process_argv(os.getpid())
+        self.assertIsNotNone(argv)
+        assert argv is not None
+        self.assertGreater(len(argv), 1)
+        self.assertNotIn("", argv)
+        self.assertTrue(any("python" in Path(a).name for a in argv[:1]), argv)
+
+    @unittest.skipUnless(Path("/proc/self/cmdline").exists(), "needs /proc")
+    def test_process_argv_of_a_missing_process_is_none(self) -> None:
+        self.assertIsNone(llm_backends._process_argv(2**22 + 1))
+
+    def test_other_programs_listening_are_ignored(self) -> None:
+        self.assertFalse(
+            self._listening([_ss_line("python3", 104, 8000)], {104: self.SERVICE})
+        )
+
+
 class ContainmentPreflightTests(unittest.TestCase):
     def test_grounded_target_is_probed_as_readonly_bind_source(self) -> None:
         with tempfile.TemporaryDirectory() as td:

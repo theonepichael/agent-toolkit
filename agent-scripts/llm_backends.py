@@ -346,7 +346,17 @@ def _cached_containment_preflight(
 # binary, not by probing a fixed port: `opencode serve --port` defaults to 0,
 # i.e. the kernel picks an ephemeral port, so any hardcoded port number would
 # be wrong nearly always and would report "no daemon" while one is running.
+#
+# A grounded review's own client runs `--standalone`, which starts a private
+# `serve --stdio` server that also listens on 127.0.0.1 for its lifetime and
+# serves only that one client. It holds no shared state, so a listener whose
+# command line carries `--stdio` is not a daemon; counting it made concurrent
+# opencode reviews refuse each other. A listener whose pid or command line
+# cannot be read still counts, so the check stays fail-closed. The pid comes
+# from the owner field of `ss -p`'s line listing (no structured form exists);
+# an owner field that does not match counts as a daemon.
 _DAEMON_BACKENDS: frozenset[str] = frozenset({"opencode"})
+_PRIVATE_SERVER_FLAG: str = "--stdio"
 _DAEMON_LISTENING_REASON: str = (
     "a vendor daemon is already listening, which can hold session state "
     "that neither the isolation flags nor the $HOME sandbox can reach — "
@@ -357,6 +367,10 @@ _DAEMON_LISTENING_REASON: str = (
 def daemon_listening(backend: str) -> bool:
     """Whether a daemon belonging to ``backend`` currently holds a listening
     socket.
+
+    A review's own private ``serve --stdio`` server is not a daemon (see the
+    comment above ``_DAEMON_BACKENDS``); a listener whose pid or command line
+    cannot be read counts as one.
 
     Returns False when the socket tooling is unavailable rather than guessing:
     a false "no daemon" here is caught by the session-clause refusal only if
@@ -377,7 +391,31 @@ def daemon_listening(backend: str) -> bool:
         )
     except (OSError, subprocess.SubprocessError):
         return False
-    return f'"{backend}"' in listing.stdout
+    if listing.returncode != 0:
+        return f'"{backend}"' in listing.stdout
+    owner = re.compile(rf'\("{re.escape(backend)}",pid=(\d+),')
+    for line in listing.stdout.splitlines():
+        if f'"{backend}"' not in line:
+            continue
+        pids = [int(pid) for pid in owner.findall(line)]
+        if not pids:
+            return True
+        for pid in pids:
+            argv = _process_argv(pid)
+            if argv is None or _PRIVATE_SERVER_FLAG not in argv:
+                return True
+    return False
+
+
+def _process_argv(pid: int) -> list[str] | None:
+    """The command line of process ``pid``, or None when it cannot be read."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    if not raw:
+        return None
+    return raw.rstrip(b"\0").decode(errors="replace").split("\0")
 
 
 def _uncovered_clauses(spec: dict[str, object]) -> list[str]:
