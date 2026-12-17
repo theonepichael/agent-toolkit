@@ -9,6 +9,10 @@ revision counter so numeric positional references (e.g. ``done 3``) can be
 guarded against staleness with ``--if-rev``.
 
 Flags
+  --compact      single-line structured confirmation on stdout (the default
+                 for mutating commands)
+  --full, --no-compact  render the full output instead of the compact
+                 confirmation
   --quiet, -q    suppress non-essential output
   --verbose, -v  emit extra diagnostic messages to stderr
 
@@ -304,17 +308,14 @@ def _agent_quiet() -> bool:
 
 
 def _is_compact(args: argparse.Namespace | None = None) -> bool:
-    """True when mutating commands should emit a single-line structured confirmation.
+    """True unless --full / --no-compact was explicitly requested.
 
-    Compact mode is active when WORK_TRACKER_AGENT=1 or --compact is
-    explicitly supplied, unless overridden by --full / --no-compact.
+    Mutating commands emit the single-line structured confirmation by
+    default, with or without WORK_TRACKER_AGENT. The env read is kept for
+    its deprecation-warning bookkeeping only.
     """
-    if args is not None:
-        if getattr(args, "full", False) or getattr(args, "no_compact", False):
-            return False
-        if getattr(args, "compact", False):
-            return True
-    return _agent_quiet()
+    _agent_quiet()
+    return not (args is not None and getattr(args, "full", False))
 
 
 def _sanitize_compact_detail(detail: str) -> str:
@@ -1207,9 +1208,10 @@ def _blocker_check_reminder(
     """Print a one-line stderr reminder to check for blocker relationships.
 
     Fires after a successful ``add``/``pending add`` when other READY or
-    IN PROGRESS items exist — ``render()`` already printed the list above
-    this, so this only adds the imperative, not a re-print. No matching
-    heuristic; the caller (human or agent) makes the judgment call.
+    IN PROGRESS items exist — under ``--full`` the dashboard above already
+    printed them; the reminder names ``render`` for the default compact
+    output. No matching heuristic; the caller (human or agent) makes the
+    judgment call.
 
     Args:
         items: The current backlog items.
@@ -1226,7 +1228,9 @@ def _blocker_check_reminder(
     if not candidates:
         return
     cli_common.qprint(
-        f"[{cmd}] check the READY/IN PROGRESS items above for blocker relationships",
+        f"[{cmd}] check the READY/IN PROGRESS items "
+        "(run render, or see the dashboard above with --full) "
+        "for blocker relationships",
         quiet=(quiet or _agent_quiet()),
         file=err,
     )
@@ -3046,7 +3050,10 @@ def _render_mutation_result(
     quiet: bool = False,
     compact: bool | None = None,
 ) -> None:
-    is_compact_run = _agent_quiet() if compact is None else compact
+    is_compact_run = True if compact is None else compact
+    if not is_compact_run or not _agent_quiet():
+        for notice in res.notices:
+            print(notice, file=sys.stderr)
     for warning in res.warnings:
         # Emitted in compact/agent mode too (unlike ``notices``) and never
         # gated by --quiet: a warning is the one thing an agent session would
@@ -3063,8 +3070,6 @@ def _render_mutation_result(
         )
         print(line)
     else:
-        for notice in res.notices:
-            print(notice, file=sys.stderr)
         if announce:
             confirm_resolution(
                 res.cmd,
@@ -4568,18 +4573,16 @@ def cmd_backfill_gate(args: argparse.Namespace) -> None:
         if not missing:
             print("[backfill-gate] nothing to do -- every item already has a gate")
             return
+        is_compact_run = bool(args.apply) and _is_compact(args)
         # The listing is payload in dry-run mode (nothing else follows) but
-        # pre-mutation chatter in --apply mode (render() follows below) --
-        # gate it only in the latter case, never in the former.
-        listing_quiet = args.quiet if args.apply else False
-        cli_common.qprint(
-            f"[backfill-gate] {len(missing)} item(s) missing 'gate':",
-            quiet=listing_quiet,
-        )
-        for i in missing:
-            cli_common.qprint(
-                f"  {i['id']}: {i.get('summary', '')}", quiet=listing_quiet
-            )
+        # pre-mutation chatter in --apply mode (compact confirmation or
+        # render() follows below) -- gate it only in the latter case, never
+        # in the former.
+        listing_quiet = (args.quiet or is_compact_run) if args.apply else False
+        if not listing_quiet:
+            print(f"[backfill-gate] {len(missing)} item(s) missing 'gate':")
+            for i in missing:
+                print(f"  {i['id']}: {i.get('summary', '')}")
         if not args.apply:
             print(
                 f"[backfill-gate] dry run -- re-run with --apply to stamp "
@@ -4598,10 +4601,21 @@ def cmd_backfill_gate(args: argparse.Namespace) -> None:
             _journal_entry("backfill-gate", "backlog", new_rev, count=len(missing)),
             verbose=args.verbose,
         )
-        cli_common.qprint(
-            f"[backfill-gate] stamped {len(missing)} item(s)", quiet=args.quiet
-        )
-        render(items, load_pending(), rev=new_rev)
+        if is_compact_run:
+            print(
+                format_compact_confirmation(
+                    cmd="backfill-gate",
+                    slug=f"{len(missing)}-items",
+                    status="stamped",
+                    rev=new_rev,
+                    detail=f"stamped {len(missing)} item(s) with an inert gate",
+                )
+            )
+        else:
+            cli_common.qprint(
+                f"[backfill-gate] stamped {len(missing)} item(s)", quiet=args.quiet
+            )
+            render(items, load_pending(), rev=new_rev)
     _maybe_dispatch_recap_regen()
 
 
@@ -5150,15 +5164,29 @@ def cmd_prune(args: argparse.Namespace) -> None:
                 _journal_entry("prune", "backlog", new_rev, count=total_removed),
                 verbose=args.verbose,
             )
-            cli_common.qprint(
-                f"[prune] removed {len(pruned_slugs)} backlog item(s), "
-                f"{len(pending_pruned_slugs)} pending item(s) — "
-                f"backup written to {work_tracker_storage.data_dir()}",
-                quiet=args.quiet,
-            )
-            # Match every other mutator: render prints the dashboard and the
-            # item-map line so a caller's rev stays fresh.
-            render(keep, pending_keep, rev=new_rev)
+            if _is_compact(args):
+                print(
+                    format_compact_confirmation(
+                        cmd="prune",
+                        slug=f"{total_removed}-items",
+                        status="pruned",
+                        rev=new_rev,
+                        detail=(
+                            f"removed {len(pruned_slugs)} backlog item(s), "
+                            f"{len(pending_pruned_slugs)} pending item(s)"
+                        ),
+                    )
+                )
+            else:
+                cli_common.qprint(
+                    f"[prune] removed {len(pruned_slugs)} backlog item(s), "
+                    f"{len(pending_pruned_slugs)} pending item(s) — "
+                    f"backup written to {work_tracker_storage.data_dir()}",
+                    quiet=args.quiet,
+                )
+                # Match every other mutator: render prints the dashboard and
+                # the item-map line so a caller's rev stays fresh.
+                render(keep, pending_keep, rev=new_rev)
         else:
             print("[prune] nothing to prune")
     _maybe_dispatch_recap_regen()
@@ -5424,7 +5452,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--compact",
         action="store_true",
         default=False,
-        help="single-line structured confirmation on stdout instead of full dashboard",
+        help="single-line structured confirmation on stdout (the default)",
     )
     compact_group.add_argument(
         "--full",
@@ -5432,7 +5460,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="full",
         action="store_true",
         default=False,
-        help="force full dashboard render even under WORK_TRACKER_AGENT=1",
+        help="force full output instead of the compact confirmation",
     )
     sub = parser.add_subparsers(
         dest="cmd",
@@ -5869,7 +5897,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "backfill-gate",
         help="stamp an explicit inert gate on legacy items",
-        parents=[verbosity_parent],
+        parents=[verbosity_parent, compact_parent],
     )
     p.add_argument(
         "--apply", action="store_true", help="write changes (default: dry run)"
@@ -5913,7 +5941,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "prune",
         help="permanently remove closed (done/obe) and resolved items past 14 days",
-        parents=[verbosity_parent],
+        parents=[verbosity_parent, compact_parent],
     )
     p.add_argument(
         "--force",

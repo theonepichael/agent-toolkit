@@ -28,12 +28,12 @@ python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <slug|N> '{"stat
 
 `add` and `pending add` print one or more reminder lines to stderr after a
 successful add: a blocker-relationship reminder when other READY or IN
-PROGRESS items exist — the items themselves are already visible in that
-same command's dashboard output just above it — and, separately, an
-out-of-scope reminder when any rejected concept is on file (see "Proactive
-capture: rejected ideas" below). Read the blocker-relevant items and judge,
-semantically, whether any listed item has a blocker relationship with the
-one just added, in either direction.
+PROGRESS items exist — the default compact confirmation does not list those
+items, so run `render` (or pass `--full` to the add) to see them — and,
+separately, an out-of-scope reminder when any rejected concept is on file
+(see "Proactive capture: rejected ideas" below). Read the blocker-relevant
+items and judge, semantically, whether any listed item has a blocker
+relationship with the one just added, in either direction.
 
 **Use `block`, not `update`, to record it.** `update`'s `blocked_by` patch
 is a raw replacement (`item.update(patch)`) with no existence check and no
@@ -85,10 +85,10 @@ To update, start, or complete an item — pass the integer directly to the scrip
 **Do not look up the slug in your context; the script resolves numbers internally.**
 
 ```bash
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py start <slug|N>
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py done <slug|N>
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py reopen <slug|N>
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py update <slug|N> '{"field": "value"}'
+python3 ~/.agent-toolkit/scripts/work_tracker.py start <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py done <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py reopen <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py update <slug|N> '{"field": "value"}'
 python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>
 ```
 
@@ -96,9 +96,9 @@ Once work is ready for review, submit it and let the review/approve/reject
 cycle replace a direct `done`:
 
 ```bash
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py review <slug|N>
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py approve <slug|N>
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py reject <slug|N> "<feedback>"
+python3 ~/.agent-toolkit/scripts/work_tracker.py review <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py approve <slug|N>
+python3 ~/.agent-toolkit/scripts/work_tracker.py reject <slug|N> "<feedback>"
 ```
 
 ## Numeric ids and `--if-rev`
@@ -110,9 +110,9 @@ When passing a numeric position (not a slug) to `start`/`done`/`obe`/`reopen`/
 the `item-map:` line of `render` (or `# rev=N` of `list`/`show`) output — in the
 same tool-call step immediately before the mutating call, and pass it as
 `--if-rev <N>`. This pre-mutation `render` must run **without**
-`WORK_TRACKER_AGENT` (the mutating call itself still sets it) — the item-map is
-the whole point of this step, and this call's output was never meant to be
-shown to the user anyway. The script refuses (no write) if `--if-rev` is
+`WORK_TRACKER_AGENT` — the item-map is the whole point of this step, and the
+mutating call's default compact confirmation does not carry it. This call's
+output was never meant to be shown to the user anyway. The script refuses (no write) if `--if-rev` is
 missing or stale on a numeric call, so this is guidance for the fast path,
 not the safety net — a numeric call that omits it fails loudly with a fresh
 render printed for retry, it never silently mutates the wrong item.
@@ -141,7 +141,7 @@ too: out-of-scope means the need still exists and was deliberately declined;
 OBE means the need itself is gone.
 
 ```bash
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug|N> --reason-file <path> [--superseded-by <ref>]
+python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug|N> --reason-file <path> [--superseded-by <ref>]
 ```
 
 Pass `--superseded-by` (an item slug, commit, PR, or release) when something
@@ -190,15 +190,22 @@ the operator to run `acceptance-set --operator-override`.
 
 ## Confirmation lines
 
-Under `WORK_TRACKER_AGENT=1`, mutating commands (`start`, `done`, `obe`, `reopen`,
-`update`, `review`, `approve`, `reject`, `add`, `acceptance-set`, `pending *`,
-`block`, `unblock`, `gate-*`, `rename`, `remove`) emit a single structured
+By default, with or without `WORK_TRACKER_AGENT`, mutating commands (`start`,
+`done`, `obe`, `reopen`, `update`, `review`, `approve`, `reject`, `add`,
+`acceptance-set`, `pending *`, `block`, `unblock`, `gate-*`, `rename`,
+`remove`, `prune`, `backfill-gate`, `archive`) emit a single structured
 confirmation line on stdout: `[<cmd>] slug=<slug> status=<status> rev=<rev>
-[ref=<ref>] detail="<detail>"`. Because the harness tool runner displays
-stdout directly to the user, do not copy or narrate the confirmation back.
-Verify against misresolution by checking that `slug`, `ref` (if numeric), and
-`detail` match the item intended; if they don't, revert (`reopen <slug>` or
-similar) and ask.
+[ref=<ref>] detail="<detail>"`. Pass `--full` (or `--no-compact`) for the
+full output instead (the dashboard for item commands; `archive` prints its
+summary). `render` and the other read commands are unchanged;
+`WORK_TRACKER_AGENT=1` still suppresses the `item-map:` line and, in compact
+output, agent-facing reminders/notices. Because the harness tool runner
+displays stdout directly to the user, do not copy or narrate the confirmation
+back. Verify against misresolution by checking that `slug`, `ref` (if numeric),
+and `detail` match the item intended; if they don't, revert (`reopen <slug>`
+or similar) and ask. For bulk commands (`prune`, `backfill-gate`, `archive`),
+verify the counts in `detail` — their count-form `slug` is not an item to
+reopen.
 
 ## Exit code 75
 

@@ -239,8 +239,10 @@ touches in `related_files`. The full rules are in
 #### Checking for blocker relationships at add-time
 
 After `add` or `pending add`, judge semantically whether any READY or IN
-PROGRESS item shown above it blocks the new one or is blocked by it, in either
-direction. Record a link with `block <id> <blocker>` (the blocked item first),
+PROGRESS item blocks the new one or is blocked by it, in either direction —
+the add's default compact confirmation lists no items, so run `render` (or
+pass `--full` to the add) to see them. Record a link with
+`block <id> <blocker>` (the blocked item first),
 never with `update`'s `blocked_by` patch; the mechanics, including the
 pending-item case, are in `~/.agent-toolkit/docs/work-tracker-lifecycle.md`. If nothing looks related, do nothing — this
 is a judgment call per add, not a mandatory link.
@@ -335,8 +337,9 @@ always apply:
 - Verify each gate criterion against the actual work before `gate-pass`,
   never reflexively. A worker never gate-passes its own acceptance; keep a
   verifier token's path private.
-- Under `WORK_TRACKER_AGENT=1` the confirmation line is already on screen: do
-  not narrate it back, but check its `slug`, `ref` and `detail` name the item
+- Mutating commands print the one-line confirmation by default (with or without
+  `WORK_TRACKER_AGENT`) and the full dashboard only with `--full`: do not
+  narrate the line back, but check its `slug`, `ref` and `detail` name the item
   you meant.
 - Exit code 75: the migration lock refused a store write; never hand-edit
   stores or retry in a loop.
@@ -368,9 +371,10 @@ descriptions — those fields describe the work, they don't hold it.
 
 #### Reading an item before starting work
 
-`start` only renders the dashboard (one-line summaries). It does NOT surface the
-item's actionable detail — `context`, `next_steps`, and `related_files` are what
-you actually pick the work up from. So before beginning work on an item the user
+`start` prints only a one-line summary by default (the compact confirmation, or
+the same one-line summaries in the dashboard with `--full`). It does NOT surface
+the item's actionable detail — `context`, `next_steps`, and `related_files` are
+what you actually pick the work up from. So before beginning work on an item the user
 names ("work on 4", "let's pick up the truncation item", etc.), run `show` on it
 first and read the full record:
 

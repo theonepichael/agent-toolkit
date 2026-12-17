@@ -182,8 +182,10 @@ with the work merged, so pass `cwd` pointing at a checkout of it; `action:
 "gate_pass"` takes a `patch`
 `{"coverage": {"<N>": "run:<run_id>" or "manual:<note>"}}` and refuses
 until each criterion cites a recorded run or a manual note) and retry
-`approve`. Display the full dashboard text these return; don't just
-narrate a one-line confirmation.
+`approve`. The tool's stdout confirmation is one line by default (stderr
+warnings may follow); verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and call `action: "render"` if the full
+dashboard is needed.
 
 A tokenless agent — one that does not hold the item's verifier token —
 never runs `gate_pass` on an `acceptance.independent_verifier` item; the

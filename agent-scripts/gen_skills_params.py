@@ -1788,8 +1788,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
         ),
     },
     "copilot": {
@@ -1845,8 +1847,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
         ),
     },
     "opencode": {
@@ -1900,8 +1904,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
         ),
     },
     "agy": {
@@ -1958,8 +1964,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
         ),
     },
     "codex": {
@@ -2016,8 +2024,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.\nA tokenless agent — one that does not hold the item's verifier token —\nnever runs `gate-pass` on an `acceptance.independent_verifier` item; the\nverifier does, passing `--verifier-token-file <path>` (never the token\nvalue)."""
         ),
     },
     "pi": {
@@ -2086,8 +2096,10 @@ with the work merged, so pass `cwd` pointing at a checkout of it; `action:
 "gate_pass"` takes a `patch`
 `{"coverage": {"<N>": "run:<run_id>" or "manual:<note>"}}` and refuses
 until each criterion cites a recorded run or a manual note) and retry
-`approve`. Display the full dashboard text these return; don't just
-narrate a one-line confirmation.
+`approve`. The tool's stdout confirmation is one line by default (stderr
+warnings may follow); verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and call `action: "render"` if the full
+dashboard is needed.
 
 A tokenless agent — one that does not hold the item's verifier token —
 never runs `gate_pass` on an `acceptance.independent_verifier` item; the

@@ -323,18 +323,6 @@
       "reason": "Deliberate serialization-contract test of format_compact_confirmation: pins exact field order, quoting, and ref placement (test/AGENTS.md wording-test exception; see comment in test_format_compact_confirmation_unit)."
     },
     {
-      "fingerprint": "check the READY/IN PROGRESS items above for blocker relationships",
-      "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
-    },
-    {
-      "fingerprint": "check the READY/IN PROGRESS items above for blocker relationships",
-      "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
-    },
-    {
-      "fingerprint": "check the READY/IN PROGRESS items above for blocker relationships",
-      "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
-    },
-    {
       "fingerprint": "adversarial-review: opencode p90 340s vs 72s baseline",
       "reason": "The warning line is the helper's entire return value, and the two numbers are the data under test: 340s is a nearest-rank p90 over ten known samples and 72s the baseline one, so max/mean or an append-order window would produce different digits."
     },

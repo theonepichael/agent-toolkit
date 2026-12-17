@@ -1981,8 +1981,8 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
 - CLI (`argparse`): deterministic backlog dashboard v2
   - `--quiet/-q`
   - `--verbose/-v`
-  - `--compact` — single-line structured confirmation on stdout instead of full dashboard (default: False)
-  - `--full/--no-compact` — force full dashboard render even under WORK_TRACKER_AGENT=1 (default: False)
+  - `--compact` — single-line structured confirmation on stdout (the default) (default: False)
+  - `--full/--no-compact` — force full output instead of the compact confirmation (default: False)
 - Subcommands:
   - `render` — render dashboard (pure — no side effects)
   - `list [--status <STATUS>] [--raw]` — grouped backlog table (--raw for tab-separated output)

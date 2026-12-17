@@ -1648,7 +1648,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            work_tracker.cmd_remove(_args(id="item-a"))
+            work_tracker.cmd_remove(_args(id="item-a", full=True))
         self.assertEqual(len(self.read_items()), 1)
         self.assertEqual(self.read_items()[0]["id"], "item-b")
         self.assertIn("[remove] item-a: Summary of item-a", err.getvalue())
@@ -1660,7 +1660,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a"), make_item("item-b")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            work_tracker.cmd_remove(_args(id="2", if_rev=0))
+            work_tracker.cmd_remove(_args(id="2", if_rev=0, full=True))
         remaining = [i["id"] for i in self.read_items()]
         self.assertEqual(remaining, ["item-a"])
         self.assertIn("[remove] 2 → item-b: Summary of item-b", err.getvalue())
@@ -1919,22 +1919,18 @@ class BacklogTestCase(BacklogFixture):
         err = io.StringIO()
         with patch("sys.stderr", err):
             work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
-        # Deliberate wording test: asserts this exact reminder message.
-        self.assertIn(
-            "check the READY/IN PROGRESS items above for blocker relationships",
-            err.getvalue(),
-        )
+        self.assertTrue(err.getvalue().startswith("[add] "))
+        self.assertIn("render", err.getvalue())
+        self.assertIn("--full", err.getvalue())
 
     def test_56_add_blocker_reminder_shown_with_in_progress_item(self):
         self.write_items([make_item("a", status="in-progress")])
         err = io.StringIO()
         with patch("sys.stderr", err):
             work_tracker.cmd_add(_args(json='{"id": "new-item", "summary": "New item"}'))
-        # Deliberate wording test: asserts this exact reminder message.
-        self.assertIn(
-            "check the READY/IN PROGRESS items above for blocker relationships",
-            err.getvalue(),
-        )
+        self.assertTrue(err.getvalue().startswith("[add] "))
+        self.assertIn("render", err.getvalue())
+        self.assertIn("--full", err.getvalue())
 
     def test_57_add_blocker_reminder_silent_when_only_new_item(self):
         err = io.StringIO()
@@ -1968,11 +1964,9 @@ class BacklogTestCase(BacklogFixture):
                     json='{"id": "wait-y", "description": "waiting", "kind": "email"}'
                 )
             )
-        # Deliberate wording test: asserts this exact reminder message.
-        self.assertIn(
-            "check the READY/IN PROGRESS items above for blocker relationships",
-            err.getvalue(),
-        )
+        self.assertTrue(err.getvalue().startswith("[pending add] "))
+        self.assertIn("render", err.getvalue())
+        self.assertIn("--full", err.getvalue())
 
     def test_60_pending_add_blocker_reminder_silent_when_backlog_empty(self):
         err = io.StringIO()
@@ -2419,7 +2413,7 @@ class BacklogTestCase(BacklogFixture):
         )
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):
-            work_tracker.cmd_done(_args(id="alph-item"))
+            work_tracker.cmd_done(_args(id="alph-item", full=True))
         # stdout renders the dashboard with the pending item's description; stderr
         # gets the item-map line naming pend-x. Both prove the in-memory
         # pending_items from the locked mutation was used (no unlocked re-read).
@@ -2455,7 +2449,7 @@ class BacklogTestCase(BacklogFixture):
             patch("sys.stderr", err),
             patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
         ):
-            work_tracker.cmd_prune(_args(force=True))
+            work_tracker.cmd_prune(_args(force=True, full=True))
         # Render prints the dashboard to stdout and the item-map line to stderr
         self.assertIn("backlog is empty", out.getvalue())
         self.assertIn("item-map:", err.getvalue())
@@ -2471,7 +2465,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="open")])
         err = io.StringIO()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-            work_tracker.cmd_start(_args(id="item-a", if_rev=0))
+            work_tracker.cmd_start(_args(id="item-a", if_rev=0, full=True))
         printed_rev = int(err.getvalue().split("rev=")[1].split(" ")[0])
         self.assertEqual(printed_rev, self.read_rev())
 
@@ -2479,7 +2473,7 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("item-a", status="open")])
         err = io.StringIO()
         with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
-            work_tracker.cmd_remove(_args(id="item-a", if_rev=0))
+            work_tracker.cmd_remove(_args(id="item-a", if_rev=0, full=True))
         printed_rev = int(err.getvalue().split("rev=")[1].split(" ")[0])
         self.assertEqual(printed_rev, self.read_rev())
 
@@ -4954,7 +4948,7 @@ class BacklogTestCase(BacklogFixture):
                 )
             )
         self.assertNotIn("[pending add]", err.getvalue())
-        self.assertNotIn("check the READY/IN PROGRESS items above", err.getvalue())
+        self.assertNotIn("check the READY/IN PROGRESS", err.getvalue())
 
     def test_r42_render_item_map_shown_without_env_var(self):
         # Regression guard: unset (the default in a real shell/test env) must
@@ -4973,16 +4967,16 @@ class BacklogTestCase(BacklogFixture):
         self.write_items([make_item("my-item")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            work_tracker.cmd_start(_args(id="my-item", quiet=True))
+            work_tracker.cmd_start(_args(id="my-item", quiet=True, full=True))
         self.assertNotIn("Summary of my-item", err.getvalue())
         self.assertIn("[start] my-item: warning — ", err.getvalue())
 
     def test_r44_default_shows_confirm_resolution_echo(self):
-        # Regression guard: quiet=False (the default) is unchanged.
+        # Regression guard: quiet=False (the default) in full output mode.
         self.write_items([make_item("my-item2")])
         err = io.StringIO()
         with patch("sys.stderr", err):
-            work_tracker.cmd_start(_args(id="my-item2"))
+            work_tracker.cmd_start(_args(id="my-item2", full=True))
         self.assertIn("[start] my-item2: Summary of my-item2", err.getvalue())
         self.assertIn("[start] my-item2: warning — ", err.getvalue())
 
@@ -4996,13 +4990,13 @@ class BacklogTestCase(BacklogFixture):
                     quiet=True,
                 )
             )
-        self.assertNotIn("check the READY/IN PROGRESS items above", err.getvalue())
+        self.assertNotIn("check the READY/IN PROGRESS", err.getvalue())
 
     def test_r46_backfill_gate_apply_quiet_suppresses_full_report(self):
         self.write_items([make_item("no-gate-item", gate=None)])
         out = io.StringIO()
         with patch("sys.stdout", out):
-            work_tracker.cmd_backfill_gate(_args(apply=True, quiet=True))
+            work_tracker.cmd_backfill_gate(_args(apply=True, quiet=True, full=True))
         self.assertNotIn("missing 'gate'", out.getvalue())
         self.assertNotIn("stamped", out.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard still renders
@@ -5020,7 +5014,12 @@ class BacklogTestCase(BacklogFixture):
         err = io.StringIO()
         with patch("sys.stderr", err):
             work_tracker.cmd_rename(
-                _args(old_slug="old-slug-q", new_slug="new-slug-q", quiet=True)
+                _args(
+                    old_slug="old-slug-q",
+                    new_slug="new-slug-q",
+                    quiet=True,
+                    full=True,
+                )
             )
         self.assertNotIn("[rename]", err.getvalue())
 
@@ -5031,6 +5030,7 @@ class BacklogTestCase(BacklogFixture):
                 _args(
                     json='{"id": "wait-q", "description": "waiting", "kind": "email"}',
                     quiet=True,
+                    full=True,
                 )
             )
         self.assertNotIn("[pending add]", err.getvalue())
@@ -5048,13 +5048,13 @@ class BacklogTestCase(BacklogFixture):
         )
         out = io.StringIO()
         with patch("sys.stdout", out):
-            work_tracker.cmd_prune(_args(force=True, quiet=True))
+            work_tracker.cmd_prune(_args(force=True, quiet=True, full=True))
         self.assertNotIn("removed", out.getvalue())
         self.assertIn("┌─", out.getvalue())  # dashboard still renders
 
         out2 = io.StringIO()
         with patch("sys.stdout", out2):
-            work_tracker.cmd_prune(_args(force=True, quiet=True))
+            work_tracker.cmd_prune(_args(force=True, quiet=True, full=True))
         self.assertIn("nothing to prune", out2.getvalue())
 
     def test_r51_parser_flags_parse_after_leaf_subcommand(self):
@@ -7970,7 +7970,9 @@ class EnvFallbackSubprocessTestCase(unittest.TestCase):
     """Real CLI checks for the DEVSTATUS_* -> WORK_TRACKER_* rename window."""
 
     @pytest.mark.allow_real_subprocess  # runs the installed CLI in a temp HOME
-    def _run_start(self, **overrides: str) -> subprocess.CompletedProcess[str]:
+    def _run_start(
+        self, *, full: bool = False, **overrides: str
+    ) -> subprocess.CompletedProcess[str]:
         scripts = Path(__file__).resolve().parent.parent / "agent-scripts"
         with tempfile.TemporaryDirectory() as tmpdir:
             home = Path(tmpdir)
@@ -8008,6 +8010,7 @@ class EnvFallbackSubprocessTestCase(unittest.TestCase):
                     str(scripts / "work_tracker.py"),
                     "start",
                     "--allow-main",
+                    *(["--full"] if full else []),
                     "task-env",
                 ],
                 env=env,
@@ -8043,7 +8046,9 @@ class EnvFallbackSubprocessTestCase(unittest.TestCase):
 
     @pytest.mark.allow_real_subprocess
     def test_blank_new_agent_name_wins_over_old_name_silently(self):
-        proc = self._run_start(DEVSTATUS_AGENT="1", WORK_TRACKER_AGENT="")
+        proc = self._run_start(
+            full=True, DEVSTATUS_AGENT="1", WORK_TRACKER_AGENT=""
+        )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("┌─", proc.stdout)
         self.assertNotIn("deprecated", proc.stderr)
@@ -8235,22 +8240,21 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self.assertIn("...", line_long)
 
     def test_is_compact_resolution(self):
-        # Default with no env var
+        # Default with no env var: compact is the default; --full turns it off
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
-            self.assertFalse(work_tracker._is_compact(_args()))
+            self.assertTrue(work_tracker._is_compact(_args()))
             self.assertTrue(work_tracker._is_compact(_args(compact=True)))
             self.assertFalse(work_tracker._is_compact(_args(full=True)))
 
-        # With WORK_TRACKER_AGENT=1
+        # WORK_TRACKER_AGENT no longer selects compact mode
         with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}):
             self.assertTrue(work_tracker._is_compact(_args()))
             self.assertFalse(work_tracker._is_compact(_args(full=True)))
             self.assertTrue(work_tracker._is_compact(_args(compact=True)))
 
-        # Only "1" turns agent mode on, matching integration-merge's check
         with patch.dict(os.environ, {"WORK_TRACKER_AGENT": "0"}):
-            self.assertFalse(work_tracker._is_compact(_args()))
+            self.assertTrue(work_tracker._is_compact(_args()))
 
     def test_start_compact_output_slug_and_numeric(self):
         self.write_items([make_item("item-one"), make_item("item-two")])
@@ -8516,15 +8520,216 @@ class CompactMutationOutputTestCase(BacklogFixture):
         self._assert_compact(val, "start", "item-one", "in-progress")
         self.assertNotIn("┌─", val)
 
-    def test_interactive_run_without_env_var_retains_full_dashboard(self):
+    def test_default_without_env_var_is_compact_and_full_restores_dashboard(self):
         self.write_items([make_item("item-one")])
         out = io.StringIO()
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("WORK_TRACKER_AGENT", None)
             with patch("sys.stdout", out):
                 work_tracker.cmd_start(_args(id="item-one"))
-        val = out.getvalue()
-        self.assertIn("┌─", val)
+        self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
+        val = out.getvalue().strip()
+        self.assertNotIn("┌─", val)
+        self._assert_compact(val, "start", "item-one", "in-progress")
+
+        self.write_items([make_item("item-two")])
+        out_full = io.StringIO()
+        with (
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
+            patch("sys.stdout", out_full),
+        ):
+            work_tracker.cmd_start(_args(id="item-two", full=True))
+        self.assertIn("┌─", out_full.getvalue())
+
+    def _reset_store(self):
+        shutil.rmtree(self.data_dir, ignore_errors=True)
+
+    def test_prune_compact_default_full_and_single_stdout_line(self):
+        old = (date.today() - timedelta(days=30)).isoformat()
+
+        def seed():
+            self._reset_store()
+            self.write_items(
+                [
+                    make_item("old-done", status="done", updated=old),
+                    make_item("old-done2", status="done", updated=old),
+                    make_item("keep-item", status="open"),
+                ]
+            )
+            self.write_pending(
+                [
+                    {
+                        "id": "old-pending",
+                        "created": old,
+                        "updated": old,
+                        "status": "resolved",
+                        "resolved_at": old,
+                        "description": "old wait",
+                        "kind": "email",
+                        "blocking": [],
+                        "related_files": [],
+                        "next_steps": [],
+                        "outcome": "done",
+                    }
+                ]
+            )
+
+        for kwargs in ({}, {"quiet": True}):
+            seed()
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, {}, clear=False),
+                patch("sys.stdout", out),
+                patch.object(
+                    work_tracker, "_backup_before_bulk_delete", lambda _p: None
+                ),
+            ):
+                os.environ.pop("WORK_TRACKER_AGENT", None)
+                work_tracker.cmd_prune(_args(force=True, **kwargs))
+            self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
+            self.assertNotIn("┌─", out.getvalue())
+            line = out.getvalue().strip()
+            self._assert_compact(line, "prune", "3-items", "pruned")
+            fields = self._parse_compact(line)
+            self.assertIn("2 backlog", fields["detail"])
+            self.assertIn("1 pending", fields["detail"])
+            self.assertEqual(int(fields["rev"]), self.read_rev())
+
+        seed()
+        out_full, err_full = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch("sys.stdout", out_full),
+            patch("sys.stderr", err_full),
+            patch.object(work_tracker, "_backup_before_bulk_delete", lambda _p: None),
+        ):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_prune(_args(force=True, full=True))
+        self.assertIn("┌─", out_full.getvalue())
+        self.assertIn("keep-item", out_full.getvalue())
+        self.assertIn("item-map:", err_full.getvalue())
+
+    def test_backfill_gate_compact_default_full_and_single_stdout_line(self):
+        def seed():
+            self._reset_store()
+            self.write_items([make_item("bf-item"), make_item("bf-item2")])
+
+        for kwargs in ({}, {"quiet": True}):
+            seed()
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, {}, clear=False),
+                patch("sys.stdout", out),
+            ):
+                os.environ.pop("WORK_TRACKER_AGENT", None)
+                work_tracker.cmd_backfill_gate(_args(apply=True, **kwargs))
+            self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
+            self.assertNotIn("┌─", out.getvalue())
+            line = out.getvalue().strip()
+            self._assert_compact(line, "backfill-gate", "2-items", "stamped")
+            fields = self._parse_compact(line)
+            self.assertIn("2 item", fields["detail"])
+            self.assertEqual(int(fields["rev"]), self.read_rev())
+
+        seed()
+        out_full = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch("sys.stdout", out_full),
+        ):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_backfill_gate(_args(apply=True, full=True))
+        self.assertIn("┌─", out_full.getvalue())
+        self.assertIn("bf-item", out_full.getvalue())
+
+        seed()
+        self.pending_file.write_text("{not json")
+        out_corrupt = io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch("sys.stdout", out_corrupt),
+        ):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_backfill_gate(_args(apply=True))
+        self.assertEqual(len(out_corrupt.getvalue().splitlines()), 1)
+        self._assert_compact(
+            out_corrupt.getvalue().strip(), "backfill-gate", "2-items", "stamped"
+        )
+        self.assertTrue(all("gate" in i for i in self.read_items()))
+
+    def test_archive_default_compact_and_full_output(self):
+        old = (date.today() - timedelta(days=30)).isoformat()
+
+        def seed():
+            self._reset_store()
+            self.write_items([make_item("old-done", status="done", updated=old)])
+
+        seed()
+        out = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), patch("sys.stdout", out):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_archive(_args(older_than=14, dry_run=False))
+        self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
+        self.assertNotIn("┌─", out.getvalue())
+        line = out.getvalue().strip()
+        self._assert_compact(line, "archive", "1-items", "archived")
+        fields = self._parse_compact(line)
+        self.assertEqual(int(fields["rev"]), self.read_rev())
+
+        seed()
+        out_full = io.StringIO()
+        with patch.dict(os.environ, {}, clear=False), patch("sys.stdout", out_full):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_archive(_args(older_than=14, dry_run=False, full=True))
+        self.assertIn("moved 1 item(s)", out_full.getvalue())
+
+    def test_prune_and_backfill_gate_accept_full_flags(self):
+        parser = work_tracker.build_parser()
+        self.assertTrue(parser.parse_args(["prune", "--force", "--full"]).full)
+        self.assertTrue(
+            parser.parse_args(["backfill-gate", "--apply", "--no-compact"]).full
+        )
+
+    def _seed_expired_claim(self):
+        item = make_item("noticed-item", status="in-progress")
+        item["claimed_by"] = {
+            "harness": "pi",
+            "machine_id": "other-machine",
+            "pid": 12345,
+            "claimed_at": "2020-01-01T00:00:00Z",
+            "last_active": "2020-01-01T00:00:00Z",
+        }
+        self.write_items([item])
+
+    def test_compact_notice_reaches_stderr_unless_agent_quiet(self):
+        self._seed_expired_claim()
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {}, clear=False),
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+        ):
+            os.environ.pop("WORK_TRACKER_AGENT", None)
+            work_tracker.cmd_reopen(_args(id="noticed-item"))
+        self.assertEqual(len(out.getvalue().splitlines()), 1, out.getvalue())
+        self._assert_compact(
+            out.getvalue().strip(), "reopen", "noticed-item", "open"
+        )
+        self.assertIn("claim", err.getvalue())
+
+        self._seed_expired_claim()
+        out2, err2 = io.StringIO(), io.StringIO()
+        with (
+            patch.dict(os.environ, {"WORK_TRACKER_AGENT": "1"}),
+            patch("sys.stdout", out2),
+            patch("sys.stderr", err2),
+        ):
+            work_tracker.cmd_reopen(_args(id="noticed-item"))
+        self.assertEqual(len(out2.getvalue().splitlines()), 1, out2.getvalue())
+        self._assert_compact(
+            out2.getvalue().strip(), "reopen", "noticed-item", "open"
+        )
+        self.assertEqual(err2.getvalue(), "")
 
 
 class CitedByTestCase(BacklogFixture):

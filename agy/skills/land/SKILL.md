@@ -165,8 +165,10 @@ the main checkout is on the merge target with the work merged, so pass
 `--cwd <a checkout of the merge target>` —
 and `gate-pass <slug> '{"coverage": {"<N>": "run:<run_id>" or
 "manual:<note>"}}'` refuses until each criterion cites a recorded run or a
-manual note. Then retry `approve`. Display the full dashboard stdout these
-print; don't just narrate a one-line confirmation.
+manual note. Then retry `approve`. Mutating commands print a single
+confirmation line by default; verify its `slug` and `detail` (and `ref` when
+present) name the intended item, and pass `--full` (or run `render`) if the
+full dashboard is needed.
 A tokenless agent — one that does not hold the item's verifier token —
 never runs `gate-pass` on an `acceptance.independent_verifier` item; the
 verifier does, passing `--verifier-token-file <path>` (never the token

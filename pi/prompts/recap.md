@@ -12,7 +12,7 @@ Display its returned text verbatim — do not narrate, do not reformat.
 Bash fallback, only if the `work_tracker` tool is truly missing from your tool list (e.g. the session was started with `--no-extensions`) — run:
 
 ```bash
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py recap
+python3 ~/.agent-toolkit/scripts/work_tracker.py recap
 ```
 
 (append `--refresh` if requested). Display stdout verbatim — do not narrate, do not reformat.
