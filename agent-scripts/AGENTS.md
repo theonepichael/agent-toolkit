@@ -5,6 +5,18 @@ Copilot, opencode, agy, Pi, and Codex — calls these same paths through
 `~/.agent-toolkit/scripts/`. Only what is easy to get wrong here; general
 conventions are in the repo root's `AGENTS.md` and `STYLE.md`.
 
+## Adding a script
+
+- Standard library only — the "Standard library only" section below.
+- Failure contract — `STYLE.md` "Logging & output"; `agent-scripts/guidance_audit.py` (small), `agent-scripts/work_tracker_impl.py` (large).
+- `links.toml` entry; every script link's `src` under `agent-scripts/` — the "Every production script needs a `links.toml` entry" section below; `test/test_agent_scripts_layout.py`.
+- Docstring and argparse are the `INTERFACES.md` source; after a behaviour change, re-read the skill docs that name the script — the "The docstrings are source, not commentary" section below; `STYLE.md` "Files & docs".
+- `cli_common` before a helper — the "Check `cli_common` before writing a helper" section below.
+- Tests in `test/`, sandboxed, with markers — the "Tests for these scripts live in `test/`, not here" section below; `test/AGENTS.md`.
+- Toolkit data paths (`TOOLKIT_DATA`) — `scripts/AGENTS.md` "Hazards & Signposts".
+- Harness permission entries when a skill calls the script — `agent-scripts/permission_matrix.py` (`RULES`/`PROMPT_ON_PURPOSE`), `agent-scripts/gen_permissions.py` header, `test/test_permission_matrix.py`.
+- Reading another program's output — `claude/CORE_INSTRUCTIONS.md` "Reading other programs' output".
+
 ## Standard library only
 
 No runtime third-party imports, ever. These tools have to run on a machine
@@ -121,3 +133,6 @@ By that same test, the claim/PID-liveness cluster in
 `work_tracker_mutation.py` is a plausible next module (it's self-contained
 process introspection, not item-state-transition logic) — flagged, not yet
 done.
+
+A new `work_tracker.py` subcommand also goes into `ACTIONS` in
+`pi/extensions/work-tracker-tool.ts` (`test/test_work_tracker_tool_action_coverage.py`).
