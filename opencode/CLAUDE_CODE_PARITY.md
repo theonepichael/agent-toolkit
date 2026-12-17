@@ -426,7 +426,8 @@ this doc, which had `Ctrl+R`/`Ctrl+O` swapped):
   ways. So the repo ships no `tui.json`; the binding is merged into the
   user's own `~/.config/opencode/cli.json` by
   `install.py:merge_opencode_cli_config` (set-if-absent — a deliberate user
-  binding always wins):
+  binding always wins; the former toolkit `./tui/*.ts` plugin entries are
+  removed and every user entry is preserved):
   ```json
   { "keybinds": { "session.verbosity.cycle": "ctrl+o" } }
   ```
@@ -581,6 +582,10 @@ auto-fixed it before the next tool call saw the file.
 Global and project configs **merge** (project overrides global on
 conflicting keys), same pattern as Claude Code's `~/.claude/settings.json` +
 `.claude/settings.json`.
+
+Instruction-file discovery is verified per machine: `harness_discovery_check.py`
+probes a new opencode binary in the background on the next Claude Code or
+Copilot session start.
 
 ---
 

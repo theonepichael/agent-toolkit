@@ -66,11 +66,10 @@ this repo.
 
 ## Harness maintenance tiers
 
-Revisited 2026-09-08: with all six supported harnesses (Claude Code, Copilot,
-opencode, agy, Pi, and Codex CLI) in active daily personal use and testing,
-leaving Copilot, agy, and Codex as best-effort created silent drift and
-dangling references across skills. Full generated content parity is now
-maintained across all six harnesses (`_ACTIVE_TIER = HARNESSES`).
+All six supported harnesses (Claude Code, Copilot, opencode, agy, Pi, and
+Codex CLI) are maintained at full generated-content parity
+(`_ACTIVE_TIER = HARNESSES`); leaving any at best-effort creates silent drift
+and dangling references across skills.
 
 - **Actively maintained parity** — Claude Code, Copilot, opencode, agy, Pi,
   and Codex CLI. Every generated skill in `agent-scripts/gen_skills.py`'s
@@ -113,17 +112,15 @@ not the rules themselves; the mechanics stay in the directory file.
 Every directory carrying agent instructions holds a real `AGENTS.md` and a
 `CLAUDE.md` **symlink** pointing at it. One source of truth, two names.
 
-This is not stylistic. No single filename reaches every harness this repo
-supports — confirmed against the installed binaries (first measured
-2026-08-30, updated as later harnesses were added):
+No single filename reaches every harness this repo supports:
 
 - Claude Code reads `CLAUDE.md` and ignores `AGENTS.md` entirely.
 - Copilot reads either `CLAUDE.md` or `AGENTS.md`.
 - opencode reads `AGENTS.md` and never `CLAUDE.md`.
 - Pi prefers `AGENTS.md`, falling back to `CLAUDE.md`.
 - agy loads no project-level file at all.
-- Codex CLI reads `AGENTS.md` (see README's Codex notes for its global
-  instruction path).
+- Codex CLI reads `AGENTS.md` (see `codex/CLAUDE_CODE_PARITY.md` for its
+  global instruction path).
 
 `AGENTS.md` is the canonical name because it is the one opencode requires;
 `CLAUDE.md` is a symlink because it is the one Claude Code requires. Both
@@ -135,16 +132,10 @@ them, so it covers a new one with no edit. Write the `AGENTS.md`, then
 `ln -s AGENTS.md CLAUDE.md` beside it. The test asserts the link is
 committed as a symlink (git mode `120000`) pointing at its own sibling.
 
-Claude Code and Copilot attach a nested file automatically, when they touch
-a file in that directory (Copilot since at least 1.0.120, observed
-2026-12-08: its session log records "Discovered instruction" for
-`test/AGENTS.md` on the first `view` there). Pi and opencode load one only
-when started with the working directory inside it; agy loads no
-project-level file at all. That asymmetry is why the index above exists.
+Claude Code and Copilot attach a nested file automatically when they touch a
+file in that directory; Pi and opencode load one only when started with the
+working directory inside it; agy loads no project-level file at all. That
+asymmetry is why the index above exists.
 
-**Windows.** This repo installs on macOS and Linux/WSL only — WSL checkouts
-live on the Linux side, where symlinks work normally. A Windows-native
-checkout with `core.symlinks=false` would materialise each `CLAUDE.md` as a
-regular file containing the single line `AGENTS.md`, and a harness there
-would load that one line as the entire instruction set. That platform is
-unsupported rather than guarded against.
+**Windows.** This repo installs on macOS and Linux/WSL only; a Windows-native
+checkout with `core.symlinks=false` is unsupported.

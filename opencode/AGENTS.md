@@ -29,41 +29,27 @@ wrap lives in `agent-scripts/`.
   it. `agent-scripts/gen_permissions.py` compiles it, Claude's
   `settings*.json` permissions, Pi's `permission-gate.ts` lists and Codex's
   `codex/rules/agent-toolkit.rules` from the one matrix in
-  `agent-scripts/permission_matrix.py` (last-match-wins order behind a
-  `"*": "ask"` catch-all; Codex gets exact argv prefixes, most restrictive
-  wins). Edit the matrix and the hand-approved literal in
-  `test/test_install.py`, then regenerate; `--check` fails pre-commit and CI
-  on drift. `external_directory` is still hand-authored. Codex's seed is
-  written on every install as `~/.codex/rules/agent-toolkit.rules` (a *second*
-  file beside Codex's own `default.rules`, which holds its runtime
-  approvals; Codex loads every `.rules` file in that directory, and ignores a
-  symlinked one, so the copy is synced rather than linked).
+  `agent-scripts/permission_matrix.py`. Edit the matrix and the hand-approved
+  literal in `test/test_install.py`, then regenerate; `--check` fails
+  pre-commit and CI on drift. `external_directory` is still hand-authored.
+  See `docs/architecture/gen-permissions.md` for the emitter, the Codex
+  `.rules` seed and its limits.
 - `package.json` pins one plugin SDK at an exact version: @opencode/plugin
   (v2), used by every runtime plugin under `opencode/plugin/`,
-  `opencode/plugins/`, and `opencode/tui/` and doubling as the release marker
-  `gen_keybinds.py` reads for the shortcut table (its version tracks the CLI
-  release; the v1 SDK package stopped at 1.x and is no longer a dependency).
-  TUI plugins
-  need no config entry: v2 auto-discovers a tui.ts entrypoint inside each
-  subdirectory of ~/.config/opencode/plugins/, and links.toml installs the
-  repo's opencode/tui/<name>/tui.ts files there. v2 ignores a shipped
-  tui.json whenever a migrated cli.json exists — and its one-time migration
-  of a tui.json drops keybinds — so the repo ships no tui.json, and the one
-  thing that cannot auto-discover (the ctrl+o transcript-verbosity keybind,
-  v2's successor of v1's session_toggle_generic_tool_output) is merged into
-  the user's own ~/.config/opencode/cli.json by
-  `install.py:merge_opencode_cli_config` — set-if-absent, stale ./tui/*.ts
-  plugin entries removed, every user entry preserved.
-  `gen_keybinds.py --check --fetch-pinned` checks the shortcut table against
-  the pinned release in CI. That pin is not compared with the installed
-  opencode CLI: upgrading opencode locally needs no pin bump. Bump it to build
-  against a newer plugin API, or to move the release the generated chord table
-  tracks — together with `package-lock.json`. Instruction-file discovery is
-  verified per
-  machine instead: `harness_discovery_check.py` probes a new opencode binary
-  in the background on the next Claude Code or Copilot session start.
-- Full porting/parity record (confirmed facts, open decisions, keybind
-  conflicts, hooks-vs-plugin-system tradeoffs) lives in
+  `opencode/plugins/`, and `opencode/tui/` and read by `gen_keybinds.py` as the
+  release marker for the generated chord table. Bump it (with
+  `package-lock.json`) only to build against a newer plugin API or move the
+  release the chord table tracks; upgrading the installed opencode CLI needs
+  no pin bump. `gen_keybinds.py --check --fetch-pinned` checks the shortcut
+  table against the pinned release in CI. TUI plugins need no config entry:
+  `links.toml` installs each `opencode/tui/<name>/tui.ts` into
+  `~/.config/opencode/plugins/`; the repo ships no tui.json;
+  `install.py:merge_opencode_cli_config` merges the one keybind that cannot
+  auto-discover into the user's `~/.config/opencode/cli.json` set-if-absent,
+  and `harness_discovery_check.py` probes a new opencode binary in the
+  background on the next Claude Code or Copilot session start. Full
+  porting/parity record (confirmed facts, open decisions, keybind conflicts,
+  hooks-vs-plugin-system tradeoffs) lives in
   `opencode/CLAUDE_CODE_PARITY.md` — read it before changing how a skill or
   permission rule behaves relative to Claude Code.
 

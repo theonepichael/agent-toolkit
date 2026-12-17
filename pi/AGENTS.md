@@ -11,10 +11,7 @@ Pi loads extensions from `~/.pi/agent/extensions/`, so a file added under
 looks finished in git and does nothing on the machine. Add the entry in the
 same commit as the extension.
 
-`test/test_pi_extension_links.py` fails the suite if you forget, and it has
-already caught this class once: `custom-footer.ts` was hand-symlinked from
-the worktree it was written in, so when that worktree was removed the
-installed link dangled and the extension silently stopped loading.
+`test/test_pi_extension_links.py` fails the suite if you forget.
 
 ## herdr-agent-state.ts is the standing exception
 
@@ -47,13 +44,10 @@ pi -e /path/to/agent-toolkit-<slug>/pi/extensions/your-extension.ts
 want *only* your copies loaded. Either way it lasts one session and leaves
 nothing behind.
 
-Repointing the installed symlink instead is the trap. It works, the live
-test passes, and then the worktree is removed at cleanup and the link
-dangles — pi stops registering whatever that file provided, silently, long
-after the change that caused it. This has now happened three times:
-`custom-footer.ts` (above), then `permission-gate.ts` and the since-removed
-swarm orchestrator extension on 2026-09-02, taking the permission gate down
-with them.
+Repointing the installed symlink instead is the trap: it works, the live test
+passes, and then the worktree is removed at cleanup and the link dangles — pi
+stops registering whatever that file provided, silently, long after the change
+that caused it.
 
 `install.py --check-links` reports a link pointing into a worktree as
 `wrong-target`, and `link_drift_check.py` surfaces that at the start of
@@ -76,14 +70,13 @@ Pi and opencode each have their own npm dependency root and four-stage gate.
 
 The suite runs on `node:test` for structure and the `expect` package for
 matchers, both reached through `pi/test/helpers/tap.ts`, which re-exports them
-under the names the specs import. `--test-concurrency=1` is not a
-performance knob: Bun ran every spec in one process, and `node --test`
-defaults to a concurrent child per file; this flag keeps Bun's one-at-a-time
-behaviour. The timeout value lives in `pi/package.json` `scripts.test`
-(so a hang fails the gate instead of blocking it forever). It bounds each
-test and the file-level root node, whose subtest wall time accumulates under
-`--test-concurrency=1`; `test/test_pi_ts_checks.py` records the load floor
-and why a tighter cap flaked under contention.
+under the names the specs import. `--test-concurrency=1` is deliberate, not a
+performance knob: `node --test` defaults to a concurrent child per file, while
+this suite's specs require one-at-a-time execution. The timeout value lives in
+`pi/package.json` `scripts.test` (so a hang fails the gate instead of blocking
+it forever). It bounds each test and the file-level root node, whose subtest
+wall time accumulates under `--test-concurrency=1`; `test/test_pi_ts_checks.py`
+records the load floor and why a tighter cap flaked under contention.
 
 Run them from `pi/`, not the repo root. A fresh worktree has no
 `pi/node_modules`, and `test_pi_ts_checks.py` **fails** rather than skipping
@@ -127,22 +120,15 @@ or `pi/test/` would start failing `format:check`. Leave them where they are.
   subprocesses — their markdown
   bodies are identical, differing only in frontmatter. A skill without an
   override (e.g. `make-skill`) has no native-tool content and reuses its
-  shared template unchanged for all harnesses. Before this was unified,
-  `pi/skills/*/SKILL.md` fell back to generic shell commands and drifted from `pi/prompts/*.md` — never hand-edit
+  shared template unchanged for all harnesses. Never hand-edit
   these files; edit the relevant `_pi_native.md.tmpl` (or `make_skill.md.tmpl`
   for make-skill) or the params table, then regenerate.
-- `pi/settings.json` is a copy-once seed. It carries **no** `skills` key.
-  All generated skills above are found purely through Pi's default,
-  always-on scan of `~/.pi/agent/skills/`, which `links.toml`'s `dir = true`
-  row symlinks straight to `pi/skills/`. An earlier version of this file
-  explicitly listed `"skills": ["pi/skills", "agy/skills"]` — that was
-  wrong, not just redundant: Pi's `skills` config is *additive* to the
-  default scan, not a replacement for it, so listing
-  `pi/skills` a second time made every skill resolve at two
-  different absolute paths (the symlink target from the default scan, plus
-  the explicit array entry) and collide with itself. Dropping the `skills`
-  key entirely is the fix — never reintroduce an explicit `pi/skills`
-  entry. The `agy/skills` fallback for a hypothetical future agy-only
-  skill is gone as a side effect of that fix; if one is ever needed, it
-  takes its own dedicated entry (`"skills": ["agy/skills"]`, never paired
-  with `pi/skills`) so the same double-discovery bug doesn't recur.
+- `pi/settings.json` is a copy-once seed. It carries **no** `skills` key:
+  Pi's `skills` config is *additive* to the default scan, not a replacement for
+  it, so listing `pi/skills` there makes every skill resolve at two absolute
+  paths and collide with itself. Never reintroduce an explicit `pi/skills`
+  entry. All generated skills are found through Pi's default, always-on scan of
+  `~/.pi/agent/skills/`, which `links.toml`'s `dir = true` row symlinks
+  straight to `pi/skills/`. If a hypothetical agy-only skill ever needs a
+  fallback, it takes its own dedicated entry (`"skills": ["agy/skills"]`,
+  never paired with `pi/skills`) so the same double-discovery bug doesn't recur.

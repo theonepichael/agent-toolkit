@@ -23,16 +23,12 @@ runs. It:
   (agents export `WORK_TRACKER_AGENT=1`) cannot change what a test sees.
 
 
-The path guard resolves every path argument the way the kernel would —
-relative and `..`-laden paths against the call's `dir_fd=` anchor (via the
-platform fd link) or the process cwd, following symlink aliases — and
-denies a resolved landing inside a guarded root. The sandboxed `HOME` is
-still what keeps the *sandbox* itself off real state, so do not build test
-paths from the real home.
-
-One documented limit remains: on a platform with neither
-`/proc/self/fd` nor `/dev/fd`, a `dir_fd=` call's relative path cannot be
-resolved and is not checked.
+The path guard resolves paths the way the kernel would and denies a resolved
+landing inside a guarded root; `agent-scripts/test_bootstrap.py`'s module
+docstring and its `GUARDED_HOME_SUBDIRS` / `_FD_LINK_BASES` definitions
+document the resolution mechanics and the documented `dir_fd=` platform
+limit. The sandboxed `HOME` is still what keeps the *sandbox* itself off real
+state, so do not build test paths from the real home.
 
 A test that trips one of these dies with a `RuntimeError`, not a normal
 assertion failure, and the message does not look like a missing-marker
@@ -98,11 +94,8 @@ entry, with a reason that says which.
 
 ## One directory, two styles — and they are not interchangeable
 
-Every Python test module lives here now (moved 2026-09-18 off of
-`agent-scripts/`, where `test_*.py` used to sit colocated with the modules
-they covered — two homes for tests was the actual complaint; the fix was
-consolidating the location, not the style below). `agent-scripts/` still
-holds `test_*.py` test-support modules; those are helpers, not tests.
+Every Python test module lives here. `agent-scripts/` holds `test_*.py`
+test-support modules; those are helpers, not tests.
 
 - **Most of `test/`** — pytest. Covers the top-level tooling: the
   installer, uninstall mode, lint gates, and the cross-harness guards.
@@ -119,19 +112,12 @@ holds `test_*.py` test-support modules; those are helpers, not tests.
   colocated.
 
   A file in this tier that wants pytest markers imports them through the
-  stdlib-only shim, `from pytest_shim import pytest` (see
-  `test/pytest_shim.py`), never a bare `import pytest` — under pytest the
-  shim re-exports the real module; on a direct run it hands back an
-  identity stand-in whose `mark.<anything>` accepts both bare and called
-  decorator forms. The shim covers markers only: a file needing any other
-  pytest API (fixtures, `pytest.raises`, annotations like
-  `pytest.MonkeyPatch`) is not dependency-free and must keep a real
-  `import pytest` — `test_settings_seed.py` is the current precedent.
-  The contract is enforced by `test_every_direct_run_file_imports_without_pytest`
-  in `test/test_direct_unittest_sandbox.py`, whose file set is discovered
-  (every `test/test_*.py` whose `__main__` block calls
-  `test_bootstrap.run_unittest_main`) rather than listed; its
-  `KNOWN_EXCEPTIONS` entries are kept honest in both directions.
+  stdlib-only shim, `from pytest_shim import pytest` (see `test/pytest_shim.py`
+  for the marker-only rule and its enforcement contract), never a bare
+  `import pytest`. A file needing any other pytest API (fixtures,
+  `pytest.raises`, annotations like `pytest.MonkeyPatch`) is not
+  dependency-free and must keep a real `import pytest` — `test_settings_seed.py`
+  is the current precedent.
 
 Both styles are collected by the same `uv run pytest` from the repo root
 — `pyproject.toml` sets `testpaths = ["test", "scripts"]` (`scripts/` has

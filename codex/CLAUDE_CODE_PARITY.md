@@ -21,11 +21,12 @@ state the options, give a recommendation, wait for a plain-text reply.
   fallback names only via the `project_doc_fallback_filenames` config
   (unset here).
 - Cap: combined chain limited by `project_doc_max_bytes` (32 KiB default).
-  The shared `claude/CORE_INSTRUCTIONS.md` is held to 30,000 bytes of that
-  budget by `test/test_core_instructions_size.py`; a personal overlay and a
-  repo's own `AGENTS.md` chain spend the rest. Documented in README.md's
-  codex row; the user-side mitigation is raising `project_doc_max_bytes` in
-  `~/.codex/config.toml`.
+  The shared `claude/CORE_INSTRUCTIONS.md` budget is defined by
+  `test/test_core_instructions_size.py`; a personal overlay and a repo's own
+  `AGENTS.md` chain spend the rest, so Codex warns and truncates in a heavy
+  repo. The user-side mitigation is raising `project_doc_max_bytes` in
+  `~/.codex/config.toml` (65536 covers this repo's chain); that file itself is
+  never provisioned or managed by this toolkit.
 
 ## 3. Skills
 
@@ -62,7 +63,7 @@ state the options, give a recommendation, wait for a plain-text reply.
   `codex exec` session's skill list immediately, the symlink never did,
   even after a full interactive-session restart. This repo's generated
   codex skills are deployed by `install.py`'s `sync_codex_skills()`
-  copying `codex/skills/<name>/SKILL.md` into place, not by a `links.toml`
+  copying `codex/skills/<name>/SKILL.md` into place on every install run, not by a `links.toml`
   `[[link]]` symlink row like every other harness here.
 - Invocation: explicit (`$skill-name`, `/skills`) or implicit
   (description match). Initial skill list budget: 2% of the context
@@ -100,6 +101,10 @@ opencode, so codex is never probed automatically), with
 User-level `~/.codex/config.toml` (TOML; auth, model, trust, sandbox) —
 never provisioned or managed by this toolkit. Project `.codex/` layers
 load only for trusted projects. System layer: `/etc/codex/config.toml`.
+
+The compiled bash permission rules (`codex/rules/agent-toolkit.rules`), their
+ownership beside `~/.codex/rules/default.rules`, the install behavior and the
+Codex prompting limits are documented in `docs/architecture/gen-permissions.md`.
 
 ## 8. Notifications
 

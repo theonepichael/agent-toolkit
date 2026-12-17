@@ -822,8 +822,8 @@ harness = "agy"
 # Codex reads global instructions from ~/.codex/AGENTS.md
 # (AGENTS.override.md wins if present; verified against the 0.153.4 docs).
 # Caveat: Codex caps the combined instruction chain at
-# project_doc_max_bytes (32 KiB default); this file is held to 30,000 bytes of
-# it by test/test_core_instructions_size.py -- see README.md's codex row.
+# project_doc_max_bytes (32 KiB default); this file is held to its budget by
+# test/test_core_instructions_size.py -- see codex/CLAUDE_CODE_PARITY.md.
 [[link]]
 src = "claude/CORE_INSTRUCTIONS.md"
 dest = "~/.codex/AGENTS.md"

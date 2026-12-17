@@ -62,6 +62,27 @@ The repository is structured into distinct functional layers:
 - **`githooks/`**: Repository pre-commit hooks preventing direct commits on `main`, enforcing seed SessionStart hook retention, and verifying documentation freshness.
 - **`test/`**: Pytest suite operating under a sandboxed `HOME` environment with mocked subprocess calls to verify installer, guards, and link invariants.
 
+### Herdr integration ownership
+
+**Herdr integrations are not managed here.** Herdr installs its own
+agent-state hook into each harness it supports (`herdr integration install
+<harness>`), and that command — not this repo — is how they are added or
+updated. This toolkit seeds no herdr hook entry and treats a herdr-managed
+entry as herdr's own: the drift checks ignore it, `fix`/`--reseed` preserve
+it, and `sync-to-seed`/`--adopt` never copy it into a repo seed. The live hook
+configs this repo seeds (`claude/settings.json`, `agy/hooks.json`) are
+copy-once copies rather than symlinks for exactly this reason, so a
+third-party installer writes the live file and never a tracked one.
+
+### Toolkit data paths
+
+| Path | Status | What it holds |
+| :--- | :--- | :--- |
+| `~/.agent-toolkit/data/backlog/` | **Created on first use** by `work_tracker.py` | The backlog/pending store (items.json, pending_items.json, _meta.json, journal.jsonl). Per-user by construction — it lives in your home, not in the repo. Resolved at each use by `agent_toolkit_paths.path_for("work-items")` (honors `AGENT_TOOLKIT_HOME`); there is no `XDG_DATA_HOME` support. Out-of-scope concepts live in the sibling `~/.agent-toolkit/data/backlog-out-of-scope/`, not nested under this path. |
+| `~/.agent-toolkit/data/grill/` | **Created on first use** by `grill.py` and `adversarial_review.py` | Spec, plan, and critique artifacts written by the `/spec`, `/grill-me`, and `/adversarial-review` skills. Resolved the same way, as `path_for("decisions")`. |
+| `~/.agent-toolkit/data/to-tickets/` | **Created on first use** by `to_tickets_runner.py` | Batch files drafted by the `/to-tickets` skill. |
+| `~/.secrets` (or wherever you keep shell env) | **Expected, user-supplied — never created by the installer** | This machine's `ADVERSARIAL_REVIEW_*` model pools live here. The toolkit itself never opens this file — it reads environment variables, however you set them. |
+
 ---
 
 ## 3. High-Level Architecture Flow

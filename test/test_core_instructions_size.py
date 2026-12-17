@@ -16,7 +16,7 @@ CORE = REPO_ROOT / "claude" / "CORE_INSTRUCTIONS.md"
 
 # Codex's default project_doc_max_bytes is 32,768. This leaves about 2.7 KB for
 # a personal overlay; a repo's own AGENTS.md needs the cap raised in
-# ~/.codex/config.toml (README.md's codex row).
+# ~/.codex/config.toml (codex/CLAUDE_CODE_PARITY.md).
 CORE_BUDGET_BYTES = 30_000
 
 

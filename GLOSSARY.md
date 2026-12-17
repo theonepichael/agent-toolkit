@@ -63,9 +63,10 @@ Three distinct senses share this word — know which one a given doc means:
 - **Argparse routing.** Inside a script like `grill.py`, `adversarial_review.py`,
   or `herdr_queue_runner.py`, "parse arguments and dispatch" just means routing
   to the subcommand handler. Generic, not a domain concept.
-- **Cross-harness dispatch.** In README.md ("a review whose dispatched
-  backend..."), dispatch means picking which harness/backend a request
-  runs against — the `adversarial_review.py`/`herdr_queue_runner.py` sense.
+- **Cross-harness dispatch.** In `docs/adversarial-review-config.md` ("a review
+  whose dispatched backend..."), dispatch means picking which harness/backend a
+  request runs against — the `adversarial_review.py`/`herdr_queue_runner.py`
+  sense.
 - **External hand-off.** In herdr worker delegation, dispatch means handing a
   task to an external executor — the sense used under `herdr queue runner`
   below.
@@ -143,8 +144,8 @@ adapter, but they name a delivery, not the workflow itself.
 
 ## `uninstall` (`--uninstall`, `uninstall_state.py`, `uninstall_exec.py`)
 
-The installer's pristine-state cleanup mode (`./install.sh --uninstall`),
-formerly named `depart`. It removes or restores every file, symlink, service,
+The installer's pristine-state cleanup mode (`./install.sh --uninstall`).
+It removes or restores every file, symlink, service,
 git config, and runtime tree recorded against the install-time baseline
 snapshot (`~/.local/state/agent-toolkit/baseline.json`), using an uninstall
 ledger and lock in that state directory for crash-safe retry and single-process
@@ -153,8 +154,8 @@ past install runs rather than restoring to the pre-install baseline).
 
 ## `guidance audit` (`/guidance-audit`, `guidance_audit.py`)
 
-The manual, periodic audit of a repo's hand-authored, agent-facing docs,
-formerly named `refresh_guidance`. It reports mechanically broken citations
+The manual, periodic audit of a repo's hand-authored, agent-facing docs.
+It reports mechanically broken citations
 (dead file paths, dead command or flag references) and which `##` sections
 have gone longest without a human-confirmed review. A repo opts in with its
 own guidance-audit.toml at its root, and review dates persist in
@@ -173,12 +174,13 @@ from **dispatch** (any hand-off to an external executor).
 ## `decision registry` (`decision_registry.py`, Pi's `decision_registry` tool)
 
 The store of settled facts promoted out of closed grill-me sessions, and the
-mechanical pass that maintains it, formerly named `vitals` /
-`vitals_promotion`. `--apply` promotes each auto-promotable decision as a
+mechanical pass that maintains it. `--apply` promotes each auto-promotable decision as a
 registry record and supersedes records whose source decision changed;
 `--search` is the cheap lookup grill-me's pre-step runs before asking a
 question. The store is a directory under the decisions domain,
-`~/.agent-toolkit/data/grill/decision_registry/`. Distinct from a grill
+`~/.agent-toolkit/data/grill/decision_registry/`. An old vitals store
+directory must be moved by `install.sh`, and the registry refuses that legacy
+path until it is migrated (see `CHANGELOG.md` release-7). Distinct from a grill
 session's own decision log (`grill.py show`), which records every decision,
 settled or not; the registry holds only the promoted ones.
 
@@ -191,11 +193,13 @@ keys on: a model id's leading letters (`claude`, `gpt`, `gemini`), correctable
 per machine through `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, and named by
 `--author-model` — not the author's harness, which `--exclude-backend` drops
 and which is the wrong unit when one backend serves several families or a
-machine has only one backend installed. Formerly named
-`second_opinion` / `/second-opinion`; asking for "a second opinion" still
-triggers the workflow, and its `ADVERSARIAL_REVIEW_*` environment variables
-were `SECOND_OPINION_*` (still read as a fallback, with a deprecation line,
-through release-9). The script also runs the multi-model `panel`. Distinct
+machine has only one backend installed. Its `ADVERSARIAL_REVIEW_*` environment
+variables accept the older `SECOND_OPINION_*` names as a fallback with a
+deprecation line until the clean-break cleanup removes those rows, and asking for
+"a second opinion" still triggers the workflow. A legacy second-opinion-runs
+store directory must be moved by `install.sh` and is refused until migrated
+(see `CHANGELOG.md` release-8).
+The script also runs the multi-model `panel`. Distinct
 from `/review-diff`, which calls this script's `review --diff` and then
 triages the findings, and from the "adversarial review notes" heading, a
 process-scaffolding header the script strips from plans before sending
@@ -206,11 +210,11 @@ them.
 The backlog store's CLI and library, formerly named `dev_status` — module
 family `work_tracker_{impl,commands,mutation,storage,formatting,read,types}.py`, Pi's
 native `work_tracker` tool, and the `WORK_TRACKER_*` environment family
-(as `DEVSTATUS_*`, still read as a fallback with a deprecation line until
-the transition window closes — released with the forwarder once every
-machine is switched, not on a fixed schedule; `agent-scripts/dev_status.py`
-also survives that long as a forwarder that warns and then runs the same
-CLI). Naming it apart from what it tracks is the point: **work tracker** is
+(as `DEVSTATUS_*`, still read as a fallback with a deprecation line until the
+transition window closes once every machine is switched, not on a fixed
+schedule; `agent-scripts/dev_status.py` also survives that long as a forwarder
+that warns and runs the same CLI — see `CHANGELOG.md` release-9). Naming it
+apart from what it tracks is the point: **work tracker** is
 the tool, **backlog** is the thing tracked, so the store directory
 (`~/.agent-toolkit/data/backlog/`), the commands, and the skill names
 (`/dashboard`, `/backlog-item`) keep saying "backlog" and are not part of

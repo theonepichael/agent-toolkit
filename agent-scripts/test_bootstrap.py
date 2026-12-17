@@ -30,6 +30,13 @@ compute a ``Path.home()``-rooted value at import (e.g.
 run **before** any script under test is imported — a direct-run test file
 calls it at the top of the file, not from its ``__main__`` block.
 
+Path guard resolution
+---------------------
+The resolution rules are documented on :data:`GUARDED_HOME_SUBDIRS` and
+:data:`_FD_LINK_BASES`. One documented limit remains: on a platform with
+neither ``/proc/self/fd`` nor ``/dev/fd``, a ``dir_fd=``-relative path cannot
+be resolved and is not checked.
+
 Not a test module
 -----------------
 Despite the ``test_`` filename (which here is the repo's links.toml- and
