@@ -491,6 +491,10 @@ def _print_digest(slug: str) -> None:
         print(digest.read_text(encoding="utf-8", errors="replace").strip())
 
 
+def _land_note(message: str, *, quiet: bool) -> None:
+    cli_common.qprint(f"[land] {message}", quiet=quiet, file=sys.stderr)
+
+
 def land(
     *,
     slug: str,
@@ -503,6 +507,7 @@ def land(
     worktree: Path | None = None,
     tool_paths: ToolPaths | None = None,
     cwd: Path | None = None,
+    quiet: bool = False,
 ) -> None:
     """Land a reviewed item; raises ``FailureExit`` on the first failed step."""
     tools = tool_paths or default_tool_paths()
@@ -544,15 +549,19 @@ def land(
         ],
         LandState.GATE_PASS_FAILED,
     )
+    _land_note("gate-pass", quiet=quiet)
     _git_ok(
         ["merge", "--ff-only", full_sha],
         main,
         LandState.MERGE_FAILED,
         "fast-forward merge failed; nothing was pushed",
     )
+    _land_note(f"merged {full_sha[:7]}", quiet=quiet)
     _git_ok(["push", "origin", target], main, LandState.PUSH_FAILED, "git push failed")
+    _land_note("pushed", quiet=quiet)
     _run_work_tracker_step(tools, ["review", slug], LandState.REVIEW_FAILED)
     _run_work_tracker_step(tools, ["approve", slug], LandState.APPROVE_FAILED)
+    _land_note("approved", quiet=quiet)
     _delete_foreman_artifacts(tools, slug)
     if not _provenance_verified(worktree_path, main):
         _fail(
@@ -571,6 +580,7 @@ def land(
         LandState.BRANCH_DELETE_FAILED,
         "git branch -d failed",
     )
+    _land_note("worktree removed", quiet=quiet)
     close = _run_tool(
         tools.herdr, ["close", agent, "--expect-pane", pane], capture=True
     )
@@ -580,6 +590,7 @@ def land(
             f"herdr close failed: {close.stderr.strip() or close.stdout.strip()}",
             LandState.CLOSE_FAILED,
         )
+    _land_note("tab closed", quiet=quiet)
 
 
 def _inside_copy(copy: Path, rel: str, *, require_file: bool = False) -> Path:
@@ -775,6 +786,7 @@ def cmd_land(args: argparse.Namespace) -> None:
         verifier_token_file=args.verifier_token_file,
         evidence=list(args.evidence or []),
         worktree=Path(args.worktree) if args.worktree else None,
+        quiet=getattr(args, "quiet", False),
     )
 
 

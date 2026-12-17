@@ -616,7 +616,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
 - Public functions:
   - `default_tool_paths() -> ToolPaths`
   - `foreman_dir() -> Path`
-  - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
+  - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None, quiet: bool = False) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
   - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_land`, `cmd_mutants`

@@ -337,6 +337,61 @@ def test_full_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert calls[0] == ["close", "atk-x", "--expect-pane", "pane-1"]
 
 
+@pytest.mark.allow_real_subprocess
+def test_land_step_records_and_quiet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture,
+) -> None:
+    """Guard: a successful landing names each completed step on stderr in
+    order, and --quiet suppresses the records after full completion."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    # Pass a short sha so the marker must use the resolved commit, not the
+    # caller's argument.
+    foreman_land.land(**_land_kwargs(repo, worktree, sha[:6], tmp_path))
+    captured = capsys.readouterr()
+    records = [
+        line.split(maxsplit=1)[1]
+        for line in captured.err.splitlines()
+        if line.startswith("[land] ")
+    ]
+    assert records == [
+        "gate-pass",
+        f"merged {sha[:7]}",
+        "pushed",
+        "approved",
+        "worktree removed",
+        "tab closed",
+    ]
+    assert "[land]" not in captured.out
+
+    quiet_repo, _quiet_bare = _init_repo(tmp_path / "quiet-repo")
+    quiet_worktree, quiet_sha = _add_worktree(quiet_repo, "atk-x")
+    foreman_land.land(
+        **_land_kwargs(quiet_repo, quiet_worktree, quiet_sha, tmp_path, quiet=True)
+    )
+    quiet_captured = capsys.readouterr()
+    # The quiet run really landed, so zero records is suppression, not an
+    # early refusal; the loud run above is the positive control.
+    assert _rev(quiet_repo, "main") == quiet_sha
+    assert not quiet_worktree.exists()
+    assert "[land]" not in quiet_captured.err
+    assert "[land]" not in quiet_captured.out
+
+    cli_args = [
+        "land", "atk-x", "--sha", "x", "--agent", "a", "--pane", "p",
+        "--coverage", "c", "--verifier-token-file", "t",
+    ]
+    parser = foreman_land.build_parser()
+    forwarded: dict = {}
+    monkeypatch.setattr(foreman_land, "land", lambda **kw: forwarded.update(kw))
+    foreman_land.cmd_land(parser.parse_args([*cli_args, "-q"]))
+    assert forwarded["quiet"] is True
+    foreman_land.cmd_land(parser.parse_args(cli_args))
+    assert forwarded["quiet"] is False
+
+
 def _mutants_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     repo, _bare = _init_repo(tmp_path / "repo")
     worktree, sha = _add_worktree(repo, "atk-x")
