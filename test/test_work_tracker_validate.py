@@ -17,8 +17,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+import agent_toolkit_paths  # noqa: E402
 import work_tracker  # noqa: E402
 import migration_lock  # noqa: E402
+from pytest_shim import pytest  # noqa: E402
 
 from test_work_tracker import BacklogFixture, _args, make_item  # noqa: E402
 
@@ -90,6 +92,38 @@ class ValidateStoreTestCase(BacklogFixture):
         with self.assertRaises(SystemExit) as ctx:
             self._run_validate()
         self.assertEqual(ctx.exception.code, 1)
+
+    @pytest.mark.regression(
+        "validate-reuses-grill-scan-sessions",
+        "failure_contract.DeclaredResult: 1",
+    )
+    def test_validate_delegates_grill_store_classification(self):
+        self.write_items([make_item("task-a")])
+        grill_dir = agent_toolkit_paths.path_for("decisions")
+        grill_dir.mkdir(parents=True, exist_ok=True)
+        (grill_dir / "good-session.json").write_text(
+            '{"schema_version": 1, "decisions": []}'
+        )
+        (grill_dir / "probe-results.json").write_text('[{"probe": true}]')
+        (grill_dir / "stray-object.json").write_text('{"schema_version": 99}')
+        err = io.StringIO()
+        with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
+            work_tracker.cmd_validate(_args())
+        for ignored in ("probe-results", "stray-object", "good-session"):
+            self.assertNotIn(ignored, err.getvalue())
+        (grill_dir / "broken-session.json").write_text("{not json")
+        (grill_dir / "My Session.json").write_text(
+            '{"schema_version": 1, "decisions": []}'
+        )
+        err = io.StringIO()
+        with patch("sys.stdout", io.StringIO()), patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as ctx:
+                work_tracker.cmd_validate(_args())
+        self.assertEqual(ctx.exception.code, 1)
+        for named in ("broken-session", "My Session"):
+            self.assertIn(named, err.getvalue())
+        for ignored in ("probe-results", "stray-object", "good-session"):
+            self.assertNotIn(ignored, err.getvalue())
 
     def test_validate_succeeds_under_exclusive_migration_lock(self):
         # The migrator holds the migration lock exclusively; the validator

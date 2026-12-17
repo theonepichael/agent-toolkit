@@ -3508,25 +3508,15 @@ def _validate_out_of_scope_store() -> list[str]:
 def _validate_grill_sessions() -> list[str]:
     """List and schema-check every grill decision session as a pure read.
 
-    Mirrors :func:`grill.all_sessions`'s tolerant bulk scan: a file whose
-    stem is not a session slug is not a session and is skipped; a file that
-    is a session slug but fails to parse or carries the wrong schema is a
-    genuine defect and is reported.
+    Classification goes through :func:`grill.scan_sessions`, so an entry in
+    the store is reported only when that shared rule classifies it as
+    damaged.
     """
     import grill as _grill
 
-    problems: list[str] = []
     base = Path(agent_toolkit_paths.path_for("decisions"))
-    if not base.exists():
-        return problems
-    for path in sorted(base.glob("*.json")):
-        if not _grill.ID_RE.match(path.stem):
-            continue
-        try:
-            _grill.open_session(path.stem, data_dir=base)
-        except _grill.GrillSessionError as e:
-            problems.append(f"grill session {path.stem}: {e}")
-    return problems
+    scan = _grill.scan_sessions(data_dir=base)
+    return [f"grill session {path.stem}: {reason}" for path, reason in scan["damaged"]]
 
 
 def _validate_ticket_batches() -> list[str]:
