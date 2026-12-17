@@ -5,8 +5,10 @@ convergence judgment all require LLM reasoning and live in prose instructions,
 not here.
 
 Described by: templates/adversarial_review.md.tmpl, the canonical body template
-gen_adversarial_review.py generates the five adversarial-review skill/command copies
-from (claude/commands/adversarial-review.md and its four siblings). Changing this
+gen_adversarial_review.py generates the eight adversarial-review skill/command
+copies from (claude/commands/adversarial-review.md, pi/prompts/adversarial-review.md,
+opencode/command/adversarial-review.md and the five per-harness
+skills/adversarial-review/SKILL.md copies). Changing this
 script's flags, env vars, or their behavior? Re-read
 templates/adversarial_review.md.tmpl and this file's docstring together before
 committing — INTERFACES.md's entry for this module is generated from the
@@ -346,26 +348,34 @@ a realistic example — suppressed by --quiet. The run still proceeds with the
 backend's default model. See README.md's "What you supply vs. what the
 toolkit creates" section for the full supplied-vs-created contract.
 
-Failure contract (review): every exit-1 failure ends with two stderr lines, a
-  recovery step and then one machine-readable outcome:
+Failure contract: every failure of this script (argument parsing, setup, and
+every subcommand except the internal ``panel-worker``, whose parent reads its
+stderr verbatim) ends stderr with two footer lines, a recovery step and then
+one machine-readable state:
     [adversarial_review] next: <what the calling agent should do>
     [adversarial_review] fallback=<outcome>   or   reason=<outcome>
-  Only ``fallback=eligible-exhausted`` (every eligible backend was dispatched
-  and failed) and ``fallback=no-backend`` (none installed, or no forced one is)
-  let a caller use its own fallback reviewer. ``reason=<outcome>`` names any
-  other failure, and ``reason=unclassified`` one nothing classified. A backend
-  that was held back (payload size, quota cooldown, quarantine) outranks real
-  failures elsewhere, because it could still answer. The outcomes are
-  :class:`ReviewOutcome`. Marker-like text inside vendor or error detail is
-  redacted. Usage errors (exit 2) print no outcome line; a migration-lock
-  refusal (exit 75) prints a ``reason=migration-lock`` or
-  ``reason=lock-unusable`` footer (never ``fallback=``), so neither permits a
-  fallback.
+  Only ``review`` outcomes ``fallback=eligible-exhausted`` (every eligible
+  backend was dispatched and failed) and ``fallback=no-backend`` (none
+  installed, or no forced one is) let a caller use its own fallback reviewer;
+  ``--diff`` reviews keep ``fallback=eligible-exhausted``, while a plan review
+  whose typed cause names one retry reports ``reason=tool-denied``, ``timeout``
+  or ``timeout-ceiling`` instead. Every other failure uses
+  ``reason=<state>`` (``reason=usage`` for argument errors, exit 2; a
+  migration-lock refusal exits 75 with ``reason=migration-lock`` or
+  ``reason=lock-unusable``), and ``reason=unclassified`` names one nothing
+  classified. A backend held back (payload size, quota cooldown, quarantine)
+  outranks a real failure elsewhere, because it could still answer. The states
+  are :class:`ReviewOutcome` plus the shared :class:`failure_contract.SharedState`.
+  Marker-like text inside vendor or error detail is redacted. Declared results
+  (``probe``'s valid unhealthy report, exit 1; ``check-notes``' statuses, exit
+  0) print no footer.
 
-Exit codes: 0 success; 1 any failure (no backend available, all backends failed,
-bad --focus-file, unknown subcommand, --diff with an empty staged diff or a
-plan argument, neither a plan nor --diff, --spec without --diff or naming a
-missing, unreadable or blank file).
+Exit codes: 0 success or ``--help``; 1 any failure and ``probe``'s declared
+unhealthy report (no backend available, all backends failed, bad
+--focus-file, missing subcommand, --diff with an empty staged diff or a plan
+argument, neither a plan nor --diff, --spec without --diff or naming a
+missing, unreadable or blank file); 2 argument-usage error with a footer;
+75 migration-lock refusal.
 
 Requires Python 3.12+.
 """
@@ -513,7 +523,7 @@ class ReviewResult:
 
 
 class ReviewOutcome(StrEnum):
-    """Why ``review`` produced no critique: the closed set behind its last line.
+    """Failure states behind this script's footer lines across its subcommands.
 
     Only the two :data:`FALLBACK_OUTCOMES` let a caller with its own fallback
     reviewer use it. Every member needs a recovery step in
@@ -523,6 +533,12 @@ class ReviewOutcome(StrEnum):
 
     ELIGIBLE_EXHAUSTED = "eligible-exhausted"
     NO_BACKEND = "no-backend"
+    TOOL_DENIED = "tool-denied"
+    TIMEOUT = "timeout"
+    TIMEOUT_CEILING = "timeout-ceiling"
+    NOTES_MISSING = "notes-missing"
+    PANEL_FAILED = "panel-failed"
+    PANEL_NO_BACKEND = "panel-no-backend"
     INVALID_REQUEST = "invalid-request"
     EMPTY_DIFF = "empty-diff"
     GIT_FAILED = "git-failed"
@@ -549,9 +565,27 @@ _FALLBACK_ADVICE = (
     "review-diff may use its same-model fallback now; any other caller follows "
     "its own steps for a failed review"
 )
-_OUTCOME_ADVICE: dict[ReviewOutcome, str] = {
+_OUTCOME_ADVICE: dict[ReviewOutcome | failure_contract.SharedState, str] = {
     ReviewOutcome.ELIGIBLE_EXHAUSTED: _FALLBACK_ADVICE,
     ReviewOutcome.NO_BACKEND: _FALLBACK_ADVICE,
+    ReviewOutcome.TOOL_DENIED: (
+        "rerun once with --text-only and tell the user the critique could not "
+        "read the code; never loosen the backend's permissions"
+    ),
+    ReviewOutcome.TIMEOUT: "raise the timeout limit named above and retry once",
+    ReviewOutcome.TIMEOUT_CEILING: "narrow or split the plan and retry once",
+    ReviewOutcome.NOTES_MISSING: (
+        "report which path is missing above; ask the user before writing a "
+        "missing artifact or notes file, then rerun"
+    ),
+    ReviewOutcome.PANEL_FAILED: (
+        "report that the panel produced no result; run probe to check "
+        "per-model health before retrying, and never loosen permissions"
+    ),
+    ReviewOutcome.PANEL_NO_BACKEND: (
+        "install an eligible backend (run detect to see what is present) or "
+        "name installed ones with --backends, then rerun"
+    ),
     ReviewOutcome.INVALID_REQUEST: "correct the argument named above and rerun",
     ReviewOutcome.EMPTY_DIFF: "stage the intended changes, or widen --diff-path, "
     "and rerun",
@@ -560,21 +594,30 @@ _OUTCOME_ADVICE: dict[ReviewOutcome, str] = {
     ReviewOutcome.RUN_STATE: "repair the run-counter directory as described above "
     "and rerun",
     ReviewOutcome.ROUND_CAP: "stop reviewing this run and report the last critique",
-    ReviewOutcome.OUTPUT_LOCKED: "rerun with stdout in its own file (mktemp)",
+    ReviewOutcome.OUTPUT_LOCKED: (
+        "rerun with its output in its own file (mktemp); for a panel, pass a "
+        "fresh --transcript path"
+    ),
     ReviewOutcome.PAYLOAD_SIZE: "split the input and rerun each part: --diff-path "
     "groups for a diff, a trimmed plan otherwise",
-    ReviewOutcome.QUOTA_COOLDOWN: "report that no review ran; do not wait, the "
-    "user can rerun once the cooldown expires",
+    ReviewOutcome.QUOTA_COOLDOWN: "report that the run produced no result; do not "
+    "wait, the user can rerun once the cooldown expires",
     ReviewOutcome.QUARANTINED: "rerun in a fresh process; the quarantine does not "
     "outlive this one",
-    ReviewOutcome.ISOLATION: "fix the isolation problem named above, or report that "
-    "no review ran; never loosen the backend's permissions",
+    ReviewOutcome.ISOLATION: (
+        "fix the backend isolation problem (run detect for the reason, with "
+        "--mode grounded for a grounded run), or report that the run produced "
+        "no result; never loosen the backend's permissions"
+    ),
     ReviewOutcome.IMAGE_CAPABILITY: "install or name a backend that accepts images",
     ReviewOutcome.AUTHOR_FAMILY: "ask the user to configure a model of another "
-    "family, or report that no review ran",
+    "family, or report that the run produced no result",
     ReviewOutcome.EXCLUDED: "drop an --exclude-backend and rerun",
     ReviewOutcome.INTERRUPTED: "rerun if the interruption was not deliberate",
-    ReviewOutcome.UNCLASSIFIED: "report the error above; no review ran",
+    ReviewOutcome.UNCLASSIFIED: "report the error above; no result was produced",
+    failure_contract.SharedState.USAGE: (
+        "run it with --help, correct the arguments, then rerun"
+    ),
 }
 
 
@@ -700,7 +743,10 @@ def _log_quota_cooldown_skip(
         )
     except Exception as exc_log:  # noqa: BLE001 — telemetry never raises
         print(
-            f"[adversarial_review] quota cooldown skip logging failed: {exc_log}",
+            failure_contract.redact_markers(
+                f"[adversarial_review] quota cooldown skip logging failed: {exc_log}",
+                "adversarial_review",
+            ),
             file=sys.stderr,
         )
 
@@ -742,7 +788,13 @@ def _log_pool_skip(
         )
         llm_backends._pending_fallback_reason = "pool_skip"
     except Exception as exc_log:  # noqa: BLE001 — telemetry must never raise
-        print(f"[adversarial_review] skip logging failed: {exc_log}", file=sys.stderr)
+        print(
+            failure_contract.redact_markers(
+                f"[adversarial_review] skip logging failed: {exc_log}",
+                "adversarial_review",
+            ),
+            file=sys.stderr,
+        )
 
 
 class AllBackendsFailedError(BackendError):
@@ -1514,7 +1566,8 @@ def die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoR
     """Print an error to stderr, prefixed for this script, and exit with status 1.
 
     ``outcome`` is printed by :func:`failure_contract.run_command`, which wraps
-    ``cmd_review``; the other subcommands have no fallback contract.
+    the CLI entry point for every subcommand except the internal
+    ``panel-worker``.
     """
     print(
         failure_contract.redact_markers(
@@ -2180,8 +2233,11 @@ def _record_failures_best_effort(
         _record_failed_round(key, failed, failed_slots)
     except OSError as exc:
         print(
-            f"[adversarial_review] warning: could not record this round's failed "
-            f"backends ({exc}); a later round may front them again",
+            failure_contract.redact_markers(
+                f"[adversarial_review] warning: could not record this round's failed "
+                f"backends ({exc}); a later round may front them again",
+                "adversarial_review",
+            ),
             file=sys.stderr,
         )
 
@@ -2912,13 +2968,17 @@ def cmd_probe(args: argparse.Namespace) -> None:
     quarantines, and never mutates configuration — it reports; the pool itself
     is the user's to edit. Probe calls are logged to backend_calls.jsonl like
     any other backend call.
+
+    The JSON report is a declared result: an unavailable model exits 1 with no
+    footer. A configuration error (malformed family aliases) exits 1 with a
+    ``reason=config-error`` footer.
     """
     try:
         aliases = _family_aliases()
     except ReviewError as exc:
         # A configuration error, not a traceback: this is the command the user
         # runs to diagnose a pool, so its own diagnostics must stay readable.
-        die(str(exc))
+        die(str(exc), outcome=exc.outcome)
     if args.backend:
         backends = list(args.backend)
     else:
@@ -2941,9 +3001,12 @@ def cmd_probe(args: argparse.Namespace) -> None:
                 # stderr.
                 flat = " ".join(reason.split())
                 print(
-                    f"[adversarial_review] warning: cannot read {backend}'s CLI "
-                    f"version ({flat}) — an outdated CLI can look like a "
-                    f"model outage",
+                    failure_contract.redact_markers(
+                        f"[adversarial_review] warning: cannot read {backend}'s CLI "
+                        f"version ({flat}) — an outdated CLI can look like a "
+                        f"model outage",
+                        "adversarial_review",
+                    ),
                     file=sys.stderr,
                 )
         binary, version = found[backend]
@@ -2976,9 +3039,14 @@ def cmd_probe(args: argparse.Namespace) -> None:
     print(json.dumps({"probes": probes}, indent=2))
     if not getattr(args, "quiet", False):
         for warning in _shared_family_warnings():
-            print(f"[adversarial_review] warning: {warning}", file=sys.stderr)
+            print(
+                failure_contract.redact_markers(
+                    f"[adversarial_review] warning: {warning}", "adversarial_review"
+                ),
+                file=sys.stderr,
+            )
     if not healthy:
-        sys.exit(1)
+        raise failure_contract.DeclaredResult(1)
 
 
 def rotation_order(
@@ -3391,6 +3459,10 @@ def review_plan(
     # The two facts the final outcome needs that no list above records.
     dispatched = False
     pool_quarantined = False
+    # Typed retry causes recorded per attempt; never derived from error text.
+    saw_tool_denied = False
+    saw_timeout = False
+    saw_timeout_ceiling = False
 
     # A diff is code, not a plan: its context lines can look like the
     # review-debris headings sanitize_plan_text strips, so leave it whole.
@@ -3580,6 +3652,7 @@ def review_plan(
                             default=_default_timeout_for(backend, mode),
                         )
                         if effective >= _MAX_BACKEND_TIMEOUT_SECONDS:
+                            saw_timeout_ceiling = True
                             if mode == "grounded":
                                 if request.diff:
                                     hint = (
@@ -3601,6 +3674,7 @@ def review_plan(
                                     "ceiling — retry with a split or trimmed plan"
                                 )
                         else:
+                            saw_timeout = True
                             hint = (
                                 f" — raise ADVERSARIAL_REVIEW_{backend.upper()}_TIMEOUT_SECONDS "
                                 f"(currently {effective}s, hard ceiling "
@@ -3609,6 +3683,7 @@ def review_plan(
                             if mode == "grounded":
                                 hint += " (a grounded, codebase-reading review)"
                 if isinstance(exc, llm_backends.BackendToolPermissionDeniedError):
+                    saw_tool_denied = True
                     # A grounded run whose tool use was auto-denied produced no
                     # output. llm_backends already stripped the backend's own
                     # dangerous --dangerously-skip-permissions hint (it would
@@ -3778,6 +3853,16 @@ def review_plan(
         ),
         ReviewOutcome.NO_BACKEND,
     )
+    # A plan review that would otherwise be eligible-exhausted names the one
+    # retry its recorded typed causes call for; a --diff review keeps the
+    # fallback outcome review-diff relies on.
+    if outcome is ReviewOutcome.ELIGIBLE_EXHAUSTED and not request.diff:
+        if saw_tool_denied:
+            outcome = ReviewOutcome.TOOL_DENIED
+        elif saw_timeout:
+            outcome = ReviewOutcome.TIMEOUT
+        elif saw_timeout_ceiling:
+            outcome = ReviewOutcome.TIMEOUT_CEILING
     raise AllBackendsFailedError(
         ("all backends failed — " if dispatched else "no backend could be tried — ")
         + "; ".join(failures),
@@ -4090,8 +4175,11 @@ def _run_review(args: argparse.Namespace) -> None:
             # failure would cost a real backend call. Say what was not
             # recorded and still print it.
             print(
-                f"[adversarial_review] warning: could not record this round "
-                f"({exc}); the round cap and backend rotation did not see it",
+                failure_contract.redact_markers(
+                    f"[adversarial_review] warning: could not record this round "
+                    f"({exc}); the round cap and backend rotation did not see it",
+                    "adversarial_review",
+                ),
                 file=sys.stderr,
             )
     for notice in result.notices:
@@ -4199,29 +4287,18 @@ _BACKEND_NAME_RE = re.compile(
 
 
 def cmd_review(args: argparse.Namespace) -> None:
-    """Handle ``review``, ending every failure with one classified outcome line.
+    """Handle ``review``: run one review, classifying its failures.
 
-    Runs one review and classifies each failure (via ``die``, which raises
-    ``failure_contract.FailureExit``); :func:`failure_contract.run_command`
-    wraps this command at the CLI boundary and prints the single orchestration
-    marker. Anything not classified below it, including an unexpected
-    exception, comes out as ``reason=unclassified`` so a caller can never read
-    it as permission to fall back.
+    Failures classify via ``die`` (which raises
+    ``failure_contract.FailureExit``); the CLI wrapper in :func:`main` prints
+    the single footer. Anything not classified below it, including an
+    unexpected exception, comes out as ``reason=unclassified`` so a caller can
+    never read it as permission to fall back.
     """
-
-    def _run() -> None:
-        try:
-            _run_review(args)
-        except llm_backends.IsolationError as exc:
-            die(str(exc), outcome=ReviewOutcome.ISOLATION)
-
-    failure_contract.run_command(
-        "adversarial_review",
-        _run,
-        advice=_OUTCOME_ADVICE,
-        fallback_states=FALLBACK_OUTCOMES,
-        passthrough=(migration_lock.MigrationLockBusy,),
-    )
+    try:
+        _run_review(args)
+    except llm_backends.IsolationError as exc:
+        die(str(exc), outcome=ReviewOutcome.ISOLATION)
 
 
 def _redact_backend_identity(text: str) -> str:
@@ -4547,11 +4624,17 @@ def _open_transcript(path: Path) -> tuple[TextIO, int]:
     try:
         stream = path.open("a", encoding="utf-8")
     except OSError as exc:
-        die(f"cannot open transcript {path}: {exc}")
+        die(
+            f"cannot open transcript {path}: {exc}",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     fd = _lock_output_file(stream)
     if fd is None:
         stream.close()
-        die(f"cannot lock transcript {path}: not a regular file or flock unavailable")
+        die(
+            f"cannot lock transcript {path}: not a regular file or flock unavailable",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     return stream, fd
 
 
@@ -4564,6 +4647,8 @@ def _append_transcript(stream: TextIO, text: str) -> None:
 
 class PanelError(ReviewError):
     """Panel-level failure: fewer than 2 usable backends, or no synthesis."""
+
+    outcome = ReviewOutcome.UNCLASSIFIED
 
 
 def _spawn_worker(
@@ -4898,9 +4983,12 @@ def _preflight_model_failures(
                 else "no model catalogue is published"
             )
             print(
-                f"[adversarial_review] {label}: configured model {model!r} cannot "
-                f"be verified ({unread}) — run the probe action with "
-                f"backend={backend} to check it",
+                failure_contract.redact_markers(
+                    f"[adversarial_review] {label}: configured model {model!r} cannot "
+                    f"be verified ({unread}) — run the probe action with "
+                    f"backend={backend} to check it",
+                    "adversarial_review",
+                ),
                 file=sys.stderr,
             )
             continue
@@ -4926,7 +5014,10 @@ def _preflight_model_failures(
         else:
             continue
         print(
-            f"[adversarial_review] {label} — round 1 (position): {reason}",
+            failure_contract.redact_markers(
+                f"[adversarial_review] {label} — round 1 (position): {reason}",
+                "adversarial_review",
+            ),
             file=sys.stderr,
         )
         rejected.append((slot, reason))
@@ -5227,7 +5318,7 @@ def run_panel(
     try:
         _refuse_routing_mode_author(author_model)
     except ReviewError as exc:
-        raise PanelError(str(exc)) from exc
+        raise PanelError(str(exc), outcome=exc.outcome) from exc
 
     report = llm_backends.eligibility_report(
         mode=mode, target_dir=target_dir if mode == "grounded" else None
@@ -5241,7 +5332,7 @@ def run_panel(
     try:
         aliases = _family_aliases()
     except ReviewError as exc:
-        raise PanelError(str(exc)) from exc
+        raise PanelError(str(exc), outcome=exc.outcome) from exc
     author_family = _family_of(author_model, aliases)
 
     if backends is None:
@@ -5262,6 +5353,27 @@ def run_panel(
         candidates = [b for b in usable if b not in cooled]
         chosen = _panel_slots(candidates, author_family, aliases, one_per_backend=False)
         if len(chosen) < 2:
+            present = [b for b in BACKEND_PRIORITY if report.get(b, {}).get("present")]
+            all_usable_slots = _panel_slots(
+                usable, None, aliases, one_per_backend=False
+            )
+            author_filtered_slots = _panel_slots(
+                usable, author_family, aliases, one_per_backend=False
+            )
+            if not present:
+                roster_outcome = ReviewOutcome.PANEL_NO_BACKEND
+            elif (
+                author_family is not None
+                and len(all_usable_slots) >= 2
+                and len(author_filtered_slots) < 2
+            ):
+                roster_outcome = ReviewOutcome.AUTHOR_FAMILY
+            elif len(all_usable_slots) >= 2:
+                roster_outcome = ReviewOutcome.QUOTA_COOLDOWN
+            elif any(not _usable(b) for b in present):
+                roster_outcome = ReviewOutcome.ISOLATION
+            else:
+                roster_outcome = ReviewOutcome.CONFIG_ERROR
             found = _panel_families(chosen, aliases)
             excluded = (
                 f" after excluding the author's family {author_family!r}"
@@ -5278,7 +5390,8 @@ def run_panel(
                     for b in BACKEND_PRIORITY
                     if b in _POOL_ENV_VARS
                 )
-                + f") or correct the family guess with {FAMILY_ALIASES_ENV}"
+                + f") or correct the family guess with {FAMILY_ALIASES_ENV}",
+                outcome=roster_outcome,
             )
         slots = chosen
     else:
@@ -5305,6 +5418,28 @@ def run_panel(
                 for backend in dict.fromkeys(named)
                 if backend not in {slot[0] for slot in kept}
             ]
+            uncooled_kept = _panel_slots(
+                backends, author_family, aliases, one_per_backend=True
+            )
+            kept_without_author = _panel_slots(
+                backends, None, aliases, one_per_backend=True
+            )
+            quarantined_any = any(
+                not _attempts_for(backend, None) for backend in dict.fromkeys(backends)
+            )
+            author_caused = author_family is not None and len(kept_without_author) >= 2
+            if len(dict.fromkeys(backends)) < 2:
+                roster_outcome = ReviewOutcome.INVALID_REQUEST
+            elif cooled_backends and len(uncooled_kept) >= 2:
+                roster_outcome = ReviewOutcome.QUOTA_COOLDOWN
+            elif author_caused:
+                roster_outcome = ReviewOutcome.AUTHOR_FAMILY
+            elif cooled_backends:
+                roster_outcome = ReviewOutcome.QUOTA_COOLDOWN
+            elif quarantined_any:
+                roster_outcome = ReviewOutcome.QUARANTINED
+            else:
+                roster_outcome = ReviewOutcome.INVALID_REQUEST
             reason = (
                 f" --author-model excluded {', '.join(dropped)} (family "
                 f"{author_family!r})"
@@ -5318,12 +5453,15 @@ def run_panel(
                     + ", ".join(cooled_backends)
                 )
             raise PanelError(
-                "panel needs at least 2 panelists — " + (reason or "no panelists left")
+                "panel needs at least 2 panelists — " + (reason or "no panelists left"),
+                outcome=roster_outcome,
             )
         slots = kept
     labels = _panel_slot_labels(slots)
 
     eligible: list[PanelSlot] = []
+    ineligible_present = False
+    not_installed = False
     for slot in slots:
         if llm_backends._quota_cooldown_remaining_seconds(slot[0]) > 0:
             failures.append(f"{labels[slot]} — round 1 (position): quota cooldown")
@@ -5332,13 +5470,24 @@ def run_panel(
             eligible.append(slot)
         else:
             entry = report.get(slot[0], {})
+            if entry.get("present"):
+                ineligible_present = True
+            else:
+                not_installed = True
             failures.append(
                 f"{labels[slot]} — round 1 (position): not eligible — "
                 f"{entry.get('reason', 'unknown')}"
             )
     if len(eligible) < 2:
+        if ineligible_present:
+            usable_outcome = ReviewOutcome.ISOLATION
+        elif not_installed:
+            usable_outcome = ReviewOutcome.PANEL_NO_BACKEND
+        else:
+            usable_outcome = ReviewOutcome.QUOTA_COOLDOWN
         raise PanelError(
-            "panel needs at least 2 usable panelists — " + "; ".join(failures)
+            "panel needs at least 2 usable panelists — " + "; ".join(failures),
+            outcome=usable_outcome,
         )
 
     brief, _bytes_saved = sanitize_plan_text(plan_text)
@@ -5373,7 +5522,10 @@ def run_panel(
         brief, raw_brief=plan_text, budget_bytes=inline_budget
     )
     for notice in inline_notices:
-        print(notice, file=sys.stderr)
+        print(
+            failure_contract.redact_markers(notice, "adversarial_review"),
+            file=sys.stderr,
+        )
     round1_prompt = _panel_round1_prompt(
         round1_brief, focus_hints, grounded=(mode == "grounded"), n=len(eligible)
     )
@@ -5414,8 +5566,14 @@ def run_panel(
                 continue
             ready.append(slot)
         if len(ready) < 2:
+            ready_outcome = (
+                ReviewOutcome.CONFIG_ERROR
+                if rejected_reasons
+                else ReviewOutcome.PAYLOAD_SIZE
+            )
             raise PanelError(
-                "fewer than 2 panelists can run round 1 — " + "; ".join(failures)
+                "fewer than 2 panelists can run round 1 — " + "; ".join(failures),
+                outcome=ready_outcome,
             )
         for slot in ready:
             proc = _spawn_worker(
@@ -5444,7 +5602,8 @@ def run_panel(
         if len(survivors) < 2:
             raise PanelError(
                 "fewer than 2 panelists produced a round-1 position — "
-                + "; ".join(failures)
+                + "; ".join(failures),
+                outcome=ReviewOutcome.PANEL_FAILED,
             )
 
         _append_transcript(stream, "## Round 2: cross-examination\n")
@@ -5480,7 +5639,10 @@ def run_panel(
                 f"{labels[synthesizer]} — round 2 (synthesis): prompt exceeds "
                 "payload limit"
             )
-            raise PanelError("synthesizer prompt exceeds payload limit")
+            raise PanelError(
+                "synthesizer prompt exceeds payload limit",
+                outcome=ReviewOutcome.PAYLOAD_SIZE,
+            )
         if round1_dropped:
             failures.append(
                 _elision_notice(
@@ -5645,7 +5807,9 @@ def run_panel(
             failures.append(
                 f"{labels[synthesizer]} — round 2 (synthesis): no summary produced"
             )
-            raise PanelError("no synthesis produced")
+            raise PanelError(
+                "no synthesis produced", outcome=ReviewOutcome.PANEL_FAILED
+            )
 
         if failures:
             _append_transcript(
@@ -5673,12 +5837,20 @@ def run_panel(
 
 
 def cmd_panel(args: argparse.Namespace) -> None:
-    """Handle ``panel``: thin argv adapter over :func:`run_panel`."""
+    """Handle ``panel``: thin argv adapter over :func:`run_panel`.
+
+    Argument and panel failures classify through ``die`` and end in the
+    script's one failure footer; a successful panel prints the summary and any
+    redacted failure diagnostics without a footer.
+    """
     # rename-transition: remove after the clean-break renames
     _runs_dir()  # exits while the pre-release-8 run counters are unmoved
     plan_arg = getattr(args, "plan", None)
     if plan_arg is None:
-        die("panel needs a <plan-file-or-text> argument")
+        die(
+            "panel needs a <plan-file-or-text> argument",
+            outcome=ReviewOutcome.INVALID_REQUEST,
+        )
     backends = list(getattr(args, "backends", None) or [])
     seen: set[str] = set()
     unique: list[str] = []
@@ -5690,7 +5862,8 @@ def cmd_panel(args: argparse.Namespace) -> None:
     if unknown:
         die(
             f"--backends: unknown backend {', '.join(unknown)} "
-            f"(known: {', '.join(BACKEND_PRIORITY)})"
+            f"(known: {', '.join(BACKEND_PRIORITY)})",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     # An explicit --backends list keeps its pre-slot meaning: those backends,
     # each on its own configured model, one panelist each. Only the default
@@ -5700,7 +5873,8 @@ def cmd_panel(args: argparse.Namespace) -> None:
     if unique and len(unique) < 2:
         die(
             "--backends needs at least 2 distinct backends; omit it entirely to "
-            "seat one panelist per distinct model family instead"
+            "seat one panelist per distinct model family instead",
+            outcome=ReviewOutcome.INVALID_REQUEST,
         )
     roster: list[str] | None = unique or None
     plan_text = resolve_plan_text(plan_arg)
@@ -5708,7 +5882,10 @@ def cmd_panel(args: argparse.Namespace) -> None:
     if getattr(args, "focus_file", None):
         focus_path = Path(args.focus_file).expanduser()
         if not focus_path.is_file():
-            die(f"--focus-file not found: {focus_path}")
+            die(
+                f"--focus-file not found: {focus_path}",
+                outcome=ReviewOutcome.INVALID_REQUEST,
+            )
         focus_hints = focus_path.read_text(encoding="utf-8")
     target_dir = (getattr(args, "dir", None) or Path.cwd()).resolve()
     transcript_arg = getattr(args, "transcript", None)
@@ -5722,7 +5899,10 @@ def cmd_panel(args: argparse.Namespace) -> None:
     allow_extra = getattr(args, "allow_extra_round", False)
     if key is not None and not allow_extra:
         _refuse_if_cap_reached(key)
-    print(f"transcript: {transcript_path}")
+    print(
+        "transcript: "
+        + failure_contract.redact_markers(str(transcript_path), "adversarial_review")
+    )
     try:
         summary, failures = run_panel(
             plan_text,
@@ -5734,16 +5914,21 @@ def cmd_panel(args: argparse.Namespace) -> None:
             author_model=getattr(args, "author_model", None),
         )
     except PanelError as exc:
-        die(str(exc))
+        die(str(exc), outcome=exc.outcome)
     if key is not None and not allow_extra:
         _record_successful_review(key)
     print(summary)
     if failures:
         print("\nFailures:")
         for line in failures:
-            print(f"- {line}")
+            print("- " + failure_contract.redact_markers(line, "adversarial_review"))
     for line in failures:
-        print(f"[adversarial_review] {line}", file=sys.stderr)
+        print(
+            failure_contract.redact_markers(
+                f"[adversarial_review] {line}", "adversarial_review"
+            ),
+            file=sys.stderr,
+        )
 
 
 def cmd_panel_worker(args: argparse.Namespace) -> None:
@@ -5809,7 +5994,8 @@ def build_parser() -> argparse.ArgumentParser:
     Extracted from :func:`main` so tests can exercise parsing (e.g.
     --model-index validation) without going through sys.argv.
     """
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
+        script="adversarial_review",
         description="one-shot adversarial critique of a plan from a non-Claude backend",
     )
     # --quiet/-v are defined once, on every leaf subcommand parser only
@@ -6101,7 +6287,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "check-notes",
         help="print whether <artifact>'s critique-notes binding is current, "
-        "stale, unbound, missing, or no-artifact (always exit 0)",
+        "stale, unbound, missing, or no-artifact (returned statuses exit 0; "
+        "read errors are unclassified exit 1)",
         parents=[verbosity_parent],
     )
     p.add_argument("artifact", metavar="<artifact>")
@@ -6167,17 +6354,24 @@ def notes_status(artifact: Path) -> str:
 
 
 def cmd_bind_notes(args: argparse.Namespace) -> None:
-    """Handle ``bind-notes``: stamp the notes file, print its path."""
+    """Handle ``bind-notes``: stamp the notes file, print its path.
+
+    A missing artifact or critique-notes file classifies as ``notes-missing``
+    (exit 1 with the failure footer).
+    """
     try:
         notes = bind_notes(Path(args.artifact).expanduser())
     except FileNotFoundError as exc:
-        print(f"[adversarial_review] bind-notes: {exc}", file=sys.stderr)
-        sys.exit(1)
+        die(f"bind-notes: {exc}", outcome=ReviewOutcome.NOTES_MISSING)
     print(notes)
 
 
 def cmd_check_notes(args: argparse.Namespace) -> None:
-    """Handle ``check-notes``: print the binding status, always exit 0."""
+    """Handle ``check-notes``: print the binding status; returned statuses exit 0.
+
+    An unexpected file read failure is handled by the CLI wrapper as
+    ``unclassified`` (exit 1) instead.
+    """
     print(notes_status(Path(args.artifact).expanduser()))
 
 
@@ -6198,9 +6392,8 @@ def ensure_data_dir() -> None:
         _data_dir().mkdir(parents=True, exist_ok=True)
 
 
-@cli_common.timing_span("script", script="adversarial_review")
-def main() -> None:
-    """Register termination handlers, parse argv, and dispatch to a subcommand."""
+def _run_cli() -> None:
+    """Parse argv and dispatch with per-subcommand call attribution."""
     parser = build_parser()
     args = parser.parse_args()
     # Every backend call this invocation makes is attributed to its subcommand
@@ -6211,12 +6404,30 @@ def main() -> None:
     with llm_backends.call_attribution(
         f"adversarial_review:{args.cmd}", getattr(args, "run_id", None)
     ):
-        try:
-            _dispatch_command(parser, args)
-        except migration_lock.MigrationLockBusy as exc:
-            failure_contract.print_migration_lock_refusal(
-                "adversarial_review", str(exc), state=exc.state
+        _dispatch_command(parser, args)
+
+
+@cli_common.timing_span("script", script="adversarial_review")
+def main() -> None:
+    """Register termination handlers, parse argv, and dispatch to a subcommand."""
+    try:
+        if sys.argv[1:2] == ["panel-worker"]:
+            # Internal child: its parent reads stderr verbatim, so it bypasses
+            # the footer wrapper (the pre-existing migration-lock footer is the
+            # one exception). Parsing, attribution and dispatch still run.
+            _run_cli()
+        else:
+            failure_contract.run_command(
+                "adversarial_review",
+                _run_cli,
+                advice=_OUTCOME_ADVICE,
+                fallback_states=FALLBACK_OUTCOMES,
+                passthrough=(migration_lock.MigrationLockBusy,),
             )
+    except migration_lock.MigrationLockBusy as exc:
+        failure_contract.print_migration_lock_refusal(
+            "adversarial_review", str(exc), state=exc.state
+        )
 
 
 def _dispatch_command(
@@ -6251,7 +6462,7 @@ def _dispatch_command(
             dispatch[args.cmd](args)
     else:
         parser.print_help()
-        sys.exit(1)
+        raise failure_contract.FailureExit(1, failure_contract.SharedState.USAGE)
 
 
 if __name__ == "__main__":

@@ -1199,28 +1199,16 @@
       "reason": "Signal-handler exit (128 + signum)."
     },
     {
-      "fingerprint": "sys.exit in cmd_probe",
-      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
-    },
-    {
       "fingerprint": "sys.exit in run_panel._terminate",
       "reason": "Signal-handler exit (128 + signum)."
     },
     {
       "fingerprint": "sys.exit in cmd_panel_worker",
-      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in _dispatch_command",
-      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+      "reason": "Permanent panel-worker exemption: internal child whose stderr its parent reads verbatim."
     },
     {
       "fingerprint": "sys.exit in cmd_panel_worker",
-      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in cmd_bind_notes",
-      "reason": "Legacy exit site frozen by the ratchet; classified when adversarial_review.py adopts the failure contract"
+      "reason": "Permanent panel-worker exemption: internal child whose stderr its parent reads verbatim."
     }
   ],
   "agent-scripts/agy_workspace_trust.py": [

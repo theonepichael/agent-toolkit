@@ -144,12 +144,12 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
     - `--model-index` — pool index this panelist pins, as the parent's slot named it (omitted: the runner's own configured-model resolution)
     - `--text-only` (default: False)
   - `bind-notes <artifact>` — stamp <artifact>'s critique-notes companion with the artifact's content hash
-  - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (always exit 0)
+  - `check-notes <artifact>` — print whether <artifact>'s critique-notes binding is current, stale, unbound, missing, or no-artifact (returned statuses exit 0; read errors are unclassified exit 1)
 - Environment: `ADVERSARIAL_REVIEW_AGY_MODEL`, `ADVERSARIAL_REVIEW_AGY_MODEL_POOL`, `ADVERSARIAL_REVIEW_AGY_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_CODEX_EFFORT`, `ADVERSARIAL_REVIEW_CODEX_MODEL`, `ADVERSARIAL_REVIEW_CODEX_MODEL_POOL`, `ADVERSARIAL_REVIEW_CODEX_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_COPILOT_MODEL`, `ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL`, `ADVERSARIAL_REVIEW_COPILOT_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_FAMILY_ALIASES`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL`, `ADVERSARIAL_REVIEW_OPENCODE_MODEL_POOL`, `ADVERSARIAL_REVIEW_OPENCODE_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_PI_MODEL`, `ADVERSARIAL_REVIEW_PI_MODEL_POOL`, `ADVERSARIAL_REVIEW_PI_TIMEOUT_SECONDS`, `ADVERSARIAL_REVIEW_TIMEOUT_SECONDS`
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
-- Explicit exit codes: `1`
-- Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `output-locked`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `unclassified`
+- Explicit exit codes: `1`, `2`
+- Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `notes-missing`, `output-locked`, `panel-failed`, `panel-no-backend`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `timeout`, `timeout-ceiling`, `tool-denied`, `unclassified`, `usage`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
@@ -163,7 +163,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
 - Public classes:
   - `class ReviewRequest` — One review request for :func:`review_plan`.
   - `class ReviewResult` — A successful critique: the backend used, its response, and diagnostics.
-  - `class ReviewOutcome(StrEnum)` — Why ``review`` produced no critique: the closed set behind its last line.
+  - `class ReviewOutcome(StrEnum)` — Failure states behind this script's footer lines across its subcommands.
 - Public functions:
   - `build_prompt(plan_text: str, focus_hints: str | None, *, grounded: bool = True, diff: bool = False, images: tuple[str, ...] = (), spec_text: str | None = None) -> str` — Build the critique prompt, optionally inserting plan-specific focus hints.
   - `die(msg: str, *, outcome: ReviewOutcome = ReviewOutcome.UNCLASSIFIED) -> NoReturn` — Print an error to stderr, prefixed for this script, and exit with status 1.

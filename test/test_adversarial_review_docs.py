@@ -40,8 +40,8 @@ REQUIRED_MARKERS = (
     "-critique-notes.md",
     # a model the user names must not be overridden by --model-index
     "Pinning a model the user names",
-    # a timeout gets one retry with the per-backend timeout raised
-    "_TIMEOUT_SECONDS",
+    # a failure's footer names the one retry, and the skill follows next: once
+    "follow its `next:` line once",
     # a grounded run denied a tool falls back to text-only, never to
     # loosened permissions
     "never loosen the backend's permissions",

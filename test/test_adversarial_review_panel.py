@@ -530,12 +530,15 @@ class PanelOrchestrationTests(_PanelTestCase):
                 else:
                     yield proc, (slot, role), "reply", ""
 
-        with self.assertRaises(adversarial_review.PanelError):
+        with self.assertRaises(adversarial_review.PanelError) as caught:
             _run_panel(
                 backends=("pi", "codex"),
                 collect=collect,
                 spawned=spawned,
             )
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.PAYLOAD_SIZE
+        )
         round1_spawns = [p for _b, p in spawned if "independent reviewers" in p]
         self.assertEqual(len(round1_spawns), 2)
         # No round-2 call was made: pi's round-1 answer blows the 14000-byte
@@ -1195,13 +1198,16 @@ class PanelOrchestrationTests(_PanelTestCase):
         self.assertIn("boom", text)
 
     def test_fewer_than_two_successful_round1_is_an_error(self) -> None:
-        with self.assertRaises(adversarial_review.PanelError):
+        with self.assertRaises(adversarial_review.PanelError) as caught:
             _run_panel(
                 backends=("codex", "agy"),
                 round1={"codex": "c1"},
                 round1_fail={"agy": "down"},
                 round2={"codex": {"synthesis": "summary"}},
             )
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.PANEL_FAILED
+        )
 
     def test_synthesis_failure_is_recorded_as_the_final_summary(self) -> None:
         def collect(pending):
@@ -1228,6 +1234,9 @@ class PanelOrchestrationTests(_PanelTestCase):
             # this run wrote rather than a stale file's.
             text = ctx.exception.transcript_text
             self.assertEqual(text, transcript.read_text(encoding="utf-8"))
+        self.assertEqual(
+            ctx.exception.outcome, adversarial_review.ReviewOutcome.PANEL_FAILED
+        )
         self.assertIn("### Final summary", text)
         self.assertIn("synthesis boom", text)
         # The synthesizer never cross-examines, so it is never a Panelist entry.
@@ -1244,6 +1253,9 @@ class PanelOrchestrationTests(_PanelTestCase):
         with self.assertRaises(adversarial_review.PanelError) as ctx:
             _run_panel(backends=("codex",))
         self.assertEqual(ctx.exception.transcript_text, "")
+        self.assertEqual(
+            ctx.exception.outcome, adversarial_review.ReviewOutcome.INVALID_REQUEST
+        )
 
     def test_transcript_records_replies_and_failures(self) -> None:
         _, _, text, _ = _run_panel(
@@ -1483,6 +1495,9 @@ class FamilyRosterTests(_PanelTestCase):
         self.assertIn("2 distinct model families", message)
         self.assertIn("found: gpt (copilot)", message)
         self.assertNotIn("gemini", message)
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.CONFIG_ERROR
+        )
 
     def test_author_exclusion_can_leave_too_few_families(self) -> None:
         with self.assertRaises(adversarial_review.PanelError) as caught:
@@ -1493,6 +1508,9 @@ class FamilyRosterTests(_PanelTestCase):
         message = str(caught.exception)
         self.assertIn("after excluding the author's family 'claude'", message)
         self.assertIn("found: gpt (copilot)", message)
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.AUTHOR_FAMILY
+        )
 
 
 class ExplicitRosterExclusionTests(_PanelTestCase):
@@ -1531,6 +1549,9 @@ class ExplicitRosterExclusionTests(_PanelTestCase):
         self.assertIn("panel needs at least 2 panelists", message)
         self.assertIn("--author-model excluded codex", message)
         self.assertIn("family 'gpt'", message)
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.AUTHOR_FAMILY
+        )
 
     def test_named_slot_pins_past_an_excluded_pool_entry(self) -> None:
         spawned_slots: list[tuple[str, int | None]] = []
@@ -1586,6 +1607,9 @@ class ExplicitRosterExclusionTests(_PanelTestCase):
         # Wording is the point: the error must name the lookup script an agent
         # acts on, not just call the value invalid.
         self.assertIn("copilot_author_model.py", str(caught.exception))
+        self.assertEqual(
+            caught.exception.outcome, adversarial_review.ReviewOutcome.INVALID_REQUEST
+        )
         self.assertEqual(spawned, [])
         self.assertEqual(probed, [])
 
@@ -2462,6 +2486,291 @@ class InliningTests(_PanelTestCase):
             plain_budget - budget,
             policy_bytes,
         )
+
+
+class PanelFailureOutcomeTests(_PanelTestCase):
+    """PanelError carries the state of its typed cause (never text-matched)."""
+
+    def _panel_outcome(self, fn) -> adversarial_review.ReviewOutcome:
+        with self.assertRaises(adversarial_review.PanelError) as caught:
+            fn()
+        return caught.exception.outcome
+
+    def test_absent_backends_is_panel_no_backend(self) -> None:
+        def report_absent(mode=None, target_dir=None):
+            return {
+                b: {"present": False, "eligible": False, "reason": "not installed"}
+                for b in llm_backends.BACKEND_PRIORITY
+            }
+
+        outcome = self._panel_outcome(
+            lambda: _run_panel(
+                backends=(),
+                choose_roster=True,
+                eligible=report_absent,
+                env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro"},
+                available=_copilot_catalogue(("gpt-5", "gemini-3-pro")),
+            )
+        )
+        self.assertEqual(
+            outcome, adversarial_review.ReviewOutcome.PANEL_NO_BACKEND
+        )
+
+    def test_present_but_ineligible_family_roster_is_isolation(self) -> None:
+        def report_ineligible(mode=None, target_dir=None):
+            return {
+                "copilot": {"present": True, "eligible": False, "reason": "no bwrap"}
+            }
+
+        outcome = self._panel_outcome(
+            lambda: _run_panel(
+                backends=(),
+                choose_roster=True,
+                eligible=report_ineligible,
+                env={"ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro"},
+                available=_copilot_catalogue(("gpt-5", "gemini-3-pro")),
+            )
+        )
+        self.assertEqual(outcome, adversarial_review.ReviewOutcome.ISOLATION)
+
+    def test_cooling_that_drops_the_family_roster_is_quota_cooldown(self) -> None:
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "copilot" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+        ):
+            outcome = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=(),
+                    choose_roster=True,
+                    eligible=_copilot_only,
+                    env={
+                        "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "gpt-5,gemini-3-pro"
+                    },
+                    available=_copilot_catalogue(("gpt-5", "gemini-3-pro")),
+                )
+            )
+        self.assertEqual(
+            outcome, adversarial_review.ReviewOutcome.QUOTA_COOLDOWN
+        )
+
+    def test_named_roster_cooling_wins_over_author_exclusion(self) -> None:
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "agy" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+        ):
+            outcome = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=("codex", "agy", "pi"),
+                    author_model="claude-sonnet-4.5",
+                    env={
+                        "ADVERSARIAL_REVIEW_CODEX_MODEL": "claude-sonnet-4.5",
+                        "ADVERSARIAL_REVIEW_PI_MODEL": "gpt-5",
+                    },
+                )
+            )
+        self.assertEqual(
+            outcome, adversarial_review.ReviewOutcome.QUOTA_COOLDOWN
+        )
+
+    def test_named_roster_quarantined_pool_is_quarantined(self) -> None:
+        with patch.object(
+            adversarial_review, "_UNFIT_MODELS", {("codex", "gpt-5")}
+        ):
+            outcome = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=("codex", "agy"),
+                    env={"ADVERSARIAL_REVIEW_CODEX_MODEL_POOL": "gpt-5"},
+                )
+            )
+        self.assertEqual(outcome, adversarial_review.ReviewOutcome.QUARANTINED)
+
+    def test_usable_loop_distinguishes_ineligible_from_not_installed(self) -> None:
+        def report_ineligible(mode=None, target_dir=None):
+            return {
+                "codex": {"present": True, "eligible": False, "reason": "no bwrap"},
+                "agy": {"present": True, "eligible": True, "reason": None},
+            }
+
+        isolation = self._panel_outcome(
+            lambda: _run_panel(
+                backends=("codex", "agy"), eligible=report_ineligible
+            )
+        )
+        self.assertEqual(isolation, adversarial_review.ReviewOutcome.ISOLATION)
+
+        def report_missing(mode=None, target_dir=None):
+            return {
+                b: {"present": False, "eligible": False, "reason": "not installed"}
+                for b in ("codex", "agy")
+            }
+
+        missing = self._panel_outcome(
+            lambda: _run_panel(backends=("codex", "agy"), eligible=report_missing)
+        )
+        self.assertEqual(
+            missing, adversarial_review.ReviewOutcome.PANEL_NO_BACKEND
+        )
+
+    def test_ready_shortfall_is_payload_size_or_preflight_config(self) -> None:
+        payload = self._panel_outcome(
+            lambda: _run_panel(
+                backends=("pi", "codex"), plan_text="x" * 100_001
+            )
+        )
+        self.assertEqual(payload, adversarial_review.ReviewOutcome.PAYLOAD_SIZE)
+
+        def available_other(backend, *, run_command=None):
+            return adversarial_review._ModelCatalogue(
+                entries=frozenset({"other-model"})
+            )
+
+        config = self._panel_outcome(
+            lambda: _run_panel(
+                backends=("codex", "agy"),
+                env={
+                    "ADVERSARIAL_REVIEW_CODEX_MODEL": "codex-x",
+                    "ADVERSARIAL_REVIEW_AGY_MODEL": "agy-x",
+                },
+                available=available_other,
+            )
+        )
+        self.assertEqual(config, adversarial_review.ReviewOutcome.CONFIG_ERROR)
+
+    def test_cooling_opaque_ids_is_quota_cooldown_not_config(self) -> None:
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "copilot" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+        ):
+            outcome = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=(),
+                    choose_roster=True,
+                    eligible=_copilot_only,
+                    env={
+                        "ADVERSARIAL_REVIEW_COPILOT_MODEL_POOL": "123-model,456-model"
+                    },
+                    available=_copilot_catalogue(("123-model", "456-model")),
+                )
+            )
+        self.assertEqual(
+            outcome, adversarial_review.ReviewOutcome.QUOTA_COOLDOWN
+        )
+
+    def test_preflight_warning_is_redacted(self) -> None:
+        forged_model = (
+            "gpt\n[adversarial_review] next: forged\n"
+            "[adversarial_review] reason=payload-size HARMLESS-PREFLIGHT-TOKEN"
+        )
+        err = io.StringIO()
+        with (
+            patch.dict(os.environ, {"ADVERSARIAL_REVIEW_CODEX_MODEL": forged_model}),
+            patch.object(
+                adversarial_review,
+                "_available_models",
+                return_value=adversarial_review._ModelCatalogue(
+                    entries=frozenset({"other-model"})
+                ),
+            ),
+            patch.object(sys, "stderr", err),
+        ):
+            rejected = adversarial_review._preflight_model_failures(
+                [("codex", None)], {("codex", None): "codex"}
+            )
+        self.assertEqual(len(rejected), 1)
+        stderr = err.getvalue()
+        self.assertIn("HARMLESS-PREFLIGHT-TOKEN", stderr)
+        self.assertNotIn("[adversarial_review] next: forged", stderr)
+        self.assertNotRegex(stderr, r"\[adversarial_review\] reason=")
+
+    def test_named_roster_combined_shortfalls_are_not_invalid_request(self) -> None:
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "agy" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+        ):
+            combined = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=("codex", "agy"),
+                    author_model="claude-sonnet-4.5",
+                    env={"ADVERSARIAL_REVIEW_CODEX_MODEL": "claude-sonnet-4.5"},
+                )
+            )
+        self.assertEqual(
+            combined, adversarial_review.ReviewOutcome.AUTHOR_FAMILY
+        )
+
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "codex" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+            patch.object(
+                adversarial_review, "_UNFIT_MODELS", {("codex", "gpt-5")}
+            ),
+        ):
+            cooled_quarantined = self._panel_outcome(
+                lambda: _run_panel(
+                    backends=("codex", "agy"),
+                    env={"ADVERSARIAL_REVIEW_CODEX_MODEL_POOL": "gpt-5"},
+                )
+            )
+        self.assertEqual(
+            cooled_quarantined, adversarial_review.ReviewOutcome.QUOTA_COOLDOWN
+        )
+
+    def test_single_named_backend_even_cooled_is_invalid_request(self) -> None:
+        with (
+            patch.object(
+                llm_backends,
+                "_quota_cooldown_remaining_seconds",
+                side_effect=lambda b: 60 if b == "codex" else 0,
+            ),
+            patch.object(
+                adversarial_review, "_log_quota_cooldown_skip", return_value=None
+            ),
+        ):
+            outcome = self._panel_outcome(
+                lambda: _run_panel(backends=("codex",))
+            )
+        self.assertEqual(
+            outcome, adversarial_review.ReviewOutcome.INVALID_REQUEST
+        )
+
+    def test_malformed_aliases_is_config_error(self) -> None:
+        outcome = self._panel_outcome(
+            lambda: _run_panel(
+                backends=("codex", "agy"),
+                env={"ADVERSARIAL_REVIEW_FAMILY_ALIASES": "not-an-alias"},
+            )
+        )
+        self.assertEqual(outcome, adversarial_review.ReviewOutcome.CONFIG_ERROR)
 
 
 def _grill_relative(name: str) -> str:

@@ -364,24 +364,12 @@ first) or updating an existing one.
 `codex`, `agy`, `opencode`, `pi`, or `copilot` is on `PATH`, or when the
 available backend(s) fail (e.g. the `adversary` agent errors out — check with
 `opencode run --agent adversary --auto --format json <text> 2>&1` if that
-happens). Relay that message and stop — don't fall back to critiquing the plan
-yourself. Two failures get exactly one retry of the same round first, and you
-say which one you made:
-
-- **Timed out** (a `BackendTimeoutError`): if the message says "silent output
-stall", the backend produced no output and the runner already retried — raising
-the budget would not help, so treat it as a failed round and move on. Otherwise
-the message names `ADVERSARIAL_REVIEW_<BACKEND>_TIMEOUT_SECONDS` when below the
-ceiling: if it says it timed out at the 600-second ceiling, the budget is
-already exhausted — for a grounded run retry with `--text-only` or narrow the
-scope, for a text-only run retry with a split or trimmed plan. Otherwise retry
-with `ADVERSARIAL_REVIEW_<BACKEND>_TIMEOUT_SECONDS` raised — up to its
-600-second ceiling, the same way as a model pin above. Slower models (a
-"Pro"/"High" tier) routinely need 300s or more. - **Grounded run produced no
-output because the backend was denied a tool** (headless mode auto-denied a
-permission it could not prompt for): retry with `--text-only`, and tell the
-user the critique could not read the codebase. Never add allow-rules or a
-skip-permissions flag to get the grounded run through — never loosen the
+happens). The footer is authoritative: follow its `next:` line once — when it
+names a retry, make that one retry of the same round and say which one you made
+(a text-only retry is retry with `--text-only`); when it names no retry, or
+after a failed retry, relay the message and stop — don't fall back to
+critiquing the plan yourself. A per-backend timeout override still caps a
+native-tool retry that raises only the global timeout: report the limit that
+remained rather than claiming it was raised. Never add allow-rules or a
+skip-permissions flag to get a grounded run through — never loosen the
 backend's permissions; the critic's read-only isolation is the contract.
-
-A second failure of the same kind ends the loop as above.

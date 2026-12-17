@@ -1393,7 +1393,7 @@ class RealSourceTests(unittest.TestCase):
             links,
         )
         self.assertIsNone(module.declared_states_error)
-        self.assertEqual(len(module.declared_states), 18)
+        self.assertEqual(len(module.declared_states), 25)
         fallback = sorted(s.value for s in module.declared_states if s.fallback)
         self.assertEqual(fallback, ["eligible-exhausted", "no-backend"])
         self.assertIn(1, module.exit_codes)
