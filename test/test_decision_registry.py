@@ -986,7 +986,7 @@ class CliPassTests(TempDirTestCase):
         old.mkdir()
         (old / "_global.json").write_text("[]")
         self.write_session(promoted())
-        self.assert_refused("run install.sh", str(old))
+        self.assert_refused("reason=legacy-store", str(old))
         self.assertFalse(os.path.lexists(self.registry_dir))
         self.assertEqual((old / "_global.json").read_text(), "[]")
 

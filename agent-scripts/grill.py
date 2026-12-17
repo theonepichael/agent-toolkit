@@ -339,7 +339,7 @@ def open_session(slug: str, *, data_dir: Path | None = None) -> Session:
     """Load one session by exact slug as a typed service operation.
 
     This is the service-layer read; :func:`load_session` is its CLI-facing
-    wrapper (prints and exits). Takes an exact slug — no substring or
+    wrapper (prints the error and raises ``FailureExit``). Takes an exact slug — no substring or
     latest-session resolution, which stay CLI-side in ``_resolve_slug``.
 
     Args:
@@ -1509,7 +1509,8 @@ def cmd_pending_plan(args: argparse.Namespace) -> None:
     is the common case — this must stay side-effect-free noise on every other
     session start. A single unreadable or non-session file in the session store
     must not block the scan: ``load_session`` prints its own diagnostic and
-    exits, so that's caught per-slug and skipped here rather than propagated.
+    raises ``FailureExit`` (a ``SystemExit``), so that's caught per-slug and
+    skipped here rather than propagated.
     """
     pending = []
     for slug in all_session_slugs():
