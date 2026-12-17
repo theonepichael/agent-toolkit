@@ -2465,8 +2465,16 @@ def start_item(
         # unchanged, so previously recorded runs stay citable. start from done
         # undoes a completion, so it refreshes set_at to orphan prior evidence
         # (as reopen does). Legacy items keep today's behaviour.
+        warnings: tuple[str, ...] = ()
         if _has_acceptance(item):
             _invalidate_passed_gate(item, refresh_set_at=(old_status == "done"))
+        elif old_status == "open":
+            warnings = (
+                (
+                    "no acceptance criteria; starting freezes acceptance, so "
+                    "adding criteria later needs the operator"
+                ),
+            )
         item["updated"] = today()
 
         new_rev = _bump_rev(paths["meta_path"])
@@ -2498,6 +2506,7 @@ def start_item(
             items=items,
             pending_items=pending_items,
             notices=notices,
+            warnings=warnings,
         )
 
 

@@ -4927,7 +4927,8 @@ class BacklogTestCase(BacklogFixture):
             patch("sys.stderr", err),
         ):
             work_tracker.cmd_start(_args(id="my-item"))
-        self.assertNotIn("[start]", err.getvalue())
+        self.assertNotIn("Summary of my-item", err.getvalue())
+        self.assertIn("[start] my-item: warning — ", err.getvalue())
         self.assertNotIn("item-map:", err.getvalue())
 
     def test_r40_rename_echo_suppressed_when_dev_status_agent_set(self):
@@ -4973,7 +4974,8 @@ class BacklogTestCase(BacklogFixture):
         err = io.StringIO()
         with patch("sys.stderr", err):
             work_tracker.cmd_start(_args(id="my-item", quiet=True))
-        self.assertNotIn("[start]", err.getvalue())
+        self.assertNotIn("Summary of my-item", err.getvalue())
+        self.assertIn("[start] my-item: warning — ", err.getvalue())
 
     def test_r44_default_shows_confirm_resolution_echo(self):
         # Regression guard: quiet=False (the default) is unchanged.
@@ -4981,7 +4983,8 @@ class BacklogTestCase(BacklogFixture):
         err = io.StringIO()
         with patch("sys.stderr", err):
             work_tracker.cmd_start(_args(id="my-item2"))
-        self.assertIn("[start]", err.getvalue())
+        self.assertIn("[start] my-item2: Summary of my-item2", err.getvalue())
+        self.assertIn("[start] my-item2: warning — ", err.getvalue())
 
     def test_r45_quiet_suppresses_blocker_check_reminder(self):
         self.write_items([make_item("existing-ready")])

@@ -3048,9 +3048,9 @@ def _render_mutation_result(
 ) -> None:
     is_compact_run = _agent_quiet() if compact is None else compact
     for warning in res.warnings:
-        # Emitted in compact/agent mode too, unlike ``notices``: a damaged
-        # worktree outside the item's own work is the one thing an agent
-        # session would otherwise never learn about.
+        # Emitted in compact/agent mode too (unlike ``notices``) and never
+        # gated by --quiet: a warning is the one thing an agent session would
+        # otherwise never learn about.
         print(f"[{res.cmd}] {res.slug}: warning — {warning}", file=sys.stderr)
     if is_compact_run:
         line = format_compact_confirmation(
@@ -3879,7 +3879,7 @@ def cmd_update(args: argparse.Namespace) -> None:
 
 
 def cmd_start(args: argparse.Namespace) -> None:
-    """Handle ``start``: mark a backlog item in-progress."""
+    """Handle ``start``: mark a backlog item in-progress, warning on stderr when an open item has no acceptance criteria (starting freezes acceptance)."""
     _check_worktree_guard(
         allow_main=bool(
             getattr(args, "allow_main", False)

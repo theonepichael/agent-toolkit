@@ -148,6 +148,15 @@ class AcceptanceFixture(unittest.TestCase):
     def read_rev(self):
         return storage.load_rev(self.meta_file)
 
+    def _journal_entries(self):
+        if not self.journal_file.exists():
+            return []
+        return [
+            json.loads(line)
+            for line in self.journal_file.read_text().splitlines()
+            if line.strip()
+        ]
+
     def item(self, slug):
         return {i["id"]: i for i in self.read_items()}[slug]
 
@@ -278,15 +287,6 @@ class AcceptanceSetTestCase(AcceptanceFixture):
         self.assertEqual(res.item["acceptance"]["history"], [])
 
     # ── acceptance detail labels ────────────────────────────────────────
-
-    def _journal_entries(self):
-        if not self.journal_file.exists():
-            return []
-        return [
-            json.loads(line)
-            for line in self.journal_file.read_text().splitlines()
-            if line.strip()
-        ]
 
     @pytest.mark.regression(
         "first-acceptance-set-labeled-as-replace",
@@ -520,6 +520,51 @@ class GateAcceptanceEnforcementTestCase(AcceptanceFixture):
         # a legacy passed gate still completes (today's behaviour)
         res = mut.done_item("atk-legacy", if_rev=self.read_rev(), items_path=self.items_file)
         self.assertEqual(res.status, "done")
+
+
+# ── start acceptance warning ─────────────────────────────────────────────────
+
+
+class StartAcceptanceWarningTestCase(AcceptanceFixture):
+    def _warning_lines(self, stderr, slug):
+        prefix = f"[start] {slug}: warning — "
+        return [line for line in stderr.splitlines() if line.startswith(prefix)]
+
+    def test_start_open_item_without_acceptance_warns(self):
+        self.write_items(
+            [
+                make_item("atk-none"),
+                make_item("atk-acc", acceptance=acceptance_payload()),
+                make_item("atk-inprog", status="in-progress"),
+            ]
+        )
+
+        # a. open item without acceptance -> warning on stderr, compact stdout.
+        out, err = self.run_cli(work_tracker.cmd_start, _Args(id="atk-none"))
+        self.assertTrue(out.startswith("[start] slug=atk-none "), out)
+        self.assertIn("status=in-progress", out)
+        warning_lines = self._warning_lines(err, "atk-none")
+        self.assertEqual(len(warning_lines), 1, err)
+        for token in ("rev=", "reason=", "fallback=", "[work_tracker]"):
+            self.assertNotIn(token, warning_lines[0])
+        self.assertEqual(self.item("atk-none")["status"], "in-progress")
+        self.assertNotIn("warning", json.dumps(self.item("atk-none")))
+        slug_events = [
+            e for e in self._journal_entries() if e.get("slug") == "atk-none"
+        ]
+        self.assertEqual(len(slug_events), 1)
+        self.assertEqual(slug_events[0].get("cmd"), "start")
+
+        # b. positive control for silence: open item that has acceptance.
+        _, err = self.run_cli(work_tracker.cmd_start, _Args(id="atk-acc"))
+        self.assertNotIn("warning — ", err)
+        self.assertNotIn("[start]", err)
+        self.assertEqual(self.item("atk-acc")["status"], "in-progress")
+
+        # c. re-start of an in-progress item without acceptance -> silent.
+        _, err = self.run_cli(work_tracker.cmd_start, _Args(id="atk-inprog"))
+        self.assertNotIn("warning — ", err)
+        self.assertEqual(self.item("atk-inprog")["status"], "in-progress")
 
 
 # ── worked_by + lifecycle invalidation ────────────────────────────────────────

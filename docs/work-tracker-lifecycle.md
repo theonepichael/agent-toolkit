@@ -166,7 +166,9 @@ content hashes to the item's stored token: the verifier role is holding that
 session that did not itself work the item is the verifier; a worker never
 gate-passes its own acceptance. Keep the token path private;
 `verifier-check <id> --verifier-token-file <path>` exits 0 only for the
-matching token.
+matching token. `start` moving an open item that has no acceptance criteria
+into `in-progress` warns on stderr, since adding acceptance after that needs
+the operator to run `acceptance-set --operator-override`.
 
 ## Confirmation lines
 
