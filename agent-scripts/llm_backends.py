@@ -2580,6 +2580,7 @@ _QUOTA_COOLDOWN_TAIL_BYTES = 4 * 1024 * 1024
 _QUOTA_COOLDOWN_INITIAL_SECONDS = 15 * 60
 _QUOTA_COOLDOWN_MAX_SECONDS = 60 * 60
 _QUOTA_COOLDOWN_LOOKBACK_SECONDS = 24 * 60 * 60
+_QUOTA_COOLDOWN_CONSULT_TIMEOUT_S = 5.0
 
 
 def _quota_history_state(
@@ -2688,7 +2689,34 @@ def _quota_cooldown_remaining_seconds(
     remaining = expires - current.timestamp()
     if remaining <= 0:
         return 0
+    real = _real_reset_remaining_seconds(backend, current)
+    if real is not None and real > remaining:
+        remaining = real
     return int(math.ceil(remaining))
+
+
+def _real_reset_remaining_seconds(backend: str, now: datetime) -> int | None:
+    """Return the real quota-reset remaining seconds for ``backend``, or None.
+
+    Consults the quota_status adapters for a backend whose machine source
+    describes a single account with an unambiguous binding window (codex
+    today), under a bounded subprocess timeout. Any failure — import, process
+    start, I/O, cleanup, or timeout — returns None so the guessed cooldown
+    applies unchanged. The override is only ever applied as a ``max`` by the
+    caller, so it can extend but never shorten the guess. Never raises.
+    """
+    if backend != "codex":
+        return None
+    try:
+        import quota_status  # lazy: no import or subprocess cost off this path
+    except Exception:  # noqa: BLE001 — a missing helper must not break dispatch
+        return None
+    try:
+        return quota_status.soonest_reset_remaining_seconds(
+            backend, now, timeout=_QUOTA_COOLDOWN_CONSULT_TIMEOUT_S
+        )
+    except Exception:  # noqa: BLE001 — never let the consult break dispatch
+        return None
 
 
 def _quota_health_backends(

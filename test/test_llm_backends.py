@@ -4111,6 +4111,72 @@ class BackendErrorDetailTests(unittest.TestCase):
         self.assertEqual(remaining, 15 * 60)
 
     @pytest.mark.regression(
+        "quota-cooldown-real-reset-override",
+        "AttributeError: module 'llm_backends' does not have the attribute "
+        "'_real_reset_remaining_seconds'",
+    )
+    def test_quota_cooldown_real_reset_extends_but_never_shortens(self) -> None:
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "backend_calls.jsonl"
+            path.write_text(
+                json.dumps(
+                    {
+                        "ts": "2026-12-15T11:55:00+00:00",
+                        "backend": "codex",
+                        "outcome": "error",
+                        "error_kind": "quota",
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with patch.object(
+                llm_backends, "_real_reset_remaining_seconds", return_value=3600
+            ):
+                remaining = llm_backends._quota_cooldown_remaining_seconds(
+                    "codex", now=now, path=path
+                )
+            self.assertEqual(remaining, 3600)  # real reset extends the guess
+            with patch.object(
+                llm_backends, "_real_reset_remaining_seconds", return_value=100
+            ):
+                remaining = llm_backends._quota_cooldown_remaining_seconds(
+                    "codex", now=now, path=path
+                )
+            self.assertEqual(remaining, 10 * 60)  # shorter reset never shortens
+            with patch.object(
+                llm_backends, "_real_reset_remaining_seconds", return_value=None
+            ):
+                remaining = llm_backends._quota_cooldown_remaining_seconds(
+                    "codex", now=now, path=path
+                )
+            self.assertEqual(remaining, 10 * 60)  # no source: exact prior guess
+
+    @pytest.mark.regression(
+        "quota-cooldown-real-reset-non-codex",
+        "AttributeError: module 'llm_backends' does not have the attribute "
+        "'_real_reset_remaining_seconds'",
+    )
+    def test_real_reset_remaining_seconds_non_codex_is_none(self) -> None:
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        self.assertIsNone(llm_backends._real_reset_remaining_seconds("agy", now))
+        self.assertIsNone(llm_backends._real_reset_remaining_seconds("pi", now))
+
+    def test_real_reset_remaining_seconds_never_raises_on_consult_failure(self) -> None:
+        import quota_status
+
+        now = datetime(2026, 12, 15, 12, 0, tzinfo=UTC)
+        with patch.object(
+            quota_status,
+            "soonest_reset_remaining_seconds",
+            side_effect=RuntimeError("consult blew up"),
+        ):
+            self.assertIsNone(
+                llm_backends._real_reset_remaining_seconds("codex", now)
+            )
+
+    @pytest.mark.regression(
         "backend-error-message-keeps-output-tail",
         "AssertionError: '0.162.1' not found in 'no text output from codex: "
         "[codex] reading project doc chunk 0",

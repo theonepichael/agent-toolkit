@@ -16,8 +16,10 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
@@ -61,6 +63,19 @@ _ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 def strip_ansi(s: str) -> str:
     return _ANSI_RE.sub("", s)
+
+
+def sandbox_cache_env(**extra: str) -> dict[str, str]:
+    """Subprocess env with ``XDG_CACHE_HOME`` forced into the sandboxed HOME.
+
+    ``Path.home()`` resolves to the redirected test HOME, so the new sidecar
+    write can never reach the operator's real cache directory even when the
+    calling shell exported a real ``XDG_CACHE_HOME``."""
+    return {
+        **os.environ,
+        "XDG_CACHE_HOME": str(Path.home() / ".cache"),
+        **extra,
+    }
 
 
 class NowFromEnvTestCase(unittest.TestCase):
@@ -510,6 +525,65 @@ class CombineSegmentsTestCase(unittest.TestCase):
         self.assertEqual(statusline._combine_segments(self.left, ""), self.left)
 
 
+class SidecarPayloadTestCase(unittest.TestCase):
+    """_sidecar_payload: extract the clamped five_hour values or None."""
+
+    def test_well_formed_five_hour_extracts_values(self) -> None:
+        rec = statusline._sidecar_payload(
+            rate_limit_payload(75.5, _FUTURE_RESETS_AT), 1_000_000.0
+        )
+        assert rec is not None
+        self.assertEqual(rec["used_percentage"], 75.5)
+        self.assertEqual(rec["resets_at"], _FUTURE_RESETS_AT)
+        self.assertEqual(rec["saved_at"], 1_000_000.0)
+
+    def test_absent_five_hour_returns_none(self) -> None:
+        self.assertIsNone(statusline._sidecar_payload(payload(42.0), 1_000_000.0))
+
+    def test_bool_used_percentage_returns_none(self) -> None:
+        self.assertIsNone(
+            statusline._sidecar_payload(
+                rate_limit_payload(True, _FUTURE_RESETS_AT), 1_000_000.0
+            )
+        )
+
+    def test_non_finite_returns_none(self) -> None:
+        self.assertIsNone(
+            statusline._sidecar_payload(
+                rate_limit_payload(float("inf"), _FUTURE_RESETS_AT), 1_000_000.0
+            )
+        )
+
+    def test_clamps_percentage_identically_to_renderer(self) -> None:
+        rec = statusline._sidecar_payload(
+            rate_limit_payload(150.0, _FUTURE_RESETS_AT), 1_000_000.0
+        )
+        assert rec is not None
+        self.assertEqual(rec["used_percentage"], 100.0)
+
+
+class SidecarWriteTestCase(unittest.TestCase):
+    """_write_sidecar: best-effort, never raises, restricted to its path."""
+
+    def test_write_sidecar_writes_the_record(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "nested" / "sidecar.json"
+            with patch.object(statusline, "_sidecar_path", return_value=path):
+                statusline._write_sidecar(
+                    {"used_percentage": 42.0, "resets_at": 1.0, "saved_at": 1.0}
+                )
+            self.assertEqual(json.loads(path.read_text())["used_percentage"], 42.0)
+
+    def test_write_sidecar_failure_is_silent(self) -> None:
+        with patch.object(Path, "mkdir", side_effect=OSError("boom")) as mkdir:
+            statusline._write_sidecar(
+                {"used_percentage": 1.0, "resets_at": 1.0, "saved_at": 1.0}
+            )
+        # The write path was actually exercised (mkdir attempted), and the
+        # failure was swallowed rather than raised.
+        mkdir.assert_called()
+
+
 @pytest.mark.allow_real_subprocess
 class ProcessTestCase(unittest.TestCase):
     """Full stdin -> stdout contract through a real subprocess."""
@@ -524,6 +598,65 @@ class ProcessTestCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(proc.stdout, f"[Opus] {GREEN}▓▓▓▓░░░░░░{RESET} 42%\n")
         self.assertEqual(proc.stderr, "")
+
+    def test_writes_sidecar_and_preserves_output(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
+                input=self._five_hour_stdin(_FUTURE_RESETS_AT),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "XDG_CACHE_HOME": td},
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr, "")
+            self.assertIn("5h:", strip_ansi(proc.stdout))
+            sidecar = Path(td) / "agent-toolkit" / "claude-rate-limit.json"
+            data = json.loads(sidecar.read_text())
+            self.assertEqual(data["used_percentage"], 23.0)
+            self.assertEqual(data["resets_at"], _FUTURE_RESETS_AT)
+
+    def test_omitted_quota_leaves_sidecar_in_place(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env = {**os.environ, "XDG_CACHE_HOME": td}
+            cmd = [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")]
+            subprocess.run(
+                cmd,
+                input=self._five_hour_stdin(_FUTURE_RESETS_AT),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            sidecar = Path(td) / "agent-toolkit" / "claude-rate-limit.json"
+            before = sidecar.read_text()
+            # A payload with no rate_limits must not clear or rewrite the file.
+            proc = subprocess.run(
+                cmd,
+                input=json.dumps(payload(42.0)),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(sidecar.read_text(), before)
+
+    def test_write_failure_preserves_output_and_exit_zero(self) -> None:
+        # XDG_CACHE_HOME under a regular file makes the sidecar's mkdir fail,
+        # so the write fails silently while the rendered line still prints and
+        # the process still exits 0.
+        with tempfile.TemporaryDirectory() as td:
+            blocker = Path(td) / "blocker"
+            blocker.write_text("not a dir")
+            proc = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
+                input=self._five_hour_stdin(_FUTURE_RESETS_AT),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "XDG_CACHE_HOME": str(blocker / "sub")},
+            )
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(proc.stderr, "")
+            self.assertIn("5h:", strip_ansi(proc.stdout))
 
     def test_non_json_stdin_empty_output_exit_zero(self) -> None:
         for raw in ("", "not json", "42", "null", "[]", "true"):
@@ -582,7 +715,7 @@ class ProcessTestCase(unittest.TestCase):
                 input=self._five_hour_stdin(_BOUNDARY_RESETS_AT),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "AGENT_TOOLKIT_STATUSLINE_NOW": now},
+                env=sandbox_cache_env(AGENT_TOOLKIT_STATUSLINE_NOW=now),
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, "")
@@ -609,17 +742,16 @@ class ProcessTestCase(unittest.TestCase):
                 input=self._five_hour_stdin(_COLUMNS_RESETS_AT),
                 capture_output=True,
                 text=True,
-                env={
-                    **os.environ,
-                    "COLUMNS": columns,
-                    "AGENT_TOOLKIT_STATUSLINE_NOW": _INJECTED_NOW,
-                },
+                env=sandbox_cache_env(
+                    COLUMNS=columns,
+                    AGENT_TOOLKIT_STATUSLINE_NOW=_INJECTED_NOW,
+                ),
             )
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(proc.stderr, "")
             outputs[label] = proc.stdout
 
-        env_unset = {**os.environ, "AGENT_TOOLKIT_STATUSLINE_NOW": _INJECTED_NOW}
+        env_unset = sandbox_cache_env(AGENT_TOOLKIT_STATUSLINE_NOW=_INJECTED_NOW)
         env_unset.pop("COLUMNS", None)
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],
@@ -638,7 +770,7 @@ class ProcessTestCase(unittest.TestCase):
         self.assertIn("resets in 2h13m", strip_ansi(outputs["wide"]))
 
     def test_default_now_path_renders_well_formed_segment(self) -> None:
-        env_default = {**os.environ}
+        env_default = sandbox_cache_env()
         env_default.pop("AGENT_TOOLKIT_STATUSLINE_NOW", None)
         proc = subprocess.run(
             [sys.executable, str(Path(__file__).resolve().parent.parent / "agent-scripts" / "statusline.py")],

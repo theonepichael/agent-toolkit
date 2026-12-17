@@ -7,7 +7,8 @@ This script is wired into Claude Code via the ``statusLine`` setting in
 ~/.claude/settings.json. It runs on every assistant message, so it must
 stay fast: stdlib-only, no subprocess, no network, nothing beyond stdin
 and stdout except one test-only clock override read from the environment
-(normal/production use leaves it unset, so the real clock is used).
+(normal/production use leaves it unset, so the real clock is used) and one
+best-effort cache write (see ``Files written``).
 
 Stdin:  JSON session payload from Claude Code's statusline contract —
         ``model.display_name`` and ``context_window.used_percentage``
@@ -32,7 +33,11 @@ Env vars: ``AGENT_TOOLKIT_STATUSLINE_NOW`` — test-only epoch-seconds float
         that freezes the 5-hour countdown clock; absent, empty, malformed or
         non-finite values are ignored. Documented here because an inherited
         value can change production output too.
-Files read/written: none.
+Files written: ``$XDG_CACHE_HOME/agent-toolkit/claude-rate-limit.json``
+        (default ``~/.cache/agent-toolkit/...``) — a best-effort cache of
+        the latest ``rate_limits.five_hour``, written only when a
+        well-formed value is present; a write failure is silent and never
+        changes the rendered line or the exit-0 contract. Files read: none.
 Exit codes: 0 (always succeeds; failures produce empty output, never a
 nonzero exit or a traceback).
 """
@@ -42,6 +47,7 @@ import math
 import os
 import sys
 import time
+from pathlib import Path
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
@@ -217,19 +223,85 @@ def _render(payload: object) -> str:
     return f"{prefix}{bar} {display}%"
 
 
+def _sidecar_payload(payload: object, now: float) -> dict[str, float] | None:
+    """Extract the clamped ``rate_limits.five_hour`` values for the sidecar,
+    or ``None`` when absent or unusable. Mirrors ``_render_rate_limit``'s
+    defend-every-level parsing and clamps the percentage identically, so the
+    saved value never disagrees with the rendered segment. ``now`` is the
+    epoch-seconds clock (real, or the test override) stamped as
+    ``saved_at``."""
+    if not isinstance(payload, dict):
+        return None
+    rate_limits = payload.get("rate_limits")
+    if not isinstance(rate_limits, dict):
+        return None
+    five_hour = rate_limits.get("five_hour")
+    if not isinstance(five_hour, dict):
+        return None
+
+    raw_pct = five_hour.get("used_percentage")
+    if isinstance(raw_pct, bool):
+        return None
+    try:
+        pct = float(raw_pct)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(pct):
+        return None
+    pct = max(0.0, min(100.0, pct))
+
+    raw_resets = five_hour.get("resets_at")
+    if isinstance(raw_resets, bool):
+        return None
+    try:
+        resets_at = float(raw_resets)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(resets_at):
+        return None
+
+    return {"used_percentage": pct, "resets_at": resets_at, "saved_at": now}
+
+
+def _sidecar_path() -> Path:
+    """The claude quota sidecar path: ``$XDG_CACHE_HOME`` or ``~/.cache``."""
+    cache = os.environ.get("XDG_CACHE_HOME")
+    base = (
+        Path(cache) if cache and Path(cache).is_absolute() else Path.home() / ".cache"
+    )
+    return base / "agent-toolkit" / "claude-rate-limit.json"
+
+
+def _write_sidecar(record: dict[str, float]) -> None:
+    """Write the sidecar record best-effort; never raises, never changes
+    output or exit code. A cache, not durable state: a torn or malformed
+    read degrades to ``"unknown"`` in quota_status, so no fsync is needed."""
+    try:
+        path = _sidecar_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+    except Exception:  # noqa: BLE001 — a cache write must never fail the line
+        return
+
+
 def main() -> None:
-    """Read stdin, parse the payload, print the rendered line, and exit 0
-    — never raising, regardless of what stdin contained."""
+    """Read stdin, parse the payload, print the rendered line, write the
+    quota sidecar when a well-formed value is present, and exit 0 — never
+    raising, regardless of what stdin contained."""
     try:
         text = sys.stdin.read()
         payload = json.loads(text)
     except Exception:
         sys.exit(0)
+    now = _now_from_env()
     left = _render(payload)
-    right = _render_rate_limit(payload, now=_now_from_env())
+    right = _render_rate_limit(payload, now=now)
     line = _combine_segments(left, right)
     if line:
         sys.stdout.write(line + "\n")
+    record = _sidecar_payload(payload, time.time())
+    if record is not None:
+        _write_sidecar(record)
     sys.exit(0)
 
 

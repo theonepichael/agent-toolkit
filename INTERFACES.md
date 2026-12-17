@@ -75,6 +75,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`outlook_calendar.py`](#agentscriptsoutlookcalendarpy) | outlook_calendar.py — CLI tool and agent interface for Windows Outlook Calendar via PowerShell COM. |
 | [`outlook_email.py`](#agentscriptsoutlookemailpy) | outlook_email.py — CLI tool and agent interface for Windows Outlook via PowerShell COM. |
 | [`permission_matrix.py`](#agentscriptspermissionmatrixpy) | Declarative bash-permission matrix shared by every harness's global seed. |
+| [`quota_status.py`](#agentscriptsquotastatuspy) | quota_status.py — report every harness's account quota as one JSON shape. |
 | [`rename_transition.py`](#agentscriptsrenametransitionpy) | Temporary machinery for the clean-break renames: env fallbacks and store transforms. |
 | [`seed_hook_subset_guard.py`](#agentscriptsseedhooksubsetguardpy) | seed_hook_subset_guard.py — refuse a commit that drops a seed's SessionStart hook groups. |
 | [`sessionstart_checks.py`](#agentscriptssessionstartcheckspy) | sessionstart_checks.py — run the SessionStart context checks concurrently. |
@@ -1450,7 +1451,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `CODEX_HOME`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `quota_status.py`
 - Exceptions:
   - `class IsolationError(RuntimeError)` — A backend cannot be invoked because it does not meet the contract.
   - `class BackendError(Exception)` — A backend was invoked but failed (timeout or nonzero exit).
@@ -1661,6 +1662,26 @@ Declarative bash-permission matrix shared by every harness's global seed.
   - `rules_for(target: str, rules: tuple[Rule, ...] = RULES, exceptions: tuple[PatternException | TokenException, ...] = EXCEPTIONS) -> dict[Tier, tuple[str, ...]]` — Neutral patterns per tier for ``target``, in matrix order, exceptions applied.
   - `shared_allow(rules: tuple[Rule, ...] = RULES) -> frozenset[str]` — Every ALLOW pattern in the matrix, before any exception.
 - Tested by: `test/test_gen_permissions.py`, `test/test_install.py`, `test/test_permission_matrix.py`
+
+### `agent-scripts/quota_status.py`
+
+quota_status.py — report every harness's account quota as one JSON shape.
+
+- Installed at: `~/.agent-toolkit/scripts/quota_status.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): Report every harness's account quota as one JSON shape.
+- Environment: `XDG_CACHE_HOME`
+- Explicit exit codes: `2`
+- Failure states: `agy-format-changed`, `codex-format-changed`, `interrupted`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`
+- Exceptions:
+  - `class QuotaFormatError(Exception)` — A vendor quota source answered with a shape the adapter cannot map.
+- Public classes:
+  - `class QuotaState(StrEnum)` — Failure states for quota_status's CLI boundary.
+- Public functions:
+  - `soonest_reset_remaining_seconds(backend: str, now: datetime, *, spawn: Callable[[], subprocess.Popen[str]] = _spawn_codex, timeout: float = _CODEX_TIMEOUT_S) -> int | None` — Seconds until ``backend``'s binding quota window resets, or None.
+  - `build_parser() -> argparse.ArgumentParser`
+- Tested by: `test/test_llm_backends.py`, `test/test_quota_status.py`
 
 ### `agent-scripts/rename_transition.py`
 
@@ -1876,7 +1897,7 @@ Claude Code status line: render the model name and a color-coded context window 
 - Installed at: `~/.agent-toolkit/scripts/statusline.py` (all harnesses)
 - Entrypoint: executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
-- Environment: `AGENT_TOOLKIT_STATUSLINE_NOW`
+- Environment: `AGENT_TOOLKIT_STATUSLINE_NOW`, `XDG_CACHE_HOME`
 - Explicit exit codes: `0`
 - Tested by: `test/test_statusline.py`
 
