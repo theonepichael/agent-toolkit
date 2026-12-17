@@ -1555,11 +1555,11 @@ def _add_doc_set_args(parser: argparse.ArgumentParser) -> None:
     Called once per leaf subcommand rather than shared via `parents=`, so
     `gen_interfaces.py`'s static extraction attaches these to each
     subcommand's own argument list (the same `_add_id_arg`-style helper
-    pattern `work_tracker_impl.py` uses) -- a `parents=`-shared parser's
-    `add_argument` calls land on `CliSpec.options` (top-level) instead,
-    which `validate_invocation` never consults once a subcommand path has
-    matched, so a doc example combining a subcommand with one of these
-    flags would read as using an "unknown flag" that's actually real.
+    pattern `work_tracker_impl.py` uses). A `parents=`-shared parser's
+    `add_argument` calls land on `CliSpec.options` (top-level) for
+    INTERFACES.md rendering and contract fingerprints instead of on the
+    subcommand's own list, keeping a subcommand's documented flags explicit
+    rather than inherited.
     """
     parser.add_argument(
         "--repo-root",

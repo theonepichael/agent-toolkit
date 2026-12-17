@@ -1356,6 +1356,29 @@ class RealSourceTests(unittest.TestCase):
             names,
         )
 
+    def test_work_tracker_inherited_flags_and_help_are_accepted(self) -> None:
+        spec = self.spec_for("work_tracker.py")
+        for tokens in (
+            ["work_tracker.py", "add", "--compact"],
+            ["work_tracker.py", "add", "--no-compact"],
+            ["work_tracker.py", "show", "--help"],
+        ):
+            with self.subTest(tokens=tokens):
+                self.assertEqual(gi.validate_invocation(spec, tokens), [])
+        self.assertTrue(
+            gi.validate_invocation(spec, ["work_tracker.py", "show", "--compact"])
+        )
+        self.assertTrue(
+            gi.validate_invocation(
+                spec, ["work_tracker.py", "show", "--bogus"]
+            )
+        )
+        audit_spec = self.spec_for("guidance_audit.py")
+        self.assertEqual(
+            gi.validate_invocation(audit_spec, ["guidance_audit.py", "check", "--quiet"]),
+            [],
+        )
+
     def test_work_tracker_helper_arguments_are_resolved(self) -> None:
         spec = self.spec_for("work_tracker.py")
         approve = subcommand(spec, "approve")
@@ -1418,6 +1441,33 @@ DEV_STATUS_START_FIXTURE = """
 # every subcommand at once.
 
 
+INHERITED_FLAGS_FIXTURE = """
+    import argparse
+
+    def main() -> None:
+        parser = argparse.ArgumentParser(description="inherited flags")
+        parser.add_argument("--top", action="store_true")
+        verbosity_parent = argparse.ArgumentParser(add_help=False)
+        cli_common.add_verbosity_args(verbosity_parent)
+        compact_parent = argparse.ArgumentParser(add_help=False)
+        compact_group = compact_parent.add_mutually_exclusive_group()
+        compact_group.add_argument("--compact", action="store_true")
+        compact_group.add_argument("--full", "--no-compact", action="store_true")
+        settings_parent = argparse.ArgumentParser(add_help=False)
+        settings_parent.add_argument("--settings")
+        sub = parser.add_subparsers(dest="cmd")
+        p = sub.add_parser(
+            "add", parents=[verbosity_parent, compact_parent, settings_parent]
+        )
+        p.add_argument("id")
+        q = sub.add_parser("show", parents=[verbosity_parent])
+        q.add_argument("slug")
+        pending = sub.add_parser("pending")
+        pending_sub = pending.add_subparsers(dest="pending_cmd")
+        pending_sub.add_parser("list")
+"""
+
+
 class DocDriftTests(unittest.TestCase):
     """Regression tests for the doc<->script contract-drift check."""
 
@@ -1428,6 +1478,39 @@ class DocDriftTests(unittest.TestCase):
         cli = self.start_cli()
         tokens = ["work_tracker.py", "start", "5", "--if-rev", "3"]
         self.assertEqual(gi.validate_invocation(cli, tokens), [])
+
+    def test_inherited_parent_flags_and_help_are_accepted(self) -> None:
+        cli = cli_of(INHERITED_FLAGS_FIXTURE)
+        for tokens in (
+            ["tool.py", "add", "--compact"],
+            ["tool.py", "add", "--full"],
+            ["tool.py", "add", "--no-compact"],
+            ["tool.py", "add", "--quiet"],
+            ["tool.py", "add", "--verbose"],
+            ["tool.py", "add", "--settings", "/tmp/x"],
+            ["tool.py", "add", "item", "--settings", "-3"],
+            ["tool.py", "add", "--help"],
+            ["tool.py", "add", "-h"],
+            ["tool.py", "pending", "list", "--help"],
+            ["tool.py", "--help"],
+        ):
+            with self.subTest(tokens=tokens):
+                self.assertEqual(gi.validate_invocation(cli, tokens), [])
+        for tokens in (
+            ["tool.py", "add", "--bogus"],
+            ["tool.py", "add", "--help", "--bogus"],
+            ["tool.py", "add", "--no-compact", "--bogus"],
+            ["tool.py", "show", "--compact"],
+            ["tool.py", "show", "--top"],
+        ):
+            with self.subTest(tokens=tokens):
+                self.assertTrue(gi.validate_invocation(cli, tokens))
+        add = subcommand(cli, "add")
+        settings = next(
+            a for a in add.inherited_arguments if a.label == "--settings"
+        )
+        self.assertTrue(gi.flag_takes_value(settings))
+
 
     def test_removed_subcommand_is_flagged(self) -> None:
         cli = self.start_cli()
@@ -1529,12 +1612,14 @@ class DocDriftTests(unittest.TestCase):
         root: Path,
         doc_invocation: str,
         doc_relpath: str = "claude/commands/foo.md",
+        source: str | None = None,
     ) -> None:
         scripts = root / gi.SCRIPTS_DIR
         scripts.mkdir(parents=True)
         (scripts / "foo.py").write_text(
             textwrap.dedent(
-                '''\
+                source
+                or '''\
                 #!/usr/bin/env python3
                 """foo.py — test fixture."""
                 import argparse
@@ -1567,6 +1652,39 @@ class DocDriftTests(unittest.TestCase):
             )
             problems, _ = gi.check_doc_drift(root, [module])
             self.assertEqual(problems, [])
+
+    def test_inherited_flags_and_help_are_clean_while_bogus_flag_drifts(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._write_synthetic_repo(
+                root,
+                "Use `foo.py run --all --help` to go.\n"
+                "Use `foo.py run --fast` to go.\n",
+                source='''\
+                #!/usr/bin/env python3
+                """foo.py — inherited flags fixture."""
+                import argparse
+
+                def main() -> None:
+                    parser = argparse.ArgumentParser(prog="foo")
+                    sub = parser.add_subparsers(dest="command")
+                    parent = argparse.ArgumentParser(add_help=False)
+                    parent.add_argument("--all", action="store_true")
+                    run = sub.add_parser("run", parents=[parent])
+                    run.add_argument("--slow", action="store_true")
+
+                if __name__ == "__main__":
+                    main()
+                ''',
+            )
+            links = gi.load_link_table(root)
+            module = gi.analyze_module(
+                scripts_path(root, "foo.py"), root, {"foo"}, links
+            )
+            problems, coverage = gi.check_doc_drift(root, [module])
+            self.assertEqual(len(problems), 1)
+            self.assertIn("--fast", problems[0].detail)
+            self.assertEqual(coverage["foo.py"]["claude/commands/foo.md"], False)
 
     def test_synthetic_repo_with_a_drifted_flag_is_caught(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

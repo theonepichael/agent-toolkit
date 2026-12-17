@@ -178,6 +178,7 @@ class Subcommand:
     path: tuple[str, ...]
     help_text: str | None = None
     arguments: list[CliArgument] = field(default_factory=list)
+    inherited_arguments: list[CliArgument] = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -569,6 +570,7 @@ class _ParserRef:
     """A local variable currently bound to a parser (root or subcommand)."""
 
     subcommand: Subcommand | None
+    arguments: list[CliArgument] = field(default_factory=list)
 
 
 @dataclass
@@ -600,9 +602,23 @@ def extract_cli(tree: ast.Module, module_doc: str) -> CliSpec | None:
     spec = CliSpec()
     symbols: dict[str, _ParserRef | _SubparsersRef] = {}
 
+    def inherited_arguments(kwargs: dict[str, ast.expr]) -> list[CliArgument]:
+        parents = kwargs.get("parents")
+        if not isinstance(parents, ast.List | ast.Tuple):
+            return []
+        collected: list[CliArgument] = []
+        for element in parents.elts:
+            if not isinstance(element, ast.Name):
+                continue
+            parent = symbols.get(element.id)
+            if isinstance(parent, _ParserRef):
+                collected.extend(parent.arguments)
+        return collected
+
     def attach(ref: _ParserRef, argument: CliArgument | None) -> None:
         if argument is None:
             return
+        ref.arguments.append(argument)
         if ref.subcommand is None:
             spec.options.append(argument)
         else:
@@ -613,9 +629,11 @@ def extract_cli(tree: ast.Module, module_doc: str) -> CliSpec | None:
         if name is None:
             return None
         parent_path = container.parent.path if container.parent else ()
+        kwargs = keyword_map(call)
         subcommand = Subcommand(
             path=(*parent_path, name),
-            help_text=literal_str(keyword_map(call).get("help"), doc_bindings),
+            help_text=literal_str(kwargs.get("help"), doc_bindings),
+            inherited_arguments=inherited_arguments(kwargs),
         )
         spec.subcommands.append(subcommand)
         return subcommand
@@ -635,9 +653,9 @@ def extract_cli(tree: ast.Module, module_doc: str) -> CliSpec | None:
             return _SubparsersRef(target.subcommand)
         if method == "add_mutually_exclusive_group" and isinstance(target, _ParserRef):
             # The group is not a parser, but its add_argument calls belong to
-            # the same CLI surface; bind it as the same ref (gen_permissions'
-            # --check/--stdout/--audit-live mode flags live here).
-            return _ParserRef(target.subcommand)
+            # the same CLI surface and the owning parser's argument list;
+            # binding it to that ref keeps rendering and inheritance correct.
+            return target
         if method == "add_parser" and isinstance(target, _SubparsersRef):
             subcommand = register(target, call)
             return _ParserRef(subcommand) if subcommand else None
@@ -1926,7 +1944,6 @@ def validate_invocation(cli: CliSpec, tokens: list[str]) -> list[str]:
     rest = tokens[1:]
     path: tuple[str, ...] = ()
     leaf: Subcommand | None = None
-    valid_args: list[CliArgument]
 
     if cli.subcommands:
         known_paths = {sc.path for sc in cli.subcommands}
@@ -1949,15 +1966,16 @@ def validate_invocation(cli: CliSpec, tokens: list[str]) -> list[str]:
                 and _COMMAND_SHAPED_RE.fullmatch(rest[0])
             ):
                 return [f"unknown subcommand {rest[0]!r}"]
-            valid_args = cli.options
         else:
             rest = rest[consumed:]
-            valid_args = leaf.arguments if leaf else []
-    else:
-        valid_args = cli.options
 
+    valid_args = leaf.arguments if leaf is not None else cli.options
+    inherited = leaf.inherited_arguments if leaf is not None else []
+    ordered_args: list[CliArgument] = [CliArgument(usage="[--help]", label="--help/-h")]
+    ordered_args.extend(inherited)
+    ordered_args.extend(valid_args)
     flags: dict[str, CliArgument] = {}
-    for argument in valid_args:
+    for argument in ordered_args:
         for name in argument.label.split("/"):
             flags[name] = argument
 

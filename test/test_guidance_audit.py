@@ -146,6 +146,41 @@ class ClaimExtractionTestCase(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn("unknown flag", findings[0])
 
+    def test_inherited_parent_flags_and_help_not_flagged(self) -> None:
+        (self.repo / "scripts" / "widget.py").write_text(
+            '#!/usr/bin/env python3\n"""thin."""\n'
+            '_IMPL_MODULE = "widget_impl"\n'
+        )
+        (self.repo / "scripts" / "widget_impl.py").write_text(
+            '"""Impl."""\nimport argparse\n\n'
+            "def build_parser():\n"
+            "    parser = argparse.ArgumentParser()\n"
+            "    parent = argparse.ArgumentParser(add_help=False)\n"
+            "    parent.add_argument('--quiet', action='store_true')\n"
+            "    sub = parser.add_subparsers(dest='cmd')\n"
+            "    run = sub.add_parser('run', parents=[parent])\n"
+            "    return parser\n\n"
+            "if __name__ == '__main__':\n"
+            "    build_parser().parse_args()\n"
+        )
+        text = (
+            "## Usage\n\n"
+            "Run `python3 scripts/widget.py run --quiet`.\n"
+            "Run `python3 scripts/widget.py run --quiet --help`.\n"
+            "Run `python3 scripts/widget.py run --help`.\n"
+            "Run `python3 scripts/widget.py run --nope`.\n"
+        )
+        (self.repo / "README.md").write_text(text)
+        rg.DOC_SETS["custom-inherited"] = DOC_SET
+        try:
+            result = rg.run_check(self.repo, "custom-inherited")
+        finally:
+            del rg.DOC_SETS["custom-inherited"]
+        self.assertEqual(
+            [(f.kind, f.raw) for f in result.findings],
+            [("command", "python3 scripts/widget.py run --nope")],
+        )
+
     @pytest.mark.regression(
         "guidance-audit-thin-launcher-flags", "AssertionError: 0 != 2"
     )
