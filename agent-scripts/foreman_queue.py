@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Pick an unattended foreman run's next items, and keep its park ledger.
+"""Pick an unattended foreman run's next items, and keep its per-run ledger.
 
-``herdr_queue_runner.py next|park|unpark`` is the CLI; this module holds the
-rules. ``next`` reads the READY bucket in-process through
-``work_tracker_impl.ready_records`` (the same computation ``work_tracker.py
-ready`` prints), keeps the items of one repository's main checkout root, and
-returns the worker-safe ones that conflict with nothing already running or
-already picked. It is re-run after every landing or park; nothing is cached.
+``herdr_queue_runner.py next|park|unpark|run-add|run-remove|run-status`` is the
+CLI; this module holds the rules. ``next`` reads the READY bucket in-process
+through ``work_tracker_impl.ready_records`` (the same computation
+``work_tracker.py ready`` prints), keeps the items of one repository's main
+checkout root, and returns the worker-safe ones that conflict with nothing
+already running or already picked. It is re-run after every landing or park;
+nothing is cached.
 
 Two items conflict when they share a ``related_files`` path, a mapped test
 file, or a ``resource_tags`` entry. The test mapping applies to ``.py`` files
@@ -16,10 +17,9 @@ stripped until a stem matches (``work_tracker_impl`` maps to every
 ``test/test_work_tracker*.py``). The rule is conservative and incomplete: a
 shared write no item lists surfaces as a rebase conflict, which parks the item.
 
-The park ledger (``<run>-parked.jsonl``) is how a parked item stays parked: an
-item whose last ledger event is ``park`` is never picked, even after its
-claim is swept back to ``open``. ``unpark`` releases it. A ledger line that
-cannot be read refuses rather than reading as "nothing parked".
+The ledger (``<run>-parked.jsonl``) holds park/unpark and membership
+add/remove events; ``members`` is in add order, ``all_members`` unions the
+runs' ledgers, and a ledger line that cannot be read refuses.
 """
 
 from __future__ import annotations
@@ -44,11 +44,15 @@ TOOLKIT_DATA = "writer"
 TOOLKIT_DATA_VIA = ("foreman_authority",)
 
 _LOCK_SITE = "foreman-park-ledger"
-_EVENTS = ("park", "unpark")
+_EVENTS = ("park", "unpark", "add", "remove")
 
 
 class QueueError(RuntimeError):
     """A pick or ledger request that cannot be answered with certainty."""
+
+
+class LedgerError(QueueError):
+    """A ledger that cannot be read or parsed."""
 
 
 def ledger_path(run: str) -> Path:
@@ -84,30 +88,77 @@ def unpark(run: str, slug: str) -> None:
 
 def parked(run: str) -> dict[str, str]:
     """Each slug currently parked in ``run``, with its park reason."""
+    state: dict[str, str] = {}
+    for slug, event, entry in _ledger_events(run):
+        if event == "park":
+            state[slug] = str(entry.get("reason", ""))
+        elif event == "unpark":
+            state.pop(slug, None)
+    return state
+
+
+def _ledger_events(run: str) -> list[tuple[str, str, dict[str, object]]]:
     path = ledger_path(run)
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
-        return {}
+        return []
     except (OSError, UnicodeDecodeError) as exc:
-        raise QueueError(f"cannot read {path}: {exc}") from exc
-    state: dict[str, str] = {}
+        raise LedgerError(f"cannot read {path}: {exc}") from exc
+    events: list[tuple[str, str, dict[str, object]]] = []
     for number, line in enumerate(lines, start=1):
         if not line.strip():
             continue
         try:
             entry = json.loads(line)
         except json.JSONDecodeError as exc:
-            raise QueueError(f"{path}:{number} is not JSON: {exc}") from exc
+            raise LedgerError(f"{path}:{number} is not JSON: {exc}") from exc
         slug = entry.get("slug") if isinstance(entry, dict) else None
         event = entry.get("event") if isinstance(entry, dict) else None
         if not isinstance(slug, str) or event not in _EVENTS:
-            raise QueueError(f"{path}:{number} is not a park ledger entry")
-        if event == "park":
-            state[slug] = str(entry.get("reason", ""))
-        else:
-            state.pop(slug, None)
-    return state
+            raise LedgerError(f"{path}:{number} is not a ledger entry")
+        events.append((slug, event, entry))
+    return events
+
+
+def members(run: str) -> list[str]:
+    """The items in ``run`` in add order (a remove then re-add moves it last)."""
+    order: list[str] = []
+    for slug, event, _entry in _ledger_events(run):
+        if event == "add" and slug not in order:
+            order.append(slug)
+        elif event == "remove" and slug in order:
+            order.remove(slug)
+    return order
+
+
+def add(run: str, slugs: Sequence[str]) -> list[str]:
+    """Record ``slugs`` as members of ``run``, in order; return the membership."""
+    current = members(run)
+    for slug in slugs:
+        if slug not in current:
+            _record_event(run, slug, "add", None)
+            current.append(slug)
+    return current
+
+
+def remove(run: str, slugs: Sequence[str]) -> list[str]:
+    """Remove ``slugs`` from ``run`` and return the membership."""
+    current = members(run)
+    for slug in slugs:
+        _record_event(run, slug, "remove", None)
+        if slug in current:
+            current.remove(slug)
+    return current
+
+
+def all_members() -> set[str]:
+    """Every slug that is a member of any run's ledger."""
+    out: set[str] = set()
+    for path in sorted(foreman_dir().glob("*-parked.jsonl")):
+        run = path.name.removesuffix("-parked.jsonl")
+        out.update(members(run))
+    return out
 
 
 def mapped_test_files(root: Path, path: Path) -> set[Path]:

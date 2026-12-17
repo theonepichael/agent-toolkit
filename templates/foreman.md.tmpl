@@ -7,10 +7,10 @@ scripts and raw `send-keys`.
 **File naming.** Every file the foreman creates for an item is named
 `<slug>-<purpose>.<ext>` or lives under a `<slug>/` subdirectory of
 `{{TOOLKIT_DATA}}/foreman/` — feedback rounds (`<slug>-feedback-<n>.md`),
-watch-state files, acceptance/coverage JSON, and one-off scripts — so
-ownership is recoverable afterward. A watch-state file covering more than one
-item is named for the run, not left anonymous; since it carries no item list
-itself, record which items the run covers alongside it.
+acceptance/coverage JSON, and one-off scripts — so ownership is recoverable
+afterward. `watch --run <run>` uses one fixed `<run>-watch-state.json` file
+under `{{TOOLKIT_DATA}}/foreman/`; the run's item membership is recorded in
+the run ledger (`run-add`/`run-remove`).
 
 ## 1. Preflight
 
@@ -145,8 +145,13 @@ is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --run <run> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
 ```
+
+Always pass `--run <run>`: launch records the item in the run's membership
+ledger (launch still works without it). Record queued items not launched yet
+with `python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py run-add <run> <slug>...`;
+remove them with `run-remove <run> <slug>...`.
 
 Omit `--kind` and `--model` so the machine's default worker applies
 (`default_worker_kind` / `default_worker_model` in the backlog config, see
@@ -228,8 +233,11 @@ not valid with pi, agy, or codex.
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --state <state-file> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]... [--ack-error <token>]...
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --run <run> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]... [--ack-error <token>]...
 ```
+
+`watch --run <run>` uses that run's fixed watch-state file; pass exactly one of
+`--run` or `--state <file>`.
 
 Always pass `--strict`: every `<agent>` just came from a `launch` you ran
 (or a prior watch's `--prefix` membership), so it must already be in
@@ -394,7 +402,7 @@ watcher:
 `watch` exits on its first report, so nobody is watched until you re-arm
 it. After a report, before you ask the operator, review a gate, land an
 item or start any other long step, re-arm it on every other running
-worker: same state file and cap flags, names listed explicitly (no
+worker: same `--run` and cap flags, names listed explicitly (no
 `--prefix`), the worker you are handling left out. Skip this when no other
 worker is running.
 
@@ -410,7 +418,7 @@ In an unattended run, step 9's stop on any cost alert still applies.
 ### Adding a worker mid-run
 
 To add a worker to an existing watcher, stop that watcher and re-arm it on the
-same state file with the extended member list and the same cap flags.
+same `--run` with the extended member list and the same cap flags.
 
 ### Gotchas
 
@@ -765,8 +773,9 @@ rule). A `†` on `SentBack` means malformed events made the classification
 incomplete; the JSON rows also carry the per-fault and unknown/malformed counts.
 Send-back counts are the foreman's recorded decisions, not delivery outcomes.
 Then recommend which worker model to launch next run and why. Done when those
-rows are in front of the operator and copied into the handoff file below, with
-the `/retro` offer made before the handoff in an interactive run end.
+rows are in front of the operator and the recommendation and lessons are
+recorded in the handoff below, with the `/retro` offer made before the handoff
+in an interactive run end.
 
 Before writing the handoff, offer the operator `/retro` on this run's
 identifiable worker and foreman sessions when the run is ending (not a mid-run
@@ -778,18 +787,25 @@ report instead.
 
 When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `{{TOOLKIT_DATA}}/foreman/<run>-handoff.md`.
-Required contents:
+The handoff holds only decisions, caps, order, rules and lessons — never live
+facts such as status, commits, panes, worktrees or item lists; read those with
+`herdr_queue_runner.py run-status --run <run>`. When a decision changes,
+rewrite its section instead of appending a correction. Required contents:
 - **Operator decisions and caps**: delegated authorities, active spend/call caps,
   the worker kind and model, the third-send-back escalation kind and model,
   and any quota fallback to pi (step 3).
-- **Open items**: each in-flight item's slug, worker agent name, pane, worktree,
-  and current state.
-- **Watch command**: the exact `herdr_queue_runner.py watch` command line and state file.
-- **Not-for-workers list**: backlog items not eligible for worker launch.
-- **Worker metrics**: the `worker_run_metrics.py` rows reported above.
-- **Coordinator handoff**: record which checks are still running and where
-  to read their results. Stop your watcher, then record that you have
-  stopped coordinating this run. Leave worker panes running.
+- **Run and order**: the run name and the planned order of its items; queued
+  items not yet launched are recorded with `run-add <run> <slug>...`.
+- **Watch flags**: the cap flags for `watch --run <run>`; live worker names are
+  read with `run-status`.
+- **Rules**: the not-for-workers list (backlog items not eligible for worker
+  launch) and any standing rules for this run.
+- **Lessons**: what this run taught, including the worker-model recommendation
+  from the metrics above.
+- **Offers**: any parked proposal and the collected offers from this run.
+- **Coordinator handoff**: stop your watcher, record that you have stopped
+  coordinating this run, and record where any still-running check's output can
+  be read (a pointer only, not its status). Leave worker panes running.
 
 Resume the run in a new session with:
 
@@ -804,10 +820,13 @@ the operator. A fork or task notification does not transfer ownership. If
 another coordinator is active or ownership is unclear, stop and ask the
 operator to reconcile before running checks or acting on workers.
 
-Reconcile the handoff's panes with live herdr state and account for any
-checks still running. If workers need watching, re-arm the recorded watch
-before rerunning checks or acting on workers. On watch-state lock contention,
-stop for operator reconciliation and keep the existing watcher untouched.
+Read live state with `herdr_queue_runner.py run-status --run <run>` (items,
+agents, panes, worktrees, main/CI and `watch_lock_held`); never trust the
+handoff for it. Use the handoff's running-check pointers to account for checks
+still running. If workers need watching, re-arm `watch --run <run>` with the
+handoff's cap flags before rerunning checks or acting on workers. When
+`watch_lock_held` is true or re-arming reports lock contention, stop for
+operator reconciliation and keep the existing watcher untouched.
 
 ## 9. Unattended runs (`/foreman --unattended <run> <repo>`)
 
@@ -828,10 +847,10 @@ stops the run.
    you). Pass the record's `cost_cap_total` to step 3's `watch
    --cost-cap-total`. Done when watch runs with that cap.
 2. **Fill slots.** `herdr_queue_runner.py next --run <run> --repo <repo>
-   --running <every launched, unlanded slug> --max <free slots>`. Set
-   acceptance and launch each pick (step 2); an item whose acceptance you
-   cannot cite to the repo's contract is parked instead. Re-run after every
-   landing or park. Done when `picks` is empty or the slots are full.
+   --running <every launched, unlanded slug> --max <free slots>`. Set acceptance and launch each pick (step 2) with `--run <run>`; record a pick
+you park before launch with `run-add <run> <slug>`; an item whose acceptance
+you cannot cite to the repo's contract is parked instead. Re-run after every
+landing or park. Done when `picks` is empty or the slots are full.
 3. **Review** as step 4. Before answering a commit gate, `authority check
    --run <run> --slug <slug> --action commit`.
 4. **Land** in this order, nothing published before every check passes:
@@ -871,19 +890,21 @@ stops the run.
    denial or prompt.
 7. **End** when no worker is still working (each has landed or parked) and
    `next` returns no picks, or a stop fired; items left in `deferred` then
-   wait on parked ones. Write the step 8 handoff with landed, parked (`next`'s
-   `parked` map), skipped (`next`'s `skipped`), unresolved (`next`'s
-   `unresolved`), deferred, any pushed-but-unapproved or locally merged item,
-   every `CI on` line from `ci_status.py` that was not green (step 6), the
-   retro offer from step 8, and the collected offers, then notify the operator
-   with the `notify.py` line above
-   (`--type completed`, a one-line summary that says if CI was not green),
-   plus a push notification when the session has one.
+   wait on parked ones. Report the live end state to the operator from `next`
+   and `run-status`: landed, parked (`next`'s `parked` map), skipped (`next`'s
+   `skipped`), unresolved (`next`'s `unresolved`), deferred, any
+   pushed-but-unapproved or locally merged item, and every `CI on` line from
+   `ci_status.py` that was not green (step 6). Write the step 8 handoff with
+   its decisions, caps, order, rules, lessons, the retro offer from step 8,
+   the collected offers and any parked proposal, then notify the operator with the `notify.py` line
+   above (`--type completed`, a one-line summary that says if CI was not
+   green), plus a push notification when the session has one.
 
 **Resume** (`/foreman resume` on such a run): complete the
-[resume preflight](#resume-preflight) in step 8, reconcile against git and
-the tracker, then run `authority check` for the actions the next step
-needs; a refusal stops the run with the item's state named in the handoff.
+[resume preflight](#resume-preflight) in step 8 (read live state with
+`run-status --run <run>` instead of trusting the handoff), then run
+`authority check` for the actions the next step needs; a refusal stops the
+run with the item's live state named in the refusal.
 An item already on `origin/<merge target>` but not approved, and a local-only
 fast-forward, each continue by completing the remaining steps manually via
 `work_tracker.py`/`herdr_queue_runner.py` — never by re-running
@@ -892,8 +913,12 @@ the worktree is gone — unless the repository is not listed in
 `land_allowed_repos`: then it stays parked at its reviewed local branch, with
 no merge, push or cleanup. The landing command's failure footer names the
 step it reached; follow it from there (except `repo-not-allowed`, which stops
-at the branch). Any earlier phase restarts its landing from the
-rebase. Parked items stay parked until the operator runs `unpark`.
+at the branch). A landing that stopped with `reason=run-outcome-unknown` or
+another footer saying not to rerun the command must be recorded as parked for
+the operator (run `park --run` and note it in the handoff) and stays parked on
+resume instead of restarting from the rebase. Any earlier phase restarts its
+landing from the rebase. Parked items stay parked until the operator runs
+`unpark`.
 
 ## 10. Relationship to other skills
 

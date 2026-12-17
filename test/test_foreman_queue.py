@@ -270,3 +270,218 @@ def test_cli_next_prints_json_and_refuses_with_exit_1(repo, monkeypatch, capsys)
     with pytest.raises(SystemExit) as ctx:
         herdr_queue_runner.main()
     assert ctx.value.code == 1
+
+
+# ── run membership and status ─────────────────────────────────────────────
+
+def test_membership_events_order_remove_and_park_coexist(repo):
+    foreman_queue.add("run-a", ["b", "a", "b"])
+    foreman_queue.add("run-a", ["c"])
+    assert foreman_queue.members("run-a") == ["b", "a", "c"]
+    foreman_queue.remove("run-a", ["a"])
+    foreman_queue.add("run-a", ["a"])
+    foreman_queue.park("run-a", "b", "why")
+    assert foreman_queue.members("run-a") == ["b", "c", "a"]
+    assert foreman_queue.parked("run-a") == {"b": "why"}
+    path = foreman_queue.ledger_path("run-a")
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(e["slug"], e["event"]) for e in events] == [
+        ("b", "add"), ("a", "add"), ("c", "add"), ("a", "remove"), ("a", "add"), ("b", "park"),
+    ]
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_all_members_and_damaged_membership_ledger(repo):
+    foreman_queue.add("run-a", ["a"])
+    foreman_queue.add("run-b", ["b"])
+    assert foreman_queue.all_members() == {"a", "b"}
+    path = foreman_queue.ledger_path("run-b")
+    with path.open("a") as handle:
+        handle.write(json.dumps({"slug": "x", "event": "paused"}) + "\n")
+    with pytest.raises(foreman_queue.QueueError):
+        foreman_queue.all_members()
+    before = path.read_text()
+    with pytest.raises(foreman_queue.QueueError):
+        foreman_queue.remove("run-b", ["b"])
+    assert path.read_text() == before
+
+
+def run_cli(monkeypatch, capsys, argv):
+    monkeypatch.setattr(sys, "argv", ["herdr_queue_runner.py", *argv])
+    code = 0
+    try:
+        herdr_queue_runner.main()
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _run_status_env(tmp_path, monkeypatch):
+    import subprocess
+
+    foreman = tmp_path / "foreman"
+    foreman.mkdir()
+    monkeypatch.setattr(foreman_queue, "foreman_dir", lambda: foreman)
+    monkeypatch.setattr(herdr_queue_runner.foreman_authority, "foreman_dir", lambda: foreman)
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    items = {
+        "item-a": {"id": "item-a", "status": "open", "blocked_by": ["item-b", "ghost"],
+                   "acceptance": {"criteria": []}, "related_files": [{"path": str(repo_a / "a.py")}]},
+        "item-b": {"id": "item-b", "status": "done", "blocked_by": [], "related_files": [{"path": str(repo_b / "b.py")}]},
+        "stray-item": {"id": "stray-item", "status": "open", "blocked_by": [], "related_files": [{"path": str(repo_a / "s.py")}]},
+        "other-item": {"id": "other-item", "status": "open", "blocked_by": [], "related_files": [{"path": str(repo_a / "o.py")}]},
+    }
+    monkeypatch.setattr(herdr_queue_runner.work_tracker_storage, "load_all_items",
+                        lambda: [dict(v) for v in items.values()])
+    repos = {"item-a": {repo_a}, "item-b": {repo_b}, "stray-item": {repo_a}, "other-item": {repo_a}}
+    monkeypatch.setattr(herdr_queue_runner, "resolve_item_repos",
+                        lambda item: repos.get(str(item.get("id")), set()))
+    journal = tmp_path / "journal.jsonl"
+    ts = "2026-01-01T00:00:00Z"
+    journal.write_text("\n".join(json.dumps(x) for x in [
+        {"cmd": "sendback", "slug": "item-a", "ts": ts, "fault": "worker", "reason": "other"},
+        {"cmd": "sendback", "slug": "item-a", "ts": ts, "fault": "worker", "reason": "other"},
+        {"cmd": "sendback", "slug": "other-item", "ts": ts, "fault": "worker", "reason": "other"},
+    ]) + "\n")
+    monkeypatch.setattr(herdr_queue_runner.work_tracker_storage, "journal_file", lambda: journal)
+    listing = {"result": {"agents": [
+        {"name": "item-a", "agent_status": "working", "state_change_seq": 1, "pane_id": "p1"},
+        {"name": "stray-item", "agent_status": "blocked", "state_change_seq": 2, "pane_id": "p2"},
+        {"name": "other-item", "agent_status": "idle", "state_change_seq": 3, "pane_id": "p3"},
+    ]}}
+    monkeypatch.setattr(herdr_queue_runner, "herdr", lambda argv: listing)
+    monkeypatch.setattr(herdr_queue_runner.ci_status, "fetch_runs", lambda repo, branch: [repo])
+    monkeypatch.setattr(herdr_queue_runner.ci_status, "describe",
+                        lambda runs: (0, ["green"]) if runs[0] == str(repo_a) else (2, ["unknown"]))
+
+    def run_git(args, *, cwd=None, **kwargs):
+        key = tuple(args)
+        if key == ("rev-parse", "--verify", "--quiet", "refs/heads/main^{commit}"):
+            return subprocess.CompletedProcess(args, 0, "a" * 40 + "\n", "")
+        if key == ("rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"):
+            return subprocess.CompletedProcess(args, 0, "b" * 40 + "\n", "")
+        if key[:2] == ("status", "--porcelain"):
+            out = " M a.py\n" if str(cwd).endswith("-item-a") else ""
+            return subprocess.CompletedProcess(args, 0, out, "")
+        return subprocess.CompletedProcess(args, 1, "", "unexpected git")
+
+    monkeypatch.setattr(herdr_queue_runner.cli_common, "run_git", run_git)
+    return {"foreman": foreman, "repo_a": repo_a, "repo_b": repo_b}
+
+
+def test_run_status_json_shape_and_absent_semantics(tmp_path, monkeypatch, capsys):
+    env = _run_status_env(tmp_path, monkeypatch)
+    foreman_queue.add("run-a", ["item-a", "item-b"])
+    foreman_queue.park("run-a", "item-b", "waiting")
+    foreman_queue.add("run-b", ["other-item"])
+    (tmp_path / "repo-a-item-a").mkdir()
+    code, out, err = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+    assert code == 0 and err == ""
+    data = json.loads(out)
+    assert set(data) == {"run", "watch_lock_held", "repos", "items", "unassigned_workers"}
+    assert data["run"] == "run-a" and data["watch_lock_held"] is False
+    assert data["repos"] == [
+        {"path": str(env["repo_a"]), "main": "a" * 40, "origin_main": "b" * 40, "ci": "green"},
+        {"path": str(env["repo_b"]), "main": "a" * 40, "origin_main": "b" * 40, "ci": "unknown"},
+    ]
+    a, b = data["items"]
+    assert a == {
+        "slug": "item-a", "status": "open", "acceptance_set": True,
+        "unmet_blockers": ["ghost"], "sendbacks": 2, "park_reason": None,
+        "agent": "item-a", "pane": "p1", "agent_status": "working",
+        "worktree": str(tmp_path / "repo-a-item-a"), "uncommitted": True,
+    }
+    assert b["slug"] == "item-b" and b["status"] == "done" and b["acceptance_set"] is False
+    assert b["park_reason"] == "waiting" and b["agent"] is None and b["pane"] is None
+    assert b["agent_status"] is None and b["worktree"] is None and b["uncommitted"] is None
+    assert data["unassigned_workers"] == [{"agent": "stray-item", "pane": "p2", "agent_status": "blocked"}]
+
+
+def test_run_status_flock_probe_distinguishes_held_from_unheld(tmp_path, monkeypatch, capsys):
+    import fcntl
+    import os
+
+    env = _run_status_env(tmp_path, monkeypatch)
+    foreman_queue.add("run-a", ["item-b"])
+    lock = env["foreman"] / "run-a-watch-state.json.lock"
+    lock.write_text("")
+    code, out, _ = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+    assert code == 0 and json.loads(out)["watch_lock_held"] is False
+    fd = os.open(lock, os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        code, out, _ = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+        assert code == 0 and json.loads(out)["watch_lock_held"] is True
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("failure", ["ledger", "item", "malformed-item", "bad-fields", "herdr"])
+def test_run_status_unreadable_inputs_fail_closed(tmp_path, monkeypatch, capsys, failure):
+    _run_status_env(tmp_path, monkeypatch)
+    foreman_queue.add("clean-run", ["item-a"])
+    code0, out0, _ = run_cli(monkeypatch, capsys, ["run-status", "--run", "clean-run"])
+    assert code0 == 0 and json.loads(out0)["items"][0]["slug"] == "item-a"
+    foreman_queue.add("run-a", ["item-a"])
+    if failure == "ledger":
+        with foreman_queue.ledger_path("run-a").open("a") as handle:
+            handle.write("not json\n")
+    elif failure == "item":
+        foreman_queue.add("run-a", ["missing-item"])
+    elif failure == "malformed-item":
+        monkeypatch.setattr(herdr_queue_runner.work_tracker_storage, "load_all_items", lambda: [{}])
+    elif failure == "bad-fields":
+        monkeypatch.setattr(
+            herdr_queue_runner.work_tracker_storage,
+            "load_all_items",
+            lambda: [{"id": "item-a", "status": "open", "blocked_by": "item-b"}],
+        )
+    else:
+        monkeypatch.setattr(herdr_queue_runner, "herdr", lambda argv: {"result": {"agents": "bad"}})
+    code, out, err = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+    assert code != 0 and out == ""
+    expected = {"ledger": "store-unreadable", "item": "item-state",
+                "malformed-item": "store-unreadable", "bad-fields": "store-unreadable",
+                "herdr": "herdr-drift"}[failure]
+    assert err.rstrip("\n").splitlines()[-1] == f"[herdr_queue_runner] reason={expected}"
+    assert err.count("reason=") == 1
+
+
+def test_run_membership_cli_and_launch_run(tmp_path, monkeypatch, capsys):
+    import argparse
+
+    env = _run_status_env(tmp_path, monkeypatch)
+    code, out, _ = run_cli(monkeypatch, capsys, ["run-add", "run-a", "item-a", "other-item"])
+    assert code == 0 and out == "" and foreman_queue.members("run-a") == ["item-a", "other-item"]
+    code, out, _ = run_cli(monkeypatch, capsys, ["run-remove", "run-a", "item-a"])
+    assert code == 0 and out == "" and foreman_queue.members("run-a") == ["other-item"]
+    monkeypatch.setattr(herdr_queue_runner, "require_herdr_env", lambda env: None)
+    monkeypatch.setattr(herdr_queue_runner, "resolve_launch_target", lambda args: None)
+    monkeypatch.setattr(herdr_queue_runner, "check_launchable", lambda **kw: None)
+    monkeypatch.setattr(herdr_queue_runner, "resolve_worker_cwd", lambda slug: str(tmp_path))
+    monkeypatch.setattr(herdr_queue_runner, "worker_prompt", lambda slug, **kw: "p")
+    calls: list[str] = []
+
+    def spawn(**kwargs):
+        calls.append("spawn")
+        assert foreman_queue.members("run-b") == ["item-a"]
+        return {"agent": "item-a", "pane": "p", "prompt": "p", "tab": "t"}
+
+    monkeypatch.setattr(herdr_queue_runner, "spawn_in_new_tab", spawn)
+    args = argparse.Namespace(slug="item-a", model=None, reasoning_effort=None,
+                              cwd=None, kind="pi", handoff=False, run="run-b")
+    herdr_queue_runner.cmd_launch(args)
+    assert calls == ["spawn"]
+    monkeypatch.setattr(herdr_queue_runner, "spawn_in_new_tab",
+                        lambda **kw: {"agent": "item-b", "pane": "p", "prompt": "p", "tab": "t"})
+    args.run = None
+    herdr_queue_runner.cmd_launch(args)
+    assert sorted(p.name for p in env["foreman"].glob("*-parked.jsonl")) == [
+        "run-a-parked.jsonl", "run-b-parked.jsonl",
+    ]
+    args.run = ""
+    with pytest.raises(herdr_queue_runner.RefusedError):
+        herdr_queue_runner.cmd_launch(args)

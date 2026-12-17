@@ -50,7 +50,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
 | [`foreman_authority.py`](#agentscriptsforemanauthoritypy) | The operator's written grant for an unattended foreman run. |
 | [`foreman_land.py`](#agentscriptsforemanlandpy) | foreman_land.py — the foreman's landing and mutant checks as one command. |
-| [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its park ledger. |
+| [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its per-run ledger. |
 | [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
 | [`gen_interfaces.py`](#agentscriptsgeninterfacespy) | gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources. |
@@ -627,7 +627,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
 
 ### `agent-scripts/foreman_queue.py`
 
-Pick an unattended foreman run's next items, and keep its park ledger.
+Pick an unattended foreman run's next items, and keep its per-run ledger.
 
 - Installed at: `~/.agent-toolkit/scripts/foreman_queue.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
@@ -635,11 +635,16 @@ Pick an unattended foreman run's next items, and keep its park ledger.
 - Depends on: `cli_common.py`, `foreman_authority.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree.py`
 - Exceptions:
   - `class QueueError(RuntimeError)` — A pick or ledger request that cannot be answered with certainty.
+  - `class LedgerError(QueueError)` — A ledger that cannot be read or parsed.
 - Public functions:
   - `ledger_path(run: str) -> Path` — Where ``run``'s park ledger lives.
   - `park(run: str, slug: str, reason: str) -> None` — Record that ``slug`` is parked in ``run``, and why.
   - `unpark(run: str, slug: str) -> None` — Release a parked ``slug``; refuse when it is not parked.
   - `parked(run: str) -> dict[str, str]` — Each slug currently parked in ``run``, with its park reason.
+  - `members(run: str) -> list[str]` — The items in ``run`` in add order (a remove then re-add moves it last).
+  - `add(run: str, slugs: Sequence[str]) -> list[str]` — Record ``slugs`` as members of ``run``, in order; return the membership.
+  - `remove(run: str, slugs: Sequence[str]) -> list[str]` — Remove ``slugs`` from ``run`` and return the membership.
+  - `all_members() -> set[str]` — Every slug that is a member of any run's ledger.
   - `mapped_test_files(root: Path, path: Path) -> set[Path]` — The test files a ``.py`` path under ``root`` maps to (see module doc).
   - `conflict_keys(item: Mapping[str, object], root: Path) -> set[tuple[str, str]]` — What ``item`` would hold while running: paths, mapped tests, tags.
   - `next_items(run: str, repo: str, running: Sequence[str], *, limit: int = 1) -> dict[str, object]` — The next items to launch in ``run`` for ``repo``, and why others wait.
@@ -1237,17 +1242,19 @@ Launch supported agents in herdr tabs to work backlog items.
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items.
 - Subcommands:
-  - `launch --slug <SLUG> [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff]` — start a worker on one backlog item
+  - `launch --slug <SLUG> [--run <RUN>] [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
+    - `--run` — record the launched item as a member of this foreman run
     - `--model` — pinned model; pi/agy/copilot are preflighted against their catalogues before launch
     - `--reasoning-effort` — Copilot reasoning effort (default: high) (choices computed at runtime)
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: the backlog config's default_worker_kind, else pi; its default_worker_model applies only to that kind) (choices computed at runtime)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
-  - `watch <agents> [--prefix <PREFIX>] --state <STATE> [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
+  - `watch <agents> [--prefix <PREFIX>] [--state <STATE>] [--run <RUN>] [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
-    - `--state` — watch state file (required)
+    - `--state` — watch state file
+    - `--run` — the run whose fixed watch-state file to use
     - `--ack` — acknowledge NAME at SEQ before polling (repeatable)
     - `--ack-gone` — acknowledge a gone agent before polling (repeatable)
     - `--ack-error` — acknowledge a reported Copilot turn failure before polling (repeatable; pass the report's error ack token verbatim)
@@ -1289,12 +1296,18 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--kind` — agent harness to probe (choices: pi, copilot, agy, codex; required)
     - `--model` — model passed through to harness after a bare --
     - `--cwd` — scratch tab working directory
+  - `run-status --run <RUN>` — print a run's live state as JSON only
+    - `--run` (required)
+  - `run-add <run> <slug>` — record items as members of a run
+    - `slug` (nargs: +)
+  - `run-remove <run> <slug>` — remove items from a run
+    - `slug` (nargs: +)
 - Filesystem constants:
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
 - Failure states: `herdr-drift`, `herdr-refused`, `interrupted`, `invalid`, `item-state`, `live-tab`, `precondition`, `probe-failed`, `prompt-unconfirmed`, `store-unreadable`, `unclassified`, `usage`, `watch-locked`, `watch-refused`, `wrong-target`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `ci_status.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worker_run_metrics.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1326,6 +1339,7 @@ Launch supported agents in herdr tabs to work backlog items.
   - `parse_agent_status(listing: dict[str, object], name: str) -> str | None` — Agent status for ``name`` out of a `herdr agent list` envelope; None if absent.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
   - `agy_brain_dir() -> Path` — Where the Antigravity CLI keeps one directory per conversation.
+  - `run_watch_state_path(run: str) -> Path` — The one fixed watch-state file for ``run``.
   - `worker_session_file(info: dict[str, str], pane: str) -> Path | None` — The worker's pi session file, from live agent metadata then the ledger.
   - `copilot_session_dir() -> Path` — Where Copilot's CLI keeps one directory per session.
   - `copilot_events_path(session_id: str | None) -> Path | None` — Copilot's event-log path for ``session_id``; else None.
@@ -1362,8 +1376,9 @@ Launch supported agents in herdr tabs to work backlog items.
   - `codex_prompt_delivered(prompt: str, baseline: PromptReceiptBaseline) -> bool` — Whether a new or grown rollout carries this probe's unique marker.
   - `confirm_session_prompt_receipt(*, kind: str, tab: str, prompt: str, baseline: PromptReceiptBaseline, timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S) -> None` — Wait for a structured receipt; never resend or read a pane.
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
+  - `build_run_status(run: str) -> dict[str, object]` — The run's live state as the JSON object ``run-status`` prints.
   - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
 - Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`

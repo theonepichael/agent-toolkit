@@ -109,6 +109,29 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("atk-w1", json.loads(out)["attention"])
 
+    def test_watch_run_uses_fixed_state_file_and_rejects_state(self) -> None:
+        foreman = Path(tempfile.mkdtemp()) / "foreman"
+        with mock.patch.object(
+            herdr_queue_runner.foreman_authority, "foreman_dir", lambda: foreman
+        ):
+            state = herdr_queue_runner.run_watch_state_path("atk-run")
+            self.assertEqual(state, foreman / "atk-run-watch-state.json")
+            code, out, _ = self.run_watch(
+                ["watch", "atk-w1", "--run", "atk-run", "--timeout-s", "1"],
+                WatchFakeHerdr([[_agent("atk-w1", "blocked", 5)]]),
+            )
+            self.assertEqual(code, 0)
+            self.assertIn("atk-w1", json.loads(out)["attention"])
+            self.assertTrue(state.exists())
+            code, _, _ = self.run_watch(
+                [
+                    "watch", "atk-w1", "--run", "atk-run", "--state", str(state),
+                    "--timeout-s", "1",
+                ],
+                WatchFakeHerdr([[_agent("atk-w1", "blocked", 5)]]),
+            )
+            self.assertEqual(code, 2)
+
     def test_acked_agent_is_not_rereported(self) -> None:
         state = Path(tempfile.mkdtemp()) / "watch.json"
         code, out, _ = self.run_watch(

@@ -875,7 +875,7 @@ class SmokeTests(DelegateTests):
     def test_help_exits_zero_and_names_all_subcommands(self) -> None:
         code, out, _ = self.run_main(["--help"])
         self.assertEqual(code, 0)
-        choices = re.search(r"\{([a-z,]+)\}", out)
+        choices = re.search(r"\{([a-z,-]+)\}", out)
         self.assertIsNotNone(choices)
         self.assertEqual(
             set(choices.group(1).split(",")),
@@ -890,6 +890,9 @@ class SmokeTests(DelegateTests):
                 "next",
                 "park",
                 "unpark",
+                "run-status",
+                "run-add",
+                "run-remove",
             },
         )
 

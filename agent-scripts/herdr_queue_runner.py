@@ -137,15 +137,18 @@ with ``prepare_worker_worktree`` and start the tab there, so they refuse
 ``--cwd``. A ``copilot`` worker is also told that exact path in its prompt, so
 it never rebuilds one from the slug.
 
-An unattended foreman run uses four more subcommands, whose rules live in
-sibling modules. ``authority grant|check|show|revoke`` (``foreman_authority``)
+An unattended foreman run uses more subcommands, whose rules live in sibling
+modules. ``authority grant|check|show|revoke`` (``foreman_authority``)
 manages the operator's written grant: one run, one repository's main checkout
 root, the landing actions delegated, an expiry and a cost cap. ``check``
 refuses (exit 1) unless the record is intact, mode 0600, at least 30 minutes
 from expiry, the item targets that root, and every named action is granted.
 ``next`` (``foreman_queue``) prints the READY, worker-safe items of a root that
 conflict with nothing running, picked, or parked; ``park``/``unpark`` keep the
-run's park ledger. A write the migration lock refuses exits 75.
+run's park ledger. ``run-add``/``run-remove`` record membership in that same
+ledger; ``run-status`` prints the run's live state as JSON only, failing the
+whole command rather than omitting a row. A write the migration lock refuses
+exits 75.
 
 ``launch`` without ``--kind`` uses the backlog config's
 ``default_worker_kind`` (else ``pi``), and without ``--model`` that kind's
@@ -162,10 +165,11 @@ error, 3/4/5 ``answer``/``handoff`` outcomes, 75 a migration-lock refusal,
 124 a ``watch`` timeout.
 
 Usage:
-    herdr_queue_runner.py launch --slug <slug> [--model <model>]
+    herdr_queue_runner.py launch --slug <slug> [--run <run>] [--model <model>]
                              [--reasoning-effort <level>]
                              [--kind {pi,copilot,agy,codex}] [--handoff]
-    herdr_queue_runner.py watch <agent>... [--prefix <prefix>] --state <file>
+    herdr_queue_runner.py watch <agent>... [--prefix <prefix>]
+                             (--state <file> | --run <run>)
                              [--ack <name>=<seq>]... [--ack-gone <name>]...
                              [--ack-error <token>]...
                              [--grace-s <n>] [--timeout-s <n>] [--poll-s <n>]
@@ -196,6 +200,9 @@ Usage:
                             [--max <n>]
     herdr_queue_runner.py park --run <run> --slug <slug> --reason <text>
     herdr_queue_runner.py unpark --run <run> --slug <slug>
+    herdr_queue_runner.py run-status --run <run>
+    herdr_queue_runner.py run-add <run> <slug>...
+    herdr_queue_runner.py run-remove <run> <slug>...
 """
 
 from __future__ import annotations
@@ -217,6 +224,7 @@ import sys
 import tempfile
 import time
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -237,6 +245,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import agent_toolkit_paths  # noqa: E402
 import agy_workspace_trust  # noqa: E402
 import analyze_sessions  # noqa: E402
+import ci_status  # noqa: E402
 import cli_common  # noqa: E402
 import failure_contract  # noqa: E402
 import foreman_authority  # noqa: E402
@@ -250,7 +259,7 @@ from work_tracker_impl import (  # noqa: E402
     load_backlog_config,
     worker_safety,
 )
-from work_tracker_types import TERMINAL_STATUSES  # noqa: E402
+from work_tracker_types import TERMINAL_STATUSES, blocker_resolved  # noqa: E402
 from worktree import (  # noqa: E402
     WorktreeError,
     resolve_backlog_item,
@@ -1553,6 +1562,14 @@ def _watch_lock(state_path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def run_watch_state_path(run: str) -> Path:
+    """The one fixed watch-state file for ``run``."""
+    return (
+        foreman_authority.foreman_dir()
+        / f"{foreman_authority.validate_run(run)}-watch-state.json"
+    )
+
+
 # ── foreman `watch` cost caps ───────────────────────────────────────────────
 #
 # Spend is pi's own price-table estimate read from its session JSONL (never the
@@ -2710,7 +2727,13 @@ def _agy_step_state(db_path: Path | None, *, agent: str) -> _AgyStepState:
 
 def _cmd_watch(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
-    state_path = Path(args.state)
+    state_path = (
+        Path(args.state)
+        if args.state
+        else _foreman_call(lambda: run_watch_state_path(args.run))
+    )
+    if not args.state:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
     prefix = canonical_prefix(args.prefix) if args.prefix else None
     names = list(args.agents)
     grace = args.grace_s
@@ -6546,6 +6569,9 @@ def _looks_like_json_object(text: str) -> bool:
 def cmd_launch(args: argparse.Namespace) -> None:
     """Create a tab, start a single-item worker, and hand it its prompt."""
     require_herdr_env(os.environ)
+    run = getattr(args, "run", None)
+    if run is not None:
+        _foreman_call(lambda: foreman_authority.validate_run(run))
     resolve_launch_target(args)
     kind = args.kind
     reasoning_effort = getattr(args, "reasoning_effort", None)
@@ -6595,6 +6621,8 @@ def cmd_launch(args: argparse.Namespace) -> None:
 
     if handoff_slug:
         _clear_foreman_capture(handoff_slug)
+    if run is not None:
+        _foreman_call(lambda: foreman_queue.add(run, [args.slug]))
 
     print(
         json.dumps(
@@ -6723,8 +6751,148 @@ def _foreman_call[Result](call: Callable[[], Result]) -> Result:
     """Run a foreman_authority/foreman_queue call, refusals as RefusedError."""
     try:
         return call()
+    except foreman_queue.LedgerError as exc:
+        raise RefusedError(str(exc), state=QueueState.STORE_UNREADABLE) from exc
     except (foreman_authority.AuthorityError, foreman_queue.QueueError) as exc:
         raise RefusedError(str(exc)) from exc
+
+
+def _watch_lock_held(state_path: Path) -> bool:
+    """Whether ``state_path``'s watcher lock is held; never creates the lock."""
+    path = state_path.with_name(state_path.name + ".lock")
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    finally:
+        os.close(fd)
+    return False
+
+
+def _repo_status(root: Path) -> dict[str, object]:
+    """One repository's local/remote main refs and CI state."""
+
+    def ref(name: str) -> str | None:
+        proc = cli_common.run_git(
+            ["rev-parse", "--verify", "--quiet", f"{name}^{{commit}}"], cwd=root
+        )
+        return proc.stdout.strip() or None if proc and proc.returncode == 0 else None
+
+    try:
+        code, _ = ci_status.describe(ci_status.fetch_runs(str(root), "main"))
+        ci = {0: "green", 1: "red"}.get(code, "unknown")
+    except ci_status.UnknownStatusError:
+        ci = "unknown"
+    return {
+        "path": str(root),
+        "main": ref("refs/heads/main"),
+        "origin_main": ref("refs/remotes/origin/main"),
+        "ci": ci,
+    }
+
+
+def build_run_status(run: str) -> dict[str, object]:
+    """The run's live state as the JSON object ``run-status`` prints."""
+    members = _foreman_call(lambda: foreman_queue.members(run))
+    parked = _foreman_call(lambda: foreman_queue.parked(run))
+    names = {agent_name_for(slug) for slug in _foreman_call(foreman_queue.all_members)}
+    state_path = _foreman_call(lambda: run_watch_state_path(run))
+    items = work_tracker_storage.load_all_items()
+    for item in items:
+        if (
+            not isinstance(item, Mapping)
+            or not isinstance(item.get("id"), str)
+            or not isinstance(item.get("status"), str)
+            or not isinstance(item.get("related_files", []), list)
+            or not isinstance(item.get("blocked_by", []), list)
+            or any(
+                not isinstance(blocker, str) for blocker in item.get("blocked_by", [])
+            )
+        ):
+            raise RefusedError(
+                "backlog store holds an unreadable item",
+                state=QueueState.STORE_UNREADABLE,
+            )
+    items = {item["id"]: item for item in items}
+    agents = {
+        record["name"]: record
+        for record in parse_agent_listing_strict(herdr(build_agent_list_argv()))
+    }
+    import worker_run_metrics
+
+    scan = worker_run_metrics._sendback_events(work_tracker_storage.journal_file())
+    if scan is None:
+        raise RefusedError(
+            "cannot read the send-back journal", state=QueueState.STORE_UNREADABLE
+        )
+    sendbacks = Counter(event.slug for event in scan[0])
+    repos: dict[Path, dict[str, object]] = {}
+    rows: list[dict[str, object]] = []
+    for slug in members:
+        item = items.get(slug)
+        if item is None:
+            raise RefusedError(
+                f"run {run!r} names {slug!r}, not in the backlog store",
+                state=QueueState.ITEM_STATE,
+            )
+        item_repos = resolve_item_repos(item)
+        for root in sorted(item_repos):
+            if root not in repos:
+                repos[root] = _repo_status(root)
+        unmet = [
+            str(blocker)
+            for blocker in item.get("blocked_by", [])
+            if not blocker_resolved(items.get(str(blocker)))
+        ]
+        worktree: str | None = None
+        uncommitted: bool | None = None
+        for root in sorted(item_repos):
+            candidate = root.parent / f"{root.name}-{slug}"
+            if candidate.is_dir():
+                status = cli_common.run_git(
+                    ["status", "--porcelain", "--untracked-files=all"],
+                    cwd=candidate,
+                    env={"GIT_OPTIONAL_LOCKS": "0"},
+                )
+                if status is None or status.returncode != 0:
+                    raise RefusedError(
+                        f"cannot read worktree status for {slug!r}",
+                        state=QueueState.STORE_UNREADABLE,
+                    )
+                worktree, uncommitted = str(candidate), bool(status.stdout.strip())
+                break
+        live = agents.get(agent_name_for(slug))
+        rows.append(
+            {
+                "slug": slug,
+                "status": item.get("status"),
+                "acceptance_set": bool(item.get("acceptance")),
+                "unmet_blockers": unmet,
+                "sendbacks": sendbacks.get(slug, 0),
+                "park_reason": parked.get(slug),
+                "agent": live["name"] if live else None,
+                "pane": live.get("pane_id") if live else None,
+                "agent_status": live["status"] if live else None,
+                "worktree": worktree,
+                "uncommitted": uncommitted,
+            }
+        )
+    unassigned = [
+        {"agent": name, "pane": record.get("pane_id"), "agent_status": record["status"]}
+        for name, record in sorted(agents.items())
+        if name not in names
+    ]
+    return {
+        "run": run,
+        "watch_lock_held": _watch_lock_held(state_path),
+        "repos": [repos[root] for root in sorted(repos)],
+        "items": rows,
+        "unassigned_workers": unassigned,
+    }
 
 
 def cmd_authority_grant(args: argparse.Namespace) -> None:
@@ -6793,8 +6961,23 @@ def cmd_unpark(args: argparse.Namespace) -> None:
     _foreman_call(lambda: foreman_queue.unpark(args.run, args.slug))
 
 
+def cmd_run_status(args: argparse.Namespace) -> None:
+    """Print the run's live state as JSON only (read-only)."""
+    print(json.dumps(build_run_status(args.run), indent=2))
+
+
+def cmd_run_add(args: argparse.Namespace) -> None:
+    """Record backlog items as members of a run, in order."""
+    _foreman_call(lambda: foreman_queue.add(args.run, args.slug))
+
+
+def cmd_run_remove(args: argparse.Namespace) -> None:
+    """Remove items from a run's membership."""
+    _foreman_call(lambda: foreman_queue.remove(args.run, args.slug))
+
+
 def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
-    """The unattended-run subcommands: authority, next, park, unpark."""
+    """The unattended-run subcommands: authority, next, park/unpark, run membership and status."""
     authority = sub.add_parser(
         "authority", help="the operator's grant for an unattended foreman run"
     )
@@ -6881,6 +7064,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--slug", required=True, help="the backlog item the worker runs"
     )
     launch.add_argument(
+        "--run",
+        help="record the launched item as a member of this foreman run",
+    )
+    launch.add_argument(
         "--model",
         help=(
             "pinned model; pi/agy/copilot are preflighted against their "
@@ -6920,7 +7107,11 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument(
         "--prefix", help="also watch agents whose name has this slug-head prefix"
     )
-    watch.add_argument("--state", required=True, help="watch state file")
+    watch_state = watch.add_mutually_exclusive_group(required=True)
+    watch_state.add_argument("--state", help="watch state file")
+    watch_state.add_argument(
+        "--run", help="the run whose fixed watch-state file to use"
+    )
     watch.add_argument(
         "--ack",
         action="append",
@@ -7144,6 +7335,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     probe.add_argument("--cwd", help="scratch tab working directory")
     probe.set_defaults(func=cmd_probe)
+
+    status = sub.add_parser("run-status", help="print a run's live state as JSON only")
+    status.add_argument("--run", required=True)
+    status.set_defaults(func=cmd_run_status)
+    run_add = sub.add_parser("run-add", help="record items as members of a run")
+    run_add.add_argument("run")
+    run_add.add_argument("slug", nargs="+")
+    run_add.set_defaults(func=cmd_run_add)
+    run_remove = sub.add_parser("run-remove", help="remove items from a run")
+    run_remove.add_argument("run")
+    run_remove.add_argument("slug", nargs="+")
+    run_remove.set_defaults(func=cmd_run_remove)
 
     _add_foreman_parsers(sub)
 
