@@ -485,3 +485,17 @@ def test_run_membership_cli_and_launch_run(tmp_path, monkeypatch, capsys):
     args.run = ""
     with pytest.raises(herdr_queue_runner.RefusedError):
         herdr_queue_runner.cmd_launch(args)
+
+
+def test_run_status_reports_unreadable_ci_as_unknown(tmp_path, monkeypatch, capsys):
+    _run_status_env(tmp_path, monkeypatch)
+    foreman_queue.add("run-a", ["item-a"])
+    code, out, _ = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+    assert code == 0 and json.loads(out)["repos"][0]["ci"] == "green"
+
+    def unreadable(repo, branch):
+        raise herdr_queue_runner.ci_status.UnknownStatusError("gh unavailable")
+
+    monkeypatch.setattr(herdr_queue_runner.ci_status, "fetch_runs", unreadable)
+    code, out, _ = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+    assert code == 0 and json.loads(out)["repos"][0]["ci"] == "unknown"
