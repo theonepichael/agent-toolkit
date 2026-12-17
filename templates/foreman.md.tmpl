@@ -667,8 +667,11 @@ only when its test actually ran and failed, not when collection, setup or a
 missing file errors, and a check that passes, or fails for an unrelated
 reason, sends it back. Run the mutant check with the command:
 `python3 {{TOOLKIT_SCRIPTS}}/foreman_land.py mutants --worktree <worktree>
---tests <file>... --mutant <file> <old> <new> [--mutant ...]` — it applies each
-mutant to a throwaway copy and exits non-zero if any mutant is not caught. Run
+--tests <file> [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...]
+[--runner pytest|bun]` — it applies each mutant to a throwaway copy and exits
+non-zero if any mutant is not caught. It defaults to bun when the repository
+has a bun lockfile and no `.venv/bin/python`, else pytest; pass `--runner` to
+override. Run
 `python3 {{TOOLKIT_SCRIPTS}}/ci_status.py --repo <worktree> --branch <merge target>`
 and keep every `CI on` line that is not green for your report to the operator: it
 never blocks the landing. Only then run the landing command.

@@ -5,8 +5,9 @@ Usage:
     foreman_land.py land <slug> --sha <reviewed> --agent <agent> --pane <pane> \
         --coverage <file> --verifier-token-file <file> [--evidence <cmd>]... \
         [--worktree <path>]
-    foreman_land.py mutants --worktree <path> --tests <file>... \
-        --mutant <file> <old> <new> [--mutant ...]
+    foreman_land.py mutants --worktree <path> --tests <file> \
+        [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
+        [--runner {pytest,bun}]
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
@@ -92,6 +93,7 @@ class MutantState(StrEnum):
     SNAPSHOT_FAILED = "snapshot-failed"
     REPORT_UNREADABLE = "report-unreadable"
     MUTANT_TIMEOUT = "mutant-timeout"
+    RUNNER_MISSING = "runner-missing"
 
 
 _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
@@ -120,8 +122,12 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
     LandState.CLOSE_FAILED: "the worker tab could not be closed; inspect the error above and close it manually (never --force)",
     MutantState.BASELINE_FAILED: "the named tests did not pass a clean baseline; fix the tests or the test list and rerun",
     MutantState.SNAPSHOT_FAILED: "the worktree could not be snapshotted; inspect the error above and rerun",
-    MutantState.REPORT_UNREADABLE: "pytest's junitxml report could not be read; inspect it and rerun",
+    MutantState.REPORT_UNREADABLE: "the test runner's junitxml report could not be read; inspect it and rerun",
     MutantState.MUTANT_TIMEOUT: "a mutant run timed out; inspect the mutant and rerun",
+    MutantState.RUNNER_MISSING: (
+        "install bun on PATH, or rerun with --runner pytest if this repository "
+        "has a pytest suite, then rerun"
+    ),
     failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
     failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
     failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
@@ -700,6 +706,16 @@ def _junit_counts(root: ET.Element | None) -> _JunitCounts:
     )
 
 
+def _read_junit(junit: Path) -> ET.Element | None:
+    root = None
+    if junit.exists():
+        try:
+            root = ET.parse(junit).getroot()
+        except (ET.ParseError, OSError):
+            root = None
+    return root
+
+
 def _run_pytest(
     python: Path, copy: Path, tests: list[str], junit: Path
 ) -> tuple[int, ET.Element | None]:
@@ -718,13 +734,44 @@ def _run_pytest(
         )
     except subprocess.TimeoutExpired:
         return -1, None
-    root = None
-    if junit.exists():
-        try:
-            root = ET.parse(junit).getroot()
-        except (ET.ParseError, OSError):
-            root = None
-    return proc.returncode, root
+    return proc.returncode, _read_junit(junit)
+
+
+def _run_bun(
+    bun: Path, copy: Path, tests: list[str], junit: Path
+) -> tuple[int, ET.Element | None]:
+    args = [test if test.startswith("./") else f"./{test}" for test in tests]
+    try:
+        proc = subprocess.run(
+            [
+                str(bun),
+                "test",
+                "--reporter=junit",
+                f"--reporter-outfile={junit}",
+                *args,
+            ],
+            cwd=copy,
+            capture_output=True,
+            timeout=_MUTANT_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired:
+        return -1, None
+    except OSError as exc:
+        _fail(f"bun could not be launched: {exc}", MutantState.RUNNER_MISSING)
+    return proc.returncode, _read_junit(junit)
+
+
+def _bun_reports_tests(root: ET.Element, tests: list[str]) -> bool:
+    files = {case.get("file", "") for case in root.findall(".//testcase")}
+    return all(Path(test).as_posix() in files for test in tests)
+
+
+def _select_runner(worktree: Path, runner: str | None) -> str:
+    if runner is not None:
+        return runner
+    bun_lock = (worktree / "bun.lock").exists() or (worktree / "bun.lockb").exists()
+    has_pytest_venv = (worktree / ".venv" / "bin" / "python").exists()
+    return "bun" if bun_lock and not has_pytest_venv else "pytest"
 
 
 def mutants(
@@ -733,13 +780,37 @@ def mutants(
     tests: list[str],
     mutants: list[tuple[str, str, str]],
     python: Path | None = None,
+    runner: str | None = None,
+    bun: Path | None = None,
 ) -> list[tuple[str, bool, str]]:
     """Run a mutation check; returns [(file, caught, reason), ...]."""
     worktree_path = worktree.resolve()
-    if python is None:
-        python = worktree_path / ".venv" / "bin" / "python"
-    if not python.exists():
-        _fail(f"python {python} does not exist", MutantState.SNAPSHOT_FAILED)
+    runner = _select_runner(worktree_path, runner)
+    if runner == "pytest":
+        if python is None:
+            python = worktree_path / ".venv" / "bin" / "python"
+        if not python.exists():
+            _fail(f"python {python} does not exist", MutantState.SNAPSHOT_FAILED)
+        run_tests = _run_pytest
+        executable = python
+    else:
+        bun_path = Path(bun) if bun is not None else None
+        if bun_path is None:
+            found = shutil.which("bun")
+            bun_path = Path(found) if found else None
+        if bun_path is not None:
+            bun_path = bun_path.resolve()
+        if (
+            bun_path is None
+            or not bun_path.is_file()
+            or not os.access(bun_path, os.X_OK)
+        ):
+            _fail(
+                "bun executable not found or not executable",
+                MutantState.RUNNER_MISSING,
+            )
+        run_tests = _run_bun
+        executable = bun_path
 
     full_sha, head_problem = worktree_provenance.read_head(worktree_path)
     if head_problem is not None or full_sha is None:
@@ -767,9 +838,26 @@ def mutants(
                 MutantState.SNAPSHOT_FAILED,
             )
         for rel in tests:
-            _inside_copy(copy, rel)
+            test_path = _inside_copy(copy, rel)
+            if runner == "bun" and not test_path.is_file():
+                _fail(
+                    f"named bun test {rel!r} is not a regular file in the copy",
+                    MutantState.BASELINE_FAILED,
+                )
         for file, _old, _new in mutants:
             _inside_copy(copy, file, require_file=True)
+        if runner == "bun":
+            dependencies = worktree_path / "node_modules"
+            if dependencies.exists():
+                try:
+                    (tmp / "node_modules").symlink_to(
+                        dependencies, target_is_directory=True
+                    )
+                except OSError:
+                    _fail(
+                        "could not link node_modules into the throwaway copy",
+                        MutantState.SNAPSHOT_FAILED,
+                    )
 
         def reset_copy() -> None:
             reset = _git(["reset", "--hard", full_sha], copy)
@@ -785,8 +873,13 @@ def mutants(
                     MutantState.SNAPSHOT_FAILED,
                 )
 
-        code, root = _run_pytest(python, copy, tests, tmp / "baseline.xml")
+        code, root = run_tests(executable, copy, tests, tmp / "baseline.xml")
         counts = _junit_counts(root)
+        if runner == "bun" and root is not None and not _bun_reports_tests(root, tests):
+            _fail(
+                "baseline did not report every named test",
+                MutantState.BASELINE_FAILED,
+            )
         if code != 0 or counts.passing < 1 or counts.failures > 0 or counts.errors > 0:
             _fail("baseline did not pass cleanly", MutantState.BASELINE_FAILED)
         reset_copy()
@@ -808,7 +901,7 @@ def mutants(
             target.write_text(text.replace(old, new, 1), encoding="utf-8")
             junit = tmp / f"mutant-{index}.xml"
             junit.unlink(missing_ok=True)
-            code, root = _run_pytest(python, copy, tests, junit)
+            code, root = run_tests(executable, copy, tests, junit)
             if code == -1:
                 reset_copy()
                 _fail("a mutant run timed out", MutantState.MUTANT_TIMEOUT)
@@ -818,11 +911,14 @@ def mutants(
                     "a mutant's junitxml report could not be read",
                     MutantState.REPORT_UNREADABLE,
                 )
+            covered = runner != "bun" or _bun_reports_tests(root, tests)
             counts = _junit_counts(root)
             tests_ran = counts.total >= 1
             failures = counts.failures >= 1
             no_errors = counts.errors == 0
-            if code == 1 and tests_ran and failures and no_errors:
+            if not covered:
+                results.append((file, False, "test-error"))
+            elif code == 1 and tests_ran and failures and no_errors:
                 results.append((file, True, "caught"))
             elif code == 1 and tests_ran and no_errors and not failures:
                 results.append((file, False, "all-passed"))
@@ -857,7 +953,10 @@ def cmd_mutants(args: argparse.Namespace) -> None:
         (t[0], t[1], t[2]) for t in (args.mutant or [])
     ]
     results = mutants(
-        worktree=Path(args.worktree), tests=list(args.tests or []), mutants=triples
+        worktree=Path(args.worktree),
+        tests=list(args.tests or []),
+        mutants=triples,
+        runner=getattr(args, "runner", None),
     )
     caught_count = 0
     for file, caught, reason in results:
@@ -910,6 +1009,13 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         metavar=("FILE", "OLD", "NEW"),
         nargs=3,
+    )
+    mutants_parser.add_argument(
+        "--runner",
+        choices=("pytest", "bun"),
+        default=None,
+        metavar="{pytest,bun}",
+        help="test runner (default: bun lockfile present and no .venv/bin/python, else pytest)",
     )
     return parser
 

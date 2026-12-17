@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -231,6 +232,7 @@ def _rev(repo: Path, ref: str) -> str:
 
 def _commit_files(worktree: Path, files: dict[str, str]) -> None:
     for name, content in files.items():
+        (worktree / name).parent.mkdir(parents=True, exist_ok=True)
         (worktree / name).write_text(content, encoding="utf-8")
     subprocess.run(["git", "-C", str(worktree), "add", *files], check=True)
     subprocess.run(
@@ -1965,3 +1967,131 @@ def test_mutant_failure_and_teardown_error_not_caught(tmp_path: Path) -> None:
         python=Path(sys.executable),
     )
     assert results == [("mod.py", False, "test-error")]
+
+
+_BUN = shutil.which("bun")
+
+
+def _bun_repo(base: Path, files: dict[str, str]) -> Path:
+    repo, _bare = _init_repo(base / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, files)
+    return worktree
+
+
+def _bun_xml(*files: str, failing: str | None = None) -> str:
+    return "<testsuites>" + "".join(
+        f'<testcase file="{f}">' + ("<failure/>" if f == failing else "") + "</testcase>" for f in files
+    ) + "</testsuites>"
+
+
+def _fake_bun(base: Path, baseline: str, mutant: str | None = None) -> tuple[Path, Path]:
+    base.mkdir(parents=True, exist_ok=True)
+    log, count, script = base / "fake-bun.log", base / "fake-bun.count", base / "fake-bun"
+    script.write_text(
+        "#!/usr/bin/env python3\nimport sys\n" f"log, count = {str(log)!r}, {str(count)!r}\n"
+        "open(log, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "try:\n    n = int(open(count).read())\nexcept FileNotFoundError:\n    n = 0\n"
+        "open(count, 'w').write(str(n + 1))\n"
+        "out = next(a.split('=', 1)[1] for a in sys.argv if a.startswith('--reporter-outfile='))\n"
+        f"open(out, 'w').write({baseline!r} if n == 0 else {mutant or baseline!r})\n"
+        "sys.exit(0 if n == 0 else 1)\n"
+    )
+    script.chmod(0o755)
+    return script, log
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_runner_unavailable(tmp_path: Path) -> None:
+    worktree = _bun_repo(tmp_path, {"bun.lock": "", "tests/a.test.ts": "//\n"})
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(worktree=worktree, tests=["tests/a.test.ts"], mutants=[], runner="bun", bun=tmp_path / "missing-bun")
+    assert ctx.value.state == foreman_land.MutantState.RUNNER_MISSING
+
+
+@pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize("lockfile", ["bun.lock", "bun.lockb"])
+def test_mutants_bun_autodetect(tmp_path: Path, lockfile: str) -> None:
+    worktree = _bun_repo(tmp_path, {lockfile: "", "tests/a.test.ts": "//\n"})
+    fake, log = _fake_bun(tmp_path / "fake", _bun_xml("tests/a.test.ts"))
+    assert foreman_land.mutants(worktree=worktree, tests=["tests/a.test.ts"], mutants=[], bun=fake) == []
+    command = log.read_text(encoding="utf-8")
+    assert "--reporter=junit" in command and "./tests/a.test.ts" in command
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_requires_named_regular_file(tmp_path: Path) -> None:
+    worktree = _bun_repo(tmp_path, {"bun.lock": "", "tests/a.test.ts": "//\n"})
+    fake, _log = _fake_bun(tmp_path / "fake", _bun_xml("tests/missing.test.ts", "tests"))
+    for tests in (["tests/missing.test.ts"], ["tests"]):
+        with pytest.raises(failure_contract.FailureExit) as ctx:
+            foreman_land.mutants(worktree=worktree, tests=tests, mutants=[], runner="bun", bun=fake)
+        assert ctx.value.state == foreman_land.MutantState.BASELINE_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_partial_report_not_caught(tmp_path: Path) -> None:
+    worktree = _bun_repo(tmp_path, {
+        "bun.lock": "",
+        "mod.ts": "export const value = 1;\n",
+        "tests/a.test.ts": "//\n",
+        "tests/load.test.ts": "//\n",
+    })
+    both = ["tests/a.test.ts", "tests/load.test.ts"]
+    fake, _log = _fake_bun(tmp_path / "fake", _bun_xml(*both), _bun_xml("tests/a.test.ts", failing="tests/a.test.ts"))
+    results = foreman_land.mutants(worktree=worktree, tests=both, mutants=[("mod.ts", "1", "2")], runner="bun", bun=fake)
+    assert results == [("mod.ts", False, "test-error")]
+
+
+@pytest.mark.skipif(_BUN is None, reason="bun not installed")
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_real_caught_survives_and_node_modules(tmp_path: Path) -> None:
+    worktree = _bun_repo(tmp_path, {
+        "bun.lock": "",
+        "mod.ts": 'export const VERSION = "1.0";\nexport function value(): number { return 1; }\n',
+        "tests/value.test.ts": (
+            'import { expect, test } from "bun:test"; import { dep } from "fakepkg"; '
+            'import { value } from "../mod"; test("value", () => { expect(value()).toBe(1); '
+            "expect(dep).toBe(42); });\n"
+        ),
+    })
+    package = worktree / "node_modules" / "fakepkg"
+    package.mkdir(parents=True)
+    (package / "package.json").write_text('{"name":"fakepkg","main":"index.js"}')
+    (package / "index.js").write_text("export const dep = 42;\n")
+    before = (worktree / "mod.ts").read_text()
+    kwargs = {"worktree": worktree, "tests": ["tests/value.test.ts"], "runner": "bun", "bun": Path(_BUN)}
+    caught = foreman_land.mutants(**kwargs, mutants=[("mod.ts", "return 1", "return 2")])
+    survived = foreman_land.mutants(**kwargs, mutants=[("mod.ts", 'VERSION = "1.0"', 'VERSION = "2.0"')])
+    assert caught == [("mod.ts", True, "caught")]
+    assert survived == [("mod.ts", False, "all-passed")]
+    assert (worktree / "mod.ts").read_text() == before
+    assert (package / "index.js").read_text() == "export const dep = 42;\n"
+
+
+@pytest.mark.skipif(_BUN is None, reason="bun not installed")
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_real_partial_load_error_not_caught(tmp_path: Path) -> None:
+    worktree = _bun_repo(tmp_path, {
+        "bun.lock": "",
+        "mod.ts": "export const foo = 1;\nexport function value(): number { return foo; }\n",
+        "tests/load.test.ts": (
+            'import { expect, test } from "bun:test"; import { foo } from "../mod"; '
+            'test("foo", () => { expect(foo).toBe(1); });\n'
+        ),
+        "tests/value.test.ts": (
+            'import { expect, test } from "bun:test"; import { value } from "../mod"; '
+            'test("value", () => { expect(value()).toBe(1); });\n'
+        ),
+    })
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["tests/load.test.ts", "tests/value.test.ts"],
+        mutants=[(
+            "mod.ts",
+            "export const foo = 1;\nexport function value(): number { return foo; }",
+            "export function value(): number { return 2; }",
+        )],
+        runner="bun", bun=Path(_BUN),
+    )
+    assert results == [("mod.ts", False, "test-error")]
