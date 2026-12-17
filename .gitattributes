@@ -1,0 +1,26 @@
+# Generated output a diff reviewer does not need to read: each harness copy of
+# a skill renders a template whose claude/commands copy stays unmarked as the
+# one rendered copy reviewed, and INTERFACES.md and the fingerprints render
+# docstrings the reviewer reads in the source. adversarial_review.py --diff
+# leaves these out; scripts/check_toolkit_paths.py generators keeps this list
+# equal to the generator inventory.
+agy/skills/*/SKILL.md linguist-generated
+codex/skills/*/SKILL.md linguist-generated
+copilot/skills/*/SKILL.md linguist-generated
+opencode/command/*.md linguist-generated
+opencode/skills/*/SKILL.md linguist-generated
+pi/prompts/*.md linguist-generated
+pi/skills/*/SKILL.md linguist-generated
+# Pi-only templates have no claude/commands copy: their pi/prompts copy is
+# the one rendered copy reviewed.
+pi/prompts/backlog-item.md -linguist-generated
+pi/prompts/dashboard.md -linguist-generated
+pi/prompts/grill-me.md -linguist-generated
+pi/prompts/obe-triage.md -linguist-generated
+pi/prompts/recap.md -linguist-generated
+pi/prompts/review-diff.md -linguist-generated
+pi/prompts/spec.md -linguist-generated
+pi/prompts/standup.md -linguist-generated
+pi/prompts/to-tickets.md -linguist-generated
+INTERFACES.md linguist-generated
+agent-scripts/contract_fingerprints.json linguist-generated

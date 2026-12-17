@@ -5825,13 +5825,65 @@ class DiffReviewTests(unittest.TestCase):
             return self._git_ok("diff --git a/x b/x\n+y\n")
 
         with patch.object(cli_common, "run_git", side_effect=fake_run):
-            text = adversarial_review.read_staged_diff(Path("/tmp/repo"))
-        self.assertEqual(text, "diff --git a/x b/x\n+y\n")
+            adversarial_review.read_staged_diff(Path("/tmp/repo"))
         # The shared bounded runner takes the directory as cwd (it renders the
         # -C itself), so the site routes through it rather than its own spawn.
         self.assertEqual(
-            calls, [(["diff", "--cached", "--no-color"], Path("/tmp/repo"))]
+            calls[0],
+            (
+                ["diff", "--cached", "--no-color", "--", ":/", adversarial_review.GENERATED_EXCLUDE],
+                Path("/tmp/repo"),
+            ),
         )
+
+    def _staged_repo(self, files: dict[str, bool]) -> Path:
+        """A real temp repo with ``files`` (path -> generated?) staged."""
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        marked = [path for path, generated in files.items() if generated]
+        lines = "".join(f"{path} linguist-generated\n" for path in marked)
+        (repo / ".gitattributes").write_text(lines)
+        for path in files:
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text("x\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        return repo
+
+    @pytest.mark.regression(
+        "review-diff-generated-copies",
+        "AssertionError: 'diff --git a/gen/x' unexpectedly found in",
+    )
+    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
+    def test_read_staged_diff_leaves_generated_files_out(self) -> None:
+        repo = self._staged_repo({"src/y": False, "gen/x": True})
+        text = adversarial_review.read_staged_diff(repo)
+        self.assertIn("diff --git a/src/y", text)
+        self.assertNotIn("diff --git a/gen/x", text)
+        self.assertIn("#   gen/x\n", text)
+
+    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
+    def test_read_staged_diff_from_a_subdirectory_reads_the_whole_repo(self) -> None:
+        repo = self._staged_repo({"src/y": False, "README": False})
+        text = adversarial_review.read_staged_diff(repo / "src")
+        self.assertIn("diff --git a/README", text)
+
+    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
+    def test_read_staged_diff_with_only_generated_files_shows_them(self) -> None:
+        repo = self._staged_repo({"gen/x": True})
+        (repo / ".gitattributes").unlink()
+        subprocess.run(["git", "-C", str(repo), "rm", "-q", "--cached", ".gitattributes"], check=True)
+        (repo / ".gitattributes").write_text("gen/x linguist-generated\n")
+        text = adversarial_review.read_staged_diff(repo)
+        self.assertIn("diff --git a/gen/x", text)
+        self.assertNotIn("not shown", text)
+
+    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
+    def test_read_staged_diff_without_generated_files_is_unchanged(self) -> None:
+        repo = self._staged_repo({"src/y": False, "doc/z": False})
+        text = adversarial_review.read_staged_diff(repo, ["src"])
+        self.assertIn("diff --git a/src/y", text)
+        self.assertNotIn("doc/z", text)
+        self.assertNotIn("not shown", text)
 
     def test_read_staged_diff_empty_is_an_error(self) -> None:
         with (
@@ -5891,8 +5943,8 @@ class DiffReviewTests(unittest.TestCase):
             adversarial_review.cmd_review(
                 ns(plan=None, diff=True, backend="codex", dir=repo, text_only=False)
             )
-        run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:2], ["diff", "--cached"])
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][:2], ["diff", "--cached"])
         self.assertEqual(run.call_args.kwargs["cwd"], repo.resolve())
         self.assertEqual(
             captured["prompt"], adversarial_review.build_prompt(diff_text, None, diff=True)
@@ -5960,9 +6012,9 @@ class DiffReviewTests(unittest.TestCase):
         ) as run:
             adversarial_review.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
         self.assertEqual(
-            run.call_args.args[0],
+            run.call_args_list[0].args[0],
             ["diff", "--cached", "--no-color", "--",
-             "agent-scripts", ":!*.md"],
+             "agent-scripts", ":!*.md", adversarial_review.GENERATED_EXCLUDE],
         )
         self.assertEqual(run.call_args.kwargs["cwd"], Path("/r"))
 
@@ -5978,7 +6030,10 @@ class DiffReviewTests(unittest.TestCase):
             patch("sys.stdout", io.StringIO()),
         ):
             adversarial_review.cmd_review(args)
-        self.assertEqual(run.call_args.args[0][-3:], ["--", "a", ":!b"])
+        self.assertEqual(
+            run.call_args_list[0].args[0][-4:],
+            ["--", "a", ":!b", adversarial_review.GENERATED_EXCLUDE],
+        )
 
     def test_diff_path_without_diff_is_an_error(self) -> None:
         args = adversarial_review.build_parser().parse_args(

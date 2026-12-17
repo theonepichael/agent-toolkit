@@ -334,6 +334,29 @@ def test_inventory_flags_missing_duplicate_and_unclaimed_outputs(tmp_path):
     assert len(problems) == 3
 
 
+@pytest.mark.allow_real_subprocess  # git ls-files reads this checkout's attributes
+def test_real_gitattributes_mark_exactly_the_generated_copies():
+    assert c.review_hidden_outputs(c.REPO) == []
+
+
+def test_review_hidden_list_keeps_one_copy_per_template(tmp_path):
+    groups = [["claude/commands/s.md", "pi/s.md", "agy/s.md"], ["pi/q.md", "pi/p.md"]]
+    table = {
+        "skills": c.Generator(
+            "x", None, (), list, review_hidden=lambda: c._hidden_copies(groups)
+        ),
+        "hooks": gen(["hooks.json"]),
+    }
+    marked = ["pi/s.md", "hooks.json", "claude/commands/s.md", "pi/p.md", "pi/q.md"]
+    problems = c.review_hidden_outputs(tmp_path, table, marked)
+    assert sorted(p.split(":")[0] for p in problems) == [
+        "agy/s.md",
+        "claude/commands/s.md",
+        "hooks.json",
+        "pi/p.md",
+    ]
+
+
 # ── hand-authored check ──────────────────────────────────────────────────────
 
 

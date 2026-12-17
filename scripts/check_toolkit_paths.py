@@ -779,6 +779,7 @@ class Generator:
     sources: tuple[str, ...]
     outputs: Callable[[], list[str]]
     link_lines: re.Pattern[str] | None = None
+    review_hidden: Callable[[], list[str]] = list
 
 
 GENERATORS: dict[str, Generator] = {
@@ -787,6 +788,7 @@ GENERATORS: dict[str, Generator] = {
         "python3 agent-scripts/gen_skills.py --check",
         ("templates/*.md.tmpl", "agent-scripts/gen_skills_params.py"),
         lambda: sorted(_agent_script("gen_skills").OUTPUT_PATHS.values()),
+        review_hidden=lambda: _hidden_copies(_skill_copies()),
     ),
     "gen_adversarial_review.py": Generator(
         "python3 agent-scripts/gen_adversarial_review.py",
@@ -796,6 +798,9 @@ GENERATORS: dict[str, Generator] = {
             "agent-scripts/gen_adversarial_review.py",
         ),
         lambda: sorted(_agent_script("gen_adversarial_review").HARNESS_TABLE),
+        review_hidden=lambda: _hidden_copies(
+            [sorted(_agent_script("gen_adversarial_review").HARNESS_TABLE)]
+        ),
     ),
     "gen_hooks.py": Generator(
         "python3 agent-scripts/gen_hooks.py",
@@ -838,6 +843,10 @@ GENERATORS: dict[str, Generator] = {
         lambda: ["INTERFACES.md", "agent-scripts/contract_fingerprints.json"],
         # the per-module "Installed at" line and the asset table's link column
         re.compile(r"^(?:- Installed at: |\| `[^`]+` \| )`([^`]+)`"),
+        review_hidden=lambda: [
+            "INTERFACES.md",
+            "agent-scripts/contract_fingerprints.json",
+        ],
     ),
     "gen_shell_completion.py": Generator(
         "python3 agent-scripts/gen_shell_completion.py --harness all",
@@ -879,6 +888,64 @@ def generators(
                 f"{rel}: header names {m.group(1)} but no GENERATORS row "
                 "declares it as an output"
             )
+    return problems
+
+
+# Where the one rendered copy of a template that a diff review still reads
+# lives; a template with no copy there keeps its first copy by path.
+REVIEWED_COPY_DIR = "claude/commands/"
+
+
+def _skill_copies() -> list[list[str]]:
+    """gen_skills' outputs grouped by the template each one renders."""
+    gen_skills = _agent_script("gen_skills")
+    groups: dict[str, list[str]] = defaultdict(list)
+    for (skill, harness), out in gen_skills.OUTPUT_PATHS.items():
+        groups[gen_skills.template_path_for(skill, harness)].append(out)
+    return list(groups.values())
+
+
+def _hidden_copies(groups: list[list[str]]) -> list[str]:
+    """Every copy in ``groups`` but the one a diff review reads per template."""
+    hidden: list[str] = []
+    for outs in groups:
+        reviewed = [o for o in outs if o.startswith(REVIEWED_COPY_DIR)] or sorted(outs)
+        hidden += [o for o in outs if o != reviewed[0]]
+    return hidden
+
+
+def review_hidden_outputs(
+    repo: Path,
+    table: dict[str, Generator] | None = None,
+    marked: Sequence[str] | None = None,
+) -> list[str]:
+    """Problems with .gitattributes' linguist-generated list, which diff reviews skip.
+
+    It must name exactly the generators' ``review_hidden`` outputs, which keep
+    one rendered copy of each template for review: more would hide
+    hand-written text from review, fewer would send copies to the reviewer.
+    """
+    table = GENERATORS if table is None else table
+    if marked is None:
+        out = subprocess.run(
+            ["git", "ls-files", "--", ":(attr:linguist-generated)"],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        marked = out.splitlines()
+    expected = {out for gen in table.values() for out in gen.review_hidden()}
+    problems = [
+        f"{rel}: marked linguist-generated in .gitattributes, so diff reviews "
+        "would skip it, but it is hand-written or its template's reviewed copy"
+        for rel in sorted(set(marked) - expected)
+    ]
+    problems += [
+        f"{rel}: generated copy not marked linguist-generated in .gitattributes, "
+        "so diff reviews would read it"
+        for rel in sorted(expected - set(marked))
+    ]
     return problems
 
 
@@ -1019,7 +1086,11 @@ def cmd_inventory(args: argparse.Namespace) -> int:
 
 
 def cmd_generators(args: argparse.Namespace) -> int:
-    problems = generators(REPO) + generated_legacy_references(REPO)
+    problems = (
+        generators(REPO)
+        + generated_legacy_references(REPO)
+        + review_hidden_outputs(REPO)
+    )
     for p in problems:
         print(p)
     if args.report:

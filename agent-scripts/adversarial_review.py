@@ -117,7 +117,9 @@ Flags
                    section, and answers "No findings." on the first line when
                    there are no defects. Mutually exclusive with
                    <plan-file-or-text>; an empty staged diff or a git failure
-                   is an error (exit 1), never a silent pass.
+                   is an error (exit 1), never a silent pass. Files the repo
+                   marks linguist-generated in .gitattributes are left out and
+                   listed above the diff, unless nothing else is staged.
                    The round cap applies only with --run-id (a diff has no
                    stable file path to key on).
   --backend NAME[,NAME...]  (review only) force backend(s) in order, first
@@ -1642,16 +1644,47 @@ def _rejected_feedback_policy_section(plan_text: str) -> str:
     return ""
 
 
+GENERATED_EXCLUDE = ":(exclude,attr:linguist-generated)"
+
+
 def read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> str:
     """Return the staged diff (``git diff --cached``) of the repo at ``target_dir``.
 
     ``pathspecs`` narrows it with ordinary git pathspecs (``':!*.md'`` excludes).
+    Files the repo marks ``linguist-generated`` in ``.gitattributes`` are left
+    out and named in a note above the diff, unless nothing else is staged.
 
     Dies (exit 1) when git fails or the staged diff is empty: a diff review
     with nothing to read must never pass silently as "no findings".
     """
+    specs = pathspecs or [":/"]  # the whole repository, from any subdirectory
+    text = _git_diff_cached(target_dir, [*specs, GENERATED_EXCLUDE])
+    # Positive pathspecs are ORed, so the omitted files are the staged ones the
+    # filtered diff does not show, not an attr: pathspec beside the caller's.
+    staged = _git_diff_cached(target_dir, specs, "--name-only").splitlines()
+    shown = set(
+        _git_diff_cached(
+            target_dir, [*specs, GENERATED_EXCLUDE], "--name-only"
+        ).splitlines()
+    )
+    omitted = [name for name in staged if name not in shown]
+    if omitted and not text.strip():
+        text = _git_diff_cached(target_dir, specs)
+    elif omitted:
+        names = "".join(f"#   {name}\n" for name in omitted)
+        text = f"# Generated files staged but not shown:\n{names}{text}"
+    if not text.strip():
+        die(
+            f"--diff: the staged diff is empty in {target_dir} — stage the changes first",
+            outcome=ReviewOutcome.EMPTY_DIFF,
+        )
+    return text
+
+
+def _git_diff_cached(target_dir: Path, pathspecs: list[str], *options: str) -> str:
+    """Return ``git diff --cached`` output for ``pathspecs``; die when git fails."""
     proc = cli_common.run_git(
-        ["diff", "--cached", "--no-color"] + (["--", *pathspecs] if pathspecs else []),
+        ["diff", "--cached", "--no-color", *options, "--", *pathspecs],
         cwd=target_dir,
     )
     if proc is None:
@@ -1664,11 +1697,6 @@ def read_staged_diff(target_dir: Path, pathspecs: list[str] | None = None) -> st
         die(
             f"--diff: git diff --cached failed in {target_dir}: {proc.stderr.strip()}",
             outcome=ReviewOutcome.GIT_FAILED,
-        )
-    if not proc.stdout.strip():
-        die(
-            f"--diff: the staged diff is empty in {target_dir} — stage the changes first",
-            outcome=ReviewOutcome.EMPTY_DIFF,
         )
     return proc.stdout
 
