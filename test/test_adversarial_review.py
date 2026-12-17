@@ -5831,7 +5831,8 @@ class DiffReviewTests(unittest.TestCase):
         self.assertEqual(
             calls[0],
             (
-                ["diff", "--cached", "--no-color", "--", ":/", adversarial_review.GENERATED_EXCLUDE],
+                ["diff", "--cached", "--no-color", "--no-relative", "--", ":/",
+                 adversarial_review.GENERATED_EXCLUDE],
                 Path("/tmp/repo"),
             ),
         )
@@ -5877,13 +5878,86 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("diff --git a/gen/x", text)
         self.assertNotIn("not shown", text)
 
-    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
-    def test_read_staged_diff_without_generated_files_is_unchanged(self) -> None:
+    @pytest.mark.regression(
+        "review-diff-names-caller-excluded-files",
+        "AssertionError: '#   doc/z\\n' not found in ''",
+    )
+    @pytest.mark.allow_real_subprocess  # git's own pathspecs decide what is left out
+    def test_read_staged_diff_names_caller_excluded_staged_files(self) -> None:
         repo = self._staged_repo({"src/y": False, "doc/z": False})
+        scoped = adversarial_review.read_staged_diff(repo, ["src"])
+        header = scoped.split("diff --git ", 1)[0]
+        self.assertIn("#   doc/z\n", header)
+        self.assertIn("diff --git a/src/y", scoped)
+        with redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as cm:
+                adversarial_review.read_staged_diff(repo, ["nosuchdir"])
+        self.assertEqual(cm.exception.code, 1)
+        self.assertEqual(
+            cm.exception.state, adversarial_review.ReviewOutcome.EMPTY_DIFF
+        )
+        unscoped = adversarial_review.read_staged_diff(repo)
+        self.assertNotIn("#   ", unscoped)
+        self.assertIn("diff --git a/src/y", unscoped)
+
+    @pytest.mark.regression(
+        "review-diff-whole-repo-paths-under-relative-config",
+        "AssertionError: '#   doc/z\\n' not found in ''",
+    )
+    @pytest.mark.allow_real_subprocess  # git's own config and pathspecs decide what is shown
+    def test_read_staged_diff_from_subdirectory_names_whole_repo_paths(self) -> None:
+        repo = self._staged_repo({"src/y": False, "doc/z": False})
+        subprocess.run(
+            ["git", "-C", str(repo), "config", "diff.relative", "true"], check=True
+        )
+        text = adversarial_review.read_staged_diff(
+            repo / "src", [":(top,exclude)doc/z"]
+        )
+        header = text.split("diff --git ", 1)[0]
+        self.assertIn("#   doc/z\n", header)
+        self.assertIn("a/src/y", text)
+        self.assertNotIn("#   src/y\n", header)
+
+    @pytest.mark.regression(
+        "review-diff-names-rename-source",
+        "AssertionError: '#   docs/old.md\\n' not found in ''",
+    )
+    @pytest.mark.allow_real_subprocess  # git's own rename detection decides what is staged
+    def test_read_staged_diff_names_rename_source_outside_scope(self) -> None:
+        repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        (repo / "docs").mkdir()
+        (repo / "src").mkdir()
+        (repo / "docs/old.md").write_text("x\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.email=a@b", "-c",
+             "user.name=a", "commit", "-qm", "init"],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "mv", "docs/old.md", "src/new.md"],
+            check=True,
+        )
         text = adversarial_review.read_staged_diff(repo, ["src"])
-        self.assertIn("diff --git a/src/y", text)
-        self.assertNotIn("doc/z", text)
-        self.assertNotIn("not shown", text)
+        header = text.split("diff --git ", 1)[0]
+        self.assertIn("#   docs/old.md\n", header)
+        whole = adversarial_review.read_staged_diff(repo)
+        whole_header = whole.split("diff --git ", 1)[0]
+        self.assertNotIn("#   docs/old.md\n", whole_header)
+
+    @pytest.mark.regression(
+        "review-diff-scoped-generated-fallback",
+        "AssertionError: '#   docs/z\\n' not found in ''",
+    )
+    @pytest.mark.allow_real_subprocess  # git's own attr: pathspec decides what is left out
+    def test_read_staged_diff_scoped_generated_fallback_names_other_files(self) -> None:
+        repo = self._staged_repo({"gen/x": True, "docs/z": False})
+        text = adversarial_review.read_staged_diff(repo, ["gen"])
+        header, _, patch = text.partition("diff --git ")
+        self.assertIn("#   docs/z\n", header)
+        self.assertIn("a/gen/x", patch)
+        self.assertNotIn("a/docs/z", patch)
 
     def test_read_staged_diff_empty_is_an_error(self) -> None:
         with (
@@ -6013,7 +6087,7 @@ class DiffReviewTests(unittest.TestCase):
             adversarial_review.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
         self.assertEqual(
             run.call_args_list[0].args[0],
-            ["diff", "--cached", "--no-color", "--",
+            ["diff", "--cached", "--no-color", "--no-relative", "--",
              "agent-scripts", ":!*.md", adversarial_review.GENERATED_EXCLUDE],
         )
         self.assertEqual(run.call_args.kwargs["cwd"], Path("/r"))
