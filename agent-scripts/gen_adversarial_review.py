@@ -913,6 +913,25 @@ def substitutions(params: HarnessParams) -> dict[str, str]:
         "REVIEW_CALL": params.review_call,
         "GRILL_PLAN_LOOKUP": params.grill_plan_lookup,
         "AUTHOR_MODEL_AUTO_NOTE": params.author_model_auto_note,
+        # Pi's native tool fills authorModel from the session's model when it
+        # knows it, so its copy keeps the pass-your-id fallback but states the
+        # override; shell harnesses keep the original sentences verbatim.
+        "AUTHOR_MODEL_FILL": (
+            "Fill `<own model id>` with the id your harness reports, in quotes: "
+            "ids carry spaces and parentheses"
+            + (
+                " — the `adversarial_review` tool fills `authorModel` from the "
+                "session's model instead whenever Pi knows it (ignoring a "
+                "supplied value) and forwards your value only when the session "
+                "model is unknown. Cannot name it? Leave it out — the tool "
+                "supplies the session's model when known; record `author "
+                "family unknown` in the reviewer line only if the header "
+                "reports no family."
+                if is_native_tool(params)
+                else ". Cannot name it? Leave the flag out and record "
+                "`author family unknown` in the reviewer line."
+            )
+        ),
         # Only Pi routes backend I/O through its native `adversarial_review` tool
         # (io_entrypoint == "the `adversarial_review` tool"); every other harness
         # shells out to adversarial_review.py. The native tool now exposes `model`

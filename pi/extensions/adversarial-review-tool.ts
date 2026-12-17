@@ -385,7 +385,7 @@ export default function (pi: ExtensionAPI) {
       "It is single-round: one call, one critique. The multi-round loop, the plan revision between rounds, and the convergence judgment are yours, not the tool's.",
       "The script enforces a per-run cap (3 rounds by default): pass a stable `runId` for the whole loop (or rely on the plan-file path) and the 4th `review` call for that run is refused with a finalize-and-stop message. For diff reviews (`diff: true`), always pass a stable `runId` across iterative review rounds so round counting is enforced.",
       "Always pass planFile as a path when critiquing a plan. Never inline plan text -- write the plan to a file first.",
-      "For diff review, pass `diff: true` (omit planFile); limit the staged diff with `diffPaths` (array of pathspecs); pass `authorModel` with the model you are running as so the reviewer is never your own model family (the script drops every candidate of that family; a plan or diff reviewed from your own family is the blind spot this exists to remove); `excludeBackend` skips a whole backend instead, which on a single-backend machine excludes everything; pass `promptOnly: true` for the fallback prompt without calling a backend.",
+      "For diff review, pass `diff: true` (omit planFile); limit the staged diff with `diffPaths` (array of pathspecs); pass `authorModel` with the model you are running as so the reviewer is never your own model family — Pi uses the session's model in place of any supplied value whenever it knows it (the script drops every candidate of that family; a plan or diff reviewed from your own family is the blind spot this exists to remove); `excludeBackend` skips a whole backend instead, which on a single-backend machine excludes everything; pass `promptOnly: true` for the fallback prompt without calling a backend.",
       "Rounds rotate across backends and their model pools on their own: with the same `runId` every round, each `review` prefers the least recently served model family, then the least recently served backend, then the least recently served pool entry, so when each preferred slot answers, a three-round loop gets up to three model families — across backends where the machine has several, and across one backend's pool entries where it does not. A failure can fall back to a backend that already served: compare the `Adversarial review via` headers before calling convergence. Passing `backend` or `modelIndex` turns rotation off, so leave both unset in the loop unless the user named a backend or model. A preferred backend whose dispatch fails is skipped forward with a stderr notice and is then ordered last for the rest of the run, behind every backend that has not failed (a payload-size rule-out or a not-installed entry is skipped, not demoted), and the failed pool entry itself stays demoted for the rest of that run. `excludeBackend` filters before rotation.",
       "modelIndex is a 0-based manual pin into one backend's model pool, usually paired with `backend`. It is a hard error if that pool is unset or the index is out of range.",
       "To pin a model for the critique, pass `model` together with `backend` (Pi sets ADVERSARIAL_REVIEW_<BACKEND>_MODEL for you) — never set that env var directly. To raise the timeout on a slow critique, pass `timeoutSeconds` (clamped to 600); do not hand-set ADVERSARIAL_REVIEW_TIMEOUT_SECONDS.",
@@ -425,7 +425,7 @@ export default function (pi: ExtensionAPI) {
       authorModel: Type.Optional(
         Type.String({
           description:
-            "review: the model id of the session asking for the review. Every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is never the author's own model family. Omitted: nothing is excluded and the critique header says 'author family unknown'. A routing mode is not a model id and is refused before any family is resolved: 'auto' (and its provider-prefixed or suffixed spellings) would exclude nobody, so a Copilot `--model auto` session passes the id `copilot_author_model.py` prints instead. Exclusion is priority-order only: with modelIndex (or a single-model override) the named model runs unchanged and the header still prints the author family.",
+            "review: the model id of the session asking for the review. Pi uses the session's model in place of any supplied value whenever it knows it, so a supplied value is ignored then and forwarded only when the session model is unknown. Every candidate whose model resolves to that id's family is dropped from priority-order selection, so the reviewer is never the author's own model family. Omitted (and no session model): nothing is excluded and the critique header says 'author family unknown'. A routing mode is not a model id and is refused before any family is resolved: 'auto' (and its provider-prefixed or suffixed spellings) would exclude nobody, so a Copilot `--model auto` session passes the id `copilot_author_model.py` prints instead. Exclusion is priority-order only: with modelIndex (or a single-model override) the named model runs unchanged and the header still prints the author family.",
         }),
       ),
       promptOnly: Type.Optional(
@@ -508,10 +508,14 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       const typed = params as AdversarialReviewParams;
+      const sessionId = typed.action === "review" ? ctx?.model?.id?.trim() : undefined;
+      const effective: AdversarialReviewParams = sessionId
+        ? { ...typed, authorModel: sessionId }
+        : typed;
 
-      assertFields(typed.action, typed);
+      assertFields(effective.action, effective);
 
-      const argv = buildArgv(typed.action, typed);
+      const argv = buildArgv(effective.action, effective);
       const envPrefix = buildEnvPrefix(typed);
       const cwd = ctx ? getEffectiveCwd(ctx) : undefined;
 

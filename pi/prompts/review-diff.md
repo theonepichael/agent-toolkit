@@ -27,15 +27,19 @@ Run one cross-model review round. Use one `runId` for the whole loop
 
 Call the `adversarial_review` tool with `action: "review"`, `diff: true`,
 `dir: "<worktree>"`, `runId: "<run-id>"`, and `authorModel: "<own model id>"`
-(the model this session is running as — every candidate of that family is then
-dropped, so the reviewer is never your own model family; cannot name your
-model? omit `authorModel` entirely and state `author family unknown` in the
-report — never pass an empty string or a placeholder like "unknown", which the
-family guess would treat as a real family. If your id's leading token is a
-provider rather than a family (`anthropic.claude-sonnet` resolves to
-`anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry before
-trusting the exclusion, e.g. `anthropic=claude`), plus
-`spec: "<spec path>"` when given a spec.
+(the model this session is running as — the tool uses the session's model
+instead whenever Pi knows it, ignoring a supplied value, and forwards this
+supplied id only when the session model is unknown; every candidate of the
+author family is then dropped, so the reviewer is not your own resolved
+family; cannot name your model? omit `authorModel` entirely and take the
+family from the tool's `Adversarial review via <label>:` header — never pass
+an empty string or a placeholder like "unknown", which the family guess
+would treat as a real family; record `author family unknown` only if the tool
+reports no author family. If your id's leading token is a provider rather
+than a family
+(`anthropic.claude-sonnet` resolves to `anthropic`), ask for an
+`ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry before trusting the exclusion, e.g.
+`anthropic=claude`), plus `spec: "<spec path>"` when given a spec.
 Never invoke `adversarial_review.py` via bash — all review calls go through the
 native `adversarial_review` tool.
 

@@ -81,20 +81,24 @@ model family, even on a machine with only one backend installed, and one of
 your own family never rotates in. Exclusion is priority-order only: with
 `modelIndex` (or a single-model override) the named model runs unchanged and
 the header still prints your family. Fill `<own model id>` with the id your
-harness reports, in quotes: ids carry spaces and parentheses. Cannot name it?
-Leave the flag out and record `author family unknown` in the reviewer line. If
-your id's leading token is a *provider* rather than a family
-(`anthropic.claude-sonnet` resolves to `anthropic`), ask for an
-`ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry (`anthropic=claude`) before trusting
-the exclusion. A preferred backend that fails is skipped forward to the next
-candidate, the script prints a one-line stderr notice (the `adversarial_review`
-tool has no quiet parameter, so it always reaches you) naming what it passed
-over and why, and that backend sorts last for the rest of the run (only a real
-dispatch failure demotes; a payload-size rule-out or a not-installed entry is
-just skipped); a backend inside a log-derived account quota cooldown is
-filtered before dispatch, is recorded once as an `outcome="skipped"`
-quota-cooldown decision, and is tried again after expiry. Read the `Adversarial
-review via ...` header to see who answered.
+harness reports, in quotes: ids carry spaces and parentheses — the
+`adversarial_review` tool fills `authorModel` from the session's model instead
+whenever Pi knows it (ignoring a supplied value) and forwards your value only
+when the session model is unknown. Cannot name it? Leave it out — the tool
+supplies the session's model when known; record `author family unknown` in the
+reviewer line only if the header reports no family. If your id's leading token
+is a *provider* rather than a family (`anthropic.claude-sonnet` resolves to
+`anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
+(`anthropic=claude`) before trusting the exclusion. A preferred backend that
+fails is skipped forward to the next candidate, the script prints a one-line
+stderr notice (the `adversarial_review` tool has no quiet parameter, so it
+always reaches you) naming what it passed over and why, and that backend sorts
+last for the rest of the run (only a real dispatch failure demotes; a
+payload-size rule-out or a not-installed entry is just skipped); a backend
+inside a log-derived account quota cooldown is filtered before dispatch, is
+recorded once as an `outcome="skipped"` quota-cooldown decision, and is tried
+again after expiry. Read the `Adversarial review via ...` header to see who
+answered.
 
 Inside one backend, the model comes from a per-machine pool
 (`ADVERSARIAL_REVIEW_CODEX_MODEL_POOL` / `_AGY_MODEL_POOL` / `_PI_MODEL_POOL` /

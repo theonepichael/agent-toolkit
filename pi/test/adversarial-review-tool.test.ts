@@ -667,6 +667,49 @@ describe("adversarialReviewExtension execute", () => {
   });
 });
 
+describe("session author model", () => {
+  const SESSION_MODEL = { provider: "opencode-go", id: "deepseek-v4.1-flash" };
+
+  function setup() {
+    let toolDef: any;
+    let capturedArgs: string[] = [];
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async (_cmd: string, argv: string[], _options: any) => {
+        capturedArgs = argv;
+        return { code: 0, stdout: "ok", stderr: "" };
+      },
+    } as any;
+    adversarialReviewExtension(mockPi);
+    const run = async (params: Record<string, unknown>, ctx: any) => {
+      await toolDef.execute("call-author-model", params, undefined, undefined, ctx);
+      return capturedArgs;
+    };
+    return { run };
+  }
+
+  test("review uses the session model as authorModel when known, else forwards the supplied one", async () => {
+    const { run } = setup();
+    const knownArgs = await run(
+      { action: "review", planFile: "/tmp/p.md", authorModel: "claude-sonnet-4-5" },
+      { cwd: "/tmp", model: SESSION_MODEL, sessionManager: { getBranch: () => [] } },
+    );
+    const knownIdx = knownArgs.indexOf("--author-model");
+    expect(knownIdx).toBeGreaterThan(-1);
+    expect(knownArgs[knownIdx + 1]).toBe("deepseek-v4.1-flash");
+
+    const noModelArgs = await run(
+      { action: "review", planFile: "/tmp/p.md", authorModel: "claude-sonnet-4-5" },
+      { cwd: "/tmp", sessionManager: { getBranch: () => [] } },
+    );
+    const noModelIdx = noModelArgs.indexOf("--author-model");
+    expect(noModelIdx).toBeGreaterThan(-1);
+    expect(noModelArgs[noModelIdx + 1]).toBe("claude-sonnet-4-5");
+  });
+});
+
 describe("probe action", () => {
   test("probe takes no required fields", () => {
     expect(() => assertFields("probe", { action: "probe" })).not.toThrow();
