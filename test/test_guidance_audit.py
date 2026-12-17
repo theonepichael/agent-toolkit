@@ -146,6 +146,36 @@ class ClaimExtractionTestCase(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertIn("unknown flag", findings[0])
 
+    @pytest.mark.regression(
+        "guidance-audit-thin-launcher-flags", "AssertionError: 0 != 2"
+    )
+    def test_thin_launcher_subcommands_and_flags_are_checked(self) -> None:
+        (self.repo / "scripts" / "widget.py").write_text(
+            '#!/usr/bin/env python3\n"""thin."""\n'
+            '_IMPL_MODULE = "widget_impl"\n'
+        )
+        (self.repo / "scripts" / "widget_impl.py").write_text(
+            '"""Impl."""\nimport argparse\n\n'
+            "def build_parser():\n"
+            "    parser = argparse.ArgumentParser()\n"
+            "    sub = parser.add_subparsers(dest='cmd')\n"
+            "    run = sub.add_parser('run')\n"
+            "    run.add_argument('--flag', action='store_true')\n"
+            "    return parser\n\n"
+            "if __name__ == '__main__':\n"
+            "    build_parser().parse_args()\n"
+        )
+        text = (
+            "## Usage\n\n"
+            "Run `python3 scripts/widget.py run --flag`.\n"
+            "Run `python3 scripts/widget.py run --nope`.\n"
+            "Run `python3 scripts/widget.py ghost`.\n"
+        )
+        findings = self._findings(text)
+        self.assertEqual(len(findings), 2)
+        self.assertIn("--nope", findings[0])
+        self.assertIn("ghost", findings[1])
+
     def test_unknown_script_name_flagged(self) -> None:
         text = "## Usage\n\nRun `python3 scripts/ghost.py --flag`.\n"
         findings = self._findings(text)

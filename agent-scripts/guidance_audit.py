@@ -948,8 +948,8 @@ def check_command_claim(
     path = scripts[claim.basename]
     if path not in cli_cache:
         try:
-            source = path.read_text(encoding="utf-8")
-            tree = ast.parse(source, filename=str(path))
+            source_path, source = gen_interfaces.resolve_script_source(path)
+            tree = ast.parse(source, filename=str(source_path))
         except (OSError, SyntaxError):
             cli_cache[path] = None
         else:
