@@ -243,7 +243,7 @@ HARNESSES: dict[str, HarnessSpec] = {
     "pi": HarnessSpec(
         name="pi",
         cli="pi",
-        install_hint="npm install -g @mariozechner/pi-cli",
+        install_hint="npm install -g @earendil-works/pi-coding-agent",
         expected_filenames=frozenset({"AGENTS.md"}),
         fallback_paths=("~/.npm-global/bin/pi",),
         load_bearing=False,

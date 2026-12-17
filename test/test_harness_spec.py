@@ -102,7 +102,7 @@ class TestHarnessSpecRegistry(unittest.TestCase):
             "copilot": "npm install -g @github/copilot",
             "opencode": "curl -fsSL https://opencode.ai/install | bash",
             "agy": "internal workstation installation",
-            "pi": "npm install -g @mariozechner/pi-cli",
+            "pi": "npm install -g @earendil-works/pi-coding-agent",
             "codex": "npm install -g @openai/codex",
         }
         for name, expected_hint in expected_hints.items():

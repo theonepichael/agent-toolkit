@@ -6385,7 +6385,7 @@ def test_resolve_harness_binaries_reports_missing_named(monkeypatch):
     opts, errors, notes = install.resolve_harness_binaries(_opts(("claude", "pi")))
     assert len(errors) == 1
     assert "'pi' CLI binary is not installed on PATH" in errors[0]
-    assert "npm install -g @mariozechner/pi-cli" in errors[0]
+    assert "npm install -g @earendil-works/pi-coding-agent" in errors[0]
     assert notes == []
     assert opts.harnesses == ("claude", "pi")
 
@@ -6408,7 +6408,7 @@ def test_resolve_harness_binaries_skips_missing_under_all(monkeypatch):
     assert errors == []
     assert len(notes) == 1
     assert "skipping pi: 'pi' not on PATH" in notes[0]
-    assert "npm install -g @mariozechner/pi-cli" in notes[0]
+    assert "npm install -g @earendil-works/pi-coding-agent" in notes[0]
 
 
 def test_resolve_harness_binaries_all_with_force_keeps_everything(monkeypatch):
@@ -6547,7 +6547,7 @@ def test_main_fails_loudly_when_harness_binary_missing(home, monkeypatch, capsys
     assert status == 2
     err = capsys.readouterr().err
     assert "✗ 'pi' CLI binary is not installed on PATH" in err
-    assert "npm install -g @mariozechner/pi-cli" in err
+    assert "npm install -g @earendil-works/pi-coding-agent" in err
     assert "pass --force-harness" in err
 
 

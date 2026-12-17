@@ -719,6 +719,18 @@
   ],
   "test/test_install.py": [
     {
+      "fingerprint": "npm install -g @earendil-works/pi-coding-agent",
+      "reason": "A command line asserted as data (the current Pi install command); the full command is the behavior under test."
+    },
+    {
+      "fingerprint": "npm install -g @earendil-works/pi-coding-agent",
+      "reason": "A command line asserted as data (the current Pi install command); the full command is the behavior under test."
+    },
+    {
+      "fingerprint": "npm install -g @earendil-works/pi-coding-agent",
+      "reason": "A command line asserted as data (the current Pi install command); the full command is the behavior under test."
+    },
+    {
       "fingerprint": "'pi' CLI binary is not installed on PATH",
       "reason": "User-facing missing-binary message; the binary name is data."
     },
