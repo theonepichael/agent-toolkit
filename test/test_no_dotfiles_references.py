@@ -92,6 +92,13 @@ ALLOWLIST: dict[str, tuple[str, ...]] = {
         '"test_no_dotfiles_references.py"',  # a discovered entrypoint's filename
         "test_no_dotfiles_references.py: line 37",  # quotes its pre-fix failure
     ),
+    # ── root docs signpost naming this guard; the symlink reads as CLAUDE.md ──
+    "AGENTS.md": (
+        "test/test_no_dotfiles_references.py",  # root signpost names the guard
+    ),
+    "CLAUDE.md": (
+        "test/test_no_dotfiles_references.py",  # same line via the root symlink
+    ),
 }
 
 

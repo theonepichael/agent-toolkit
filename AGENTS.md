@@ -60,6 +60,10 @@ this repo.
   `opencode/CLAUDE_CODE_PARITY.md`, `pi/CLAUDE_CODE_PARITY.md`,
   `codex/CLAUDE_CODE_PARITY.md`.
 
+- No tracked file may name the origin repo — `test/test_no_dotfiles_references.py`.
+- Hook commands in `claude/settings*.json` may not force success outside the allowlist — `test/test_hooks_config.py`.
+- `claude/CORE_INSTRUCTIONS.md` is at most 30,000 bytes — `test/test_core_instructions_size.py`.
+
 ## Harness maintenance tiers
 
 Revisited 2026-09-08: with all six supported harnesses (Claude Code, Copilot,
@@ -87,6 +91,7 @@ not the rules themselves; the mechanics stay in the directory file.
   `test/AGENTS.md` before writing one.
 - **`agent-scripts/`** — standard library only, and the module docstrings
   are generated source, not commentary. See `agent-scripts/AGENTS.md`.
+- **`templates/`** — source of every generated skill copy; edit the template, never the generated copy. See `templates/AGENTS.md`.
 - **`pi/`** — a new extension is invisible until `links.toml` names it, and
   it has its own TypeScript toolchain (as does `opencode/`). See
   `pi/AGENTS.md`.
