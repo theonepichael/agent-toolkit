@@ -754,7 +754,16 @@ rule). A `†` on `SentBack` means malformed events made the classification
 incomplete; the JSON rows also carry the per-fault and unknown/malformed counts.
 Send-back counts are the foreman's recorded decisions, not delivery outcomes.
 Then recommend which worker model to launch next run and why. Done when those
-rows are in front of the operator and copied into the handoff file below.
+rows are in front of the operator and copied into the handoff file below, with
+the `/retro` offer made before the handoff in an interactive run end.
+
+Before writing the handoff, offer the operator `/retro` on this run's
+identifiable worker and foreman sessions when the run is ending (not a mid-run
+handoff), naming each session ID, agent or slug you can identify and saying briefly
+that it covers environment fixes to instructions, checks and tools. Keep going
+without waiting for a reply: finish the handoff below in that turn, and run a
+retro only after an explicit yes; an unattended run lists the offer in its end
+report instead.
 
 When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `~/.agent-toolkit/data/foreman/<run>-handoff.md`.
@@ -851,8 +860,9 @@ stops the run.
    wait on parked ones. Write the step 8 handoff with landed, parked (`next`'s
    `parked` map), skipped (`next`'s `skipped`), unresolved (`next`'s
    `unresolved`), deferred, any pushed-but-unapproved or locally merged item,
-   every `CI on` line from `ci_status.py` that was not green (step 6), and the collected
-   offers, then notify the operator with the `notify.py` line above
+   every `CI on` line from `ci_status.py` that was not green (step 6), the
+   retro offer from step 8, and the collected offers, then notify the operator
+   with the `notify.py` line above
    (`--type completed`, a one-line summary that says if CI was not green),
    plus a push notification when the session has one.
 
