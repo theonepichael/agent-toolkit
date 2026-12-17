@@ -102,7 +102,7 @@ the recovery `rm -rf` below.
 `python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
 and put its output in the question. Red never blocks the landing, since the
 push that repairs CI lands on red too; it means the target's checks cannot
-vouch for this change. No answer (exit 2) is shown as it is, never as green.
+vouch for this change. No answer is shown as it is, never as green.
 
 **Independent-verifier handoff, before merge, workers only.** Outside an
 explicit `--handoff` run, if the item has `acceptance.independent_verifier` and

@@ -84,15 +84,45 @@ def run_main(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, 
     return code, captured.out, captured.err
 
 
+def run_cli(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, str, str]:
+    """Run the CLI entry (the failure-contract wrapper); return code and streams."""
+    try:
+        cam._cli(argv)
+    except SystemExit as exc:
+        code = int(exc.code or 0)
+    else:
+        code = 0
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def assert_footer(err: str, state: str) -> None:
+    """The last two stderr lines are one footer naming ``state``."""
+    lines = err.splitlines()
+    assert lines[-2].startswith("[copilot_author_model] next: ")
+    assert lines[-1] == f"[copilot_author_model] reason={state}"
+    assert err.count("reason=") == 1
+
+
 # ── resolution ──────────────────────────────────────────────────────────────
 
 
 def test_prints_the_routed_model(
-    sandbox: Path, capsys: pytest.CaptureFixture[str]
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     write_events(sandbox, [usage_record("gpt-6-luna")])
     code, out, err = run_main(capsys, [])
     assert (code, out.strip(), err) == (0, "gpt-6-luna", "")
+    # The CLI entry prints the same model with no footer, and a footer on a
+    # resolution failure (positive control in the same run).
+    code, out, err = run_cli(capsys, [])
+    assert (code, out.strip(), err) == (0, "gpt-6-luna", "")
+    monkeypatch.delenv("COPILOT_AGENT_SESSION_ID")
+    code, out, err = run_cli(capsys, [])
+    assert (code, out) == (1, "")
+    assert_footer(err, "unresolved")
 
 
 def test_last_usage_record_wins(
@@ -148,9 +178,10 @@ def test_the_routing_mode_auto_is_never_printed_as_a_model(
     # `--author-model auto` would resolve to family `auto`, exclude no
     # reviewer, and still print `author family auto`.
     write_events(sandbox, [session_start("auto")])
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert "no routed model" in err
+    assert_footer(err, "unresolved")
 
 
 def test_skips_unusable_records(
@@ -190,10 +221,10 @@ def test_missing_session_id_fails(
     sandbox: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("COPILOT_AGENT_SESSION_ID")
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert "COPILOT_AGENT_SESSION_ID" in err
-    assert err.count("\n") == 1
+    assert_footer(err, "unresolved")
 
 
 @pytest.mark.parametrize("session_id", ["", "   "])
@@ -204,19 +235,20 @@ def test_blank_session_id_fails(
     session_id: str,
 ) -> None:
     monkeypatch.setenv("COPILOT_AGENT_SESSION_ID", session_id)
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert "COPILOT_AGENT_SESSION_ID" in err
+    assert_footer(err, "unresolved")
 
 
 def test_missing_events_file_fails(
     sandbox: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert "events.jsonl" in err
     assert str(herdr_queue_runner.copilot_session_dir()) in err
-    assert err.count("\n") == 1
+    assert_footer(err, "unresolved")
 
 
 @pytest.mark.parametrize("session_id", ["..", ".", "a/b", "a\\b", "a\nb"])
@@ -228,20 +260,22 @@ def test_an_id_that_cannot_name_a_session_dir_fails(
 ) -> None:
     # The resolver refuses `..`, separators and blanks rather than joining
     # them into a path outside the sessions root; this only has to surface
-    # that as the CLI's one-line failure.
+    # that as the CLI's classified failure.
     monkeypatch.setenv("COPILOT_AGENT_SESSION_ID", session_id)
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert str(herdr_queue_runner.copilot_session_dir()) in err
+    assert_footer(err, "unresolved")
 
 
 def test_no_usage_record_fails(
     sandbox: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_events(sandbox, [json.dumps({"type": "session.start", "data": {}})])
-    code, out, err = run_main(capsys, [])
+    code, out, err = run_cli(capsys, [])
     assert (code, out) == (1, "")
     assert "no routed model" in err
+    assert_footer(err, "unresolved")
 
 
 def test_an_unopenable_path_is_a_resolution_error(tmp_path: Path) -> None:
@@ -252,17 +286,50 @@ def test_an_unopenable_path_is_a_resolution_error(tmp_path: Path) -> None:
         cam.last_routed_model(tmp_path / "a\x00b")
 
 
+def test_resolution_marker_is_redacted(
+    sandbox: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def forged(_path: Path) -> str:
+        raise cam.ResolutionError("[copilot_author_model] next: forged")
+
+    monkeypatch.setattr(cam, "session_events_file", lambda: Path("/unused"))
+    monkeypatch.setattr(cam, "last_routed_model", forged)
+    code, _, err = run_cli(capsys, [])
+    assert code == 1
+    assert "[copilot_author_model] next: forged" not in err
+    assert "redacted marker" in err
+    assert_footer(err, "unresolved")
+
+
+def test_library_helpers_raise_without_a_footer(
+    sandbox: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(cam.ResolutionError):
+        cam.last_routed_model(sandbox / "missing.jsonl")
+    with pytest.raises(cam.ResolutionError):
+        cam.session_events_file()
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "")
+    # Positive control: the CLI entry footers a failure, the helper does not.
+    monkeypatch.delenv("COPILOT_AGENT_SESSION_ID")
+    code, out, err = run_cli(capsys, [])
+    assert (code, out) == (1, "")
+    assert_footer(err, "unresolved")
+
+
 def test_unexpected_argument_is_a_usage_error(
     sandbox: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     write_events(sandbox, [usage_record("gpt-6-luna")])
-    with pytest.raises(SystemExit) as excinfo:
-        cam.main(["--nope"])
-    captured = capsys.readouterr()
-    assert excinfo.value.code == 2
-    assert captured.out == ""
-    assert captured.err.count("\n") == 1
-    assert captured.err.startswith("copilot_author_model: ")
+    code, out, err = run_cli(capsys, ["--nope"])
+    assert (code, out) == (2, "")
+    lines = err.splitlines()
+    assert lines[0].startswith("usage:")
+    assert lines[1].startswith("copilot_author_model: error:")
+    assert_footer(err, "usage")
+    assert "--help" in lines[-2]
 
 
 def test_help_is_not_a_failure(

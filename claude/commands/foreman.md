@@ -663,7 +663,7 @@ landed. Also run at least one negative or mutant case the change's own check
 must reject with a non-zero exit; a check that passes on that case, or fails
 for an unrelated reason, sends the item back. Run
 `python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
-and keep every line that is not green for your report to the operator: it
+and keep every `CI on` line that is not green for your report to the operator: it
 never blocks the landing. Only then fast-forward merge and push.
 
 Before removing the worktree, run `git -C <worktree> status --ignored --short`.
@@ -851,7 +851,7 @@ stops the run.
    wait on parked ones. Write the step 8 handoff with landed, parked (`next`'s
    `parked` map), skipped (`next`'s `skipped`), unresolved (`next`'s
    `unresolved`), deferred, any pushed-but-unapproved or locally merged item,
-   every `ci_status.py` line that was not green (step 6), and the collected
+   every `CI on` line from `ci_status.py` that was not green (step 6), and the collected
    offers, then notify the operator with the `notify.py` line above
    (`--type completed`, a one-line summary that says if CI was not green),
    plus a push notification when the session has one.

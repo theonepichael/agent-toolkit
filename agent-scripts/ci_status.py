@@ -16,23 +16,45 @@ Usage:
 
 Env vars: none of its own (`gh` reads its own).
 Files read/written: none.
-Exit codes: 0 every workflow is green; 1 at least one is red; 2 no answer
-(unknown, nothing conclusive, or bad usage).
+Exit codes: 0 every workflow is green; 1 at least one is red (a declared
+result: stdout lines, no footer); 2 no answer (unknown, nothing conclusive, or
+bad usage), on stderr with a failure-contract footer.
 
 Requires Python 3.12+; standard library only.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import subprocess
 import sys
+from enum import StrEnum
+from functools import partial
 
 import cli_common
+import failure_contract
 
 TOOLKIT_DATA = "none"
+
+
+class CiState(StrEnum):
+    """Why ci_status printed no answer.
+
+    "Could not ask GitHub" and "nothing conclusive" (no completed push run)
+    leave the caller the same next step, so they share one state; the line
+    above the footer says which cause it was.
+    """
+
+    UNKNOWN = "unknown"
+
+
+_ADVICE: dict[CiState | failure_contract.SharedState, str] = {
+    CiState.UNKNOWN: "report CI as unknown (never green) and continue the landing",
+    failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 WINDOW = 100
 _TIMEOUT_SECONDS = 20
@@ -121,8 +143,10 @@ def describe(runs: list[dict[str, str]]) -> tuple[int, list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print the branch's CI state and return the exit code."""
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    """Print the branch's CI state and return the exit code (0 green)."""
+    parser = failure_contract.ContractArgumentParser(
+        script="ci_status", description=(__doc__ or "").splitlines()[0]
+    )
     parser.add_argument("--repo", required=True, help="a checkout of the repository")
     parser.add_argument("--branch", required=True, help="the branch to report on")
     args = parser.parse_args(argv)
@@ -130,10 +154,25 @@ def main(argv: list[str] | None = None) -> int:
         code, lines = describe(fetch_runs(args.repo, args.branch))
     except UnknownStatusError as exc:
         code, lines = 2, [f"unknown ({exc})"]
+    if code == 2:
+        print(
+            failure_contract.redact_markers(
+                f"CI on {args.branch}: {lines[0]}", "ci_status"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(2, CiState.UNKNOWN)
     for line in lines:
         print(f"CI on {args.branch}: {line}")
-    return code
+    if code == 1:
+        raise failure_contract.DeclaredResult(1)
+    return 0
+
+
+def _cli(argv: list[str] | None = None) -> None:
+    """CLI entry: :func:`main` under the failure-contract wrapper."""
+    failure_contract.run_command("ci_status", partial(main, argv), advice=_ADVICE)
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _cli()

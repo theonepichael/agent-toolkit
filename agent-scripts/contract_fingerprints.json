@@ -113,12 +113,13 @@
     "arg search --until: \u2014 filter sessions on/before date/time (ISO 8601 YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)",
     "arg search --verbose/-v: ",
     "arg search query: \u2014 search query text (nargs: ?)",
-    "exit codes: ",
-    "handler copilot-credits: Print where Copilot AI credits went, as totals only.",
+    "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"invalid-regex\", false], [\"missing-query\", false], [\"no-copilot-logs\", false], [\"unclassified\", false], [\"usage\", false]]",
+    "handler copilot-credits: Print where Copilot AI credits went, as totals only. No session-state directory raises the ``no-copilot-logs`` failure.",
     "handler cost: ",
     "handler milestones: Report per-session time and spend from start to the first file write. Session-level selection: --since/--until filter on session start, --model on the session's starting model, --session/--cwd on substrings. Harnesses whose logs carry no explicit write tool call are reported as one 'unsupported' row each \u2014 never as a zero measurement. No launch-time column exists: session logs hold no real launch signal.",
-    "handler prompts: ",
-    "handler search: ",
+    "handler prompts: List user prompts; an invalid ``--grep`` raises ``invalid-regex``.",
+    "handler search: Search transcripts; a missing query or bad ``--regex`` raises its state.",
     "subcommand copilot-credits: where Copilot AI credits went, as totals with no session content",
     "subcommand cost: token and USD cost analysis and rollups",
     "subcommand milestones: per-session time and spend from session start to the first file write",
@@ -128,11 +129,13 @@
   "ci_status.py": [
     "arg (top-level) --branch: \u2014 the branch to report on (required)",
     "arg (top-level) --repo: \u2014 a checkout of the repository (required)",
-    "exit codes: ",
+    "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"unclassified\", false], [\"unknown\", false], [\"usage\", false]]",
     "module docstring: ci_status.py \u2014 is CI green on a branch, and if not, since when."
   ],
   "copilot_author_model.py": [
-    "exit codes: 2",
+    "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"unclassified\", false], [\"unresolved\", false], [\"usage\", false]]",
     "module docstring: copilot_author_model.py \u2014 the model a Copilot CLI session is routed to."
   ],
   "decision_registry.py": [

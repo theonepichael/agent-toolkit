@@ -8,25 +8,30 @@ A converted script ends a failure's stderr with exactly one footer:
 so an agent reading the failure gets the recovery step, and nothing a script
 prints before that footer can be read as one. Only the command wrapper
 (:func:`run_command`) and :func:`print_migration_lock_refusal` print a footer;
-every other imported helper raises rather than printing or exiting, and no
-other library function starts printing or exiting on import.
+every other imported helper raises rather than printing or exiting, except
+:meth:`ContractArgumentParser.error` (argparse's usage and error lines, then
+the typed usage failure). No library function prints or exits on import.
 
 Flags: none (library module).
 Env vars: none.
 Files read/written: none.
-Exit codes: none of its own except 75 — the wrapper re-raises the command's
-exit code, or exits 1 with ``reason=unclassified`` on an unexpected exception;
-it never changes a declared exit code. :func:`print_migration_lock_refusal`
-exits 75 with ``reason=migration-lock`` or ``reason=lock-unusable``.
+Exit codes: 75 — :func:`print_migration_lock_refusal` exits 75 with
+``reason=migration-lock`` or ``reason=lock-unusable``; and
+:data:`USAGE_EXIT_CODE` (2) for :class:`ContractArgumentParser`'s argument
+errors (``reason=usage``). The wrapper re-raises the command's exit code, or
+exits 1 with ``reason=unclassified`` on an unexpected exception; it never
+changes a declared exit code.
 """
 
 from __future__ import annotations
 
+import argparse
 import re
 import sys
 import traceback
 from collections.abc import Callable, Mapping, Sequence, Set
 from enum import StrEnum
+from functools import partial
 from typing import NoReturn
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -34,6 +39,9 @@ TOOLKIT_DATA = "none"
 
 REFUSAL_EXIT_CODE = 75
 """EX_TEMPFAIL: what a CLI exits with when a write is refused by the migration lock."""
+
+USAGE_EXIT_CODE = 2
+"""What :class:`ContractArgumentParser` exits with on an argument error."""
 
 
 class SharedState(StrEnum):
@@ -86,6 +94,30 @@ def print_footer(script: str, *, state: str, advice: str, fallback: bool) -> Non
     )
 
 
+class ContractArgumentParser(argparse.ArgumentParser):
+    """An ``ArgumentParser`` whose argument errors carry the usage state.
+
+    :meth:`error` prints argparse's usage and error lines (redacted together)
+    and raises ``FailureExit(USAGE_EXIT_CODE, SharedState.USAGE)`` instead of
+    exiting 2. ``script`` names the script for redaction; argparse builds
+    subparsers without extra constructor arguments, so :meth:`add_subparsers`
+    passes it on.
+    """
+
+    def __init__(self, *args: object, script: str, **kwargs: object) -> None:
+        self._script = script
+        super().__init__(*args, **kwargs)
+
+    def add_subparsers(self, **kwargs: object) -> argparse._SubParsersAction:
+        kwargs.setdefault("parser_class", partial(type(self), script=self._script))
+        return super().add_subparsers(**kwargs)
+
+    def error(self, message: str) -> NoReturn:
+        usage = f"{self.format_usage()}{self.prog}: error: {message}"
+        print(redact_markers(usage, self._script), file=sys.stderr)
+        raise FailureExit(USAGE_EXIT_CODE, SharedState.USAGE)
+
+
 _LOCK_ADVICE: dict[SharedState, str] = {
     SharedState.MIGRATION_LOCK: (
         "stop, report the refusal, and rerun once the migration ends"
@@ -134,9 +166,14 @@ def shared_next_step_violations(
     return violations
 
 
+def _fail_on_nonzero(code: int) -> NoReturn:
+    """Classify a nonzero integer return from a command as unclassified."""
+    raise FailureExit(code, SharedState.UNCLASSIFIED)
+
+
 def run_command(
     script: str,
-    command: Callable[[], None],
+    command: Callable[[], int | None],
     *,
     advice: Mapping[str, str],
     fallback_states: Set[str] = frozenset(),
@@ -149,14 +186,16 @@ def run_command(
     ``command`` classifies a failure by
     raising :class:`FailureExit` (the state travels on it); a
     :class:`DeclaredResult` is a nonzero exit that is an answer and prints no
-    footer; an unexpected exception becomes ``unclassified`` with its traceback
-    kept above the footer; a bare ``SystemExit`` with a truthy code becomes
-    ``interrupted`` (a signal exit) or ``unclassified``, and a string exit
-    prints its (redacted) message first so the footer stays last. ``passthrough``
-    exceptions re-raise untouched with no footer, so a migration-lock refusal
-    keeps its own exit code. A clean return and a falsy ``SystemExit`` print
-    nothing. ``interrupted``/``unclassified`` are :data:`SharedState`'s members,
-    so every converted script shares one name for each.
+    footer; a nonzero integer return becomes ``FailureExit(code, unclassified)``
+    so a returned nonzero always ends in a footer; an unexpected exception
+    becomes ``unclassified`` with its traceback kept above the footer; a bare
+    ``SystemExit`` with a truthy code becomes ``interrupted`` (a signal exit)
+    or ``unclassified``, and a string exit prints its (redacted) message first
+    so the footer stays last. ``passthrough`` exceptions re-raise untouched
+    with no footer, so a migration-lock refusal keeps its own exit code. A
+    clean return, ``None``/``0``, and a falsy ``SystemExit`` print nothing.
+    ``interrupted``/``unclassified`` are :data:`SharedState`'s members, so
+    every converted script shares one name for each.
     """
     missing = [
         state
@@ -174,7 +213,9 @@ def run_command(
             f"(every script needs 'interrupted' and 'unclassified')"
         )
     try:
-        command()
+        result = command()
+        if result:
+            _fail_on_nonzero(result)
     except passthrough:
         raise
     except DeclaredResult:

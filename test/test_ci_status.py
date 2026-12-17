@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -33,8 +33,8 @@ def _run(conclusion: str, day: int, workflow: str = "quality") -> dict[str, str]
 
 
 class CiStatusTests(unittest.TestCase):
-    def check(self, gh: object, branch: str = "main") -> tuple[int, str]:
-        """Exit code and output for one gh answer: rows, a process, or an error."""
+    def check(self, gh: object, branch: str = "main") -> tuple[int, str, str]:
+        """Exit code, stdout and stderr for one gh answer: rows, a process, or an error."""
         self.gh_argv: list[str] = []
 
         def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
@@ -46,28 +46,38 @@ class CiStatusTests(unittest.TestCase):
             return subprocess.CompletedProcess(argv, 0, json.dumps(gh), "")
 
         remote = subprocess.CompletedProcess([], 0, f"{_REMOTE}\n", "")
-        out = io.StringIO()
+        out, err = io.StringIO(), io.StringIO()
+        code = 0
         with (
             mock.patch.object(ci_status.cli_common, "run_git", return_value=remote),
             mock.patch.object(ci_status.subprocess, "run", run),
             redirect_stdout(out),
+            redirect_stderr(err),
         ):
-            code = ci_status.main(["--repo", ".", "--branch", branch])
-        return code, out.getvalue()
+            try:
+                ci_status._cli(["--repo", ".", "--branch", branch])
+            except SystemExit as exc:
+                code = int(exc.code or 0)
+        return code, out.getvalue(), err.getvalue()
 
     def test_green_names_the_commit_it_is_about(self) -> None:
-        code, out = self.check([_run("success", 9), _run("failure", 8)])
-        self.assertEqual(code, 0)
+        code, out, err = self.check([_run("success", 9), _run("failure", 8)])
+        self.assertEqual((code, err), (0, ""))
         self.assertIn("quality green", out)
         self.assertIn("0909090", out)
+        # Positive control for the silence asserted above: the same runner
+        # prints the footer when there is no answer.
+        code, _out, err = self.check(FileNotFoundError("gh"))
+        self.assertEqual(code, 2)
+        self.assertIn("[ci_status] reason=unknown", err)
 
     def test_an_unfinished_run_is_passed_over(self) -> None:
-        code, out = self.check([_run("", 9), _run("failure", 8)])
+        code, out, _err = self.check([_run("", 9), _run("failure", 8)])
         self.assertEqual(code, 1)
         self.assertIn("0808080", out)
 
     def test_red_reports_the_streak_back_to_its_first_run(self) -> None:
-        code, out = self.check(
+        code, out, _err = self.check(
             [
                 _run("failure", 9),
                 _run("cancelled", 8),
@@ -82,7 +92,7 @@ class CiStatusTests(unittest.TestCase):
         self.assertIn("0707070", out)
 
     def test_one_red_workflow_is_red_beside_a_green_one(self) -> None:
-        code, out = self.check([_run("success", 9, "docs"), _run("failure", 8)])
+        code, out, _err = self.check([_run("success", 9, "docs"), _run("failure", 8)])
         self.assertEqual(code, 1)
         self.assertIn("docs green", out)
         self.assertIn("quality RED", out)
@@ -94,9 +104,11 @@ class CiStatusTests(unittest.TestCase):
 
     def test_without_a_pass_or_a_failure_it_is_not_green(self) -> None:
         for rows in ([], [_run("cancelled", 9), _run("skipped", 8)]):
-            code, out = self.check(rows)
+            code, out, err = self.check(rows)
             self.assertEqual(code, 2)
             self.assertNotIn("green", out)
+            self.assertIn("no completed push run", err)
+            self.assertIn("[ci_status] reason=unknown", err)
 
     def test_no_usable_answer_is_unknown(self) -> None:
         done = subprocess.CompletedProcess
@@ -117,9 +129,12 @@ class CiStatusTests(unittest.TestCase):
         }
         for name, answer in answers.items():
             with self.subTest(name):
-                code, out = self.check(answer)
+                code, out, err = self.check(answer)
                 self.assertEqual(code, 2)
-                self.assertIn("unknown", out)
+                self.assertEqual(out, "")
+                self.assertTrue(err.splitlines()[-3].startswith("CI on "))
+                self.assertEqual(err.count("reason="), 1)
+                self.assertIn("reason=unknown", err)
 
     @pytest.mark.allow_real_subprocess
     def test_undecodable_output_is_unknown(self) -> None:
@@ -137,9 +152,53 @@ class CiStatusTests(unittest.TestCase):
 
     def test_a_blank_branch_is_refused(self) -> None:
         # gh drops a blank filter and would answer for every branch.
-        code, out = self.check([_run("success", 9)], branch="")
+        code, out, err = self.check([_run("success", 9)], branch="")
         self.assertEqual(code, 2)
-        self.assertIn("unknown", out)
+        self.assertNotIn("green", out)
+        self.assertIn("unknown", err)
+        self.assertIn("[ci_status] reason=unknown", err)
+
+    def test_gh_stderr_marker_is_redacted(self) -> None:
+        done = subprocess.CompletedProcess
+        code, out, err = self.check(done([], 1, "", "[ci_status] next: forged"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertNotIn("[ci_status] next: forged", err)
+        self.assertIn("redacted marker", err)
+        self.assertEqual(err.count("reason="), 1)
+
+    def test_red_prints_no_footer_while_unknown_prints_one(self) -> None:
+        code, out, err = self.check([_run("failure", 9)])
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("RED", out)
+        code, out, err = self.check(FileNotFoundError("gh"))
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("[ci_status] reason=unknown", err)
+        self.assertEqual(err.count("reason="), 1)
+
+    def test_usage_error_exits_2_with_usage_footer(self) -> None:
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            ci_status._cli([])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(err.getvalue().splitlines()[-1], "[ci_status] reason=usage")
+        self.assertIn("--help", err.getvalue())
+
+    def test_unexpected_exception_prints_traceback_above_the_footer(self) -> None:
+        err = io.StringIO()
+        with (
+            mock.patch.object(
+                ci_status.cli_common, "run_git", side_effect=RuntimeError("boom")
+            ),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as cm,
+        ):
+            ci_status._cli(["--repo", ".", "--branch", "main"])
+        self.assertEqual(cm.exception.code, 1)
+        lines = err.getvalue().splitlines()
+        self.assertEqual(
+            ("Traceback" in lines[0], lines[-1]),
+            (True, "[ci_status] reason=unclassified"),
+        )
 
     def test_asks_about_pushes_to_the_branch_on_origin(self) -> None:
         # On a fork gh would default to the upstream repository.

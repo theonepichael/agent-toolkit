@@ -307,8 +307,11 @@ analyze_sessions.py — multi-harness session analysis tool.
     - `--include-subagents` — include subagent / child sessions (excluded by default)
 - Filesystem constants:
   - `_DEFAULT_ROOT_GETTERS = {'pi': lambda: Path.home() / '.pi' / 'agent' / 'sessions', 'claude': lambda: Path.home() / '.claude' / 'projects', 'opencode': lambda: Path.home() / '.local' / 'share' / 'opencode' / 'opencode.db', 'copilot': lambda: Path.home() / '.copilot' / 'session-store.db', 'agy': lambda: Path.home() / '.gemini' / 'antigravity-cli' / 'brain', 'codex': lambda: Path.home() / '.codex' / 'sessions'}`
-- Depends on: `cli_common.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `invalid-regex`, `missing-query`, `no-copilot-logs`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`
 - Public classes:
+  - `class CliState(StrEnum)` — Why an analyze_sessions invocation failed: the states behind its footer.
   - `class SessionRecord`
   - `class SessionQuery` — Typed, immutable filter bundle for query_sessions().
   - `class SkippedRecord` — A tolerated load failure, surfaced as a diagnostic instead of a raise.
@@ -344,7 +347,7 @@ analyze_sessions.py — multi-harness session analysis tool.
   - `copilot_credits(root: Path, since: datetime | None = None, until: datetime | None = None) -> CopilotCredits` — Total the AI credits of the Copilot sessions started in a date range.
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_cost`, `cmd_milestones`, `cmd_copilot_credits`, `cmd_prompts`, `cmd_search`
-- Tested by: `test/test_analyze_sessions.py`, `test/test_worker_run_metrics.py`
+- Tested by: `test/test_analyze_sessions.py`, `test/test_failure_contract.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/backlog_claim_lookup.py`
 
@@ -397,13 +400,17 @@ ci_status.py — is CI green on a branch, and if not, since when.
 - CLI (`argparse`): no `description=` set
   - `--repo` — a checkout of the repository (required)
   - `--branch` — the branch to report on (required)
-- Depends on: `cli_common.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `unclassified`, `unknown`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`
 - Exceptions:
   - `class UnknownStatusError(RuntimeError)` — GitHub could not be asked, or its answer was not understood.
+- Public classes:
+  - `class CiState(StrEnum)` — Why ci_status printed no answer.
 - Public functions:
   - `fetch_runs(repo: str, branch: str) -> list[dict[str, str]]` — The branch's last ``WINDOW`` push runs, newest first.
   - `describe(runs: list[dict[str, str]]) -> tuple[int, list[str]]` — The exit code and one line per workflow for ``runs``, newest first.
-- Tested by: `test/test_ci_status.py`
+- Tested by: `test/test_ci_status.py`, `test/test_failure_contract.py`
 
 ### `agent-scripts/cli_common.py`
 
@@ -462,14 +469,17 @@ copilot_author_model.py — the model a Copilot CLI session is routed to.
 - Entrypoint: executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Print the model this Copilot CLI session is routed to, for --author-model.
 - Environment: `COPILOT_AGENT_SESSION_ID`
-- Explicit exit codes: `2`
-- Depends on: `herdr_queue_runner.py`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `unclassified`, `unresolved`, `usage`
+- Depends on: `failure_contract.py`, `herdr_queue_runner.py`
 - Exceptions:
   - `class ResolutionError(LookupError)` — The session's routed model could not be resolved, and why.
+- Public classes:
+  - `class ResolutionState(StrEnum)` — Why this session's routed model could not be resolved.
 - Public functions:
   - `session_events_file() -> Path` — This session's own event log, via herdr_queue_runner's resolver.
   - `last_routed_model(path: Path) -> str` — ``path``'s latest model id, or raise why it has none.
-- Tested by: `test/test_copilot_author_model.py`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_failure_contract.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -532,12 +542,13 @@ Shared failure-state contract for agent-run scripts.
   - `class SharedState(StrEnum)` — States shared across converted scripts, each with one canonical meaning.
   - `class FailureExit(SystemExit)` — Exit carrying a classified failure state; the wrapper prints its footer.
   - `class DeclaredResult(SystemExit)` — A nonzero exit that is an answer, not a failure: re-raised with no footer.
+  - `class ContractArgumentParser(argparse.ArgumentParser)` — An ``ArgumentParser`` whose argument errors carry the usage state.
 - Public functions:
   - `redact_markers(text: str, script: str) -> str` — Redact marker-like text so only :func:`print_footer` can emit a marker.
   - `print_footer(script: str, *, state: str, advice: str, fallback: bool) -> None` — Print the recovery step, then the one line that classifies the failure.
   - `print_migration_lock_refusal(script: str, message: str, *, state: SharedState, prefix: str | None = None) -> NoReturn` — Print a migration-lock refusal (message line + footer) and exit 75.
   - `shared_next_step_violations(advice: Mapping[str, str], *, allowed_groups: Sequence[Set[str]] = ()) -> list[frozenset[str]]` — Return the state groups (size ≥ 2) that share one next step undeclared.
-  - `run_command(script: str, command: Callable[[], None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
+  - `run_command(script: str, command: Callable[[], int | None], *, advice: Mapping[str, str], fallback_states: Set[str] = frozenset(), passthrough: tuple[type[BaseException], ...] = ()) -> None` — Run ``command``, printing exactly one failure footer on its failure.
 - Tested by: `test/test_adversarial_review.py`, `test/test_failure_contract.py`, `test/test_gen_interfaces.py`
 
 ### `agent-scripts/fault_checkpoint.py`

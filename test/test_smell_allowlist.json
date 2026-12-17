@@ -1213,32 +1213,10 @@
       "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
-  "agent-scripts/analyze_sessions.py": [
-    {
-      "fingerprint": "sys.exit in <module>",
-      "reason": "CLI entry point: the module-level dispatch into main()."
-    }
-  ],
   "agent-scripts/bundle_drift_check.py": [
     {
       "fingerprint": "sys.exit in cmd_mark",
       "reason": "Legacy exit site frozen by the ratchet; bundle_drift_check.py has not adopted the failure contract."
-    }
-  ],
-  "agent-scripts/ci_status.py": [
-    {
-      "fingerprint": "sys.exit in <module>",
-      "reason": "CLI entry point: the module-level dispatch into main()."
-    }
-  ],
-  "agent-scripts/copilot_author_model.py": [
-    {
-      "fingerprint": "raise SystemExit in error",
-      "reason": "Legacy exit site frozen by the ratchet; classified when copilot_author_model.py adopts the failure contract"
-    },
-    {
-      "fingerprint": "sys.exit in <module>",
-      "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
   "agent-scripts/decision_registry.py": [

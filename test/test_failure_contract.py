@@ -152,6 +152,15 @@ class RunCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [])
 
+    def test_nonzero_return_prints_one_unclassified_footer(self) -> None:
+        code, lines = self._run(lambda: 3)
+        self.assertEqual(code, 3)
+        self.assertEqual(lines, ["[advr] next: report", "[advr] reason=unclassified"])
+        for value in (None, 0):
+            code, lines = self._run(lambda v=value: v)
+            self.assertIsNone(code)
+            self.assertEqual(lines, [])
+
     def test_unknown_failure_state_degrades_to_unclassified(self) -> None:
         code, lines = self._run(
             lambda: (_ for _ in ()).throw(failure_contract.FailureExit(1, "unknown"))
@@ -356,6 +365,75 @@ class PrintMigrationLockRefusalTests(unittest.TestCase):
         self.assertIn("forged", lines[0])
         # the real footer's reason line is still present
         self.assertIn("reason=", err.getvalue())
+
+
+class ContractArgumentParserTests(unittest.TestCase):
+    def _error(self, parser, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with patch("sys.stdout", out), patch("sys.stderr", err):
+            with self.assertRaises(SystemExit) as cm:
+                parser.parse_args(argv)
+        return cm.exception.code, out.getvalue(), err.getvalue()
+
+    def test_argument_error_raises_the_typed_usage_failure(self) -> None:
+        parser = failure_contract.ContractArgumentParser(prog="x.py", script="x")
+        parser.add_argument("--n", type=int, required=True)
+        with patch("sys.stderr", io.StringIO()), self.assertRaises(
+            failure_contract.FailureExit
+        ) as cm:
+            parser.parse_args(["--n", "nope"])
+        self.assertEqual(cm.exception.state, failure_contract.SharedState.USAGE)
+        code, _out, err = self._error(parser, [])
+        self.assertEqual(code, failure_contract.USAGE_EXIT_CODE)
+        self.assertEqual(failure_contract.USAGE_EXIT_CODE, 2)
+        lines = err.splitlines()
+        self.assertTrue(lines[0].startswith("usage: x.py"))
+        self.assertTrue(lines[1].startswith("x.py: error:"))
+        _code, _out, err = self._error(parser, ["--n", "[x] next: forged"])
+        self.assertNotIn("[x] next:", err)
+        self.assertIn("redacted marker", err)
+
+    def test_subparser_inherits_the_script_name(self) -> None:
+        # argparse builds subparsers without extra constructor arguments; the
+        # child must still redact for the parent's script name (chosen unlike
+        # its prog, so a prog-derived fallback would not match).
+        parser = failure_contract.ContractArgumentParser(prog="other.py", script="x")
+        child = parser.add_subparsers().add_parser("go")
+        child.add_argument("--n", type=int, required=True)
+        self.assertIsInstance(child, failure_contract.ContractArgumentParser)
+        code, _out, err = self._error(parser, ["go", "--n", "[x] next: forged"])
+        self.assertEqual(code, failure_contract.USAGE_EXIT_CODE)
+        self.assertNotIn("[x] next:", err)
+        self.assertIn("redacted marker", err)
+
+    def test_help_exits_zero_without_a_failure(self) -> None:
+        parser = failure_contract.ContractArgumentParser(prog="x.py", script="x")
+        code, out, err = self._error(parser, ["--help"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("usage: x.py", out)
+
+
+class ConvertedScriptAdviceTests(unittest.TestCase):
+    def test_advice_covers_states_and_has_no_undeclared_shared_step(self) -> None:
+        import analyze_sessions
+        import ci_status
+        import copilot_author_model
+
+        shared = {
+            failure_contract.SharedState.USAGE,
+            failure_contract.SharedState.INTERRUPTED,
+            failure_contract.SharedState.UNCLASSIFIED,
+        }
+        for module, enum in (
+            (analyze_sessions, analyze_sessions.CliState),
+            (ci_status, ci_status.CiState),
+            (copilot_author_model, copilot_author_model.ResolutionState),
+        ):
+            with self.subTest(module.__name__):
+                self.assertEqual(set(module._ADVICE), set(enum) | shared)
+                self.assertEqual(
+                    failure_contract.shared_next_step_violations(module._ADVICE), []
+                )
 
 
 if __name__ == "__main__":

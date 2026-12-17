@@ -419,6 +419,8 @@ def is_parser_constructor(node: ast.expr, subclasses: set[str]) -> bool:
     """Report whether ``node`` constructs an :class:`argparse.ArgumentParser`."""
     if not isinstance(node, ast.Call):
         return False
+    if attr_path(node.func) == "failure_contract.ContractArgumentParser":
+        return True
     name = attr_path(node.func).split(".")[-1]
     return name == "ArgumentParser" or name in subclasses
 
@@ -1171,6 +1173,9 @@ def extract_exit_codes(tree: ast.Module) -> list[int]:
     so both spellings count. A converted script classifies exits with
     ``failure_contract.FailureExit``/``failure_contract.DeclaredResult``; their
     literal code (first positional argument or ``code=`` keyword) counts too.
+    Constructing ``failure_contract.ContractArgumentParser`` contributes
+    ``failure_contract.USAGE_EXIT_CODE``, the code its argument errors exit
+    with.
     """
     codes: set[int] = set()
     for node in ast.walk(tree):
@@ -1191,6 +1196,10 @@ def extract_exit_codes(tree: ast.Module) -> list[int]:
             code = _literal_code_arg(node)
             if code is not None:
                 codes.add(code)
+        elif name == "failure_contract.ContractArgumentParser":
+            # Its argument errors exit through FailureExit(USAGE_EXIT_CODE, ...),
+            # so constructing it makes that code part of this script's surface.
+            codes.add(failure_contract.USAGE_EXIT_CODE)
     return sorted(codes)
 
 

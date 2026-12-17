@@ -37,20 +37,22 @@ to the shell tool).
 Files read: ~/.copilot/session-state/<session id>/events.jsonl.
 Files written: none.
 Exit codes: 0 the model was printed; 1 unresolved (no session id, no readable
-event file, no model recorded yet) with one reason line on stderr; 2 bad usage.
+event file, no model recorded yet), with the reason line and a failure-contract
+footer naming `unresolved` on stderr; 2 bad usage.
 
 Requires Python 3.12+; standard library only.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import sys
+from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import NoReturn
 
+import failure_contract
 import herdr_queue_runner
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -68,12 +70,18 @@ class ResolutionError(LookupError):
     """The session's routed model could not be resolved, and why."""
 
 
-class _Parser(argparse.ArgumentParser):
-    """An argument parser whose errors are one line, in this script's format."""
+class ResolutionState(StrEnum):
+    """Why this session's routed model could not be resolved."""
 
-    def error(self, message: str) -> NoReturn:
-        print(f"copilot_author_model: {message}", file=sys.stderr)
-        raise SystemExit(2)
+    UNRESOLVED = "unresolved"
+
+
+_ADVICE: dict[ResolutionState | failure_contract.SharedState, str] = {
+    ResolutionState.UNRESOLVED: "drop --author-model and state author family unknown",
+    failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
 
 
 def session_events_file() -> Path:
@@ -152,9 +160,10 @@ def last_routed_model(path: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Print this session's routed model, or exit nonzero with the reason."""
-    parser = _Parser(
+    """Print this session's routed model, or raise the unresolved failure."""
+    parser = failure_contract.ContractArgumentParser(
         prog="copilot_author_model",
+        script="copilot_author_model",
         description="Print the model this Copilot CLI session is routed to, "
         "for --author-model.",
     )
@@ -162,10 +171,22 @@ def main(argv: list[str] | None = None) -> int:
     try:
         print(last_routed_model(session_events_file()))
     except ResolutionError as exc:
-        print(f"copilot_author_model: {exc}", file=sys.stderr)
-        return 1
+        print(
+            failure_contract.redact_markers(
+                f"copilot_author_model: {exc}", "copilot_author_model"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.FailureExit(1, ResolutionState.UNRESOLVED) from None
     return 0
 
 
+def _cli(argv: list[str] | None = None) -> None:
+    """CLI entry: :func:`main` under the failure-contract wrapper."""
+    failure_contract.run_command(
+        "copilot_author_model", partial(main, argv), advice=_ADVICE
+    )
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    _cli()

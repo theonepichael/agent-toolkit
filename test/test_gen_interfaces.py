@@ -789,6 +789,22 @@ class ModuleFactExtractionTests(unittest.TestCase):
         )
         self.assertEqual(gi.extract_exit_codes(tree), [3, 7])
 
+    def test_shared_argument_parser_is_a_parser_and_counts_its_exit_code(
+        self,
+    ) -> None:
+        tree = parse(
+            "import failure_contract\n"
+            "def build_parser():\n"
+            "    p = failure_contract.ContractArgumentParser(prog='x.py')\n"
+            "    p.add_argument('--flag', help='a flag')\n"
+            "    return p\n"
+        )
+        spec = gi.extract_cli(tree, "")
+        self.assertEqual([o.label for o in spec.options], ["--flag"])
+        self.assertEqual(
+            gi.extract_exit_codes(tree), [gi.failure_contract.USAGE_EXIT_CODE]
+        )
+
     def test_exit_codes_read_constructor_keyword_code(self) -> None:
         tree = parse(
             """

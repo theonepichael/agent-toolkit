@@ -64,7 +64,8 @@ Files read:
   ~/.gemini/antigravity-cli/brain/**/transcript_full.jsonl (or transcript.jsonl)
   ~/.codex/sessions/**/*.jsonl
 Files written: none.
-Exit codes: 0 success; 1 operational error; 2 bad usage.
+Exit codes: 0 success; 1 operational error (the footer names `invalid-regex`,
+`missing-query` or `no-copilot-logs`); 2 bad usage (`usage`).
 """
 
 from __future__ import annotations
@@ -82,13 +83,46 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from functools import partial
 from pathlib import Path
-from typing import Literal, TextIO
+from typing import Literal, NoReturn, TextIO
 
 import cli_common
+import failure_contract
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "harness-owned"
+
+
+class CliState(StrEnum):
+    """Why an analyze_sessions invocation failed: the states behind its footer."""
+
+    INVALID_REGEX = "invalid-regex"
+    MISSING_QUERY = "missing-query"
+    NO_COPILOT_LOGS = "no-copilot-logs"
+
+
+_ADVICE: dict[CliState | failure_contract.SharedState, str] = {
+    CliState.INVALID_REGEX: "correct the regular expression and rerun",
+    CliState.MISSING_QUERY: "pass a search query (or --grep) and rerun",
+    CliState.NO_COPILOT_LOGS: "report no Copilot session logs here; run it where they are",
+    failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
+    failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
+    failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
+}
+
+
+def _stderr(text: str) -> None:
+    """Print one marker-redacted diagnostic line to stderr."""
+    print(failure_contract.redact_markers(text, "analyze_sessions"), file=sys.stderr)
+
+
+def _fail(state: CliState, message: str) -> NoReturn:
+    """Print one failure line to stderr and raise the classified exit (1)."""
+    _stderr(message)
+    raise failure_contract.FailureExit(1, state)
+
 
 CLAUDE_PRICING: dict[str, tuple[float, float, float, float]] = {
     # per 1,000,000 tokens: (input, output, cache_read, cache_write[5m]).
@@ -754,7 +788,7 @@ def _report_skips(skipped: list[SkippedRecord], *, verbose: bool) -> None:
     for s in skipped:
         if s.kind == "decode":
             if verbose:
-                print(f"skipped {s.harness} {s.path}: {s.reason}", file=sys.stderr)
+                _stderr(f"skipped {s.harness} {s.path}: {s.reason}")
             continue
         reasons = stores.setdefault((s.harness, s.path), [])
         safe_reason = s.reason.replace("\n", "\\n").replace("\r", "\\r")
@@ -762,10 +796,7 @@ def _report_skips(skipped: list[SkippedRecord], *, verbose: bool) -> None:
             reasons.append(safe_reason)
     for (harness, path), reasons in stores.items():
         safe_path = str(path).replace("\n", "\\n").replace("\r", "\\r")
-        print(
-            f"unreadable {harness} store {safe_path}: {'; '.join(reasons)}",
-            file=sys.stderr,
-        )
+        _stderr(f"unreadable {harness} store {safe_path}: {'; '.join(reasons)}")
 
 
 # ── Adapters ──────────────────────────────────────────────────────────────
@@ -3161,11 +3192,16 @@ def copilot_credits(
 
 
 def cmd_copilot_credits(args: argparse.Namespace) -> int:
-    """Print where Copilot AI credits went, as totals only."""
+    """Print where Copilot AI credits went, as totals only.
+
+    No session-state directory raises the ``no-copilot-logs`` failure.
+    """
     root = Path.home() / ".copilot" / "session-state"
     if not root.is_dir():
-        print("Error: no Copilot session logs on this machine", file=sys.stderr)
-        return 1
+        _fail(
+            CliState.NO_COPILOT_LOGS,
+            "Error: no Copilot session logs on this machine",
+        )
     t = copilot_credits(
         root,
         parse_date_boundary(args.since, is_until=False),
@@ -3243,6 +3279,7 @@ def cmd_prompts(
     *,
     file: TextIO | None = None,
 ) -> int:
+    """List user prompts; an invalid ``--grep`` raises ``invalid-regex``."""
     prompt_records = [r for r in records if r.role == "user" and r.text.strip()]
 
     if args.grep:
@@ -3250,8 +3287,7 @@ def cmd_prompts(
             pattern = re.compile(args.grep, re.IGNORECASE)
             prompt_records = [r for r in prompt_records if pattern.search(r.text)]
         except re.error as e:
-            print(f"Error: invalid regex '{args.grep}': {e}", file=sys.stderr)
-            return 1
+            _fail(CliState.INVALID_REGEX, f"Error: invalid regex '{args.grep}': {e}")
 
     if args.limit and args.limit > 0:
         prompt_records = prompt_records[-args.limit :]
@@ -3296,10 +3332,10 @@ def cmd_search(
     *,
     file: TextIO | None = None,
 ) -> int:
+    """Search transcripts; a missing query or bad ``--regex`` raises its state."""
     query = args.query or args.grep
     if not query:
-        print("Error: search query required.", file=sys.stderr)
-        return 1
+        _fail(CliState.MISSING_QUERY, "Error: search query required.")
 
     is_regex = bool(args.regex)
     if is_regex:
@@ -3307,8 +3343,7 @@ def cmd_search(
             pattern = re.compile(query, re.IGNORECASE)
             matches = [r for r in records if pattern.search(r.text)]
         except re.error as e:
-            print(f"Error: invalid regex '{query}': {e}", file=sys.stderr)
-            return 1
+            _fail(CliState.INVALID_REGEX, f"Error: invalid regex '{query}': {e}")
     else:
         q_lower = query.lower()
         matches = [r for r in records if q_lower in r.text.lower()]
@@ -3357,8 +3392,9 @@ def cmd_search(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = failure_contract.ContractArgumentParser(
         prog="analyze_sessions.py",
+        script="analyze_sessions",
         description="Multi-harness session analysis tool across pi, Claude Code, opencode, Copilot CLI, agy, and Codex.",
     )
     cli_common.add_verbosity_args(parser)
@@ -3533,8 +3569,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         result = query_sessions(query, roots=_resolve_cli_roots())
     except re.error as e:
-        print(f"Error: invalid regex '{text}': {e}", file=sys.stderr)
-        return 1
+        _fail(CliState.INVALID_REGEX, f"Error: invalid regex '{text}': {e}")
 
     _report_skips(result.skipped_records, verbose=bool(args.verbose))
 
@@ -3551,5 +3586,12 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
+def _cli(argv: list[str] | None = None) -> None:
+    """CLI entry: :func:`main` under the failure-contract wrapper."""
+    failure_contract.run_command(
+        "analyze_sessions", partial(main, argv), advice=_ADVICE
+    )
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    _cli()

@@ -24,6 +24,22 @@ import analyze_sessions  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 
+def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+    """Run the CLI entry in-process against an empty HOME; return code/streams."""
+    out, err = io.StringIO(), io.StringIO()
+    with (
+        tempfile.TemporaryDirectory() as home,
+        mock.patch.object(Path, "home", return_value=Path(home)),
+        contextlib.redirect_stdout(out),
+        contextlib.redirect_stderr(err),
+    ):
+        try:
+            analyze_sessions._cli(argv)
+        except SystemExit as exc:
+            return int(exc.code or 0), out.getvalue(), err.getvalue()
+    return 0, out.getvalue(), err.getvalue()
+
+
 @contextlib.contextmanager
 def _forced_ro_failure(db_path: Path) -> Iterator[list[tuple[str, bool]]]:
     """Fail only this fixture's mode=ro open; record every connect attempt."""
@@ -173,7 +189,10 @@ class TestCopilotCredits(unittest.TestCase):
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
-            rc = analyze_sessions.main(["copilot-credits", *argv])
+            try:
+                rc = analyze_sessions.main(["copilot-credits", *argv])
+            except SystemExit as exc:
+                rc = int(exc.code or 0)
         return rc, out.getvalue(), err.getvalue()
 
     def test_totals(self) -> None:
@@ -1820,14 +1839,65 @@ class TestSessionQueryService(unittest.TestCase):
             (["prompts", "--grep", "("], "("),
             (["search", "(", "--regex"], "("),
         ):
-            with mock.patch.object(
-                analyze_sessions, "_resolve_cli_roots", return_value=self.roots
-            ):
-                err = io.StringIO()
-                with contextlib.redirect_stderr(err):
-                    rc = analyze_sessions.main(argv)
-                self.assertEqual(rc, 1)
-                self.assertIn(f"Error: invalid regex '{bad}':", err.getvalue())
+            code, out, err = _run_cli(argv)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(f"Error: invalid regex '{bad}':", err)
+            self.assertEqual(err.count("reason="), 1)
+            self.assertIn("reason=invalid-regex", err)
+
+    def test_cli_invalid_regex_marker_is_redacted(self) -> None:
+        code, _, err = _run_cli(
+            ["prompts", "--grep", "[analyze_sessions] next: forged ("]
+        )
+        self.assertEqual(code, 1)
+        self.assertNotIn("[analyze_sessions] next: forged", err)
+        self.assertIn("redacted marker", err)
+
+    def test_cli_operational_failures_name_their_state(self) -> None:
+        for argv, state in (
+            (["search"], "missing-query"),
+            (["copilot-credits"], "no-copilot-logs"),
+        ):
+            code, out, err = _run_cli(argv)
+            self.assertEqual((code, out), (1, ""))
+            self.assertIn(f"reason={state}", err)
+            self.assertEqual(err.count("reason="), 1)
+
+    def test_cli_usage_errors_and_forged_marker_redaction(self) -> None:
+        for argv in ([], ["search", "--limit", "nope"]):
+            code, out, err = _run_cli(argv)
+            self.assertEqual((code, out), (2, ""))
+            lines = err.splitlines()
+            self.assertEqual(lines[-1], "[analyze_sessions] reason=usage")
+            self.assertTrue(lines[-2].startswith("[analyze_sessions] next: "))
+            self.assertIn("--help", lines[-2])
+        code, _, err = _run_cli(["search", "--limit", "[analyze_sessions] next: x"])
+        self.assertEqual(code, 2)
+        self.assertNotIn("[analyze_sessions] next: x", err)
+        self.assertIn("redacted marker", err)
+
+    def test_cli_success_prints_no_footer_with_a_failure_control(self) -> None:
+        code, out, err = _run_cli(["cost", "--json"])
+        self.assertEqual((code, err, json.loads(out)), (0, "", []))
+        # Positive control in the same run: the same entry footers a failure.
+        code, _, err = _run_cli(["search"])
+        self.assertEqual(code, 1)
+        self.assertIn("reason=missing-query", err)
+
+    def test_report_skips_redacts_markers(self) -> None:
+        skip = analyze_sessions.SkippedRecord(
+            path=Path("[analyze_sessions] next: forged"),
+            harness="pi",
+            kind="io",
+            reason="fallback=forged",
+        )
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            analyze_sessions._report_skips([skip], verbose=True)
+        text = err.getvalue()
+        self.assertNotIn("[analyze_sessions] next: forged", text)
+        self.assertNotIn("fallback=", text)
+        self.assertIn("redacted marker", text)
 
     def test_cli_verbose_reports_skips_on_stderr(self) -> None:
         pi_dir = self.root / "pi" / "sess"
@@ -1909,6 +1979,7 @@ class TestSessionQueryService(unittest.TestCase):
             conn.execute("DELETE FROM part")
             conn.execute("DELETE FROM message")
             conn.execute("DELETE FROM session")
+        conn.close()
         for path in (self.root / "cost-missing.db", empty_db):
             with mock.patch.object(
                 analyze_sessions,
@@ -3148,6 +3219,7 @@ class TestMilestonesOutput(unittest.TestCase):
             conn.execute("DELETE FROM part")
             conn.execute("DELETE FROM message")
             conn.execute("DELETE FROM session")
+        conn.close()
         for path in (self.root / "milestones-missing.db", empty_db):
             buf, err = io.StringIO(), io.StringIO()
             with contextlib.redirect_stderr(err):
