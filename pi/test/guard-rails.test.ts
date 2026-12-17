@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, test } from "./helpers/tap";
 import guardRailsExtension, {
   getGitCommitTarget,
@@ -376,6 +377,32 @@ describe("write handler delegates to the shared guard", () => {
       reason: 'Path "/repo/.env" is protected by guard-rails',
     });
     expect(execCalls.length).toBe(0);
+  });
+
+  test("blocks question-answers writes and honors GUARD_RAILS_OFF", async () => {
+    const toolkitHome = "/tmp/atk-qa-guard-home";
+    const savedToolkit = process.env.AGENT_TOOLKIT_HOME;
+    const savedOff = process.env.GUARD_RAILS_OFF;
+    process.env.AGENT_TOOLKIT_HOME = toolkitHome;
+    try {
+      const { handler, execCalls } = loadWriteHandler();
+      const ctx = { hasUI: false, cwd: "/repo" };
+      const target = join(toolkitHome, "data", "question-answers", "s", "call.json");
+      for (const path of [target, `@${target}`]) {
+        const result = await handler({ toolName: "write", input: { path } }, ctx);
+        expect(result?.block).toBe(true);
+      }
+      expect(execCalls.length).toBe(0);
+      process.env.GUARD_RAILS_OFF = "1";
+      const allowed = await handler({ toolName: "write", input: { path: target } }, ctx);
+      expect(allowed).toBeUndefined();
+      expect(execCalls.length).toBe(1);
+    } finally {
+      if (savedToolkit === undefined) delete process.env.AGENT_TOOLKIT_HOME;
+      else process.env.AGENT_TOOLKIT_HOME = savedToolkit;
+      if (savedOff === undefined) delete process.env.GUARD_RAILS_OFF;
+      else process.env.GUARD_RAILS_OFF = savedOff;
+    }
   });
 });
 

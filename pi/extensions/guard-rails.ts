@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isToolCallEventType } from "@earendil-works/pi-coding-agent";
@@ -77,6 +78,34 @@ export function isProtectedPath(filePath: string): boolean {
   if (basename === ".env" || basename.startsWith(".env.")) return true;
   if (segments.includes(".git") || segments.includes("node_modules")) return true;
   return false;
+}
+
+// Question-answers data directory: kept as a local write check because
+// resolving the handed-over path for every rule would change R2/R3/R4
+// handling of Pi relative paths. A deterrent against a worker forging the
+// foreman's answer file, not a security boundary.
+function questionAnswersDir(env: NodeJS.ProcessEnv, home: string): string {
+  const root = env.AGENT_TOOLKIT_HOME || path.join(home, ".agent-toolkit");
+  return path.resolve(root, "data", "question-answers");
+}
+
+export function isQuestionAnswersPath(
+  filePath: string,
+  cwd = process.cwd(),
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir(),
+): boolean {
+  if (!filePath) return false;
+  const stripped = filePath.startsWith("@") ? filePath.slice(1) : filePath;
+  const expanded =
+    stripped === "~"
+      ? home
+      : stripped.startsWith("~/")
+        ? path.join(home, stripped.slice(2))
+        : stripped;
+  const target = path.resolve(cwd, expanded);
+  const dir = questionAnswersDir(env, home);
+  return target === dir || target.startsWith(dir + path.sep);
 }
 
 export function getGitCommitTarget(
@@ -194,9 +223,10 @@ async function sharedGuard(
 
 // Bash-family companion check (core.hooksPath override/redirect, --no-verify,
 // direct .git/config writes) -- see agent-scripts/guard_rails.py's module
-// docstring for the full rule. Only fires on a protected branch; everywhere
-// else guard_rails.py itself allows without even needing the git-commit
-// blocking logic above, since the two checks are independent.
+// docstring for the full rule. The hook-defeat checks fire only on a
+// protected branch; the question-answers command deny fires everywhere.
+// Elsewhere guard_rails.py itself allows without even needing the
+// git-commit blocking logic above, since the two checks are independent.
 async function sharedBashGuard(
   pi: ExtensionAPI,
   cwd: string,
@@ -247,6 +277,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     if (!enabled) return undefined;
     const activeCwd = effectiveCwd ?? ctx.cwd;
+    const guardRailsOff = process.env.GUARD_RAILS_OFF === "1";
 
     // Bash guard rails
     if (isToolCallEventType("bash", event)) {
@@ -307,6 +338,12 @@ export default function (pi: ExtensionAPI) {
     // Write/edit guard rails
     if (isToolCallEventType("write", event) || isToolCallEventType("edit", event)) {
       const filePath = event.input.path as string;
+      if (!guardRailsOff && isQuestionAnswersPath(filePath, activeCwd)) {
+        return {
+          block: true,
+          reason: "Writes into the question-answers data directory are blocked by guard-rails",
+        };
+      }
       if (isProtectedPath(filePath)) {
         if (ctx.hasUI) {
           ctx.ui.notify(`Blocked write to protected path: ${filePath}`, "warning");

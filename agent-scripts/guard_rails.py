@@ -8,7 +8,10 @@ when the current worktree's base has fallen behind ``origin/main`` (or
 Claude Code, agy and Copilot) deny the git-native ways to defeat the
 no-commit-on-main git hook (``githooks/pre-commit`` / ``githooks-global/pre-commit``),
 and require an active backlog-item claim before a write that points at an
-in-progress item.
+in-progress item. It also denies a write into the question-answers data
+directory and a Bash command naming that data path -- a deterrent against a
+worker forging the foreman's answer, not a security boundary (any command
+line naming the path is refused, including other commands' arguments).
 
 Claude Code, agy and Copilot pipe their native hook payload in on stdin and
 get their native verdict back on stdout. Pi and opencode already hold the
@@ -235,7 +238,14 @@ def _append_audit_record(record: dict[str, object]) -> None:
 # whitespace are deleted and the text is lower-cased. The deletions make the
 # check a superset of the shlex-token view the rules use, so splicing such as
 # con""fig or --no-ver\ify still counts as a trigger.
-_BASH_TRIGGERS = ("config", "--no-verify", "hookspath", "checkout", "switch")
+_BASH_TRIGGERS = (
+    "config",
+    "--no-verify",
+    "hookspath",
+    "checkout",
+    "switch",
+    "data/question-answers",
+)
 _NEUTRAL_ALLOW = json.dumps({"decision": "allow", "reason": ""})
 _HARNESS_ALLOW = {
     "claude": json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}),
@@ -577,6 +587,35 @@ class RepoInfo:
     # them the marker simply reads as absent.
     git_dir: str = ""
     marker_slug: str | None = None
+
+
+# Question-answers data directory: a worker shares the OS user with the
+# foreman, so this deny is a deterrent against forging an answer file rather
+# than a security boundary. The bash match requires path-component boundaries
+# so `metadata/question-answers` and `data/question-answers-evil` stay allowed.
+_QUESTION_ANSWERS_DATA_RE = re.compile(
+    r"""(?:^|[\s/'"=:(,{<>|&;}\x60])data/question-answers(?:[/\s'"):;|&<>},\x60]|$)"""
+)
+
+
+def _question_answers_write_deny(req: Request) -> Verdict | None:
+    """Deny a write-family target at or under the question-answers data dir."""
+    directory = os.path.realpath(agent_toolkit_paths.path_for("question-answers"))
+    for path in req.paths or (req.path,):
+        if not path:
+            continue
+        try:
+            target = _absolutize(path, req.cwd)
+        except (OSError, ValueError):
+            continue
+        if target == directory or target.startswith(directory + os.sep):
+            return Verdict(
+                "deny",
+                "Refusing to write into the question-answers data directory: "
+                "it holds the foreman's answers to the question tool.",
+                rule="question-answers-write",
+            )
+    return None
 
 
 def _absolutize(value: str, base: str) -> str:
@@ -1636,14 +1675,23 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
     """Deny the git-native ways to defeat the no-commit-on-main git hook, on
     a protected branch only -- see the module docstring. Fails open (allow)
     when the branch can't be determined, same posture as every other check
-    here: a guard that cannot answer must not block the loop.
-
+    here: a guard that cannot answer must not block the loop. The
+    question-answers data-directory deny is not branch-scoped: it fires in
+    any directory, repository or not.
     Known, accepted gaps (see the spec this implements): ``git commit -n``
     (the short ``--no-verify`` alias) is not checked -- too generic a
     single-letter flag to deny without real false-positive risk. This
     covers only agent-mediated Bash tool calls, never arbitrary manual
     shell use outside the harness.
     """
+    if _QUESTION_ANSWERS_DATA_RE.search(command):
+        return Verdict(
+            "deny",
+            "Refusing a command that names the question-answers data directory: "
+            "it holds the foreman's answers to the question tool.",
+            rule="question-answers-command",
+        )
+
     info = repo_info(cwd)
     tokens = _shell_tokens(_strip_heredoc_bodies(command))
 
@@ -1774,6 +1822,10 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
         return Verdict("allow", rule="GUARD_RAILS_OFF")
     if req.tool == "bash":
         return evaluate_bash_override(req.command, req.cwd)
+    if req.tool == "write":
+        answers_denied = _question_answers_write_deny(req)
+        if answers_denied is not None:
+            return answers_denied
     if req.tool != "write":
         return Verdict("allow")
     first_warn: Verdict | None = None
