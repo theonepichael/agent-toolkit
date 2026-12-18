@@ -99,6 +99,9 @@ if [[ -n ${ZSH_VERSION-} ]]; then
     for dir in "${(u)grants[@]}"; do
       [[ $granted == *" --add-dir ${(q)dir} "* ]] || flags+=(--add-dir "$dir")
     done
+    # Worker session logs (events.jsonl), which the foreman reads. Only when
+    # present: copilot creates it on first run.
+    [[ -d $HOME/.copilot/session-state ]] && flags+=(--add-dir "${HOME:A}/.copilot/session-state")
     flags+=(--allow-tool "write($anchor/data/**)")
     eval "AGENT_TOOLKIT_COPILOT_FOREMAN=1 copilot $prefix ${(j: :)${(q)flags[@]}} ${(j: :)${(q)passthrough[@]}}"
   }

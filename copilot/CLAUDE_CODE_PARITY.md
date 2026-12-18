@@ -545,6 +545,27 @@ Probed while building it:
   marker, and a create under `data/foreman/` raised no permission request. A
   create in a scratch repository raised a write request, as intended.
 
+Interactive drill (2026-12-17, CLI 1.0.128): a pane started with
+`copilot-foreman <scratch repo>` ran step 2, one send-back and the landing
+on a one-file item with a Copilot worker. The foreman's `events.jsonl` logged
+3 permission requests, against 18 before:
+
+| count | request | path | cause |
+|---|---|---|---|
+| 1 | write (path) | `/home/.agent-toolkit/data/foreman/<slug>-brief.md` | the model wrote `../../../.agent-toolkit/…` from its cwd, one level too many; the create failed with EACCES and the retry with the right relative path did not prompt |
+| 1 | write (write) | same call | same |
+| 1 | read (path) | `~/.copilot/session-state/<worker session>` | the foreman read the worker's `events.jsonl` with Copilot's file viewer |
+
+The landing path (verifier token, backlog config reads and writes,
+`foreman_land.py`, the rebase, the mutant check, `contract-touch`) and about
+eight writes under `data/` raised none; the drill before had 14 prompts there.
+The worker had none. Answering the second request "approved for location"
+may have hidden later write prompts in that session, but the headless check
+above already showed creates under `data/` need no approval. After the
+drill, `copilot-foreman` also grants `~/.copilot/session-state` (when it
+exists), which removes the third request. Path checks only: a write there
+still needs its own approval.
+
 ---
 
 ## Sources

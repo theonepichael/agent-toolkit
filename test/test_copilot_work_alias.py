@@ -205,10 +205,14 @@ def _run_foreman(
     return result
 
 
-def _foreman_expected(home: Path, checkout: Path, *repo_roots: Path) -> list[str]:
+def _foreman_expected(
+    home: Path, checkout: Path, *repo_roots: Path, session_state: bool = False
+) -> list[str]:
     argv = ["MARKER=1", *_expected(home, checkout)]
     for root in repo_roots:
         argv.extend(("--add-dir", str(root)))
+    if session_state:
+        argv.extend(("--add-dir", str(home.resolve() / ".copilot" / "session-state")))
     data = home / ".agent-toolkit" / "data"
     argv.extend(("--allow-tool", f"write({data}/**)"))
     return argv
@@ -221,6 +225,23 @@ def test_foreman_grants_cwd_repo_and_its_worktree_parent(tmp_path: Path) -> None
     (repo / "src").mkdir()
     out = _run_foreman(home, repo / "src").stdout.splitlines()
     assert out == _foreman_expected(home, checkout, repo, repo.parent)
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+@pytest.mark.regression(
+    "copilot-foreman-session-logs-prompt",
+    "At index 17 diff: '--allow-tool' != '--add-dir'",
+)
+def test_foreman_grants_copilot_session_logs_when_present(tmp_path: Path) -> None:
+    """The foreman reads worker events.jsonl files; without this root the
+    2026-12-17 drill's foreman stopped on a read path prompt for one."""
+    home, checkout = _layout(tmp_path, "cwd", "linked")
+    (home / ".copilot" / "session-state").mkdir(parents=True)
+    repo = _repo(tmp_path / "cwd" / "projects" / "app")
+    out = _run_foreman(home, repo).stdout.splitlines()
+    assert out == _foreman_expected(
+        home, checkout, repo, repo.parent, session_state=True
+    )
 
 
 @pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
