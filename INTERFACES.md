@@ -3003,10 +3003,12 @@ named doc, not regenerating this file.
 | `agy/skills/analyze-sessions/SKILL.md` | OK |
 | `agy/skills/retro/SKILL.md` | OK |
 | `claude/commands/analyze-sessions.md` | OK |
+| `claude/commands/foreman.md` | OK |
 | `claude/commands/retro.md` | OK |
 | `codex/skills/analyze-sessions/SKILL.md` | OK |
 | `codex/skills/retro/SKILL.md` | OK |
 | `copilot/skills/analyze-sessions/SKILL.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
 | `copilot/skills/retro/SKILL.md` | OK |
 | `opencode/command/analyze-sessions.md` | OK |
 | `opencode/command/retro.md` | OK |

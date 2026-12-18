@@ -814,11 +814,14 @@ in an interactive run end.
 
 Before writing the handoff, offer the operator `/retro` on this run's
 identifiable worker and foreman sessions when the run is ending (not a mid-run
-handoff), naming each session ID, agent or slug you can identify and saying briefly
-that it covers environment fixes to instructions, checks and tools. Keep going
-without waiting for a reply: finish the handoff below in that turn, and run a
-retro only after an explicit yes; an unattended run lists the offer in its end
-report instead.
+handoff), with your recommendation like any other offer, naming each session ID,
+agent or slug you can identify and saying briefly that it covers environment
+fixes to instructions, checks and tools. A run resumed after `/clear` spans
+several coordinator sessions: list them all with
+`python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts --grep <run>`. Keep
+going without waiting for a reply: finish the handoff below in that turn, and
+run a retro once the operator says yes to it or to your recommendation; an
+unattended run lists the offer in its end report instead.
 
 When ending or handing off a foreman session, save run state to a fixed path
 under the foreman data directory: `~/.agent-toolkit/data/foreman/<run>-handoff.md`.
