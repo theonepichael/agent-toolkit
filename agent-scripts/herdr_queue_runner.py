@@ -6618,6 +6618,9 @@ def _pi_prompt_text(record: dict[str, object], path: Path, where: int) -> str | 
     return _user_text(body.get("content"), path=path, where=where, label=label)
 
 
+_COPILOT_NON_PROMPT_TYPES = frozenset({"assistant.message", "system.message"})
+
+
 def _copilot_prompt_text(
     record: dict[str, object], path: Path, where: int
 ) -> str | None:
@@ -6625,7 +6628,11 @@ def _copilot_prompt_text(
     kind = _record_type(record, path=path, where=where, label=label)
     data = record.get("data")
     if kind != "user.message":
-        if isinstance(data, dict) and "content" in data and kind != "assistant.message":
+        if (
+            isinstance(data, dict)
+            and "content" in data
+            and kind not in _COPILOT_NON_PROMPT_TYPES
+        ):
             raise RefusedError(
                 f"copilot events {path} has event content under type {kind!r} at "
                 f"offset {where}; refusing to guess copilot's schema"

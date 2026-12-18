@@ -1508,6 +1508,73 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(len(fake.prompts()), 1)
         self.assertEqual(len(polls), 9)
 
+    @pytest.mark.regression(
+        "copilot-answer-tolerates-a-system-message-receipt",
+        "AssertionError: Tuples differ: (5, 'unconfirmed', 'submitted_unconfirmed', 'submitted') != (0, 'answered', 'ok', 'submitted')",
+    )
+    def test_a_system_message_does_not_stop_a_late_receipt(self) -> None:
+        self._load_events("ask-user-open-choice.jsonl")
+        notice = json.dumps(
+            {
+                "type": "system.message",
+                "data": {
+                    "role": "system",
+                    "content": "You are the GitHub Copilot CLI, a helpful assistant.",
+                    "metadata": {},
+                    "interactionId": "5cbdf7ca-412d-44b5-b1ab-7b87674dee3b",
+                },
+                "id": "ac5cf763-78bd-4bbc-994e-220a3c83a9f0",
+                "timestamp": "2026-12-18T20:24:55.571Z",
+                "parentId": "cf7a6062-4e75-4835-9c5b-70fe4bdea81d",
+            }
+        )
+        argv = ["answer", "atk-w1", "--expect-pane", "w:p1", "--index", "1"]
+
+        def region_writer(
+            fake: CopilotAnswerFakeHerdr, *, system: bool
+        ) -> Callable[[float], None]:
+            polls: list[int] = []
+
+            def write(_s: float) -> None:
+                if not fake.prompts():  # settle polls predate the prompt
+                    return
+                polls.append(1)
+                if len(polls) != 1:
+                    return
+                prompt = _copilot_user(fake.prompts()[0][-1])
+                records = (
+                    [_copilot_user("ok", kind="assistant.message"), notice, prompt]
+                    if system
+                    else [prompt, _copilot_user("unknown", kind="other.message")]
+                )
+                with self.events_path.open("a", encoding="utf-8") as handle:
+                    handle.write(_copilot_event_log(*records))
+
+            return write
+
+        fake = CopilotAnswerFakeHerdr(self.events_path, records_prompt=False)
+        code, out = self._run_answer(argv, fake, sleep=region_writer(fake, system=True))
+        payload = json.loads(out)
+        self.assertEqual(
+            (code, payload["state"], payload["result"], payload["input_sent"]),
+            (0, "answered", "ok", "submitted"),
+        )
+        self.assertIsInstance(payload["reason"], str)
+
+        # Same region with an unknown content-bearing type after the user
+        # message: the fail-closed refusal still wins. Fresh fake and fixture.
+        self._load_events("ask-user-open-choice.jsonl")
+        other = CopilotAnswerFakeHerdr(self.events_path, records_prompt=False)
+        code, out = self._run_answer(
+            argv, other, sleep=region_writer(other, system=False)
+        )
+        payload = json.loads(out)
+        self.assertEqual(
+            (code, payload["state"], payload["result"], payload["input_sent"]),
+            (5, "unconfirmed", "submitted_unconfirmed", "submitted"),
+        )
+        self.assertIn("other.message", payload["reason"])
+
     def test_oneof_choice_is_sent_by_schema_value(self) -> None:
         self._load_events("ask-user-open-oneof.jsonl")
         fake = CopilotAnswerFakeHerdr(self.events_path)
