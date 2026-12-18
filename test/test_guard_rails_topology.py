@@ -576,6 +576,52 @@ def test_live_checkout_rule_probe_cases(
     assert verdict.decision == expected, (command, verdict.reason)
 
 
+def test_bash_checkout_with_mktemp_variable_c_path_allowed(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GUARD_RAILS_LIVE_REPO", str(main_checkout))
+    allowed = [
+        'd=$(mktemp -d); git clone -q X "$d/repo"; '
+        'git -C "$d/repo" checkout --detach HEAD',
+        'd=`mktemp -d`; git -C "$d/repo" checkout --detach HEAD',
+        'd=$(mktemp -d); git -C"$d/repo" checkout --detach HEAD',
+        'd=$(mktemp  -d); git -C "$d/repo" checkout --detach HEAD',
+        'd=$(mktemp -d);cd "$d/repo" && git checkout --detach HEAD',
+    ]
+    for command in allowed:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert verdict.decision == "allow", (command, verdict.reason)
+
+    denied = [
+        'git -C "$X" checkout --detach HEAD',
+        'd=$(pwd); git -C "$d/repo" checkout --detach HEAD',
+        'd=$(mktemp -d); d=/tmp/other; git -C "$d/repo" checkout --detach HEAD',
+        f'git -C {main_checkout} checkout --detach HEAD',
+        'd=$(mktemp -d); git -C "$d/../repo" checkout --detach HEAD',
+        "d=$(mktemp -d); printf '%s\\n' ');' cd /tmp; "
+        "git checkout --detach HEAD",
+        "echo x > cd /tmp; git checkout --detach HEAD",
+    ]
+    for command in denied:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert verdict.decision == "deny", (command, verdict.reason)
+
+
+def test_bash_checkout_with_mktemp_variable_cd_allowed(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GUARD_RAILS_LIVE_REPO", str(main_checkout))
+    allowed = ['d=$(mktemp -d); cd "$d/repo" && git checkout --detach HEAD']
+    for command in allowed:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert verdict.decision == "allow", (command, verdict.reason)
+
+    denied = ['d=$(pwd); cd "$d/repo" && git checkout --detach HEAD']
+    for command in denied:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert verdict.decision == "deny", (command, verdict.reason)
+
+
 # ── the shipped git hook itself, against real commits ──────────────────────
 
 

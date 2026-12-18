@@ -74,6 +74,10 @@ worktree's next write is suppressed as a repeat, without ever having shown the
 warning), and the audit record names the first path rather than the one that
 denied. Both are warning- or telemetry-only; no deny is missed either way.
 
+In the live-checkout rule, a deliberate rebinding of a mktemp-assigned
+variable in a way the raw-command text check does not see (eval, a function,
+a sourced file) is not caught; the git hook remains the backstop.
+
 Usage:
     guard_rails.py --harness claude|agy|copilot        read stdin, write that harness's verdict
     guard_rails.py --harness pi --tool T --cwd D --path P
@@ -1378,6 +1382,37 @@ def _is_control_token(tok: str) -> bool:
     return bool(tok) and set(tok).issubset(_SHELL_PUNCT_CHARS)
 
 
+_MKTEMP_DIR = "/tmp/__guard_rails_mktemp__"
+
+
+def _mktemp_var_target(value: str, command: str | None) -> bool:
+    """Whether ``value`` is a ``$VAR``/``${VAR}`` path whose sole assignment
+    in the raw command is a ``mktemp -d`` substitution."""
+    if command is None:
+        return False
+    ref = re.match(
+        r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))"
+        r"(?:/([A-Za-z0-9._/-]+))?$",
+        value,
+    )
+    if ref is None or ".." in (ref.group(3) or "").split("/"):
+        return False
+    name = re.escape(ref.group(1) or ref.group(2))
+    assigns = list(re.finditer(rf"(?:^|[\s;&|()]){name}=", command))
+    if len(assigns) != 1:
+        return False
+    tail = command[assigns[0].end() :]
+    return (
+        re.match(
+            r"([\"']?)(?:\$\(mktemp\s+-d(?:\s+[^\s;|&()'\"<>$`\n]+)*\)"
+            r"|`mktemp\s+-d(?:\s+[^\s;|&()'\"<>$`\n]+)*`)\1"
+            r"(?=$|[\s;&|()])",
+            tail,
+        )
+        is not None
+    )
+
+
 def _parse_cd_target(args: list[str]) -> tuple[str | None, bool]:
     """Parse directory change arguments (cd / pushd).
     Returns (target_path_or_none, is_unresolved).
@@ -1404,13 +1439,13 @@ def _parse_cd_target(args: list[str]) -> tuple[str | None, bool]:
 
     target = pos_args[0]
     if any(ch in target for ch in ("$", "`", "*", "?")):
-        return None, True
+        return target, True
 
     return target, False
 
 
 def _checkout_off_default_reason(
-    tokens: list[str], cwd: str, info: RepoInfo | None
+    tokens: list[str], cwd: str, info: RepoInfo | None, command: str | None = None
 ) -> str | None:
     """Whether any git invocation in tokens switches a live install main
     checkout off its default branch, returning a denial reason if so."""
@@ -1433,7 +1468,18 @@ def _checkout_off_default_reason(
         # cd <dir>` or a redirect target named `cd` must not move the tracked
         # directory, or a later checkout would be judged against the wrong repo.
         in_command_position = i == 0 or tokens[i - 1] in _COMMAND_SEPARATORS
-        if tok in ("cd", "pushd", "popd") and not in_command_position:
+        if (
+            tok in ("cd", "pushd", "popd")
+            and not in_command_position
+            and not (
+                _is_control_token(tokens[i - 1])
+                and any(ch in tokens[i - 1] for ch in ";|&()")
+                and command is not None
+                and re.search(
+                    re.escape(tokens[i - 1]) + r"\s*" + re.escape(tok), command
+                )
+            )
+        ):
             continue
 
         if tok in ("cd", "pushd"):
@@ -1446,7 +1492,11 @@ def _checkout_off_default_reason(
                 j += 1
             target, unresolved = _parse_cd_target(cd_args)
             if unresolved:
-                dir_unresolved = True
+                if target is not None and _mktemp_var_target(target, command):
+                    current_dir = _MKTEMP_DIR
+                    dir_unresolved = False
+                else:
+                    dir_unresolved = True
             elif target is not None:
                 exp = os.path.expanduser(target)
                 if os.path.isabs(exp):
@@ -1476,7 +1526,7 @@ def _checkout_off_default_reason(
                 else repo_info(effective_dir)
             )
             nested_reason = _checkout_off_default_reason(
-                _shell_tokens(nested_cmd), effective_dir, effective_info
+                _shell_tokens(nested_cmd), effective_dir, effective_info, nested_cmd
             )
             if nested_reason is not None:
                 return nested_reason
@@ -1493,9 +1543,19 @@ def _checkout_off_default_reason(
         # Parse global git options before the subcommand
         while j < n and not _is_control_token(tokens[j]):
             curr = tokens[j]
-            if curr == "-C" and j + 1 < n and not _is_control_token(tokens[j + 1]):
-                val = tokens[j + 1]
-                if any(ch in val for ch in ("$", "`", "*", "?")):
+            if (
+                curr == "-C" and j + 1 < n and not _is_control_token(tokens[j + 1])
+            ) or (curr.startswith("-C") and len(curr) > 2):
+                if curr == "-C":
+                    val = tokens[j + 1]
+                    j += 2
+                else:
+                    val = curr[2:]
+                    j += 1
+                if _mktemp_var_target(val, command):
+                    target_dir = _MKTEMP_DIR
+                    target_unresolved = False
+                elif any(ch in val for ch in ("$", "`", "*", "?")):
                     target_unresolved = True
                 else:
                     exp = os.path.expanduser(val)
@@ -1507,22 +1567,6 @@ def _checkout_off_default_reason(
                         target_unresolved = False
                     else:
                         target_unresolved = True
-                j += 2
-            elif curr.startswith("-C") and len(curr) > 2:
-                val = curr[2:]
-                if any(ch in val for ch in ("$", "`", "*", "?")):
-                    target_unresolved = True
-                else:
-                    exp = os.path.expanduser(val)
-                    if os.path.isabs(exp):
-                        target_dir = os.path.realpath(exp)
-                        target_unresolved = False
-                    elif not target_unresolved:
-                        target_dir = _absolutize(exp, current_dir)
-                        target_unresolved = False
-                    else:
-                        target_unresolved = True
-                j += 1
             elif curr in _GIT_GLOBAL_OPTS_WITH_ARG:
                 if j + 1 < n and not _is_control_token(tokens[j + 1]):
                     j += 2
@@ -1695,7 +1739,7 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
     info = repo_info(cwd)
     tokens = _shell_tokens(_strip_heredoc_bodies(command))
 
-    reason = _checkout_off_default_reason(tokens, cwd, info)
+    reason = _checkout_off_default_reason(tokens, cwd, info, command)
     if reason is not None:
         return Verdict("deny", reason, rule="live-checkout-off-default")
 
