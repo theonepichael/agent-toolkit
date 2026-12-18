@@ -2383,7 +2383,7 @@ Backlog persistence, lock coordination, and journal primitives.
   - `append_run_record(record: RunRecord, *, runs_file: Path | None = None, data_dir: Path | None = None) -> bool` — Append one run-evidence row to :func:`runs_file` (best-effort).
   - `load_recap_cache(path: Path | None = None) -> dict[str, object] | None` — Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed.
   - `save_recap_cache(backend: str, text: str, board_fingerprint: str, path: Path | None = None) -> None` — Atomically persist a recap result.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/work_tracker_types.py`
 
@@ -2444,7 +2444,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `PI_WORKER_CAPTURE_FILE`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_storage.py`
 - Public classes:
   - `class Match` — One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it for the audit trail; for an approval, ``rule`` is the approval class.
 - Public functions:
@@ -2456,7 +2456,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
   - `denied_data_reason(path: str) -> str | None` — Why a write to ``path`` (already absolute) is a protected toolkit data file, or None.
   - `classify_data_command(command: str) -> Match | None` — A deny for a Bash command naming a protected toolkit data file.
-  - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write-family call to ``path`` (absolute).
+  - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write call; own decisions artifacts are exempt.
   - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
   - `write_approval(slug: str, approval_class: str, root: str, *, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``, bound to the worker's launch directory ``root``; replaces an unused one of the same class.
   - `consume_approval(slug: str, approval_class: str, root: str | None, *, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.

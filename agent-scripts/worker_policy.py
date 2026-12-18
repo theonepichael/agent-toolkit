@@ -22,7 +22,11 @@ only when the marker is set, consults this module:
   ``uv sync``, ``npm ci`` and a bare ``npm install`` restore from the lockfile
   and stay allowed), and a write-tool write outside the worker's repository,
   the system temp directory and its ``PI_WORKER_CAPTURE_FILE`` (class
-  ``outside-write``; a Bash redirect is not parsed for its target).
+  ``outside-write``; a Bash redirect is not parsed for its target). A write-tool
+  write to the worker's own slug-named artifact under the decisions directory
+  (``agent_toolkit_paths.path_for('decisions')``) needs no approval, unless a
+  longer existing backlog item id owns that filename; an unreadable store keeps
+  the approval.
 
 A ``work_tracker.py run`` call is judged by the child command it runs.
 
@@ -55,6 +59,7 @@ from pathlib import Path
 import agent_toolkit_paths
 import cli_common
 import migration_lock
+import work_tracker_storage
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -480,10 +485,43 @@ def _temp_roots() -> tuple[str, ...]:
     return tuple(dict.fromkeys((_real(tempfile.gettempdir()), _real("/tmp"))))
 
 
+def _own_decisions_artifact(target: Path, slug: str) -> bool:
+    """Whether a real path is the worker's own decisions-dir artifact."""
+    prefix = slug + "-"
+    decisions = Path(_real(agent_toolkit_paths.path_for("decisions")))
+    try:
+        relative = target.relative_to(decisions)
+    except ValueError:
+        return False
+    parts = relative.parts
+    if len(parts) > 1 and parts[0] == slug:
+        return True  # anywhere under <decisions>/<slug>/
+    if len(parts) != 1 or not parts[0].startswith(prefix):
+        return False
+    try:
+        for item in work_tracker_storage.load_all_items():
+            item_id = item.get("id", "")
+            if (
+                isinstance(item_id, str)
+                and len(item_id) > len(slug)
+                and item_id.startswith(prefix)
+                and parts[0].startswith(item_id + "-")
+            ):
+                return False
+    except (
+        work_tracker_storage.StoreLoadError,
+        OSError,
+        LookupError,
+        TypeError,
+    ):
+        return False  # a corrupt or unreadable store keeps the approval
+    return True
+
+
 def classify_write(
     path: str, root: str | None, common_dir_of: Callable[[str], str | None]
 ) -> Match | None:
-    """The policy hit for a write-family call to ``path`` (absolute)."""
+    """The policy hit for a write call; own decisions artifacts are exempt."""
     reason = denied_data_reason(path)
     if reason is not None:
         return _deny("worker-toolkit-data", f"Writing {reason} is blocked.")
@@ -498,6 +536,9 @@ def classify_write(
     for temp in _temp_roots():
         if target == temp or target.startswith(temp.rstrip(os.sep) + os.sep):
             return None
+    slug = worker_slug()
+    if slug and _own_decisions_artifact(Path(target), slug):
+        return None
     repo = common_dir_of(root)
     if repo is not None:
         directory = os.path.dirname(target)

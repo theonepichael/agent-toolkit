@@ -27,6 +27,7 @@ from pytest_shim import pytest  # noqa: E402
 import agent_toolkit_paths  # noqa: E402
 import guard_rails  # noqa: E402
 import herdr_queue_runner  # noqa: E402
+import work_tracker_storage  # noqa: E402
 import worker_policy  # noqa: E402
 
 SLUG = "atk-toy-item"
@@ -338,6 +339,77 @@ class WriteTests(GuardCase):
         self.extra_env = {"PI_WORKER_CAPTURE_FILE": str(capture)}
         self.assertEqual(self.decide("pi", "write", str(capture)), "allow")
         self.assertEqual(self.decide("pi", "write", str(capture.with_name("other.json"))), "deny")
+
+    def _isolated_store(self) -> Path:
+        """Point the store readers at the fixture's throwaway scratch dir."""
+        directory = self.env.scratch
+        self.enterContext(
+            mock.patch.object(
+                work_tracker_storage, "data_dir", return_value=directory
+            )
+        )
+        return directory
+
+    @pytest.mark.regression(
+        "worker-own-slug-spec-write-needs-no-approval",
+        "AssertionError: 'deny' != 'allow'",
+    )
+    def test_an_own_slug_spec_in_decisions_needs_no_approval(self) -> None:
+        self._isolated_store()
+        decisions = agent_toolkit_paths.path_for("decisions")
+        own = decisions / f"{SLUG}-spec.md"
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assertEqual(self.decide(harness, "write", str(own)), "allow")
+        for target in (
+            decisions / f"{SLUG}x-spec.md",
+            agent_toolkit_paths.path_for("ticket-batches") / f"{SLUG}-spec.md",
+            agent_toolkit_paths.path_for("standups") / "notes.md",
+        ):
+            with self.subTest(target=str(target)):
+                self.assertEqual(self.decide("pi", "write", str(target)), "deny")
+                self.grant("outside-write")
+                self.assertEqual(self.decide("pi", "write", str(target)), "allow")
+
+    @pytest.mark.regression(
+        "worker-own-slug-prefix-does-not-own-longer-slug",
+        "AssertionError: 'deny' != 'allow'",
+    )
+    def test_a_longer_slug_item_in_the_store_keeps_approval(self) -> None:
+        self._isolated_store()
+        work_tracker_storage.save_items([{"id": f"{SLUG}-y"}])
+        decisions = agent_toolkit_paths.path_for("decisions")
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                path = decisions / f"{SLUG}-y-spec.md"
+                self.assertEqual(self.decide(harness, "write", str(path)), "deny")
+                self.grant("outside-write")
+                self.assertEqual(self.decide(harness, "write", str(path)), "allow")
+                own = decisions / f"{SLUG}-spec.md"
+                self.assertEqual(self.decide(harness, "write", str(own)), "allow")
+
+    @pytest.mark.regression(
+        "worker-own-slug-corrupt-store-fails-closed",
+        "AssertionError: 'deny' != 'allow'",
+    )
+    def test_a_corrupt_store_fails_closed_to_approval(self) -> None:
+        store = self._isolated_store()
+        (store / "items.json").write_text('{"schema_version": 2, "items": [{}]}')
+        target = agent_toolkit_paths.path_for("decisions") / f"{SLUG}-spec.md"
+        self.assertEqual(self.decide("pi", "write", str(target)), "deny")
+        self.grant("outside-write")
+        self.assertEqual(self.decide("pi", "write", str(target)), "allow")
+        work_tracker_storage.save_items([])
+        self.assertEqual(self.decide("pi", "write", str(target)), "allow")
+
+    @pytest.mark.regression(
+        "worker-own-slug-subdirectory-write-needs-no-approval",
+        "AssertionError: 'deny' != 'allow'",
+    )
+    def test_an_own_slug_subdirectory_write_needs_no_approval(self) -> None:
+        self._isolated_store()
+        target = agent_toolkit_paths.path_for("decisions") / SLUG / "deep/notes.md"
+        self.assertEqual(self.decide("pi", "write", str(target)), "allow")
 
     def test_a_marker_without_a_root_fails_closed_for_writes(self) -> None:
         env = {worker_policy.WORKER_ROOT_ENV: ""}
