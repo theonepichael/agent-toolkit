@@ -531,6 +531,8 @@ def _record_worker_session(*, pane: str | None, session: object) -> bool:
 
 WORK_TRACKER = Path(__file__).parent / "work_tracker.py"
 PROMPT_RECEIPT_TIMEOUT_S = 8.0
+# Observed Copilot receipt gaps: 5.491 s and 7.854 s; 8 s leaves too little margin.
+ANSWER_PROMPT_RECEIPT_TIMEOUT_S = 15.0
 PROMPT_RECEIPT_POLL_INTERVAL_S = 0.25
 PROBE_PROMPT = "Reply with exactly READY. Do not run any command or edit any file."
 
@@ -4623,7 +4625,7 @@ def _cancel_then_prompt(
             tab=pane,
             prompt=prompt,
             baseline=baseline,
-            timeout_s=PROMPT_RECEIPT_TIMEOUT_S,
+            timeout_s=ANSWER_PROMPT_RECEIPT_TIMEOUT_S,
         )
     except RefusedError as exc:
         _answer_outcome(

@@ -1477,7 +1477,7 @@ class CopilotAnswerTests(unittest.TestCase):
 
     @pytest.mark.regression(
         "copilot-answer-confirms-a-late-prompt-receipt",
-        "AssertionError: Tuples differ: (5, 'unconfirmed') != (0, 'answered')",
+        "AssertionError: Tuples differ: (5, 'unconfirmed', 'submitted_unconfirmed') != (0, 'answered', 'ok')",
     )
     def test_a_late_prompt_receipt_is_confirmed(self) -> None:
         self._load_events("ask-user-open-choice.jsonl")
@@ -1489,7 +1489,7 @@ class CopilotAnswerTests(unittest.TestCase):
             if not fake.prompts():
                 return
             polls.append(1)
-            if len(polls) == 7:  # past 7 s: a 5 s or 7 s budget would miss it
+            if len(polls) == 9:  # past 8 s: the shared budget misses it
                 with self.events_path.open("a", encoding="utf-8") as handle:
                     handle.write(_copilot_user(fake.prompts()[0][-1]) + "\n")
 
@@ -1506,7 +1506,7 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(payload["input_sent"], "submitted")
         self.assertFalse(any(call[:2] == ["pane", "read"] for call in fake.calls))
         self.assertEqual(len(fake.prompts()), 1)
-        self.assertEqual(len(polls), 7)
+        self.assertEqual(len(polls), 9)
 
     def test_oneof_choice_is_sent_by_schema_value(self) -> None:
         self._load_events("ask-user-open-oneof.jsonl")
