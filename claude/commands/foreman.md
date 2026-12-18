@@ -447,6 +447,9 @@ Before reviewing a gate or any other long step, keep the other workers watched
 Before landing or sending back, check every claim against the repo's written
 contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 
+- **Prescription check** — before prescribing a rule, a line or a deletion in feedback,
+  check it against the real code path and real data (callers, live records) and
+  reproduce its claimed effect; drop one that fails before it is sent.
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
 - **Stale docstrings and comments** — docstrings and comments describing the
@@ -545,6 +548,10 @@ is not a question picker.
 Otherwise ask the operator (step 7), or send the change back via step 5.
 
 ## 5. Send-back
+
+Before prescribing a rule, a line or a deletion in feedback, check it against
+the real code path and real data (callers, live records) and reproduce its
+claimed effect; record a wrong prescription already sent with `--fault foreman`.
 
 Write the feedback to a file outside any repo
 (`~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md`), then record the send-back
