@@ -1273,7 +1273,7 @@ out_of_scope_md_path = _out_of_scope_md_path
 def _out_of_scope_check_reminder(
     cmd: str, *, err: TextIO | None = None, quiet: bool = False
 ) -> None:
-    """Print a one-line stderr reminder to check the out-of-scope knowledge base.
+    """Print a one-line stderr reminder about rejected concepts on file.
 
     Fires after a successful ``add``/``pending add`` when at least one
     rejected concept is on file. No matching heuristic, same as
@@ -1291,9 +1291,10 @@ def _out_of_scope_check_reminder(
     if not index:
         return
     cli_common.qprint(
-        f"[{cmd}] {len(index)} rejected concept(s) on file — check "
-        "~/.agent-toolkit/data/backlog-out-of-scope/ (or 'out-of-scope list') for "
-        "a match before proceeding",
+        f"[{cmd}] {len(index)} rejected concept(s) on file — "
+        "'out-of-scope list' shows the slugs; 'out-of-scope show <slug>' gives "
+        "the reason; if one matches, mention it to the user as context, not "
+        "as a reason to drop or pause this request",
         quiet=(quiet or _agent_quiet()),
         file=err,
     )

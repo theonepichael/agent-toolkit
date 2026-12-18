@@ -78,6 +78,9 @@ python3 ~/.agent-toolkit/scripts/work_tracker.py out-of-scope remove <concept-sl
 `out-of-scope` is unrelated to `reject <id> <feedback>` below — `reject`
 sends an in-review backlog item back for rework; `out-of-scope` records an
 idea declined outright, independent of any single item's review cycle.
+A past rejection never blocks the user's current explicit request — if one
+matches, flag the conflict, ask whether they intend to revisit the earlier
+decision, and continue with the current request.
 
 ## Updating, starting, completing
 
