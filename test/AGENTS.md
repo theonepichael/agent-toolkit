@@ -21,6 +21,9 @@ runs. It:
 - scrubs inherited `WORK_TRACKER_*` variables, except
   `WORK_TRACKER_RECAP_DISABLE`, so a setting exported by the calling shell
   (agents export `WORK_TRACKER_AGENT=1`) cannot change what a test sees.
+- scrubs the inherited foreman-worker markers (`AGENT_TOOLKIT_WORKER`,
+  `AGENT_TOOLKIT_WORKER_ROOT`), so a worker tab's markers cannot change what
+  a test sees; a test that needs a worker sets them itself.
 
 
 The path guard resolves paths the way the kernel would and denies a resolved

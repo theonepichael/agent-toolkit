@@ -509,6 +509,16 @@ def scrub_git_config_env() -> None:
             os.environ.pop(key, None)
 
 
+# Names are worker_policy.WORKER_ENV / WORKER_ROOT_ENV, spelled here: importing
+# the policy into the bootstrap would add a bogus "Tested by" entry in
+# INTERFACES.md and would run before the guards. Tests that need a worker set
+# the markers themselves.
+def scrub_worker_env() -> None:
+    """Drop the foreman-worker marker vars inherited from a worker tab."""
+    os.environ.pop("AGENT_TOOLKIT_WORKER", None)
+    os.environ.pop("AGENT_TOOLKIT_WORKER_ROOT", None)
+
+
 # rename-transition: remove after the clean-break renames
 def scrub_retired_env() -> None:
     """Clear every env var a clean-break rename retired (``LEGACY_ENV``'s old names).
@@ -570,6 +580,7 @@ def install_sandbox_home() -> Path:
     for key in [key for key in os.environ if key.startswith("WORK_TRACKER_")]:
         if key != "WORK_TRACKER_RECAP_DISABLE":
             del os.environ[key]
+    scrub_worker_env()
     scrub_git_config_env()
     scrub_retired_env()  # rename-transition: remove after the clean-break renames
     atexit.register(shutil.rmtree, str(sandbox), ignore_errors=True)

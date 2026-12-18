@@ -156,6 +156,37 @@ def test_sandbox_scrubs_inherited_work_tracker_env(tmp_path):
     assert result.stdout.strip() == "{'WORK_TRACKER_RECAP_DISABLE': '0'}"
 
 
+@pytest.mark.allow_real_subprocess  # runs a probe that only prints its own env
+@pytest.mark.regression(
+    "sandbox-scrubs-worker-marker-env",
+    "AssertionError: assert 'worker-senti...ot-sentinel\\n' == 'None None\\n'",
+)
+def test_sandbox_scrubs_worker_marker_env(tmp_path):
+    """A worker tab's marker vars must not reach the shared test sandbox."""
+    env = dict(
+        os.environ,
+        AGENT_TOOLKIT_WORKER="worker-sentinel",
+        AGENT_TOOLKIT_WORKER_ROOT="/worker-root-sentinel",
+        HOME=str(tmp_path / "home"),
+        PYTHONPATH=str(Path(__file__).resolve().parent.parent / "agent-scripts"),
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import os; import test_bootstrap; "
+            "print(os.environ.get('AGENT_TOOLKIT_WORKER'),"
+            " os.environ.get('AGENT_TOOLKIT_WORKER_ROOT'))",
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        check=True,
+    )
+    assert result.stdout == "None None\n"
+
+
 def test_tmp_path_writes_allowed_without_marker(tmp_path):
     target = tmp_path / "normal_test_file.txt"
     target.write_text("allowed")
