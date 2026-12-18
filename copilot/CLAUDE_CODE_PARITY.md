@@ -94,8 +94,9 @@ the locally-installed CLI surface, except where noted.
    phrasing once the hook has surfaced the backlog.
 
 - **Non-interactive print mode**: `copilot -p "<prompt>"` (alias
-  `--prompt`) with `--allow-all-tools` (required for non-interactive mode)
-  / `--allow-all`/`--yolo` for permission scope. `--allow-all-paths` is a
+  `--prompt`) with `--allow-all-tools` / `--allow-all`/`--yolo`, or scoped
+  `--allow-tool` rules, for permission scope: a request no rule allows is
+  denied, not prompted (2026-12-18 re-probe, §8). `--allow-all-paths` is a
   separate path-access approval: without it a bare `copilot -p` (no rooted
   `--add-dir` grants — the other way `copilot-work` covers the toolkit, §6)
   can deny reading a file or running a script outside the working folder
