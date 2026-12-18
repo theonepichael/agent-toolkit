@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-r"""Launch supported agents in herdr tabs to work backlog items.
+r"""Launch supported agents in herdr tabs to work backlog items; a worker launch
+prints a `commit_approval` field with that harness's commit-gate transport.
 
 Owns the launch recipe so no session has to re-derive it: one worker per
 backlog item, which the foreman then watches, answers, and lands.
@@ -719,6 +720,31 @@ def require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None:
 
 
 LAUNCH_KINDS = ("pi", "copilot", "agy", "codex")
+
+# Printed in each worker launch's JSON result, never in `probe`. The foreman
+# follows the matching row instead of re-deriving the harness's transport; the
+# skill keeps the approval authority and the safety rules that must survive
+# lost output.
+COMMIT_APPROVAL_STEPS: dict[str, str] = {
+    "pi": (
+        "approve with: python3 ~/.agent-toolkit/scripts/"
+        "herdr_queue_runner.py answer {agent} "
+        "--expect-pane {pane} --index 1"
+    ),
+    "copilot": (
+        "read the open ask_user requestedSchema from events.jsonl; approve "
+        "with: python3 ~/.agent-toolkit/scripts/"
+        "herdr_queue_runner.py answer {agent} --expect-pane {pane} "
+        '--option "<exact affirmative value or label>"; the picker starts on '
+        "No, so select the affirmative choice explicitly, never by cursor or "
+        "guessed index"
+    ),
+    "agy": 'approve with: herdr agent prompt {agent} "<approval text>"',
+    "codex": (
+        'approve the commit gate with: herdr agent prompt {agent} "yes"; '
+        "codex self-lands, so its later merge/push gate follows step 7"
+    ),
+}
 
 
 def resolve_launch_target(args: argparse.Namespace) -> None:
@@ -6705,23 +6731,23 @@ def cmd_launch(args: argparse.Namespace) -> None:
     if run is not None:
         _foreman_call(lambda: foreman_queue.add(run, [args.slug]))
 
-    print(
-        json.dumps(
-            spawn_in_new_tab(
-                cwd=cwd,
-                label=label,
-                prompt=prompt,
-                model=args.model,
-                kind=kind,
-                session_id=session_id,
-                writable_roots=writable_roots,
-                handoff_slug=handoff_slug,
-                launch_slug=args.slug,
-                launch_kind="worker",
-                reasoning_effort=reasoning_effort,
-            )
-        )
+    summary = spawn_in_new_tab(
+        cwd=cwd,
+        label=label,
+        prompt=prompt,
+        model=args.model,
+        kind=kind,
+        session_id=session_id,
+        writable_roots=writable_roots,
+        handoff_slug=handoff_slug,
+        launch_slug=args.slug,
+        launch_kind="worker",
+        reasoning_effort=reasoning_effort,
     )
+    summary["commit_approval"] = COMMIT_APPROVAL_STEPS[kind].format(
+        agent=summary["agent"], pane=summary["pane"]
+    )
+    print(json.dumps(summary))
 
 
 def cmd_probe(args: argparse.Namespace) -> None:

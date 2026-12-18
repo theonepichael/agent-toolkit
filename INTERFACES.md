@@ -65,7 +65,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`guidance_audit.py`](#agentscriptsguidanceauditpy) | guidance_audit.py — audit-by-inspection for hand-authored, agent-facing docs. |
 | [`harness_discovery_check.py`](#agentscriptsharnessdiscoverycheckpy) | SessionStart hook + CLI: detect when a harness's instruction-file discovery behavior changes, without pinning harness versions in the repo. |
 | [`harness_spec.py`](#agentscriptsharnessspecpy) | Declarative harness specification registry. |
-| [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items. |
+| [`herdr_queue_runner.py`](#agentscriptsherdrqueuerunnerpy) | Launch supported agents in herdr tabs to work backlog items; a worker launch prints a `commit_approval` field with that harness's commit-gate transport. |
 | [`link_drift_check.py`](#agentscriptslinkdriftcheckpy) | SessionStart hook + CLI: flag when a managed symlink on this machine no longer points where links.toml says it should. |
 | [`link_inspect.py`](#agentscriptslinkinspectpy) | link_inspect.py — link inspection, path classification, drift finding, and the self-contained audit assembly for install.py's ``--check-links`` audit and link_drift_check.py's SessionStart hook. |
 | [`llm_backends.py`](#agentscriptsllmbackendspy) | llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, opencode, pi, copilot). Extracted from adversarial_review.py so work_tracker.py's recap generation can reuse the same process-lifecycle handling (timeouts, process-group kills, opencode JSON-event parsing) with its own timeout and model choices, without duplicating it. |
@@ -1237,11 +1237,11 @@ Declarative harness specification registry.
 
 ### `agent-scripts/herdr_queue_runner.py`
 
-Launch supported agents in herdr tabs to work backlog items.
+Launch supported agents in herdr tabs to work backlog items; a worker launch prints a `commit_approval` field with that harness's commit-gate transport.
 
 - Installed at: `~/.agent-toolkit/scripts/herdr_queue_runner.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items.
+- CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items; a worker launch prints a `commit_approval` field with that harness's commit-gate transport.
 - Subcommands:
   - `launch --slug <SLUG> [--run <RUN>] [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)

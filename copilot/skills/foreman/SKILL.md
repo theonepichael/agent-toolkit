@@ -527,24 +527,15 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 First review: `git diff --cached` in the worker's worktree, against the repo
 contract and step 4's checklist. Only the transport for approving
 it depends on the worker's harness. When commit authority is delegated
-(step 7), approve a pi worker's commit by answering its picker with
-`--index 1`:
-
-```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer <agent> --expect-pane <pane> --index 1
-```
-
-For Copilot, use its interactive `ask_user` question picker: read the open
-call's
-`requestedSchema` from `events.jsonl` and use
-`answer --option "<exact affirmative schema value or label>"`; the helper
-matches it against the schema, cancels the picker, and prompts the selected
-choice. The picker starts on No, so choose the affirmative answer explicitly;
-never rely on its cursor or a guessed index. Do not send a prompt while the
-picker is open. AgY asks for approval
-in plain text, so approve an agy worker's commit with `herdr agent prompt
-<agent>` followed by the approval text. A send-back is not an approval: it
-goes through step 5 first, so the round is recorded before the worker is told.
+(step 7) or the operator approves that one commit, read the `commit_approval`
+field in that worker's `launch` JSON result and follow its command. Copilot's
+`ask_user` picker starts on No: select the affirmative answer explicitly,
+never by cursor or guessed index. Do not send a prompt while the picker is
+open. A send-back is not an approval: it goes through step 5 first, so the
+round is recorded before the worker is told. If no usable `commit_approval`
+is available — no launch output or an older runner's result without the field
+— do not guess the transport: ask the operator (step 7), or in an unattended
+run park and report it per step 9.
 
 For pi, `answer` hands the decision to the worker's question tool as data: the
 tool takes it and logs a result attributed to the foreman. When the tool does

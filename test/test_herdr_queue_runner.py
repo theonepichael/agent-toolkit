@@ -960,6 +960,40 @@ class LaunchTests(DelegateTests):
         sleep_patcher.start()
         self.addCleanup(sleep_patcher.stop)
 
+    def test_launch_prints_commit_approval_with_worker_identity(self) -> None:
+        code, out, _ = self.run_main(
+            ["launch", "--slug", "atk-example", "--cwd", "/tmp"]
+        )
+        self.assertEqual(code, 0)
+        summary = json.loads(out)
+        steps = summary["commit_approval"]
+        self.assertIn("--index 1", steps)
+        self.assertIn(
+            "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py", steps
+        )
+        self.assertIn(summary["agent"], steps)
+        self.assertIn(summary["pane"], steps)
+
+    def test_copilot_launch_prints_copilot_commit_approval(self) -> None:
+        with mock.patch.object(
+            herdr_queue_runner,
+            "prepare_worker_worktree",
+            return_value="/tmp/copilot-item-worktree",
+        ):
+            code, out, _ = self.run_main(
+                ["launch", "--slug", "atk-example", "--kind", "copilot"]
+            )
+        self.assertEqual(code, 0)
+        summary = json.loads(out)
+        steps = summary["commit_approval"]
+        self.assertIn("--option", steps)
+        self.assertNotIn("--index", steps)
+        self.assertIn(
+            "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py", steps
+        )
+        self.assertIn(summary["agent"], steps)
+        self.assertIn(summary["pane"], steps)
+
     def test_launch_rejects_unknown_pi_model_before_tab_creation(self) -> None:
         settings = Path.home() / ".pi" / "agent" / "settings.json"
         settings.parent.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,14 @@
 {
+  "test/test_herdr_queue_runner.py": [
+    {
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py",
+      "reason": "Command-line data: the printed approval step must use the installed script path, not a bare command absent from PATH."
+    },
+    {
+      "fingerprint": "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py",
+      "reason": "Command-line data: the Copilot approval step must use the installed script path, not a bare command absent from PATH."
+    }
+  ],
   "opencode/test/guard-rails.test.ts": [
     {
       "fingerprint": "--path\") + 1], resolve(sessionDir, \"reports/x.py",

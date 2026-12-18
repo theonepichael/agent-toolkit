@@ -1416,12 +1416,14 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn("First review", gate, path)
             self.assertLess(
                 gate.index("git diff --cached"),
-                gate.index("--index 1"),
+                gate.index("commit_approval"),
                 path,
             )
             self.assertIn("Copilot", gate, path)
             self.assertIn("ask_user", gate, path)
-            self.assertIn("--option", gate, path)
+            self.assertIn("picker is open", gate, path)
+            self.assertIn("Do not send a prompt", gate, path)
+            self.assertIn("park and report", gate, path)
             # Step 6, not the limitations section, is where `handoff`'s sources
             # are stated to the operator.
             landing = text.split("## 6. Landing", 1)[1].split("## 7.", 1)[0]
@@ -1494,7 +1496,9 @@ class ForemanOperationalLessonsTests(unittest.TestCase):
             text = " ".join(rendered[path].split())
             # Commit-gate review step
             self.assertIn("git diff --cached", text, path)
-            self.assertIn("--index 1", text, path)
+            self.assertIn("commit_approval", text, path)
+            self.assertIn("not an approval", text, path)
+            self.assertIn("belong to the operator", text, path)
             # Handoff / resume
             self.assertIn("-handoff.md", text, path)
             self.assertIn("/foreman resume", text, path)
