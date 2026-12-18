@@ -1728,6 +1728,12 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
     covers only agent-mediated Bash tool calls, never arbitrary manual
     shell use outside the harness.
     """
+    return _evaluate_bash_override(command, cwd, skip_checkout_check=False)
+
+
+def _evaluate_bash_override(
+    command: str, cwd: str, *, skip_checkout_check: bool = False
+) -> Verdict:
     if _QUESTION_ANSWERS_DATA_RE.search(command):
         return Verdict(
             "deny",
@@ -1739,14 +1745,17 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
     info = repo_info(cwd)
     tokens = _shell_tokens(_strip_heredoc_bodies(command))
 
-    reason = _checkout_off_default_reason(tokens, cwd, info, command)
-    if reason is not None:
-        return Verdict("deny", reason, rule="live-checkout-off-default")
+    if not skip_checkout_check:
+        reason = _checkout_off_default_reason(tokens, cwd, info, command)
+        if reason is not None:
+            return Verdict("deny", reason, rule="live-checkout-off-default")
 
     for i in range(len(tokens)):
         nested_cmd = _nested_shell_command(tokens, i)
         if nested_cmd is not None:
-            nested_verdict = evaluate_bash_override(nested_cmd, cwd)
+            nested_verdict = _evaluate_bash_override(
+                nested_cmd, cwd, skip_checkout_check=True
+            )
             if nested_verdict.decision == "deny":
                 return nested_verdict
 

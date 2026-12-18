@@ -622,6 +622,35 @@ def test_bash_checkout_with_mktemp_variable_cd_allowed(
         assert verdict.decision == "deny", (command, verdict.reason)
 
 
+@pytest.mark.regression(
+    "nested-shell-checkout-uses-tracked-cwd", """AssertionError: ("cd /tmp && bash -c 'git checkout --detach HEAD'", 'live-checkout-off-default')""",
+)
+def test_bash_checkout_nested_shell_uses_tracked_directory(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GUARD_RAILS_LIVE_REPO", str(main_checkout))
+    allowed = [
+        "cd /tmp && bash -c 'git checkout --detach HEAD'",
+        "cd /tmp && sh -c 'git checkout --detach HEAD'",
+        'd=$(mktemp -d); cd "$d/repo" && bash -c "git checkout --detach HEAD"',
+    ]
+    for command in allowed:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert (verdict.decision, verdict.rule) == ("allow", ""), (command, verdict.rule)
+
+    denied = [
+        ("bash -c 'git checkout --detach HEAD'", "live-checkout-off-default"),
+        ("cd $VAR && bash -c 'git checkout --detach HEAD'", "live-checkout-off-default"),
+        (f"cd /tmp && bash -c 'cd {main_checkout} && git checkout --detach HEAD'", "live-checkout-off-default"),
+        (f"cd /tmp && bash -c 'git -C {main_checkout} checkout --detach HEAD'", "live-checkout-off-default"),
+        ("cd /tmp && bash -c 'git commit --no-verify -m x'", "no-verify"),
+        ("cd /tmp && bash -c 'git config --unset core.hooksPath'", "hookspath-mutation"),
+    ]
+    for command, rule in denied:
+        verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
+        assert (verdict.decision, verdict.rule) == ("deny", rule), (command, verdict.rule)
+
+
 # ── the shipped git hook itself, against real commits ──────────────────────
 
 
