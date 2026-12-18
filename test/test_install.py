@@ -16,9 +16,11 @@ import inspect
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
+from collections import defaultdict
 from dataclasses import replace
 from pathlib import Path
 
@@ -7724,3 +7726,224 @@ def test_uninstall_removes_a_migrated_agy_hooks_copy(home):
     )
     assert verdict.bucket == uninstall_state.BUCKET_OWNED
     assert verdict.action == uninstall_state.ACTION_REMOVE
+
+
+# ── AGENT_TOOLKIT_HOME root alias ──────────────────────────────────────────
+
+
+def _root_alias(home):
+    return home / ".agent-toolkit"
+
+
+def _alias_history(ctx, dest):
+    return [
+        e
+        for e in history(ctx)
+        if e.get("kind") == "symlink-created" and e.get("dest") == str(dest)
+    ]
+
+
+def test_root_alias_places_tree_under_override(home, links, offline_install, monkeypatch):
+    target = home / "relocated"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(target))
+    ctx = make_ctx(home)
+    assert install.run_install(ctx, links) == 0
+
+    alias = _root_alias(home)
+    assert alias.is_symlink()
+    assert os.readlink(alias) == str(target)
+    assert (target / "scripts" / "dev_status.py").is_symlink()
+    assert len(_alias_history(ctx, alias)) == 1
+
+    # Unset, default and equivalent spellings are no-op controls here.
+    for value in (
+        None,
+        str(home / ".agent-toolkit"),
+        str(home / "x" / ".." / ".agent-toolkit"),
+    ):
+        if value is None:
+            monkeypatch.delenv("AGENT_TOOLKIT_HOME")
+        else:
+            monkeypatch.setenv("AGENT_TOOLKIT_HOME", value)
+        assert install.run_install(make_ctx(home), links) == 0
+        assert os.readlink(alias) == str(target)
+        assert len(_alias_history(ctx, alias)) == 1
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "dir",
+        "file",
+        "wrong-link",
+        "nested",
+        "ancestor",
+        "target-file",
+        "alias-to-home",
+        "relative",
+    ],
+)
+def test_root_alias_conflict_refuses_before_mutation(
+    home, links, offline_install, monkeypatch, kind
+):
+    alias = _root_alias(home)
+    target = home / "relocated"
+    if kind == "dir":
+        alias.mkdir()
+        (alias / "sentinel").write_text("keep")
+        value = str(target)
+    elif kind == "file":
+        alias.write_text("keep")
+        value = str(target)
+    elif kind == "wrong-link":
+        alias.symlink_to(home / "elsewhere")
+        value = str(target)
+    elif kind == "nested":
+        value = str(alias / "storage")
+    elif kind == "ancestor":
+        value = str(home)
+    elif kind == "target-file":
+        target.write_text("keep")
+        value = str(target)
+    elif kind == "alias-to-home":
+        alias.symlink_to(home)
+        value = str(home)
+    else:
+        value = "relative/path"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", value)
+
+    ctx = make_ctx(home)
+    assert install.run_install(ctx, links) != 0
+    assert not ctx.manifest.path.exists()
+    assert not (home / ".agent-toolkit.bak").exists()
+    assert not (home / ".local" / "state" / STATE_DIR_NAME / "baseline.json").exists()
+    if kind == "wrong-link":
+        assert os.readlink(alias) == str(home / "elsewhere")
+    elif kind == "alias-to-home":
+        assert os.readlink(alias) == str(home)
+    elif kind == "dir":
+        assert (alias / "sentinel").read_text() == "keep"
+    elif kind == "target-file":
+        assert target.read_text() == "keep"
+    else:
+        assert not alias.is_symlink()
+
+
+def test_root_alias_dry_run_previews_without_placing(
+    home, links, offline_install, monkeypatch
+):
+    target = home / "relocated"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(target))
+    placed = []
+    real_symlink = install.symlink
+
+    def _spy(ctx, src, dest):
+        placed.append((src, dest))
+        return real_symlink(ctx, src, dest)
+
+    monkeypatch.setattr(install, "symlink", _spy)
+    assert install.run_install(make_ctx(home, dry_run=True), links) == 0
+    assert (target, _root_alias(home)) in placed
+    assert not _root_alias(home).exists()
+    assert not target.exists()
+
+
+def test_uninstall_removes_root_alias_and_leaves_target(
+    home, links, offline_install, monkeypatch
+):
+    target = home / "relocated"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(target))
+    assert install.run_install(make_ctx(home), links) == 0
+    alias = _root_alias(home)
+    nested = target / "scripts" / "dev_status.py"
+    assert nested.is_symlink()
+    (target / "user-file.txt").write_text("keep")
+
+    assert install.do_uninstall(make_ctx(home, yes=True)) == 0
+    assert not alias.is_symlink()
+    assert not alias.exists()
+    assert (target / "user-file.txt").read_text() == "keep"
+    assert not nested.is_symlink()
+
+
+def test_root_alias_is_not_an_orphan(home, monkeypatch):
+    target = home / "relocated"
+    target.mkdir()
+    alias = _root_alias(home)
+    alias.symlink_to(target)
+    ctx = make_ctx(home)
+    ctx.manifest.record_symlink(alias, target)
+
+    orphans = link_inspect.find_orphaned_links(
+        [], manifest_entries=ctx.manifest.entries(), home=home
+    )
+    assert alias not in orphans
+    findings: dict[str, list[str]] = defaultdict(list)
+    install._check_orphaned_links(ctx, [], findings)
+    assert not findings["orphaned"]
+
+
+def test_root_alias_normalizes_override_spelling(home, links, offline_install, monkeypatch):
+    target = home / "relocated"
+    monkeypatch.setenv(
+        "AGENT_TOOLKIT_HOME", str(home / ".agent-toolkit" / ".." / "relocated")
+    )
+    assert install.run_install(make_ctx(home), links) == 0
+    assert os.readlink(_root_alias(home)) == str(target)
+    assert not (home / ".agent-toolkit.bak").exists()
+    assert (target / "scripts" / "dev_status.py").is_symlink()
+
+
+def test_root_alias_already_linked_recreates_missing_target(
+    home, links, offline_install, monkeypatch
+):
+    target = home / "relocated"
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(target))
+    assert install.run_install(make_ctx(home), links) == 0
+    shutil.rmtree(target)
+    assert install.run_install(make_ctx(home), links) == 0
+    assert target.is_dir()
+    assert (target / "scripts" / "dev_status.py").is_symlink()
+    assert len(_alias_history(make_ctx(home), _root_alias(home))) == 1
+
+
+def test_root_alias_default_symlink_is_not_an_override(
+    home, links, offline_install, monkeypatch
+):
+    external = home / "external"
+    _root_alias(home).symlink_to(external)
+    monkeypatch.delenv("AGENT_TOOLKIT_HOME", raising=False)
+    placed = []
+    real_symlink = install.symlink
+
+    def _spy(ctx, src, dest):
+        placed.append(dest)
+        return real_symlink(ctx, src, dest)
+
+    monkeypatch.setattr(install, "symlink", _spy)
+    install.run_install(make_ctx(home), links)
+    assert _root_alias(home) not in placed
+
+
+def test_root_alias_keeps_a_relative_correct_link(home, links, offline_install, monkeypatch):
+    target = home / "relocated"
+    target.mkdir()
+    alias = _root_alias(home)
+    alias.symlink_to("relocated")
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(target))
+    assert install.run_install(make_ctx(home), links) == 0
+    assert os.readlink(alias) == "relocated"
+    assert not _alias_history(make_ctx(home), alias)
+
+
+def test_root_alias_accepts_symlinked_override_target(
+    home, links, offline_install, monkeypatch
+):
+    real = home / "mnt"
+    real.mkdir()
+    link = home / "storage"
+    link.symlink_to(real)
+    monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(link))
+    assert install.run_install(make_ctx(home), links) == 0
+    assert os.readlink(_root_alias(home)) == str(real)
+    assert (real / "scripts" / "dev_status.py").is_symlink()

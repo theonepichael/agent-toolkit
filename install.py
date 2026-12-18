@@ -50,6 +50,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent-scripts"))
 
+import agent_toolkit_paths  # noqa: E402 — sibling dir inserted above
 import cli_common  # noqa: E402 — sibling dir inserted above
 import gen_permissions  # noqa: E402 — sibling dir inserted above (codex seed expansion)
 import harness_spec  # noqa: E402 — sibling dir inserted above
@@ -2161,9 +2162,16 @@ def _uninstall_deps() -> uninstall_exec.Deps:
     )
 
 
-def capture_uninstall_baseline(ctx: Context, specs: Sequence[LinkSpec]) -> None:
+def capture_uninstall_baseline(
+    ctx: Context,
+    specs: Sequence[LinkSpec],
+    extra_dests: Sequence[Path] = (),
+    protected_dirs: Sequence[Path] = (),
+) -> None:
     """Thin shim — implementation in uninstall_exec."""
-    uninstall_exec.capture_uninstall_baseline(_uninstall_deps(), ctx, specs)
+    uninstall_exec.capture_uninstall_baseline(
+        _uninstall_deps(), ctx, specs, extra_dests, protected_dirs
+    )
 
 
 def build_preflight_report(
@@ -2842,7 +2850,7 @@ def _check_orphaned_links(
 ) -> None:
     """Add manifest-recorded symlinks that links.toml no longer produces."""
     typed = link_inspect.check_orphaned_links(
-        links, manifest_entries=ctx.manifest.entries()
+        links, manifest_entries=ctx.manifest.entries(), home=ctx.home
     )
     for kind, lines in link_inspect.render_findings(typed, ctx.display).items():
         findings[kind].extend(lines)
@@ -3167,6 +3175,40 @@ def run_data_transforms(ctx: Context) -> None:
 # ── entry point ───────────────────────────────────────────────────────────────
 
 
+def _root_alias_plan(ctx: Context) -> tuple[Path, Path] | None:
+    """Return ``(target, alias)`` when the override relocates the toolkit.
+
+    Resolve the configured path's ancestors but not its terminal entry, so an
+    existing alias at the default path is not mistaken for an override, while
+    an already-correct alias still takes the override path (baseline capture,
+    mkdir, no-op placement).
+    """
+    configured = agent_toolkit_paths.toolkit_root(ctx.home)
+    configured = Path(os.path.realpath(configured.parent)) / configured.name
+    alias = Path(os.path.realpath(ctx.home)) / ".agent-toolkit"
+    if configured == alias:
+        return None
+    return Path(os.path.realpath(configured)), alias
+
+
+def _root_alias_conflict(ctx: Context, target: Path, alias: Path) -> str | None:
+    """Why the root alias cannot be placed, or ``None`` when it can."""
+    # Validate the target and its relation to the *lexical* alias before
+    # accepting an already-correct link, or a link pointing at the home / a
+    # nested path would bypass every refusal.
+    if target.exists() and not target.is_dir():
+        return "the override target already exists and is not a directory"
+    if target.is_relative_to(alias) or alias.is_relative_to(target):
+        return "the override must neither sit inside nor contain ~/.agent-toolkit"
+    if alias.is_symlink():
+        if Path(os.path.realpath(alias)) == target:
+            return None
+        return "~/.agent-toolkit is a symlink to a different location"
+    if alias.exists():
+        return "~/.agent-toolkit is occupied by a real directory or file"
+    return None
+
+
 def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
     """Run every install step in order and return the process exit status.
 
@@ -3177,7 +3219,32 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
     one place install.py's "nothing aborts the run" rule doesn't apply —
     it never entered the run to begin with, same as a malformed
     links.toml already refuses in ``main`` before reaching here.
+
+    A relocated toolkit has a second refusal path: when ``~/.agent-toolkit``
+    is occupied by a different tree, this returns 2 before any baseline,
+    history or filesystem change. Placement failures also return 2, after
+    baseline capture but before any dependent write. The alias is placed
+    after baseline capture so uninstall records and removes it rather than
+    treating it as unchanged.
     """
+    try:
+        alias_plan = _root_alias_plan(ctx)
+    except agent_toolkit_paths.LayoutError as exc:
+        print(PALETTE.error(f"  {exc}"), file=sys.stderr)
+        return 2
+    if alias_plan is not None:
+        target, alias = alias_plan
+        conflict = _root_alias_conflict(ctx, target, alias)
+        if conflict is not None:
+            print(
+                PALETTE.error(
+                    f"  {conflict}; move the existing tree manually: "
+                    f"mv {ctx.display(alias)} {ctx.display(target)} then re-run install"
+                ),
+                file=sys.stderr,
+            )
+            return 2
+
     links = gather_links(ctx, specs)
     collision = _find_link_collision(links)
     if collision is not None:
@@ -3191,7 +3258,12 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
         )
         return 2
 
-    capture_uninstall_baseline(ctx, specs)
+    capture_uninstall_baseline(
+        ctx,
+        specs,
+        extra_dests=() if alias_plan is None else (alias_plan[1],),
+        protected_dirs=() if alias_plan is None else (alias_plan[0],),
+    )
     ctx.manifest.init_run(ctx.opts.profile, quiet=ctx.opts.quiet)
     if ctx.opts.dry_run:
         _header(
@@ -3202,6 +3274,25 @@ def run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int:
         _header(
             f"==> Installing with profile: {ctx.opts.profile}", quiet=ctx.opts.quiet
         )
+
+    if alias_plan is not None:
+        target, alias = alias_plan
+        if not ctx.opts.dry_run:
+            try:
+                target.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                print(
+                    PALETTE.error(f"  could not create override target: {exc}"),
+                    file=sys.stderr,
+                )
+                return 2
+        already_linked = alias.is_symlink() and Path(os.path.realpath(alias)) == target
+        if not already_linked and not symlink(ctx, target, alias):
+            print(
+                PALETTE.error(f"  could not link {ctx.display(alias)}"),
+                file=sys.stderr,
+            )
+            return 2
 
     if compose_personal_instructions(ctx, links):
         install_symlinks(ctx, links)

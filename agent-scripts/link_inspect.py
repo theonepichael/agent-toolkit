@@ -820,7 +820,7 @@ def collect_link_findings(
         specs=specs,
         force_uninstalled=force_uninstalled,
     )
-    orphaned = check_orphaned_links(links, manifest_entries=entries)
+    orphaned = check_orphaned_links(links, manifest_entries=entries, home=home)
     unmanaged, dirs_audited = check_unmanaged_files(
         managed_dirs,
         links,
@@ -1499,7 +1499,13 @@ def find_orphaned_links(
     unlink path, and a retired destination is a live file (the copy-once seed
     now, or our own not-yet-migrated link) the installer must leave alone.
     """
-    retired = retired_dest_paths(home if home is not None else Path.home())
+    resolved_home = home if home is not None else Path.home()
+    retired = retired_dest_paths(resolved_home)
+    # The toolkit root is never a links.toml row: its symlink is placed by
+    # install.py's own lifecycle (history + uninstall baseline), so it is
+    # never an orphan. Left in place deliberately, including when the
+    # override is unset — never delete a user's symlink at this root.
+    root_alias = resolved_home / ".agent-toolkit"
     known = {dest for _src, dest, _rel, _applicable in links}
     orphans: list[Path] = []
     seen: set[Path] = set()
@@ -1507,7 +1513,7 @@ def find_orphaned_links(
         if entry.get("kind") != "symlink-created":
             continue
         dest = Path(str(entry.get("dest", "")))
-        if dest in known or dest in seen or dest in retired:
+        if dest in known or dest in seen or dest in retired or dest == root_alias:
             continue
         # A dest that no longer exists needs no report: a past --rollback,
         # or the user, already cleaned it up.
@@ -1547,11 +1553,18 @@ def check_orphaned_links(
     links: Sequence[tuple[Path, Path, str, bool]],
     *,
     manifest_entries: Iterable[dict[str, object]],
+    home: Path | None = None,
 ) -> list[LinkFinding]:
     """Return typed findings for manifest-recorded symlinks that links.toml
-    no longer produces."""
+    no longer produces.
+
+    ``home`` is forwarded to :func:`find_orphaned_links` so the toolkit-root
+    exemption uses the caller's sandbox rather than the real home.
+    """
     findings: list[LinkFinding] = []
-    for dest in find_orphaned_links(links, manifest_entries=manifest_entries):
+    for dest in find_orphaned_links(
+        links, manifest_entries=manifest_entries, home=home
+    ):
         if is_symlink(dest):
             try:
                 target_path = link_target(dest)

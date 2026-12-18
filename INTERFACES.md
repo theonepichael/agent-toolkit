@@ -1457,7 +1457,7 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `check_applicable_links(links: Sequence[tuple[Path, Path, str, bool]], *, repo_root: Path, manifest_entries: Iterable[dict[str, object]] = (), report_uninstalled: bool = False, home: Path | None = None, specs: Sequence[LinkSpec] | None = None, force_uninstalled: bool = False) -> tuple[list[LinkFinding], dict[Path, int]]` — Report inconsistencies on destinations in scope for this machine.
   - `find_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[Path]` — Return manifest-recorded symlink destinations no current entry produces.
   - `is_orphan_owned(dest: Path, recorded_src: str) -> bool` — Whether an orphaned ``dest`` is still agent-toolkit's to remove.
-  - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]]) -> list[LinkFinding]` — Return typed findings for manifest-recorded symlinks that links.toml no longer produces.
+  - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[LinkFinding]` — Return typed findings for manifest-recorded symlinks that links.toml no longer produces.
   - `live_backup_paths(manifest_entries: Iterable[dict[str, object]]) -> set[Path]` — Return manifest-recorded backups that are still live ``--rollback`` payload.
   - `check_unmanaged_files(managed_dirs: Sequence[ManagedDirSpec], links: Sequence[tuple[Path, Path, str, bool]], *, home: Path, dir_applies: Callable[[ManagedDirSpec], bool], manifest_entries: Iterable[dict[str, object]] = ()) -> tuple[list[LinkFinding], int]` — Report foreign entries in directories ``links.toml`` owns exclusively.
 - Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_permission_matrix.py`, `test/test_pi_extension_links.py`, `test/test_work_tracker_forwarder.py`
@@ -2814,7 +2814,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `enable_managed_services(ctx: Context) -> None` — Enable and start every managed systemd --user unit (Linux, non-work).
   - `capture_git_hooks_path_baseline(ctx: Context) -> None` — Capture the pre-existing global ``core.hooksPath``, immediately before :func:`install_global_git_hooks_path` runs -- capturing any later would record the origin repo's own already-set value as if it were the original, which would make uninstall "restore" that repo's own path instead of the true pre-install value.
   - `install_global_git_hooks_path(ctx: Context) -> None` — Point global ``core.hooksPath`` at ``githooks-global/``, so every repo without its own local override picks up the no-commit-on-main hook.
-  - `capture_uninstall_baseline(ctx: Context, specs: Sequence[LinkSpec]) -> None` — Thin shim — implementation in uninstall_exec.
+  - `capture_uninstall_baseline(ctx: Context, specs: Sequence[LinkSpec], extra_dests: Sequence[Path] = (), protected_dirs: Sequence[Path] = ()) -> None` — Thin shim — implementation in uninstall_exec.
   - `build_preflight_report(ctx: Context) -> dict[str, uninstall_state.Classification] | None` — Thin shim — implementation in uninstall_exec.
   - `build_package_preflight(ctx: Context) -> list[uninstall_state.PackageClassification] | None` — Thin shim — implementation in uninstall_exec.
   - `execute_service_phase(ctx: Context, baseline: uninstall_state.Baseline, ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
@@ -2938,7 +2938,7 @@ uninstall_exec.py — --uninstall execution: preflight, phases, confirmation, cl
   - `class Deps` — Execution dependencies injected from install.py (resolved at call time).
 - Public functions:
   - `capture_destination_records(dests: Sequence[Path], *, home: Path, state_dir: Path, blob_dir: Path | None) -> dict[str, dict[str, object]]` — Baseline records for link destinations: each file, link, backup and parent.
-  - `capture_uninstall_baseline(deps: Deps, ctx: UninstallContext, specs: Sequence[LinkSpecLike]) -> None` — Capture this run's uninstall baseline layer before any install step runs.
+  - `capture_uninstall_baseline(deps: Deps, ctx: UninstallContext, specs: Sequence[LinkSpecLike], extra_dests: Sequence[Path] = (), protected_dirs: Sequence[Path] = ()) -> None` — Capture this run's uninstall baseline layer before any install step runs.
   - `build_preflight_report(deps: Deps, ctx: UninstallContext) -> dict[str, uninstall_state.Classification] | None` — Classify every tracked ownership key, or None if there's no baseline.
   - `build_package_preflight(deps: Deps, ctx: UninstallContext) -> list[uninstall_state.PackageClassification] | None` — Classify every requested/introduced package, or None if there's no baseline.
   - `execute_service_phase(deps: Deps, ctx: UninstallContext, baseline: uninstall_state.Baseline, ledger: uninstall_state.UninstallLedger) -> None` — Disable+stop every owned managed service, then reconcile linger once.

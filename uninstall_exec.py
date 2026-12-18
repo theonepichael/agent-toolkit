@@ -200,7 +200,11 @@ def capture_destination_records(
 
 
 def capture_uninstall_baseline(
-    deps: Deps, ctx: UninstallContext, specs: Sequence[LinkSpecLike]
+    deps: Deps,
+    ctx: UninstallContext,
+    specs: Sequence[LinkSpecLike],
+    extra_dests: Sequence[Path] = (),
+    protected_dirs: Sequence[Path] = (),
 ) -> None:
     """Capture this run's uninstall baseline layer before any install step runs.
 
@@ -210,6 +214,9 @@ def capture_uninstall_baseline(
     first layer). Must run before any step that could mutate state this
     baseline is meant to describe — notably the runtime setup steps that
     follow it (``install_node``/NVM), which can mutate rc files themselves.
+
+    ``extra_dests`` adds installer-owned destinations (the root alias) to
+    the same layer; ``protected_dirs`` keeps the relocated root out of it.
     """
     if not ctx.is_linux or ctx.opts.dry_run:
         return
@@ -240,7 +247,20 @@ def capture_uninstall_baseline(
     for record_key, record in capture_destination_records(
         dests, home=ctx.home, state_dir=state_dir, blob_dir=state_dir
     ).items():
+        if uninstall_state.key_type(record_key) == "directory":
+            directory = Path(record_key.partition(":")[2])
+            if any(
+                directory == protected or directory.is_relative_to(protected)
+                for protected in protected_dirs
+            ):
+                continue
         records[record_key] = record
+    # Only the symlink is ours for the root alias: a file/bak/directory
+    # record would let uninstall delete an unrelated .agent-toolkit.bak.
+    for dest in extra_dests:
+        records[uninstall_state.symlink_key(dest)] = uninstall_state.capture_symlink(
+            dest
+        )
     for dest in dests:
         seen_dirs.update(uninstall_state.ancestor_directories(dest, ctx.home))
 
@@ -946,12 +966,16 @@ def execute_file_symlink_phase(
         and (key not in done or key in retryable)
     }
 
-    for key in sorted(owned):
+    # Deepest-first: a toolkit-root alias is a strict prefix of the links
+    # under it, so removing it first would leave their paths unresolvable
+    # and falsely record them as "already absent". Only this removal loop
+    # is reordered; the file-restore loop below keeps its pinned order.
+    for key in sorted(
+        (key for key in owned if uninstall_state.key_type(key) == "symlink"),
+        key=lambda key: (-len(Path(key.partition(":")[2]).parts), key),
+    ):
         c = owned[key]
-        if (
-            uninstall_state.key_type(key) != "symlink"
-            or c.action != uninstall_state.ACTION_REMOVE
-        ):
+        if c.action != uninstall_state.ACTION_REMOVE:
             continue
         path = Path(key.partition(":")[2])
         ledger.record(key, c.action, _execute_remove_symlink(deps, path))

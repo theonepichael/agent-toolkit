@@ -5,6 +5,13 @@ Every domain resolves under ``<toolkit-root>/data/<segment>``, where
 ``<toolkit-root>`` is ``$AGENT_TOOLKIT_HOME`` if set, otherwise
 ``<home>/.agent-toolkit``. ``AGENT_TOOLKIT_HOME`` must be absolute.
 
+When the override names a different location, ``install.py`` makes
+``<home>/.agent-toolkit`` a symlink to it before the link table runs, so the
+literal paths in hooks, permission seeds and generated skills keep resolving
+into the one relocated tree. With the override unset (or naming the default)
+the directory is left as-is; uninstall and rollback remove only the alias,
+never its target.
+
 Domains:
 
 ===================  ===========================================
