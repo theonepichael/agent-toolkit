@@ -197,6 +197,21 @@ class CommitApprovalTests(GuardCase):
     def test_a_commit_nested_in_bash_c_needs_the_approval(self) -> None:
         self.assertEqual(self.decide("pi", "bash", "bash -c 'git commit -m x'"), "deny")
 
+    @pytest.mark.regression(
+        "worker-rtk-rewritten-git",
+        "AssertionError: 'allow' != 'deny'",
+    )
+    def test_a_command_rewritten_through_rtk_is_classified(self) -> None:
+        # Copilot's RTK hook rewrites `git push` to `rtk git push` before this
+        # guard sees the command, so the wrapper must not hide the git call.
+        self.assertEqual(
+            self.decide("copilot", "bash", "rtk git push --dry-run origin HEAD"), "deny"
+        )
+        self.assertEqual(self.decide("copilot", "bash", "rtk git commit -m x"), "deny")
+        self.grant("commit")
+        self.assertEqual(self.decide("copilot", "bash", "rtk git commit -m x"), "allow")
+        self.assertEqual(self.decide("copilot", "bash", "rtk git status"), "allow")
+
 
 class HardDenyTests(GuardCase):
     DENIED = (

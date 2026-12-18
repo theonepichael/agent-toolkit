@@ -128,7 +128,11 @@ _PUNCTUATION = "();<>|&\n"
 _SEPARATOR_CHARS = frozenset(";&|()\n")
 _REDIRECT_CHARS = frozenset("<>&|")
 _ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-_WRAPPERS = frozenset({"env", "command", "exec", "nohup", "time", "builtin", "nice"})
+# ``rtk`` is here because Copilot's RTK hook rewrites ``git push`` to
+# ``rtk git push`` before this guard sees the command.
+_WRAPPERS = frozenset(
+    {"env", "command", "exec", "nohup", "time", "builtin", "nice", "rtk"}
+)
 _GIT_OPTS_WITH_ARG = frozenset(
     {
         "-C",
