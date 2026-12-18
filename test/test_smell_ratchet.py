@@ -13,6 +13,12 @@ stable fingerprint (normalized matched text, never line numbers); the check
 fails on any hit without an entry, and on any entry whose hit no longer
 exists, so the list only shrinks as hits are fixed.
 
+It also flags an assertion expression (an ``assert`` test or one assertion
+call) that checks two or more short (under 40 characters) multi-word string
+literals for containment via ``in`` comparisons: test/AGENTS.md names
+splitting prose into fragment asserts as no fix, and one fingerprint freezes
+the whole expression.
+
 It also carries one production-code rule: a git argv literal (a list or tuple
 whose first element is the string ``"git"``) under ``agent-scripts/`` outside
 ``cli_common.py``. ``cli_common.run_git`` is the shared bounded runner the
@@ -234,8 +240,12 @@ def _is_predicate_call(node: ast.Call) -> bool:
     return isinstance(func, ast.Attribute) and func.attr in _PREDICATE_METHODS
 
 
-def _assertion_literals(expr: ast.AST) -> list[str]:
+def _assertion_literals(
+    expr: ast.AST, *, fragments: list[str] | None = None
+) -> list[str]:
     """Normalized 40+ char string literals asserted against within ``expr``."""
+    # With ``fragments``, the left literal of an ``in`` comparison is collected
+    # there too; the long-literal rule is unchanged.
     found: list[str] = []
 
     def visit(node: ast.AST) -> None:
@@ -248,6 +258,8 @@ def _assertion_literals(expr: ast.AST) -> list[str]:
             visit(node.left)
             for comp in node.comparators:
                 visit(comp)
+            if len(node.ops) == 1 and isinstance(node.ops[0], (ast.In, ast.NotIn)):
+                _add_fragment(fragments, _literal_text(node.left))
             return
         if isinstance(node, ast.BoolOp):
             for value in node.values:
@@ -278,6 +290,24 @@ def _assertion_literals(expr: ast.AST) -> list[str]:
 
     visit(expr)
     return found
+
+
+def _add_fragment(fragments: list[str] | None, text: str | None) -> None:
+    """Collect a short multi-word literal from an ``in`` member position."""
+    if (
+        fragments is not None
+        and text is not None
+        and len(text) < 40
+        and " " in _normalize(text)
+    ):
+        fragments.append(text)
+
+
+def _fragment_fingerprint(fragments: list[str]) -> str | None:
+    """Fingerprint two or more short prose fragments in one assertion."""
+    if len(fragments) < 2:
+        return None
+    return "prose-fragments: " + json.dumps(sorted(_normalize(t) for t in fragments))
 
 
 def _home_clearing_fingerprint(node: ast.Call) -> str | None:
@@ -575,6 +605,7 @@ def scan_python_file(path: Path) -> Counter[str]:
     except (OSError, SyntaxError, UnicodeDecodeError, LookupError):
         return hits
     for node in ast.walk(tree):
+        fragments: list[str] = []
         if isinstance(node, ast.Call):
             home = _home_clearing_fingerprint(node)
             if home is not None:
@@ -600,11 +631,14 @@ def scan_python_file(path: Path) -> Counter[str]:
             else:
                 operands = ()
             for operand in operands:
-                for literal in _assertion_literals(operand):
+                for literal in _assertion_literals(operand, fragments=fragments):
                     hits[literal] += 1
         elif isinstance(node, ast.Assert):
-            for literal in _assertion_literals(node.test):
+            for literal in _assertion_literals(node.test, fragments=fragments):
                 hits[literal] += 1
+        fingerprint = _fragment_fingerprint(fragments)
+        if fingerprint is not None:
+            hits[fingerprint] += 1
     return hits
 
 
@@ -835,6 +869,27 @@ def test_forty_char_boundary(tmp_path: Path) -> None:
     assert under not in hits
     assert over in hits
     assert hits[over] == 1
+
+
+def test_fragment_containment_asserts_are_detected(tmp_path: Path) -> None:
+    # Positive control: two short multi-word literals checked for containment
+    # in one expression. The rest are data-shaped negatives: a single token,
+    # a single multi-word literal, exact comparisons, and separate assertIn
+    # calls with one fragment each (a per-function rule is out of scope).
+    path = tmp_path / "fragments.py"
+    path.write_text(
+        "def _probe(out):\n"
+        '    assert "do not land" in out and "send back or escalate" in out\n'
+        '    assert "stale-line" in out\n'
+        '    assert "send back" in out\n'
+        '    assert "first phrase" == out and "second phrase" == out\n'
+        '    assertIn("do not land", out)\n'
+        '    assertIn("send back or escalate", out)\n',
+        encoding="utf-8",
+    )
+    assert scan_python_file(path) == Counter(
+        {'prose-fragments: ["do not land", "send back or escalate"]': 1}
+    )
 
 
 def test_ts_literal_with_embedded_other_quote_is_detected(tmp_path: Path) -> None:

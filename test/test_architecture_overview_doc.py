@@ -46,11 +46,18 @@ def test_overview_architecture_doc_exists_and_covers_lifecycles():
     content = overview_path.read_text()
     # Check mermaid diagrams
     assert "```mermaid" in content
-    # Check 4 key lifecycle flows
+    # Check 4 key lifecycle flows by their headings, not by a case variant
+    # anywhere in the document: the body prose already mentions these terms.
     assert "backlog-item" in content
-    assert "Guard Rails" in content or "guard rails" in content
-    assert "Settings Drift" in content or "settings drift" in content
-    assert "Code Generation" in content or "code generation" in content
+    lifecycle_headings: list[str] = []
+    in_fence = False
+    for line in content.splitlines():
+        if line.startswith(("```", "~~~")):
+            in_fence = not in_fence
+        elif not in_fence and line.startswith("### Lifecycle "):
+            lifecycle_headings.append(line)
+    for topic in ("Guard Rails", "Settings Drift", "Code Generation"):
+        assert topic in "\n".join(lifecycle_headings)
 
     # Check that referenced repository files in markdown links exist
     link_pattern = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")

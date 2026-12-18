@@ -301,7 +301,12 @@ def test_live_harnesses_share_dashboard_and_safe_takeover(
             timeout=30,
         )
         assert collision.returncode == 1
-        assert "actively claimed" in collision.stderr or "active for" in collision.stderr
+        # Both collision mechanisms (live PID, live TTL) raise the same
+        # failure state, so assert the machine-readable footer, not one of
+        # two phrasings of the human message.
+        assert collision.stderr.strip().splitlines()[-1] == (
+            "[work_tracker] reason=claim-collision"
+        ), collision.stderr
 
         releases["codex"].touch()
         procs["codex"].communicate(timeout=HARNESS_TIMEOUT_SECONDS)
