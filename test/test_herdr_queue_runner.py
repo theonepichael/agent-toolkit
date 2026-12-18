@@ -4320,5 +4320,172 @@ class TrustPromptRefusalTests(unittest.TestCase):
         self.assertIn("cannot read agy trust settings", str(out))
 
 
+class WorkerCredentialTests(unittest.TestCase):
+    """A marked worker's git fails before any credential prompt, but keeps
+    the user's non-credential git settings."""
+
+    def test_worker_env_points_every_marked_kind_at_the_worker_git_config(
+        self,
+    ) -> None:
+        expected = (
+            "GIT_CONFIG_GLOBAL="
+            f"{herdr_queue_runner.worker_gh_config_dir().with_name('worker-gitconfig')}"
+        )
+        for kind in herdr_queue_runner.WORKER_MARKED_KINDS:
+            with self.subTest(kind=kind):
+                argv = herdr_queue_runner.build_tab_argv(
+                    cwd="/tmp", label="x", kind=kind, worker_slug="atk-foo"
+                )
+                self.assertIn(
+                    expected,
+                    [argv[i + 1] for i, a in enumerate(argv) if a == "--env"],
+                )
+        codex = herdr_queue_runner.build_tab_argv(
+            cwd="/tmp", label="x", kind="codex", worker_slug="atk-foo"
+        )
+        self.assertFalse(
+            any(
+                value.startswith("GIT_CONFIG_GLOBAL=")
+                for value in (
+                    codex[i + 1] for i, a in enumerate(codex) if a == "--env"
+                )
+            )
+        )
+
+    def test_reset_does_not_include_the_worker_config_in_itself(self) -> None:
+        worker_cfg = herdr_queue_runner.worker_gh_config_dir().with_name(
+            "worker-gitconfig"
+        )
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(worker_cfg)}):
+            herdr_queue_runner.reset_worker_gh_config_dir()
+        self.assertTrue(worker_cfg.exists())
+        self.assertNotIn(str(worker_cfg), worker_cfg.read_text())
+
+    def test_reset_keeps_inherited_config_when_destination_is_a_symlink(
+        self,
+    ) -> None:
+        base = Path(tempfile.mkdtemp(dir=str(Path.home())))
+        external = base / "global"
+        external.write_text("[user]\n\tname = External User\n")
+        worker_cfg = herdr_queue_runner.worker_gh_config_dir().with_name(
+            "worker-gitconfig"
+        )
+        worker_cfg.parent.mkdir(parents=True, exist_ok=True)
+        worker_cfg.unlink(missing_ok=True)
+        worker_cfg.symlink_to(external)
+        self.addCleanup(worker_cfg.unlink, missing_ok=True)
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(external)}):
+            herdr_queue_runner.reset_worker_gh_config_dir()
+        self.assertIn(str(external), worker_cfg.read_text())
+        self.assertFalse(worker_cfg.is_symlink())
+
+    @pytest.mark.allow_real_subprocess  # real git, local scripts only, no network
+    def test_worker_git_config_stops_git_before_any_helper_or_askpass(self) -> None:
+        base = Path(tempfile.mkdtemp(dir=str(Path.home())))
+        xdg = base / "xdg" / "git"
+        xdg.mkdir(parents=True)
+        marks = base / "marks.log"
+        sentinel = f"!{base / 'helper.sh'}"
+        (base / "helper.sh").write_text(
+            f'#!/bin/sh\necho helper >> "{marks}"\nexit 1\n'
+        )
+        (base / "askpass.sh").write_text(
+            f'#!/bin/sh\necho askpass >> "{marks}"\nexit 1\n'
+        )
+        for name in ("helper.sh", "askpass.sh"):
+            (base / name).chmod(0o700)
+        # The '#' in this path must survive the generated config's quoting.
+        inherited = base / "profile#team.gitconfig"
+        inherited.write_text(
+            "[user]\n\temail = inherited@invalid\n"
+            f"[credential]\n\thelper = {sentinel}\n"
+        )
+        (xdg / "config").write_text(
+            "[user]\n\tname = XDG User\n"
+            "[core]\n\thookspath = /tmp/worker-hooks\n"
+            "[commit]\n\tgpgsign = true\n"
+            f"[credential]\n\thelper = {sentinel}\n"
+        )
+        home_cfg = Path.home() / ".gitconfig"
+        original = home_cfg.read_text() if home_cfg.exists() else None
+        self.addCleanup(
+            lambda: (
+                home_cfg.write_text(original)
+                if original is not None
+                else home_cfg.unlink(missing_ok=True)
+            )
+        )
+        home_cfg.write_text(
+            "[user]\n\tname = Test User\n"
+            f'[credential "https://github.com"]\n\thelper = {sentinel}\n'
+        )
+        (base / "system").write_text(f"[credential]\n\thelper = {sentinel}\n")
+        worker_cfg = herdr_queue_runner.worker_gh_config_dir().with_name(
+            "worker-gitconfig"
+        )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "XDG_CONFIG_HOME": str(base / "xdg"),
+                "GIT_CONFIG_GLOBAL": str(inherited),
+            },
+        ):
+            herdr_queue_runner.reset_worker_gh_config_dir()
+        env = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(Path.home()),
+            "XDG_CONFIG_HOME": str(base / "xdg"),
+            "GIT_CONFIG_GLOBAL": str(worker_cfg),
+            "GIT_CONFIG_SYSTEM": str(base / "system"),
+            "GIT_ASKPASS": str(base / "askpass.sh"),
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_PARAMETERS": "'core.fsmonitor='",
+            "GIT_CONFIG_COUNT": "3",
+            "GIT_CONFIG_KEY_0": "credential.interactive",
+            "GIT_CONFIG_VALUE_0": "never",
+            "GIT_CONFIG_KEY_1": "safe.bareRepository",
+            "GIT_CONFIG_VALUE_1": "explicit",
+            "GIT_CONFIG_KEY_2": "core.fsmonitor",
+            "GIT_CONFIG_VALUE_2": "",
+        }
+
+        def ask_git(*args: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                ["git", *args],
+                input=b"protocol=https\nhost=github.com\n\n",
+                capture_output=True,
+                env=env,
+                cwd=str(base),
+                check=False,
+            )
+
+        result = ask_git("credential", "fill")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, b"")
+        self.assertFalse(marks.exists())
+        self.assertIn(b"quit", result.stderr)
+        helpers = ask_git(
+            "config", "--includes", "--global", "--get-all", "credential.helper"
+        )
+        self.assertEqual(
+            [line for line in helpers.stdout.splitlines() if b"echo quit=1" in line],
+            [b"!f() { echo quit=1; }; f"],
+        )
+        for key, value in (
+            ("user.name", b"Test User"),  # home include wins over XDG
+            ("user.email", b"inherited@invalid"),  # '#' path is intact
+            ("core.hookspath", b"/tmp/worker-hooks"),  # XDG include
+            ("commit.gpgsign", b"true"),
+        ):
+            self.assertEqual(
+                ask_git("config", "--includes", "--global", "--get", key).stdout.strip(),
+                value,
+            )
+        # Positive control: with the user config directly, askpass must run.
+        env["GIT_CONFIG_GLOBAL"] = str(home_cfg)
+        ask_git("credential", "fill")
+        self.assertIn("askpass", marks.read_text())
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

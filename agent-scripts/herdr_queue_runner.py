@@ -289,12 +289,56 @@ def worker_gh_config_dir() -> Path:
     return cli_common.state_dir() / "agent-toolkit" / "worker-gh-empty"
 
 
+def worker_git_config_path() -> Path:
+    """The worker git config, beside the empty ``GH_CONFIG_DIR``.
+
+    A sibling keeps the gh dir literally empty while git still sees the
+    user's non-credential settings and a helper that refuses to prompt.
+    """
+    return worker_gh_config_dir().with_name("worker-gitconfig")
+
+
+def _quoted_config_path(path: str) -> str:
+    """Double-quote a git config path so ``#``, ``;`` and spaces stay literal."""
+    return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def reset_worker_gh_config_dir() -> None:
-    """Recreate the worker ``GH_CONFIG_DIR`` empty, so a ``hosts.yml`` left
-    in it by an earlier session never reaches the next worker."""
+    """Recreate the worker ``GH_CONFIG_DIR`` empty and publish its git config.
+
+    No ``hosts.yml`` or stale config reaches the next worker. The config
+    includes the user's real global files (identity, hooks path, signing),
+    clears every inherited credential helper, then adds one answering
+    ``quit=1`` so git fails before askpass or the terminal can prompt.
+    """
     directory = worker_gh_config_dir()
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+    xdg_home = os.environ.get("XDG_CONFIG_HOME")
+    if not xdg_home or not Path(xdg_home).is_absolute():
+        xdg_home = str(Path.home() / ".config")
+    worker_config = worker_git_config_path()
+    included: list[str] = []
+    inherited = os.environ.get("GIT_CONFIG_GLOBAL")
+    if (
+        inherited
+        and Path(inherited).is_absolute()
+        and os.path.abspath(inherited) != os.path.abspath(str(worker_config))
+    ):
+        included.append(inherited)
+    included += [
+        str(Path(xdg_home) / "git" / "config"),
+        str(Path.home() / ".gitconfig"),
+    ]
+    content = "[include]\n" + "".join(
+        f"\tpath = {_quoted_config_path(path)}\n" for path in included
+    )
+    # Git ends an unquoted config value at `;`, so the helper must be quoted.
+    content += '[credential]\n\thelper =\n\thelper = "!f() { echo quit=1; }; f"\n'
+    cli_common.atomic_write_text(
+        worker_config, content, mode=0o600, follow_symlinks=False
+    )
 
 
 def worker_env_pairs(slug: str, cwd: str) -> list[str]:
@@ -304,6 +348,7 @@ def worker_env_pairs(slug: str, cwd: str) -> list[str]:
         f"{worker_policy.WORKER_ENV}={slug}",
         f"{worker_policy.WORKER_ROOT_ENV}={cwd}",
         f"GH_CONFIG_DIR={worker_gh_config_dir()}",
+        f"GIT_CONFIG_GLOBAL={worker_git_config_path()}",
         # gh prefers these to its config files; empty reads as unset.
         "GH_TOKEN=",
         "GITHUB_TOKEN=",

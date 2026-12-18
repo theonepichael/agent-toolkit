@@ -1318,7 +1318,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `slug` (nargs: +)
   - `run-remove <run> <slug>` — remove items from a run
     - `slug` (nargs: +)
-- Environment: `GIT_DIR`, `GIT_WORK_TREE`
+- Environment: `GIT_CONFIG_GLOBAL`, `GIT_DIR`, `GIT_WORK_TREE`, `XDG_CONFIG_HOME`
 - Filesystem constants:
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
@@ -1337,7 +1337,8 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
   - `worker_gh_config_dir() -> Path` — An empty ``GH_CONFIG_DIR`` for worker tabs, so ``gh`` and the ``gh auth git-credential`` push helper find no hosts.
-  - `reset_worker_gh_config_dir() -> None` — Recreate the worker ``GH_CONFIG_DIR`` empty, so a ``hosts.yml`` left in it by an earlier session never reaches the next worker.
+  - `worker_git_config_path() -> Path` — The worker git config, beside the empty ``GH_CONFIG_DIR``.
+  - `reset_worker_gh_config_dir() -> None` — Recreate the worker ``GH_CONFIG_DIR`` empty and publish its git config.
   - `worker_env_pairs(slug: str, cwd: str) -> list[str]` — The env pairs that mark a worker tab for the guard's worker policy and strip its gh and push credentials (see ``worker_policy``).
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.
   - `foreman_capture_env(slug: str) -> str` — The env pair that points a handoff worker at its capture file.
