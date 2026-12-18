@@ -1433,6 +1433,14 @@ class ForemanSendBackTests(unittest.TestCase):
             self.assertIn("'delegate to a worker'", text, path)
         self.assertGreater(seen, 0)
 
+    def test_handoff_stale_state_documented_in_every_foreman_output(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            path = gs.OUTPUT_PATHS[("foreman", harness)]
+            flat = _section(rendered[path], "## 6. Landing", "## 7.")
+            self.assertIn("`stale-line`", flat, path)
+            self.assertIn("`needs_manual`", flat, path)
+
     def test_dispatch_triggers_are_literal_and_identical(self) -> None:
         rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
         expected = [

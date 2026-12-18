@@ -2090,6 +2090,60 @@ class HandoffSubcommandFakeHerdr:
         raise AssertionError(f"unexpected herdr call: {argv!r}")
 
 
+class HandoffGitStub:
+    """Stand-in for cli_common.run_git: commit resolve then HEAD probes."""
+
+    def __init__(
+        self,
+        head: str | None = None,
+        *,
+        commits: dict[str, str | list[str]] | None = None,
+        fail_head: bool = False,
+        fail_commit: bool = False,
+    ) -> None:
+        self.head = head if head is not None else _head_sha("abc123")
+        self.commits = {k.lower(): v for k, v in (commits or {}).items()}
+        self.fail_head = fail_head
+        self.fail_commit = fail_commit
+        self.calls: list[tuple[list[str], str | None]] = []
+
+    @staticmethod
+    def _ok(args: list[str], stdout: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git", *args], 0, stdout + "\n", "")
+
+    @staticmethod
+    def _fail(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(["git", *args], 128, "", "fatal: bad revision")
+
+    def __call__(
+        self, args: list[str], *, cwd: object = None, timeout: object = None, **_: object
+    ) -> subprocess.CompletedProcess[str]:
+        args = list(args)
+        self.calls.append((args, str(cwd) if cwd is not None else None))
+        if len(args) != 3 or args[:2] != ["rev-parse", "--verify"]:
+            raise AssertionError(f"unexpected git call: {args!r}")
+        target = args[2]
+        if target == "HEAD":
+            if self.fail_head or not self.head:
+                return self._fail(args)
+            return self._ok(args, self.head)
+        if not target.endswith("^{commit}"):
+            raise AssertionError(f"unexpected rev-parse target: {target!r}")
+        token = target[: -len("^{commit}")].lower()
+        if self.fail_commit:
+            return self._fail(args)
+        resolved = self.commits.get(token)
+        if resolved is None and self.head.lower().startswith(token):
+            resolved = self.head
+        if resolved is None or isinstance(resolved, list):
+            return self._fail(args)
+        return self._ok(args, resolved)
+
+
+def _head_sha(token: str) -> str:
+    return token.lower().ljust(40, "0")
+
+
 class HandoffSubcommandTests(unittest.TestCase):
     """`handoff` reads a worker's FOREMAN-HANDOFF line from its pi session log.
 
@@ -2102,6 +2156,7 @@ class HandoffSubcommandTests(unittest.TestCase):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir, True)
         self._drop_launch_log()
+        self.git = HandoffGitStub()
 
     def _drop_launch_log(self) -> None:
         path = herdr_queue_runner.launch_log_file()
@@ -2121,6 +2176,7 @@ class HandoffSubcommandTests(unittest.TestCase):
     ) -> tuple[int, str, str]:
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.cli_common, "run_git", self.git),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             sys.argv = ["herdr_queue_runner.py", *argv]
@@ -2248,6 +2304,185 @@ class HandoffSubcommandTests(unittest.TestCase):
         self.assertIn("pane", payload["reason"])
         self.assertFalse([c for c in fake.calls if c[0] == "pane"])
 
+    @pytest.mark.regression(
+        "handoff-matching-line-checks-commit-then-head",
+        "AssertionError: [] != [([...], '/tmp/wt'), ...]",
+    )
+    def test_matching_line_probes_commit_then_head(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            json.loads(out),
+            {"state": "line-found", "line": HANDOFF_LINE, "source": "session"},
+        )
+        self.assertEqual(
+            self.git.calls,
+            [
+                (["rev-parse", "--verify", "abc123^{commit}"], "/tmp/wt"),
+                (["rev-parse", "--verify", "HEAD"], "/tmp/wt"),
+            ],
+        )
+
+    @pytest.mark.regression(
+        "handoff-stale-line-reports-both-commits",
+        "AssertionError: 0 != 3",
+    )
+    def test_stale_line_reports_line_commit_and_worktree_head(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        self.git.head = _head_sha("def456")
+        self.git.commits = {"abc123": _head_sha("abc123")}
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertEqual(payload["line"], HANDOFF_LINE)
+        self.assertEqual(payload["source"], "session")
+        self.assertEqual(payload["commit"], "abc123")
+        self.assertEqual(payload["head"], _head_sha("def456"))
+        self.assertEqual(payload["result"], "needs_manual")
+        self.assertEqual(payload["input_sent"], "none")
+        self.assertIn("HEAD", payload["reason"])
+
+    @pytest.mark.regression(
+        "handoff-missing-worktree-fails-closed",
+        "AssertionError: 0 != 3",
+    )
+    def test_missing_worktree_reports_stale_line_with_null_head(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        self.git.fail_commit = True
+        self.git.fail_head = True
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertIsNone(payload["head"])
+        self.assertEqual(payload["commit"], "abc123")
+        self.assertEqual(payload["result"], "needs_manual")
+
+    def test_symbolic_and_placeholder_commits_fail_before_git(self) -> None:
+        for token in ("HEAD", "main", "<sha>"):
+            with self.subTest(token=token):
+                self.git.calls.clear()
+                line = HANDOFF_LINE.replace("commit=abc123", f"commit={token}")
+                session = self.session_file(
+                    _message("assistant", _text_block(line)),
+                    name=f"{token}.jsonl",
+                )
+                fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+                code, out, _ = self.run_handoff(self._argv(), fake)
+                self.assertEqual(code, 3)
+                self.assertEqual(json.loads(out)["state"], "stale-line")
+                self.assertEqual(self.git.calls, [])
+
+    def test_relative_worktree_fails_before_git(self) -> None:
+        line = HANDOFF_LINE.replace("worktree=/tmp/wt", "worktree=wt")
+        session = self.session_file(_message("assistant", _text_block(line)))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["state"], "stale-line")
+        self.assertEqual(self.git.calls, [])
+
+    def test_ref_shadow_abbreviation_not_matching_resolved_sha_is_stale(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        self.git.head = _head_sha("def456")
+        self.git.commits = {"abc123": _head_sha("def456")}
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertEqual(payload["commit"], "abc123")
+        self.assertEqual(payload["head"], _head_sha("def456"))
+
+    def test_unknown_commit_still_reports_worktree_head(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        self.git.fail_commit = True
+        self.git.head = _head_sha("def456")
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertEqual(payload["commit"], "abc123")
+        self.assertEqual(payload["head"], _head_sha("def456"))
+
+    def test_worktree_path_with_embedded_untracked_marker_uses_final_field(self) -> None:
+        line = HANDOFF_LINE.replace(
+            "worktree=/tmp/wt untracked=0",
+            "worktree=/tmp/wt untracked=fake untracked=0",
+        )
+        session = self.session_file(_message("assistant", _text_block(line)))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["state"], "line-found")
+        self.assertEqual(self.git.calls[0][1], "/tmp/wt untracked=fake")
+
+    def test_wrapped_pane_line_without_trailing_untracked_still_checks(self) -> None:
+        session = self.session_file(_message("assistant", _text_block("done")))
+        wrapped = HANDOFF_LINE.replace(" untracked=0", "")
+        fake = HandoffSubcommandFakeHerdr(
+            session=_pi_session(session), pane_text=wrapped
+        )
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            json.loads(out),
+            {"state": "line-found", "line": wrapped, "source": "pane"},
+        )
+        self.assertEqual(len(self.git.calls), 2)
+
+    def test_pane_sourced_stale_line_is_refused(self) -> None:
+        session = self.session_file(_message("assistant", _text_block("done")))
+        self.git.head = _head_sha("def456")
+        self.git.commits = {"abc123": _head_sha("abc123")}
+        fake = HandoffSubcommandFakeHerdr(
+            session=_pi_session(session), pane_text=HANDOFF_LINE
+        )
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertEqual(payload["source"], "pane")
+
+    def test_ambiguous_abbreviation_fails_closed(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        self.git.commits = {
+            "abc123": [_head_sha("abc123"), _head_sha("def456")]
+        }
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        self.assertEqual(json.loads(out)["state"], "stale-line")
+
+    def test_commit_token_inside_worktree_path_is_not_parsed(self) -> None:
+        line = (
+            "FOREMAN-HANDOFF slug=atk-example branch=atk-example "
+            "worktree=/tmp/wt commit=abc123 untracked=0"
+        )
+        session = self.session_file(_message("assistant", _text_block(line)))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        self.assertIsNone(json.loads(out)["commit"])
+        self.assertEqual(self.git.calls, [])
+
+    def test_git_environment_override_fails_before_git(self) -> None:
+        session = self.session_file(_message("assistant", _text_block(HANDOFF_LINE)))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        with mock.patch.dict(os.environ, {"GIT_DIR": "/elsewhere/.git"}):
+            code, out, _ = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 3)
+        payload = json.loads(out)
+        self.assertEqual(payload["state"], "stale-line")
+        self.assertIsNone(payload["head"])
+        self.assertEqual(self.git.calls, [])
+
 
 COPILOT_SESSION_ID = "11111111-2222-4333-8444-555555555555"
 
@@ -2277,6 +2512,7 @@ class CopilotHandoffTests(unittest.TestCase):
         if path.exists():
             path.unlink()
         self.addCleanup(lambda: path.unlink(missing_ok=True))
+        self.git = HandoffGitStub()
 
     def events_file(self, *records: dict[str, object]) -> Path:
         return self.raw_events(
@@ -2324,6 +2560,7 @@ class CopilotHandoffTests(unittest.TestCase):
     def run_handoff(self, fake: Callable) -> tuple[int, str, str]:
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.cli_common, "run_git", self.git),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             sys.argv = [
@@ -2373,6 +2610,7 @@ class CopilotHandoffTests(unittest.TestCase):
 
     def test_last_assistant_marker_wins(self) -> None:
         later = _handoff_line(commit="def456")
+        self.git.head = _head_sha("def456")
         self.events_file(
             {"type": "assistant.message", "data": {"content": HANDOFF_LINE}},
             {"type": "assistant.message", "data": {"content": f"done\n{later}"}},
@@ -2464,6 +2702,7 @@ class CopilotHandoffTests(unittest.TestCase):
     def test_handoff_ignores_an_unterminated_tail_record(self) -> None:
         older = _handoff_line(commit="aaa111")
         newer = _handoff_line(commit="bbb222")
+        self.git.head = _head_sha("aaa111")
         self.raw_events(
             (
                 json.dumps({"type": "assistant.message", "data": {"content": older}})
@@ -2492,7 +2731,8 @@ class CopilotHandoffTests(unittest.TestCase):
             + HANDOFF_LINE.encode()
             + b' \xff\xfe"}}\n'
         )
-        pane_line = _handoff_line(commit="pane444")
+        pane_line = _handoff_line(commit="bad444")
+        self.git.head = _head_sha("bad444")
         self.append_ledger()
         code, out, err = self.run_handoff(
             HandoffSubcommandFakeHerdr(pane_text=pane_line)
@@ -5670,6 +5910,7 @@ class AgyHandoffTests(unittest.TestCase):
         self.conv_id = uuid4().hex
         self.logs = _agy_brain_logs(self.conv_id)
         self.logs.mkdir(parents=True, exist_ok=True)
+        self.git = HandoffGitStub()
 
     def transcript(self, *records: dict[str, object]) -> Path:
         path = self.logs / "transcript_full.jsonl"
@@ -5700,6 +5941,7 @@ class AgyHandoffTests(unittest.TestCase):
     ) -> tuple[int, str, str]:
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.object(herdr_queue_runner.cli_common, "run_git", self.git),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
             sys.argv = [
@@ -5811,6 +6053,7 @@ class AgyHandoffTests(unittest.TestCase):
             {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": "nothing here"}
         )
         pane_line = _handoff_line(slug="atk-fallback", commit="def456")
+        self.git.head = _head_sha("def456")
         code, out, err = self.run_handoff(self.live(pane_line))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"state": "line-found", "line": pane_line, "source": "pane"})
@@ -5819,6 +6062,7 @@ class AgyHandoffTests(unittest.TestCase):
         self.transcript(
             {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": HANDOFF_LINE}
         )
+        self.git.head = _head_sha("abc123")
         code, out, err = self.run_handoff(self.live(pane_line))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"})
@@ -5931,6 +6175,7 @@ class AgyHandoffTests(unittest.TestCase):
             },
             {"type": "PLANNER_RESPONSE", "source": "MODEL", "content": newer},
         )
+        self.git.head = _head_sha("222222")
         code, out, err = self.run_handoff(self.live(""))
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out), {"state": "line-found", "line": newer, "source": "session"})
@@ -6029,6 +6274,7 @@ class AgyHandoffTests(unittest.TestCase):
         self.assertIn("no worker session record", payload["reason"])
         # Positive control: the pane is the fallback that actually answers.
         pane_line = _handoff_line(slug="atk-pane", commit="fff999")
+        self.git.head = _head_sha("fff999")
         code, out, err = self.run_handoff(
             HandoffSubcommandFakeHerdr(agent="agy", pane_text=pane_line)
         )
@@ -6554,7 +6800,7 @@ class OutcomeStateTests(unittest.TestCase):
         "answered-elsewhere",
         "unconfirmed",
     }
-    HANDOFF_STATES = {"line-found", "no-line", "wrong-worker"}
+    HANDOFF_STATES = {"line-found", "stale-line", "no-line", "wrong-worker"}
 
     @staticmethod
     def _documented_states(doc: str | None) -> set[str]:
@@ -6574,7 +6820,7 @@ class OutcomeStateTests(unittest.TestCase):
         self.assertTrue(issubclass(herdr_queue_runner.OutcomeState, StrEnum))
         self.assertEqual(
             {state.value for state in herdr_queue_runner.OutcomeState},
-            self.ANSWER_STATES | {"line-found", "no-line"},
+            self.ANSWER_STATES | {"line-found", "stale-line", "no-line"},
         )
 
     def test_answer_docstring_documents_exactly_the_answer_states(self) -> None:
@@ -6607,6 +6853,32 @@ class OutcomeStateTests(unittest.TestCase):
                 self.assertEqual(
                     self._documented_states(out.getvalue()), expected, out.getvalue()
                 )
+
+    def test_handoff_help_documents_stale_line_next_step(self) -> None:
+        sys.argv = ["herdr_queue_runner.py", "handoff", "--help"]
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            herdr_queue_runner.main()
+        self.assertEqual(caught.exception.code, 0, err.getvalue())
+        flat = " ".join(out.getvalue().split())
+        for token in ("stale-line", "needs_manual", "do not land", "re-read", "send back", "park"):
+            self.assertIn(token, flat)
+
+    def test_top_level_help_names_stale_line(self) -> None:
+        sys.argv = ["herdr_queue_runner.py", "--help"]
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            redirect_stdout(out),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            herdr_queue_runner.main()
+        self.assertEqual(caught.exception.code, 0, err.getvalue())
+        self.assertIn("stale-line", out.getvalue())
 
 
 if __name__ == "__main__":

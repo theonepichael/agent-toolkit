@@ -628,22 +628,28 @@ python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py handoff <agent> --expect-pane 
 ```
 
 It prints a JSON outcome whose `state` says what to do next, per `handoff
---help`: `line-found` carries `line` and `source`; `no-line` and `wrong-worker`
-carry `result` and `input_sent`; `no-line` means neither the session nor the
-pane has the line — that is an escalation to the operator (step 7), never a
-guess at the commit; `wrong-worker` means check that the agent, pane and
-launch record name the worker you meant. An unknown or missing `state` (one
-not listed by `handoff --help`), fields missing for that state, or any
-non-JSON or malformed output means inspect and send nothing. Exit 2 is a
-refusal instead: an AgY transcript that cannot be read or has an unrecognised
-shape, so inspect that record rather than trusting the pane. Before
-landing, check the returned `slug=`, `branch=` and `commit=` against the item
-you dispatched, the diff you reviewed, and the worktree's current
-`git -C <worktree> rev-parse HEAD`: a send-back can leave an earlier, stale
-handoff line in the same session, a prompt or tool-output echo can carry the
-template's placeholder line, and a launch whose ledger record was never
-written can be answered from the previous launch on that pane, so the last
-line is not automatically this landing's line.
+--help`: `line-found` (the line's commit already matches the named worktree's
+HEAD) carries `line` and `source`; `no-line`, `stale-line` and `wrong-worker`
+carry `result` and `input_sent`; `stale-line` (exit 3, `needs_manual`, nothing
+sent) carries `line`, `source`, `commit` and `head` (the last null when the
+worktree or line could not be read) — do not land: inspect the worktree and
+`reason` (which diagnoses a null `head`) and re-read the worker's latest
+output, and if the same stale line remains send
+back or escalate to the operator (an unattended run parks/reports it instead
+of landing); `no-line` means neither the session nor the pane has the line —
+that is an escalation to the operator (step 7), never a guess at the commit;
+`wrong-worker` means check that the agent, pane and launch record name the
+worker you meant. An unknown or missing `state` (one not listed by `handoff
+--help`), fields missing for that state, or any non-JSON or malformed output
+means inspect and send nothing. Exit 2 is a refusal instead: an AgY
+transcript that cannot be read or has an unrecognised shape, so inspect that
+record rather than trusting the pane. Before landing, still check the
+returned `slug=` and `branch=` against the item you dispatched and the diff
+you reviewed: a prompt or tool-output echo can carry the template's
+placeholder line, and a launch whose ledger record was never written can be
+answered from the previous launch on that pane, so the last line is not
+automatically this landing's line — but `handoff` refuses any line whose
+commit is not the worktree HEAD as `stale-line`.
 
 When the handoff line's `untracked=<n>` is above 0, run the `shunt-artifacts`
 skill on the worktree first, telling it code is a send-back: the worker

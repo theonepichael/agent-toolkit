@@ -4398,6 +4398,7 @@ class OutcomeState(StrEnum):
     ANSWERED_ELSEWHERE = "answered-elsewhere"
     UNCONFIRMED = "unconfirmed"
     LINE_FOUND = "line-found"
+    STALE_LINE = "stale-line"
     NO_LINE = "no-line"
 
 
@@ -4426,17 +4427,18 @@ def _answer_outcome(
     result: str,
     input_sent: str,
     reason: str,
+    *,
+    extra: Mapping[str, object] | None = None,
 ) -> NoReturn:
-    print(
-        json.dumps(
-            {
-                "state": state,
-                "result": result,
-                "input_sent": input_sent,
-                "reason": reason,
-            }
-        )
-    )
+    payload: dict[str, object] = {
+        "state": state,
+        "result": result,
+        "input_sent": input_sent,
+        "reason": reason,
+    }
+    if extra:
+        payload.update(extra)
+    print(json.dumps(payload))
     raise failure_contract.DeclaredResult(code)
 
 
@@ -5238,17 +5240,23 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     The worker's harness is resolved first (live herdr metadata, then the
     launch ledger), and only that harness's record is read: pi's session log,
     Copilot's per-session ``events.jsonl``, or agy's conversation transcript.
-    The visible pane is the fallback. Exit 0 with the line, 2 when the record
-    refuses to be read (agy's transcript is unreadable or unrecognised), 3 with
-    ``needs_manual`` when nothing carries one (``no-line``) or the pane does not
-    match (``wrong-worker``). Every nonzero exit here is an answer, not a
-    failure, so ``handoff`` prints no failure footer.
+    The visible pane is the fallback. Exit 0 with the line when its commit is
+    the worktree's HEAD, 2 when the record refuses to be read (agy's transcript
+    is unreadable or unrecognised), 3 with ``needs_manual`` when nothing carries
+    one (``no-line``), the line is stale or unverifiable (``stale-line``), or
+    the pane does not match (``wrong-worker``). Every nonzero exit here is an
+    answer, not a failure, so ``handoff`` prints no failure footer.
 
     Every JSON outcome carries a ``state`` from ``OutcomeState``. Each state's
     next step:
 
-    ``line-found``: check the line's slug, branch and commit against the item
-        you dispatched and the worktree HEAD, then land.
+    ``line-found``: the line's commit already matches the worktree HEAD; check
+        the line's slug and branch against the item you dispatched and the
+        diff you reviewed, then land.
+    ``stale-line``: nothing sent; do not land: inspect the named worktree and
+        re-read the worker's latest output (when ``head`` is null inspect the
+        reason and worktree instead); if the same stale line remains, send back
+        or escalate to the operator, or park it in an unattended run.
     ``no-line``: escalate to the operator; never guess the commit.
     ``wrong-worker``: nothing sent; check ``<agent>``, ``--expect-pane`` and
         the worker's harness or launch record name the worker you meant.
@@ -5263,6 +5271,90 @@ def cmd_handoff(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         raise failure_contract.DeclaredResult(2) from exc
+
+
+def _handoff_line_fields(line: str) -> tuple[str | None, str | None]:
+    """The line's ``commit=`` and ``worktree=`` values; None when absent."""
+    worktree = re.search(r"(?:^|\s)worktree=(.*?)(?: untracked=\d+)?\s*$", line)
+    prefix = line[: worktree.start()] if worktree else line
+    commit = re.search(r"(?:^|\s)commit=(\S+)", prefix)
+    return (
+        commit.group(1) if commit else None,
+        worktree.group(1) if worktree else None,
+    )
+
+
+def _emit_handoff_line(line: str, source: str) -> None:
+    """Print line-found for a line whose commit is the worktree HEAD, else stale-line."""
+    commit, worktree = _handoff_line_fields(line)
+    problem: str | None = None
+    head: str | None = None
+    resolved = ""
+    if not commit or not worktree:
+        problem = "handoff line is missing its commit or worktree field"
+    elif not Path(worktree).is_absolute():
+        problem = f"handoff line worktree {worktree!r} is not an absolute path"
+    elif re.fullmatch(r"[0-9a-fA-F]{4,64}", commit) is None:
+        problem = f"handoff line commit {commit!r} is not a hex SHA"
+    elif os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
+        problem = "git environment override present; cannot trust worktree HEAD"
+    if problem is None:
+        proc = cli_common.run_git(
+            ["rev-parse", "--verify", f"{commit}^{{commit}}"], cwd=worktree
+        )
+        resolved = (
+            proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+        )
+        if not resolved:
+            problem = f"handoff line commit {commit!r} does not resolve in {worktree!r}"
+        elif not resolved.lower().startswith(commit.lower()):
+            problem = (
+                f"handoff line commit {commit!r} resolves to a different commit "
+                f"({resolved})"
+            )
+        head_proc = cli_common.run_git(["rev-parse", "--verify", "HEAD"], cwd=worktree)
+        head_sha = (
+            head_proc.stdout.strip()
+            if head_proc is not None and head_proc.returncode == 0
+            else ""
+        )
+        if not head_sha:
+            problem = (
+                f"cannot read HEAD of handoff worktree {worktree!r}"
+                if problem is None
+                else f"{problem}; cannot read HEAD of worktree {worktree!r}"
+            )
+        else:
+            head = head_sha
+            if problem is None and resolved != head_sha:
+                problem = (
+                    f"handoff line commit {commit!r} ({resolved}) is not "
+                    f"worktree HEAD {head_sha}"
+                )
+    if problem is None:
+        print(
+            json.dumps(
+                {
+                    "state": OutcomeState.LINE_FOUND,
+                    "line": line,
+                    "source": source,
+                }
+            )
+        )
+        return
+    _answer_outcome(
+        3,
+        OutcomeState.STALE_LINE,
+        "needs_manual",
+        "none",
+        problem,
+        extra={
+            "line": line,
+            "source": source,
+            "commit": commit,
+            "head": head,
+        },
+    )
 
 
 def _run_handoff(args: argparse.Namespace) -> None:
@@ -5315,56 +5407,24 @@ def _run_handoff(args: argparse.Namespace) -> None:
     if session is not None:
         line = _session_handoff_line(session)
         if line is not None:
-            print(
-                json.dumps(
-                    {
-                        "state": OutcomeState.LINE_FOUND,
-                        "line": line,
-                        "source": "session",
-                    }
-                )
-            )
+            _emit_handoff_line(line, "session")
             return
 
     if events is not None:
         line = _copilot_handoff_line(events)
         if line is not None:
-            print(
-                json.dumps(
-                    {
-                        "state": OutcomeState.LINE_FOUND,
-                        "line": line,
-                        "source": "session",
-                    }
-                )
-            )
+            _emit_handoff_line(line, "session")
             return
 
     if agy_transcript is not None:
         line = _agy_handoff_line(agy_transcript, agent=agent)
         if line is not None:
-            print(
-                json.dumps(
-                    {
-                        "state": OutcomeState.LINE_FOUND,
-                        "line": line,
-                        "source": "session",
-                    }
-                )
-            )
+            _emit_handoff_line(line, "session")
             return
 
     line = _last_handoff_line(read_pane_text(pane, source="visible"))
     if line is not None:
-        print(
-            json.dumps(
-                {
-                    "state": OutcomeState.LINE_FOUND,
-                    "line": line,
-                    "source": "pane",
-                }
-            )
-        )
+        _emit_handoff_line(line, "pane")
         return
 
     found = session is not None or events is not None or agy_transcript is not None
@@ -7292,8 +7352,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         help="print a worker's last FOREMAN-HANDOFF line from the record of "
         "the harness it ran as (pi session, copilot events.jsonl, agy "
-        "transcript), else its pane; exit 2 when agy's transcript cannot be "
-        "read",
+        "transcript), else its pane; exit 3 on no-line, stale-line (commit "
+        "is not the worktree HEAD) or wrong-worker; exit 2 when agy's "
+        "transcript cannot be read",
     )
     handoff.add_argument("agent", help="the worker's herdr agent name")
     handoff.add_argument(
