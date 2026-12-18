@@ -21,7 +21,9 @@ workflow logic these skills wrap lives in `agent-scripts/`.
   pattern like `shell(python3 ~/.agent-toolkit/scripts/work_tracker.py:*)` never
   matches. The alias pre-approves `python3` broadly instead — see the
   comment at the top of the file before tightening or copying this
-  pattern.
+  pattern. With RTK's Copilot hook installed, commands it wraps are rewritten
+  to `rtk <cmd>` before the permission check, so the git allow rules do not
+  match there; see `copilot/CLAUDE_CODE_PARITY.md` section 8.
 - Full porting/parity record (confirmed facts, verification results,
   install-state notes) lives in `copilot/CLAUDE_CODE_PARITY.md` — read it
   before changing how a skill or hook behaves relative to Claude Code.

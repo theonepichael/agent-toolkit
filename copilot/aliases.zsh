@@ -4,6 +4,11 @@
 # shell(python3 ~/.agent-toolkit/scripts/work_tracker.py:*) never matches, so this
 # pre-approves python3 broadly rather than just our scripts. Tighten this if
 # Copilot ships richer prefix matching (their docs say it's coming).
+# With RTK's Copilot hook installed, commands it wraps reach the permission
+# check as `rtk <cmd>` (e.g. `git push` -> `rtk git push`), so these git grants
+# do not match there; see copilot/CLAUDE_CODE_PARITY.md section 8. The
+# `git log:*` / `git diff:*` patterns are also limited by the single-word-stem
+# wildcard caveat above, even without RTK.
 alias copilot-work='copilot \
   --allow-tool "shell(python3:*)" \
   --allow-tool "shell(git status)" --allow-tool "shell(git log:*)" \
