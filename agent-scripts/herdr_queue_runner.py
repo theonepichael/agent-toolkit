@@ -4604,7 +4604,7 @@ def _cancel_then_prompt(
             tab=pane,
             prompt=prompt,
             baseline=baseline,
-            timeout_s=settle_s,
+            timeout_s=PROMPT_RECEIPT_TIMEOUT_S,
         )
     except RefusedError as exc:
         _answer_outcome(
