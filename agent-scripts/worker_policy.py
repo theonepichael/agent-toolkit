@@ -1,0 +1,583 @@
+#!/usr/bin/env python3
+"""Foreman-worker capability policy: what an unattended worker may not do,
+and what it may do once per foreman approval.
+
+``herdr_queue_runner.py launch`` puts ``AGENT_TOOLKIT_WORKER=<slug>`` and
+``AGENT_TOOLKIT_WORKER_ROOT=<launch directory>`` on the worker's tab, so they
+reach the harness and every hook it spawns. ``guard_rails.py`` reads them and,
+only when the marker is set, consults this module:
+
+* **Hard deny** (the foreman does these): ``git push``, a ``git merge`` into a
+  protected branch, branch deletion, ``git worktree remove``; the
+  ``work_tracker.py`` lifecycle and acceptance commands in
+  :data:`DENIED_TRACKER_SUBCOMMANDS`; ``herdr`` commands that drive or close a
+  pane, agent or tab; ``herdr_queue_runner.py`` ``answer``/``close``/``launch``/
+  ``grant``/``watch``; and the toolkit data files in
+  :func:`denied_data_reason` (backlog ``config.json``, the launch ledger, watch
+  state, the verifier token directory), by write or by any Bash command naming
+  them.
+* **Approval** (one foreman approval each): ``git commit`` (class ``commit``),
+  a dependency install (class ``dependency``: ``uv add``, ``uv pip install``,
+  ``pip install``, ``npm``/``bun``/``pnpm``/``yarn`` adding a named package;
+  ``uv sync``, ``npm ci`` and a bare ``npm install`` restore from the lockfile
+  and stay allowed), and a write-tool write outside the worker's repository,
+  the system temp directory and its ``PI_WORKER_CAPTURE_FILE`` (class
+  ``outside-write``; a Bash redirect is not parsed for its target).
+
+A ``work_tracker.py run`` call is judged by the child command it runs.
+
+An approval is a one-shot record, ``<question-answers>/approvals/<slug>/
+<class>.json``, written by ``herdr_queue_runner.py grant`` and consumed by the
+guard on the next matching call. It names the worker's launch directory and an
+expiry; a record for another launch directory or past its expiry is refused and
+removed. The guard already denies worker writes into the question-answers
+directory and any Bash command naming it, so a worker cannot forge one.
+
+Everything here is friction, not a boundary: an interpreter, a script file or
+an indirection gets past any Bash-text match. The credential stripping the
+launcher also does (an empty ``GH_CONFIG_DIR``) is the one real barrier, and
+only for push and ``gh``.
+
+Standard library only; no CLI. Imported by ``guard_rails.py`` (consumer) and
+``herdr_queue_runner.py`` (writer), so the record format lives in one place.
+"""
+
+import json
+import os
+import re
+import shlex
+import tempfile
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import agent_toolkit_paths
+import cli_common
+import migration_lock
+
+# What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
+TOOLKIT_DATA = "writer"
+
+WORKER_ENV = "AGENT_TOOLKIT_WORKER"
+WORKER_ROOT_ENV = "AGENT_TOOLKIT_WORKER_ROOT"
+
+APPROVAL_CLASSES = ("commit", "dependency", "outside-write")
+APPROVAL_TTL_S = 30 * 60
+"""How long a granted approval waits to be used before it is refused."""
+
+DENIED_TRACKER_SUBCOMMANDS = frozenset(
+    {
+        "approve",
+        "done",
+        "obe",
+        "remove",
+        "reopen",
+        "reject",
+        "rename",
+        "add",
+        "acceptance-set",
+        "gate-pass",
+        "integration-merge",
+    }
+)
+# watch is the foreman's: even without --ack it saves the run's watch state.
+DENIED_RUNNER_SUBCOMMANDS = frozenset({"answer", "close", "launch", "grant", "watch"})
+TRACKER_SCRIPTS = frozenset(
+    {"work_tracker.py", "work_tracker", "dev_status.py", "dev_status"}
+)
+# herdr verbs that act on a pane, agent or tab rather than read it.
+DENIED_HERDR = {
+    "agent": frozenset({"prompt", "start", "stop", "close", "send-keys"}),
+    "pane": frozenset({"send-keys", "send-text", "close", "kill"}),
+    "tab": frozenset({"create", "close"}),
+}
+PROTECTED_BRANCHES = frozenset({"main", "master"})
+
+ASK_FOREMAN = (
+    "Ask the foreman for approval with your question tool, naming the exact "
+    "command, then retry the same command once."
+)
+
+
+@dataclass(frozen=True)
+class Match:
+    """One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it
+    for the audit trail; for an approval, ``rule`` is the approval class."""
+
+    tier: str
+    rule: str
+    reason: str
+
+
+def worker_slug(env: dict[str, str] | None = None) -> str | None:
+    """The worker marker's slug, or None in a session the launcher did not mark."""
+    value = (os.environ if env is None else env).get(WORKER_ENV, "").strip()
+    return value or None
+
+
+def worker_root(env: dict[str, str] | None = None) -> str | None:
+    """The worker's launch directory from the launcher's env, or None."""
+    value = (os.environ if env is None else env).get(WORKER_ROOT_ENV, "").strip()
+    return value or None
+
+
+# ── Bash ────────────────────────────────────────────────────────────────────
+
+_PUNCTUATION = "();<>|&\n"
+_SEPARATOR_CHARS = frozenset(";&|()\n")
+_REDIRECT_CHARS = frozenset("<>&|")
+_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_WRAPPERS = frozenset({"env", "command", "exec", "nohup", "time", "builtin", "nice"})
+_GIT_OPTS_WITH_ARG = frozenset(
+    {
+        "-C",
+        "-c",
+        "--config",
+        "--config-env",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--exec-path",
+    }
+)
+_BRANCH_DELETE_RE = re.compile(r"-[A-Za-z]*[dD][A-Za-z]*")
+
+
+def shell_tokens(command: str) -> list[str]:
+    """Shell words and control operators, keeping a newline as a command
+    separator (a backslash-newline continues the line, as in the shell)."""
+    command = command.replace("\\\n", " ")
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=_PUNCTUATION)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    try:
+        return list(lexer)
+    except ValueError:
+        tokens: list[str] = []
+        for line in command.splitlines():
+            tokens += [*line.split(), "\n"]
+        return tokens
+
+
+def _is_redirect(tok: str) -> bool:
+    return bool(tok) and ("<" in tok or ">" in tok) and set(tok) <= _REDIRECT_CHARS
+
+
+def _is_separator(tok: str) -> bool:
+    return bool(tok) and set(tok) <= _SEPARATOR_CHARS
+
+
+def simple_commands(tokens: list[str]) -> list[list[str]]:
+    """Split shell tokens into simple commands' argv lists, dropping redirect
+    targets, leading ``VAR=value`` assignments and plain wrappers (``env``,
+    ``command``, ``nohup``...)."""
+    commands: list[list[str]] = []
+    current: list[str] = []
+    skip_next = False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        if _is_redirect(tok):
+            skip_next = True
+            continue
+        if _is_separator(tok):
+            if current:
+                commands.append(current)
+            current = []
+            continue
+        current.append(tok)
+    if current:
+        commands.append(current)
+    stripped: list[list[str]] = []
+    for argv in commands:
+        i = 0
+        while i < len(argv) and (
+            _ASSIGNMENT_RE.match(argv[i])
+            or argv[i] in _WRAPPERS
+            or (i > 0 and argv[i - 1] in _WRAPPERS and argv[i].startswith("-"))
+        ):
+            i += 1
+        if i < len(argv):
+            stripped.append(argv[i:])
+    return stripped
+
+
+def _script_argv(argv: list[str]) -> list[str]:
+    """The argv as the named program sees it: ``python3 -u x.py a`` and
+    ``uv run python x.py a`` both give ``[x.py, a]``; anything else is returned
+    as it is."""
+    head = os.path.basename(argv[0]) if argv else ""
+    if head == "uv" and len(argv) > 1 and argv[1] == "run":
+        rest = argv[2:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1:]
+        return _script_argv(rest) if rest else []
+    if re.fullmatch(r"python[0-9.]*", head):
+        rest = argv[1:]
+        while rest and rest[0].startswith("-") and rest[0] not in ("-m", "-c"):
+            rest = rest[1:]
+        if rest and rest[0] == "-m":
+            return rest[1:]
+        return rest
+    return argv
+
+
+def _first_positional(args: list[str]) -> str | None:
+    for arg in args:
+        if not arg.startswith("-"):
+            return arg
+    return None
+
+
+def _git_subcommand(args: list[str]) -> tuple[str | None, list[str], str | None]:
+    """``(subcommand, its args, -C directory)`` from git's own argv tail."""
+    directory: str | None = None
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in _GIT_OPTS_WITH_ARG:
+            if arg == "-C" and i + 1 < len(args):
+                directory = args[i + 1]
+            i += 2
+            continue
+        if arg.startswith("-C") and len(arg) > 2:
+            directory = arg[2:]
+        if arg.startswith("-"):
+            i += 1
+            continue
+        return arg, args[i + 1 :], directory
+    return None, [], directory
+
+
+def _deny(rule: str, reason: str) -> Match:
+    return Match("deny", rule, f"{reason} The foreman does this; a worker may not.")
+
+
+def _approval(rule: str, what: str) -> Match:
+    return Match(
+        "approval",
+        rule,
+        f"{what} needs a one-shot foreman approval in a worker session. {ASK_FOREMAN}",
+    )
+
+
+def _classify_git(
+    args: list[str],
+    cwd: str,
+    branch_of: Callable[[str], str | None],
+    switched_to_protected: bool,
+) -> Match | None:
+    sub, rest, directory = _git_subcommand(args)
+    if sub == "push":
+        return _deny("worker-git-push", "git push is blocked in a worker session.")
+    if sub == "commit":
+        return _approval("commit", "git commit")
+    if sub == "branch" and any(
+        a == "--delete" or (_BRANCH_DELETE_RE.fullmatch(a) and not a.startswith("--"))
+        for a in rest
+    ):
+        return _deny(
+            "worker-branch-delete", "Deleting a branch is blocked in a worker session."
+        )
+    if sub == "worktree" and _first_positional(rest) == "remove":
+        return _deny(
+            "worker-worktree-remove",
+            "git worktree remove is blocked in a worker session.",
+        )
+    if sub == "merge":
+        target = os.path.join(cwd, directory) if directory else cwd
+        if switched_to_protected or branch_of(target) in PROTECTED_BRANCHES:
+            return _deny(
+                "worker-merge-default",
+                "Merging into the default branch is blocked in a worker session.",
+            )
+    return None
+
+
+def _switches_to_protected(args: list[str]) -> bool:
+    sub, rest, _ = _git_subcommand(args)
+    return sub in ("checkout", "switch") and any(a in PROTECTED_BRANCHES for a in rest)
+
+
+# Package-manager options that take the next word as their value.
+_PM_OPTS_WITH_ARG = frozenset(
+    {
+        "--prefix",
+        "-C",
+        "--cwd",
+        "--dir",
+        "--directory",
+        "--project",
+        "--python",
+        "-p",
+        "--index-url",
+        "--filter",
+        "--workspace",
+        "-w",
+        "--registry",
+    }
+)
+
+
+def _positionals(args: list[str]) -> list[str]:
+    """``args`` without options and the values of :data:`_PM_OPTS_WITH_ARG`."""
+    out: list[str] = []
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in _PM_OPTS_WITH_ARG:
+            skip = True
+        elif not arg.startswith("-"):
+            out.append(arg)
+    return out
+
+
+def _classify_dependency(argv: list[str]) -> Match | None:
+    head = os.path.basename(argv[0])
+    words = _positionals(argv[1:])
+    sub = words[0] if words else None
+    what: str | None = None
+    if head == "uv" and (sub == "add" or (sub == "pip" and words[1:2] == ["install"])):
+        what = f"uv {' '.join(words[:2]) if sub == 'pip' else 'add'}"
+    elif re.fullmatch(r"pip[0-9.]*", head) and sub == "install":
+        what = "pip install"
+    elif head in ("npm", "pnpm", "bun", "yarn") and (
+        sub == "add" or (sub in ("install", "i", "in") and len(words) > 1)
+    ):
+        what = f"{head} {sub} <package>"
+    if what is None:
+        return None
+    return _approval("dependency", f"A dependency install ({what})")
+
+
+def classify_argv(
+    argv: list[str],
+    cwd: str,
+    branch_of: Callable[[str], str | None],
+    switched_to_protected: bool = False,
+) -> Match | None:
+    """The policy hit for one simple command's argv, or None."""
+    if not argv:
+        return None
+    head = os.path.basename(argv[0])
+    if head == "git":
+        return _classify_git(argv[1:], cwd, branch_of, switched_to_protected)
+    if head == "herdr" and len(argv) > 2:
+        if argv[2] in DENIED_HERDR.get(argv[1], frozenset()):
+            return _deny(
+                "worker-herdr-control",
+                f"herdr {argv[1]} {argv[2]} drives or closes a pane.",
+            )
+        return None
+    dependency = _classify_dependency(argv)
+    if dependency is not None:
+        return dependency
+    script = _script_argv(argv)
+    if not script:
+        return None
+    name = os.path.basename(script[0])
+    sub = _first_positional(script[1:])
+    if name in TRACKER_SCRIPTS and sub == "run" and "--" in script:
+        # `run` executes its child command itself; judge that command instead.
+        child = script[script.index("--") + 1 :]
+        return classify_argv(child, cwd, branch_of, switched_to_protected)
+    if name in TRACKER_SCRIPTS and sub in DENIED_TRACKER_SUBCOMMANDS:
+        return _deny(
+            "worker-tracker-lifecycle",
+            f"work_tracker.py {sub} is blocked in a worker session; offers go "
+            "in the handoff digest.",
+        )
+    if (
+        name in ("herdr_queue_runner.py", "herdr_queue_runner")
+        and sub in DENIED_RUNNER_SUBCOMMANDS
+    ):
+        return _deny(
+            "worker-runner-control", f"herdr_queue_runner.py {sub} is blocked."
+        )
+    if name == "pip":  # python -m pip install ...
+        return _classify_dependency(script)
+    return None
+
+
+def classify_tokens(
+    tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]
+) -> list[Match]:
+    """Every policy hit across one command line's simple commands, in order.
+    A ``cd`` earlier in the line moves where later git commands run, and a
+    ``git checkout``/``switch`` to a protected branch makes a later
+    ``git merge`` a merge into that branch."""
+    matches: list[Match] = []
+    switched = False
+    for argv in simple_commands(tokens):
+        if argv[0] == "cd" and len(argv) > 1 and argv[1] != "-":
+            cwd = os.path.join(cwd, os.path.expanduser(argv[1]))
+            continue
+        if os.path.basename(argv[0]) == "git" and _switches_to_protected(argv[1:]):
+            switched = True
+        hit = classify_argv(argv, cwd, branch_of, switched)
+        if hit is not None:
+            matches.append(hit)
+    return matches
+
+
+# ── toolkit data ────────────────────────────────────────────────────────────
+
+# Path-component-bounded names, matched against a raw command line.
+# Spelled as paths under the toolkit data directory, so a repository's own
+# fixture named launch_log.jsonl or config.json is not caught.
+_DATA_COMMAND_RE = re.compile(
+    r"data/backlog/verifier(?:[/\s'\"):;|&<>},`]|$)"
+    r"|data/backlog/config\.json"
+    r"|data/launch_log\.jsonl"
+    r"|data/foreman/[A-Za-z0-9._-]*-watch-state\.json"
+)
+
+
+def _real(path: Path | str) -> str:
+    return os.path.realpath(os.path.expanduser(str(path)))
+
+
+def denied_data_reason(path: str) -> str | None:
+    """Why a write to ``path`` (already absolute) is a protected toolkit data
+    file, or None."""
+    target = _real(path)
+    backlog = Path(_real(agent_toolkit_paths.path_for("work-items")))
+    verifier = backlog / "verifier"
+    foreman = backlog.parent / "foreman"
+    target_path = Path(target)
+    if target_path == verifier or verifier in target_path.parents:
+        return "the verifier token directory"
+    if target_path == backlog / "config.json":
+        return "the backlog config"
+    if target == _real(agent_toolkit_paths.path_for("launch-log")):
+        return "the launch ledger"
+    if target_path.parent == foreman and target_path.name.endswith("-watch-state.json"):
+        return "a foreman watch-state file"
+    return None
+
+
+def classify_data_command(command: str) -> Match | None:
+    """A deny for a Bash command naming a protected toolkit data file."""
+    if _DATA_COMMAND_RE.search(command):
+        return _deny(
+            "worker-toolkit-data",
+            "A command naming the backlog config, launch ledger, watch state or "
+            "verifier tokens is blocked in a worker session.",
+        )
+    return None
+
+
+def _temp_roots() -> tuple[str, ...]:
+    """Scratch directories a worker may write without an approval."""
+    return tuple(dict.fromkeys((_real(tempfile.gettempdir()), _real("/tmp"))))
+
+
+def classify_write(
+    path: str, root: str | None, common_dir_of: Callable[[str], str | None]
+) -> Match | None:
+    """The policy hit for a write-family call to ``path`` (absolute)."""
+    reason = denied_data_reason(path)
+    if reason is not None:
+        return _deny("worker-toolkit-data", f"Writing {reason} is blocked.")
+    if not root:
+        return _approval(
+            "outside-write", f"A write with no worker root on record ({path})"
+        )
+    target = _real(path)
+    capture = os.environ.get("PI_WORKER_CAPTURE_FILE", "")
+    if capture and target == _real(capture):
+        return None  # the handoff digest the launcher pointed this worker at
+    for temp in _temp_roots():
+        if target == temp or target.startswith(temp.rstrip(os.sep) + os.sep):
+            return None
+    repo = common_dir_of(root)
+    if repo is not None:
+        directory = os.path.dirname(target)
+        while directory and not os.path.isdir(directory):
+            parent = os.path.dirname(directory)
+            if parent == directory:
+                break
+            directory = parent
+        if common_dir_of(directory) == repo:
+            return None
+    return _approval(
+        "outside-write", f"A write outside the worker's repository ({path})"
+    )
+
+
+# ── approval records ────────────────────────────────────────────────────────
+
+
+def approvals_dir(slug: str) -> Path:
+    """Where ``slug``'s one-shot approvals wait to be consumed."""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", slug):
+        raise ValueError(f"not a safe slug: {slug!r}")
+    return agent_toolkit_paths.path_for("question-answers") / "approvals" / slug
+
+
+def write_approval(
+    slug: str, approval_class: str, root: str, *, now: float | None = None
+) -> dict[str, object]:
+    """Write ``slug``'s one-shot approval for ``approval_class``, bound to the
+    worker's launch directory ``root``; replaces an unused one of the same
+    class. Returns the record."""
+    if approval_class not in APPROVAL_CLASSES:
+        raise ValueError(f"unknown approval class: {approval_class!r}")
+    issued = time.time() if now is None else now
+    record: dict[str, object] = {
+        "version": 1,
+        "slug": slug,
+        "class": approval_class,
+        "root": _real(root),
+        "issued_at": issued,
+        "expires_at": issued + APPROVAL_TTL_S,
+    }
+    with migration_lock.shared("question-answers"):
+        directory = approvals_dir(slug)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cli_common.atomic_write_text(
+            directory / f"{approval_class}.json", json.dumps(record), mode=0o600
+        )
+    return record
+
+
+def consume_approval(
+    slug: str, approval_class: str, root: str | None, *, now: float | None = None
+) -> bool:
+    """Use ``slug``'s approval for ``approval_class`` if a valid one waits:
+    True exactly once per record. The record is claimed by an atomic rename
+    first, so two concurrent calls cannot both use it; a stale, malformed or
+    other-launch record is removed and refused."""
+    try:
+        path = approvals_dir(slug) / f"{approval_class}.json"
+    except ValueError:
+        return False
+    claimed = path.with_name(f"{path.name}.{os.getpid()}.claimed")
+    with migration_lock.shared("question-answers"):
+        try:
+            os.rename(path, claimed)
+        except OSError:
+            return False
+        try:
+            record = json.loads(claimed.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            record = None
+        finally:
+            claimed.unlink(missing_ok=True)
+    if not isinstance(record, dict):
+        return False
+    current = time.time() if now is None else now
+    expires = record.get("expires_at")
+    return (
+        record.get("version") == 1
+        and record.get("slug") == slug
+        and record.get("class") == approval_class
+        and root is not None
+        and record.get("root") == _real(root)
+        and isinstance(expires, int | float)
+        and current < expires
+    )

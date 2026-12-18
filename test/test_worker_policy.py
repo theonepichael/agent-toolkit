@@ -1,0 +1,540 @@
+#!/usr/bin/env python3
+"""Foreman-worker capability policy: a session carrying the launcher's worker
+marker is denied foreman-only actions, needs one foreman approval per
+approval-tier action, and fails closed; a session without the marker behaves
+as before (each deny test carries that positive control).
+
+Sandboxed HOME comes from the shared bootstrap, so approval records land in a
+throwaway question-answers directory.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
+
+import test_bootstrap  # noqa: E402
+from pytest_shim import pytest  # noqa: E402
+
+import agent_toolkit_paths  # noqa: E402
+import guard_rails  # noqa: E402
+import herdr_queue_runner  # noqa: E402
+import worker_policy  # noqa: E402
+
+SLUG = "atk-toy-item"
+
+
+class _Env:
+    """A sandbox repo root, an outside directory and a temp root, all real
+    directories so the policy's walk to an existing directory finds them."""
+
+    def __init__(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name)
+        self.root = base / "repo"
+        self.other = base / "other"
+        self.scratch = base / "scratch"
+        for d in (self.root / "src", self.other, self.scratch):
+            d.mkdir(parents=True)
+
+    def common_dir_of(self, directory: str) -> str | None:
+        real = os.path.realpath(directory)
+        repo = os.path.realpath(self.root)
+        if real == repo or real.startswith(repo + os.sep):
+            return repo + "/.git"
+        return None
+
+    def cleanup(self) -> None:
+        self._tmp.cleanup()
+
+
+def _payload(harness: str, tool: str, value: str, cwd: str) -> tuple[list[str], str | None]:
+    if tool == "bash":
+        shapes = {
+            "claude": {"tool_name": "Bash", "tool_input": {"command": value}, "cwd": cwd},
+            "agy": {"toolCall": {"name": "run_command", "args": {"CommandLine": value, "Cwd": cwd}}},
+            "copilot": {"toolName": "bash", "toolArgs": json.dumps({"command": value}), "cwd": cwd},
+        }
+        neutral = ["--tool", "bash", "--cwd", cwd, "--command", value]
+    else:
+        shapes = {
+            "claude": {"tool_name": "Write", "tool_input": {"file_path": value}, "cwd": cwd},
+            "agy": {"toolCall": {"name": "write_to_file", "args": {"TargetFile": value, "Cwd": cwd}}},
+            "copilot": {"toolName": "create", "toolArgs": json.dumps({"path": value}), "cwd": cwd},
+        }
+        neutral = ["--tool", "write", "--cwd", cwd, "--path", value]
+    if harness in shapes:
+        return ["--harness", harness], json.dumps(shapes[harness])
+    return ["--harness", harness, *neutral], None
+
+
+HARNESSES = ("claude", "agy", "copilot", "pi")
+
+
+def _decision(harness: str, out: str, code: int) -> str:
+    data = json.loads(out)
+    if harness == "claude":
+        hook = data["hookSpecificOutput"]
+        return "deny" if hook.get("permissionDecision") == "deny" else "allow"
+    if harness == "copilot":
+        assert (code == 2) == (data["decision"] == "deny")
+    return data["decision"]
+
+
+class GuardCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.env = _Env()
+        self.addCleanup(self.env.cleanup)
+        patches = [
+            mock.patch.object(guard_rails, "_append_audit_record"),
+            mock.patch.object(guard_rails, "repo_info", return_value=None),
+            mock.patch.object(guard_rails, "common_dir_of", self.env.common_dir_of),
+            mock.patch.object(
+                worker_policy, "_temp_roots", return_value=(str(self.env.scratch),)
+            ),
+        ]
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
+        self.addCleanup(lambda: _rmtree(approvals))
+
+    extra_env: dict[str, str] = {}
+
+    def worker_env(self) -> dict[str, str]:
+        return {
+            "HOME": os.environ["HOME"],
+            "PATH": os.environ.get("PATH", ""),
+            worker_policy.WORKER_ENV: SLUG,
+            worker_policy.WORKER_ROOT_ENV: str(self.env.root),
+            **self.extra_env,
+        }
+
+    def plain_env(self) -> dict[str, str]:
+        return {"HOME": os.environ["HOME"], "PATH": os.environ.get("PATH", "")}
+
+    def decide(
+        self, harness: str, tool: str, value: str, *, worker: bool = True
+    ) -> str:
+        argv, stdin = _payload(harness, tool, value, str(self.env.root))
+        out = io.StringIO()
+        env = self.worker_env() if worker else self.plain_env()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin or "")),
+            mock.patch.object(sys, "stdout", out),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+            mock.patch.object(guard_rails, "_delivered", False),
+        ):
+            code = guard_rails.run(argv)
+        return _decision(harness, out.getvalue(), code)
+
+    def grant(self, approval_class: str) -> None:
+        worker_policy.write_approval(SLUG, approval_class, str(self.env.root))
+
+
+def _rmtree(path: Path) -> None:
+    import shutil
+
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class CommitApprovalTests(GuardCase):
+    @pytest.mark.regression(
+        "worker-second-commit-without-approval",
+        "AssertionError: 'allow' != 'deny'",
+    )
+    def test_one_approval_allows_exactly_one_commit(self) -> None:
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.grant("commit")
+                self.assertEqual(self.decide(harness, "bash", "git commit -m one"), "allow")
+                self.assertEqual(self.decide(harness, "bash", "git commit -m two"), "deny")
+
+    def test_commit_without_approval_is_denied_only_for_a_worker(self) -> None:
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assertEqual(self.decide(harness, "bash", "git commit -m x"), "deny")
+                self.assertEqual(
+                    self.decide(harness, "bash", "git commit -m x", worker=False), "allow"
+                )
+
+    def test_two_commits_in_one_command_are_denied_even_with_an_approval(self) -> None:
+        self.grant("commit")
+        self.assertEqual(
+            self.decide("claude", "bash", "git commit -m a && git commit -m b"), "deny"
+        )
+        # The approval was not spent on the refused command.
+        self.assertEqual(self.decide("claude", "bash", "git commit -m a"), "allow")
+
+    @pytest.mark.regression(
+        "worker-newline-separated-commit",
+        "AssertionError: 'allow' != 'deny'",
+    )
+    def test_newline_separated_commands_are_each_classified(self) -> None:
+        self.assertEqual(self.decide("copilot", "bash", "git status\ngit commit -m x"), "deny")
+        self.grant("commit")
+        self.assertEqual(
+            self.decide("copilot", "bash", "git commit -m a\ngit commit -m b"), "deny"
+        )
+        # A backslash-newline continues one command rather than starting one.
+        self.assertEqual(self.decide("copilot", "bash", "git commit \\\n  -m a"), "allow")
+
+    def test_a_commit_run_through_the_tracker_needs_the_approval(self) -> None:
+        command = "work_tracker.py run atk-x -- git commit -m x"
+        self.assertEqual(self.decide("pi", "bash", command), "deny")
+        self.grant("commit")
+        self.assertEqual(self.decide("pi", "bash", command), "allow")
+
+    def test_a_commit_nested_in_bash_c_needs_the_approval(self) -> None:
+        self.assertEqual(self.decide("pi", "bash", "bash -c 'git commit -m x'"), "deny")
+
+
+class HardDenyTests(GuardCase):
+    DENIED = (
+        "git push origin HEAD:main",
+        "git -C ../x push",
+        "git branch -D atk-old",
+        "git worktree remove ../wt",
+        "python3 ~/.agent-toolkit/scripts/work_tracker.py obe atk-x --reason-file r",
+        "WORK_TRACKER_AGENT=1 python3 work_tracker.py approve 3 --if-rev 9",
+        "work_tracker.py acceptance-set atk-x crit.json",
+        "herdr agent prompt other 'do it'",
+        "herdr pane send-keys w:p2 Enter",
+        "herdr tab close w:t3",
+        "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer w --expect-pane p --index 1",
+        "herdr_queue_runner.py watch --ack-cost tok",
+        "herdr_queue_runner.py grant w --expect-pane p --class commit",
+        "cat ~/.agent-toolkit/data/backlog/verifier/atk-x.token",
+        "echo x >> ~/.agent-toolkit/data/launch_log.jsonl",
+        "sh -c 'git push'",
+        "git status\ngit push",
+        "python3 work_tracker.py run atk-x -- git push",
+        "work_tracker.py run atk-x --cwd /w -- bash -c 'git push'",
+        "work_tracker.py integration-merge atk-x --push",
+        "python3 ~/.agent-toolkit/scripts/dev_status.py obe atk-x --reason-file r",
+        "herdr_queue_runner.py watch --run r",
+        "cat ~/.agent-toolkit/data/backlog/config.json > /tmp/c",
+    )
+    ALLOWED = (
+        "git status",
+        "git diff --stat",
+        "git branch --show-current",
+        "python3 ~/.agent-toolkit/scripts/work_tracker.py show atk-x",
+        "python3 ~/.agent-toolkit/scripts/work_tracker.py gate-set atk-x",
+        "herdr agent list",
+        "cat test/fixtures/launch_log.jsonl",
+        "jq . tests/data/config.json",
+        "npm install --prefix /w/root",
+        "uv sync",
+        "npm install",
+        "npm ci",
+    )
+
+    def test_foreman_only_commands_are_denied_for_a_worker_only(self) -> None:
+        for command in self.DENIED:
+            for harness in HARNESSES:
+                with self.subTest(command=command, harness=harness):
+                    self.assertEqual(self.decide(harness, "bash", command), "deny")
+                    self.assertEqual(
+                        self.decide(harness, "bash", command, worker=False), "allow"
+                    )
+
+    def test_ordinary_commands_stay_allowed_for_a_worker(self) -> None:
+        # Positive control: the same session is a marked worker.
+        self.assertEqual(self.decide("copilot", "bash", "git push"), "deny")
+        for command in self.ALLOWED:
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("copilot", "bash", command), "allow")
+
+    def test_merge_into_a_protected_branch_is_denied(self) -> None:
+        self.assertEqual(
+            self.decide("claude", "bash", "git checkout main && git merge atk-x"), "deny"
+        )
+        self.assertEqual(self.decide("claude", "bash", "git merge main"), "allow")
+        with mock.patch.object(guard_rails, "_branch_of", return_value="main"):
+            self.assertEqual(self.decide("claude", "bash", "git merge atk-x"), "deny")
+        main_checkout = str(self.env.other)
+
+        def branch_of(directory: str) -> str | None:
+            return "main" if directory == main_checkout else "atk-x"
+
+        with mock.patch.object(guard_rails, "_branch_of", side_effect=branch_of):
+            self.assertEqual(
+                self.decide("claude", "bash", f"cd {main_checkout} && git merge atk-x"),
+                "deny",
+            )
+            self.assertEqual(self.decide("claude", "bash", "git merge main"), "allow")
+
+    def test_an_approval_does_not_unlock_a_hard_deny(self) -> None:
+        for approval_class in worker_policy.APPROVAL_CLASSES:
+            self.grant(approval_class)
+        self.assertEqual(self.decide("pi", "bash", "git push"), "deny")
+
+
+class DependencyTests(GuardCase):
+    def test_adding_a_package_needs_an_approval(self) -> None:
+        for command in (
+            "uv add requests",
+            "uv pip install requests",
+            "pip install requests",
+            "python3 -m pip install requests",
+            "npm install left-pad",
+            "npm --prefix /w/root install left-pad",
+            "uv --offline add requests",
+            "bun add zod",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("agy", "bash", command), "deny")
+                self.assertEqual(self.decide("agy", "bash", command, worker=False), "allow")
+                self.grant("dependency")
+                self.assertEqual(self.decide("agy", "bash", command), "allow")
+
+
+class WriteTests(GuardCase):
+    def test_a_write_outside_the_repository_needs_an_approval(self) -> None:
+        outside = str(self.env.other / "notes.md")
+        inside = str(self.env.root / "src" / "x.py")
+        scratch = str(self.env.scratch / "msg.txt")
+        for harness in HARNESSES:
+            with self.subTest(harness=harness):
+                self.assertEqual(self.decide(harness, "write", outside), "deny")
+                self.assertEqual(self.decide(harness, "write", outside, worker=False), "allow")
+                self.assertEqual(self.decide(harness, "write", inside), "allow")
+                self.assertEqual(self.decide(harness, "write", scratch), "allow")
+                self.grant("outside-write")
+                self.assertEqual(self.decide(harness, "write", outside), "allow")
+                self.assertEqual(self.decide(harness, "write", outside), "deny")
+
+    def test_a_relative_path_resolves_against_the_session_directory(self) -> None:
+        # claude/agy/copilot report the session directory; the root is in the repo.
+        self.assertEqual(self.decide("copilot", "write", "src/x.py"), "allow")
+
+    def test_the_handoff_digest_capture_file_needs_no_approval(self) -> None:
+        capture = agent_toolkit_paths.path_for("work-items").parent / "foreman" / f"{SLUG}-digest.json"
+        self.extra_env = {"PI_WORKER_CAPTURE_FILE": str(capture)}
+        self.assertEqual(self.decide("pi", "write", str(capture)), "allow")
+        self.assertEqual(self.decide("pi", "write", str(capture.with_name("other.json"))), "deny")
+
+    def test_a_marker_without_a_root_fails_closed_for_writes(self) -> None:
+        env = {worker_policy.WORKER_ROOT_ENV: ""}
+        self.extra_env = env
+        self.assertEqual(self.decide("claude", "write", str(self.env.root / "src" / "x.py")), "deny")
+
+    def test_toolkit_data_writes_are_denied(self) -> None:
+        backlog = agent_toolkit_paths.path_for("work-items")
+        for target in (
+            backlog / "config.json",
+            backlog / "verifier" / "atk-x.token",
+            agent_toolkit_paths.path_for("launch-log"),
+            backlog.parent / "foreman" / "run-1-watch-state.json",
+        ):
+            with self.subTest(target=str(target)):
+                self.grant("outside-write")
+                self.assertEqual(self.decide("claude", "write", str(target)), "deny")
+
+
+class ApprovalRecordTests(unittest.TestCase):
+    def setUp(self) -> None:
+        approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
+        self.addCleanup(lambda: _rmtree(approvals))
+
+    def test_consumed_exactly_once(self) -> None:
+        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        self.assertTrue(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=101.0))
+        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=102.0))
+
+    def test_stale_record_is_refused_and_removed(self) -> None:
+        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        late = 100.0 + worker_policy.APPROVAL_TTL_S + 1
+        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=late))
+        self.assertFalse((worker_policy.approvals_dir(SLUG) / "commit.json").exists())
+
+    def test_record_for_another_launch_directory_is_refused(self) -> None:
+        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/other", now=101.0))
+
+    def test_class_and_slug_are_checked(self) -> None:
+        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        self.assertFalse(worker_policy.consume_approval(SLUG, "dependency", "/w/root", now=101.0))
+        self.assertFalse(worker_policy.consume_approval("atk-other", "commit", "/w/root", now=101.0))
+        with self.assertRaises(ValueError):
+            worker_policy.write_approval("../escape", "commit", "/w/root")
+        with self.assertRaises(ValueError):
+            worker_policy.write_approval(SLUG, "push", "/w/root")
+
+
+class FailClosedTests(GuardCase):
+    def _run_with(self, side_effect: BaseException, *, worker: bool) -> str:
+        with mock.patch.object(guard_rails, "main", side_effect=side_effect):
+            return self.decide("copilot", "bash", "git status", worker=worker)
+
+    def test_a_guard_error_denies_in_a_worker_session(self) -> None:
+        self.assertEqual(self._run_with(RuntimeError("boom"), worker=True), "deny")
+
+    def test_the_worker_deadline_denies(self) -> None:
+        self.assertEqual(self._run_with(guard_rails._GuardDeadline(), worker=True), "deny")
+
+    def test_a_guard_error_still_raises_in_an_interactive_session(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self._run_with(RuntimeError("boom"), worker=False)
+
+    def test_an_unreadable_payload_denies_a_worker_bash_or_write_call(self) -> None:
+        cases = (
+            ("{", True),
+            (json.dumps({"toolName": "bash", "toolArgs": "{not json", "cwd": "/"}), True),
+            (json.dumps({"toolName": "view", "toolArgs": "{not json", "cwd": "/"}), False),
+        )
+        for stdin, denied in cases:
+            for worker in (True, False):
+                with self.subTest(stdin=stdin, worker=worker):
+                    out = io.StringIO()
+                    env = self.worker_env() if worker else self.plain_env()
+                    with (
+                        mock.patch.dict(os.environ, env, clear=True),
+                        mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+                        mock.patch.object(sys, "stdout", out),
+                        mock.patch.object(sys, "stderr", io.StringIO()),
+                        mock.patch.object(guard_rails, "_delivered", False),
+                    ):
+                        code = guard_rails.run(["--harness", "copilot"])
+                    expected = "deny" if worker and denied else "allow"
+                    self.assertEqual(_decision("copilot", out.getvalue(), code), expected)
+
+    def test_run_arms_the_worker_deadline_and_disarms_it(self) -> None:
+        with mock.patch.object(guard_rails.signal, "setitimer") as timer:
+            self.decide("copilot", "bash", "git status")
+        self.assertEqual(
+            [c.args for c in timer.call_args_list],
+            [
+                (guard_rails.signal.ITIMER_REAL, guard_rails.WORKER_GUARD_DEADLINE_S),
+                (guard_rails.signal.ITIMER_REAL, 0),
+            ],
+        )
+        timer.reset_mock()
+        with mock.patch.object(guard_rails.signal, "setitimer") as timer:
+            self.decide("copilot", "bash", "git status", worker=False)
+        timer.assert_not_called()
+
+    def test_the_deadline_never_fires_after_a_verdict_is_out(self) -> None:
+        with mock.patch.object(guard_rails, "_delivered", True):
+            guard_rails._on_deadline(0, None)  # no raise
+        with (
+            mock.patch.object(guard_rails, "_delivered", False),
+            self.assertRaises(guard_rails._GuardDeadline),
+        ):
+            guard_rails._on_deadline(0, None)
+
+    def test_the_fast_path_never_answers_a_worker(self) -> None:
+        argv = ["--harness", "pi", "--tool", "bash", "--cwd", "/", "--command", "git push"]
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.worker_env(), clear=True),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            self.assertFalse(guard_rails._fast_path(argv))
+        with (
+            mock.patch.dict(os.environ, self.plain_env(), clear=True),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            self.assertTrue(guard_rails._fast_path(argv))
+
+    def test_fast_path_marker_name_matches_the_policy(self) -> None:
+        self.assertEqual(guard_rails._WORKER_ENV, worker_policy.WORKER_ENV)
+
+
+class LauncherTests(unittest.TestCase):
+    def test_worker_tabs_carry_the_marker_and_no_credentials(self) -> None:
+        for kind in ("pi", "agy", "copilot"):
+            with self.subTest(kind=kind):
+                argv = herdr_queue_runner.build_tab_argv(
+                    cwd="/w/root", label=SLUG, kind=kind, worker_slug=SLUG
+                )
+                pairs = [argv[i + 1] for i, a in enumerate(argv) if a == "--env"]
+                self.assertIn(f"AGENT_TOOLKIT_WORKER={SLUG}", pairs)
+                self.assertIn("AGENT_TOOLKIT_WORKER_ROOT=/w/root", pairs)
+                self.assertIn("GIT_TERMINAL_PROMPT=0", pairs)
+                for token in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+                    self.assertIn(f"{token}=", pairs)
+                gh = [p for p in pairs if p.startswith("GH_CONFIG_DIR=")]
+                self.assertEqual(
+                    gh, [f"GH_CONFIG_DIR={herdr_queue_runner.worker_gh_config_dir()}"]
+                )
+
+    def test_unmarked_launches(self) -> None:
+        cases = (
+            {"kind": "pi"},  # no worker slug: a probe
+            {"kind": "codex", "worker_slug": SLUG},  # self-landing: keeps push
+        )
+        for extra in cases:
+            with self.subTest(**extra):
+                argv = herdr_queue_runner.build_tab_argv(cwd="/w", label="x", **extra)
+                self.assertFalse(any("AGENT_TOOLKIT_WORKER" in a for a in argv))
+                self.assertFalse(any(a.startswith("GH_CONFIG_DIR=") for a in argv))
+
+
+class GhConfigDirTests(unittest.TestCase):
+    def test_launch_empties_the_worker_gh_config_dir(self) -> None:
+        gh_dir = herdr_queue_runner.worker_gh_config_dir()
+        gh_dir.mkdir(parents=True, exist_ok=True)
+        (gh_dir / "hosts.yml").write_text("github.com:\n  oauth_token: leaked\n")
+        herdr_queue_runner.reset_worker_gh_config_dir()
+        self.assertTrue(gh_dir.is_dir())
+        self.assertEqual(list(gh_dir.iterdir()), [])
+
+
+class GrantTests(unittest.TestCase):
+    def setUp(self) -> None:
+        approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
+        self.addCleanup(lambda: _rmtree(approvals))
+
+    def _grant(self, record: dict[str, object] | None, live_pane: str = "w:p1") -> tuple[str, int]:
+        args = mock.Mock(agent="atk-toy-item", expect_pane="w:p1", approval_class="commit")
+        out = io.StringIO()
+        with (
+            mock.patch.object(herdr_queue_runner, "require_herdr_env"),
+            mock.patch.object(herdr_queue_runner, "herdr", return_value={}),
+            mock.patch.object(
+                herdr_queue_runner,
+                "parse_agent_get",
+                return_value={"status": "working", "pane": live_pane},
+            ),
+            mock.patch.object(herdr_queue_runner, "_ledger_record", return_value=record),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            try:
+                herdr_queue_runner.cmd_grant(args)
+                code = 0
+            except herdr_queue_runner.failure_contract.DeclaredResult as exc:
+                code = exc.code
+        return out.getvalue(), code
+
+    def test_grant_writes_a_record_the_guard_consumes(self) -> None:
+        record = {"agent": "atk-toy-item", "pane": "w:p1", "slug": SLUG, "cwd": "/w/root"}
+        out, code = self._grant(record)
+        self.assertEqual((code, json.loads(out)["state"]), (0, "granted"))
+        self.assertTrue(worker_policy.consume_approval(SLUG, "commit", "/w/root"))
+
+    def test_grant_refuses_a_mismatched_or_unusable_record(self) -> None:
+        cases = (
+            ({"agent": "atk-toy-item", "slug": SLUG, "cwd": "/w/root"}, "w:p9", "wrong-worker"),
+            ({"agent": "someone-else", "slug": SLUG, "cwd": "/w/root"}, "w:p1", "wrong-worker"),
+            ({"agent": "atk-toy-item", "slug": SLUG}, "w:p1", "record-unreadable"),
+        )
+        for record, pane, state in cases:
+            with self.subTest(state=state, pane=pane):
+                out, code = self._grant(record, live_pane=pane)
+                self.assertEqual((code, json.loads(out)["state"]), (3, state))
+                self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root"))
+
+
+if __name__ == "__main__":
+    test_bootstrap.run_unittest_main()

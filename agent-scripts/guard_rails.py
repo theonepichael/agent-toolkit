@@ -78,6 +78,18 @@ In the live-checkout rule, a deliberate rebinding of a mktemp-assigned
 variable in a way the raw-command text check does not see (eval, a function,
 a sourced file) is not caught; the git hook remains the backstop.
 
+Foreman worker sessions: when the launcher's ``AGENT_TOOLKIT_WORKER`` marker
+is in the environment, a call the rules above allow also goes through the
+worker policy in ``worker_policy.py``: foreman-only actions (push, merge into
+the default branch, branch and worktree removal, tracker lifecycle commands,
+driving other panes, toolkit data files) are denied, and approval-tier actions
+(each ``git commit``, a dependency install, a write outside the worker's
+repository) are allowed only by consuming a one-shot approval the foreman
+wrote with ``herdr_queue_runner.py grant``. A worker session skips the fast
+path and fails closed: an error, or no verdict within
+``WORKER_GUARD_DEADLINE_S``, denies the call. Interactive sessions are
+unchanged.
+
 Usage:
     guard_rails.py --harness claude|agy|copilot        read stdin, write that harness's verdict
     guard_rails.py --harness pi --tool T --cwd D --path P
@@ -107,6 +119,9 @@ Environment
   GUARD_RAILS_OFF=1    disable every rule
   GUARD_RAILS_NO_FAST_PATH=1
                        force the full path; diagnostic/testing
+  AGENT_TOOLKIT_WORKER=<slug>, AGENT_TOOLKIT_WORKER_ROOT=<dir>
+                       set by herdr_queue_runner.py launch on a worker's tab:
+                       apply the worker policy and fail closed
   GUARD_RAILS_STORE    path to an alternate backlog store, for exercising the
                        guard against a throwaway store. Resolved by
                        backlog_claim_lookup.backlog_items_path() -- that
@@ -250,6 +265,9 @@ _BASH_TRIGGERS = (
     "switch",
     "data/question-answers",
 )
+# worker_policy.WORKER_ENV, spelled here because the fast path runs before
+# that module's imports; test_worker_policy pins the two together.
+_WORKER_ENV = "AGENT_TOOLKIT_WORKER"
 _NEUTRAL_ALLOW = json.dumps({"decision": "allow", "reason": ""})
 _HARNESS_ALLOW = {
     "claude": json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse"}}),
@@ -399,6 +417,10 @@ def _fast_decide(
     """Return (stdout line, audit record) for a call the fast path can
     answer, or None to fall through. Writes nothing."""
     off = os.environ.get("GUARD_RAILS_OFF") == "1"
+    if not off and os.environ.get(_WORKER_ENV, "").strip():
+        # A worker session's Bash calls go through the worker policy, which
+        # matches far more than the triggers above; never short-cut them.
+        return None
     if raw is None:  # neutral bash form, already shape-checked by the caller
         if argv[0] == "--harness":  # --harness pi --tool bash --cwd D --command C
             harness, cwd, command = argv[1], argv[5], argv[7]
@@ -524,7 +546,9 @@ if __name__ == "__main__" and _fast_path(sys.argv[1:]):
 # The imports below run only when the fast path fell through (or on import),
 # which is the point: see the fast path comment above.
 import argparse
+import contextlib
 import shlex
+import signal
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -532,6 +556,7 @@ from pathlib import Path
 import agent_toolkit_paths
 import cli_common
 import migration_lock
+import worker_policy
 from backlog_claim_lookup import BacklogClaimLookup, ClaimInfo, LocalClaimLookup
 from worktree_provenance import read_marker, worktree_points_at_item
 
@@ -1873,6 +1898,15 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
     the backlog store here and must not be mutated."""
     if os.environ.get("GUARD_RAILS_OFF") == "1":
         return Verdict("allow", rule="GUARD_RAILS_OFF")
+    verdict = _evaluate_shared(req, claims)
+    slug = worker_policy.worker_slug()
+    if slug is None or verdict.decision == "deny":
+        return verdict
+    return _evaluate_worker(req, slug) or verdict
+
+
+def _evaluate_shared(req: Request, claims: BacklogClaimLookup) -> Verdict:
+    """The rules every session gets; see :func:`evaluate`."""
     if req.tool == "bash":
         return evaluate_bash_override(req.command, req.cwd)
     if req.tool == "write":
@@ -1896,6 +1930,71 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
         elif verdict.rule and first_ruled_allow is None:
             first_ruled_allow = verdict
     return first_warn or first_ruled_allow or Verdict("allow")
+
+
+def _branch_of(directory: str) -> str | None:
+    info = repo_info(directory)
+    return info.branch if info is not None else None
+
+
+def _worker_bash_matches(command: str, cwd: str) -> list[worker_policy.Match]:
+    """Worker-policy hits in ``command`` and in any ``bash -c`` it nests."""
+    tokens = worker_policy.shell_tokens(_strip_heredoc_bodies(command))
+    matches = worker_policy.classify_tokens(tokens, cwd, _branch_of)
+    for i in range(len(tokens)):
+        nested = _nested_shell_command(tokens, i)
+        if nested is not None:
+            matches += _worker_bash_matches(nested, cwd)
+    return matches
+
+
+def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
+    """The foreman-worker policy (see ``worker_policy``) for a session the
+    launcher marked as a worker: a hard deny, or an approval-tier call that
+    is allowed only by consuming one foreman approval. None when the policy
+    has nothing to say, so the shared verdict stands."""
+    matches: list[worker_policy.Match] = []
+    if req.tool == "bash":
+        data = worker_policy.classify_data_command(req.command)
+        if data is not None:
+            matches.append(data)
+        matches += _worker_bash_matches(req.command, req.cwd)
+    elif req.tool == "write":
+        root = worker_policy.worker_root()
+        for path in req.paths or (req.path,):
+            if not path:
+                continue
+            path = os.path.expanduser(path)
+            if not os.path.isabs(path) and os.path.isabs(req.cwd):
+                path = os.path.join(req.cwd, path)
+            hit = worker_policy.classify_write(
+                os.path.abspath(path), root, common_dir_of
+            )
+            if hit is not None:
+                matches.append(hit)
+    for match in matches:
+        if match.tier == "deny":
+            return Verdict("deny", match.reason, rule=match.rule)
+    approvals = matches  # every remaining hit is approval-tier
+    if not approvals:
+        return None
+    if len(approvals) > 1 and req.tool == "bash":
+        return Verdict(
+            "deny",
+            "This command holds more than one approval-tier action ("
+            + ", ".join(m.rule for m in approvals)
+            + "); each needs its own foreman approval. Run them one at a time. "
+            + worker_policy.ASK_FOREMAN,
+            rule="worker-approval-multiple",
+        )
+    approval_class = approvals[0].rule
+    if worker_policy.consume_approval(
+        slug, approval_class, worker_policy.worker_root()
+    ):
+        return Verdict("allow", rule=f"worker-approval-used-{approval_class}")
+    return Verdict(
+        "deny", approvals[0].reason, rule=f"worker-approval-needed-{approval_class}"
+    )
 
 
 def _evaluate_write(req: Request, claims: BacklogClaimLookup) -> Verdict:
@@ -2075,6 +2174,22 @@ def _audit_verdict(harness: str, req: Request | None, verdict: Verdict) -> None:
     )
 
 
+def _unreadable_guarded_call(harness: str, payload: object) -> bool:
+    """Whether a payload :func:`parse_payload` refused is one the guard acts
+    on: unparseable JSON, or a Bash or write-family tool whose arguments it
+    could not read. Any other tool is no business of the guard's."""
+    if not isinstance(payload, dict):
+        return True
+    if harness == "claude":
+        name = payload.get("tool_name")
+    elif harness == "agy":
+        call = payload.get("toolCall")
+        name = call.get("name") if isinstance(call, dict) else None
+    else:
+        name = payload.get("toolName")
+    return tool_family(name) in ("bash", "write")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="pre-tool guard shared by every harness",
@@ -2131,7 +2246,7 @@ def main(argv: list[str] | None = None) -> int:
                 out, code = render(stdin_harness, verdict)
                 if stdin_harness == "copilot" and verdict.reason:
                     print(verdict.reason, file=sys.stderr)
-                print(out)
+                _emit(out)
                 _audit_verdict(stdin_harness, None, verdict)
                 return code
             req = Request(
@@ -2141,7 +2256,7 @@ def main(argv: list[str] | None = None) -> int:
                 command=args.command or "",
             )
             out, code = render(None, verdict)
-            print(out)
+            _emit(out)
             _audit_verdict(neutral_harness, req, verdict)
             return code
         claims = LocalClaimLookup()
@@ -2153,9 +2268,23 @@ def main(argv: list[str] | None = None) -> int:
             payload = None
         req = parse_payload(stdin_harness, payload) if payload is not None else None
         if req is None:
-            out, code = render(stdin_harness, Verdict("allow"))
-            print(out)
-            _audit_verdict(stdin_harness, None, Verdict("allow"))
+            unread = Verdict("allow")
+            if (
+                not off
+                and worker_policy.worker_slug() is not None
+                and _unreadable_guarded_call(stdin_harness, payload)
+            ):
+                unread = Verdict(
+                    "deny",
+                    "guard-rails could not read this tool call; a worker session "
+                    "fails closed. Report this to the foreman.",
+                    rule="worker-guard-error",
+                )
+            out, code = render(stdin_harness, unread)
+            if stdin_harness == "copilot" and unread.reason:
+                print(unread.reason, file=sys.stderr)
+            _emit(out)
+            _audit_verdict(stdin_harness, None, unread)
             return code
         if not off and stdin_harness in ("agy", "copilot") and req.tool == "bash":
             destructive = evaluate_bash_destructive(req.command)
@@ -2163,7 +2292,7 @@ def main(argv: list[str] | None = None) -> int:
                 out, code = render(stdin_harness, destructive)
                 if stdin_harness == "copilot" and destructive.reason:
                     print(destructive.reason, file=sys.stderr)
-                print(out)
+                _emit(out)
                 _audit_verdict(stdin_harness, req, destructive)
                 return code
         verdict = evaluate(req, claims)
@@ -2174,7 +2303,7 @@ def main(argv: list[str] | None = None) -> int:
         out, code = render(stdin_harness, verdict)
         if stdin_harness == "copilot" and verdict.reason:
             print(verdict.reason, file=sys.stderr)
-        print(out)
+        _emit(out)
         _audit_verdict(stdin_harness, req, verdict)
         return code
 
@@ -2186,10 +2315,80 @@ def main(argv: list[str] | None = None) -> int:
     )
     verdict = evaluate(req, claims)
     out, code = render(None, verdict)
-    print(out)
+    _emit(out)
     _audit_verdict(neutral_harness, req, verdict)
     return code
 
 
+# Set once a verdict line is on stdout: the worker deadline below must never
+# print a second one.
+_delivered = False
+
+WORKER_GUARD_DEADLINE_S = 7.0
+"""A worker session's own deadline, under the 10 s hook timeouts agy and
+Copilot give this script, so a hung check denies instead of timing out."""
+
+
+def _emit(out: str) -> None:
+    global _delivered
+    print(out)
+    sys.stdout.flush()
+    _delivered = True
+
+
+class _GuardDeadline(Exception):
+    pass
+
+
+def _on_deadline(signum: int, frame: object) -> None:
+    if not _delivered:
+        raise _GuardDeadline
+
+
+def _fail_closed(argv: list[str], reason: str) -> int:
+    """Deliver a deny in the calling harness's shape when a worker session's
+    guard cannot reach a verdict."""
+    harness = None
+    if "--harness" in argv:
+        at = argv.index("--harness")
+        named = argv[at + 1] if at + 1 < len(argv) else None
+        harness = named if named in _HARNESS_ALLOW else None
+    verdict = Verdict(
+        "deny",
+        f"guard-rails could not decide ({reason}); a worker session fails "
+        "closed. Report this to the foreman.",
+        rule="worker-guard-error",
+    )
+    out, code = render(harness, verdict)
+    if harness == "copilot":
+        print(verdict.reason, file=sys.stderr)
+    _emit(out)
+    with contextlib.suppress(Exception):
+        _audit_verdict(harness or "", None, verdict)
+    return code
+
+
+def run(argv: list[str] | None = None) -> int:
+    """:func:`main`, failing closed in a worker session: an error or the
+    worker deadline denies the call there. Interactive sessions keep failing
+    open (an error there is a crash the harness reads as no verdict)."""
+    argv = sys.argv[1:] if argv is None else argv
+    if worker_policy.worker_slug() is None or os.environ.get("GUARD_RAILS_OFF") == "1":
+        return main(argv)
+    previous = signal.signal(signal.SIGALRM, _on_deadline)
+    signal.setitimer(signal.ITIMER_REAL, WORKER_GUARD_DEADLINE_S)
+    try:
+        return main(argv)
+    except _GuardDeadline:
+        return _fail_closed(argv, f"no verdict within {WORKER_GUARD_DEADLINE_S:g} s")
+    except Exception as exc:  # noqa: BLE001 -- any failure must deny here
+        if _delivered:
+            raise
+        return _fail_closed(argv, f"{type(exc).__name__}: {exc}")
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())

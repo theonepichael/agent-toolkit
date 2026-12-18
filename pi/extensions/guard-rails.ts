@@ -34,6 +34,29 @@ export function isUnattended(): boolean {
   return process.env.PI_AGENT_UNATTENDED === "1";
 }
 
+/**
+ * True in a foreman worker session: herdr_queue_runner.py launch sets
+ * `AGENT_TOOLKIT_WORKER=<slug>` on the worker's tab. guard_rails.py then
+ * applies the worker policy (agent-scripts/worker_policy.py), and a shared
+ * guard that cannot answer here blocks instead of allowing: a worker's
+ * guard failing open would hand it every foreman-only action.
+ */
+export function isWorkerSession(): boolean {
+  return (process.env.AGENT_TOOLKIT_WORKER ?? "").trim() !== "";
+}
+
+/**
+ * What a shared guard call that produced no verdict resolves to: null (allow)
+ * in an interactive session, a deny in a worker session.
+ */
+function noVerdict(why: string): SharedVerdict | null {
+  if (!isWorkerSession()) return null;
+  return {
+    decision: "deny",
+    reason: `guard-rails could not decide (${why}); a worker session fails closed. Report this to the foreman.`,
+  };
+}
+
 /** Read-only view of the gate, so a caller (or a test) can confirm its state. */
 export function isGuardRailsEnabled(): boolean {
   return enabled;
@@ -192,68 +215,38 @@ async function currentGitBranch(pi: ExtensionAPI, cwd: string): Promise<string |
 // evaluate_bash_override's docstring in guard_rails.py.
 type SharedVerdict = { decision: "allow" | "deny" | "warn"; reason?: string };
 
-async function sharedGuard(
-  pi: ExtensionAPI,
-  tool: string,
-  filePath: string,
-): Promise<SharedVerdict | null> {
+async function runSharedGuard(pi: ExtensionAPI, flags: string[]): Promise<SharedVerdict | null> {
   try {
     const result = await pi.exec(
       "python3",
-      [
-        `${process.env.HOME}/.agent-toolkit/scripts/guard_rails.py`,
-        "--harness",
-        "pi",
-        "--tool",
-        tool,
-        "--cwd",
-        path.dirname(filePath),
-        "--path",
-        filePath,
-      ],
+      [`${process.env.HOME}/.agent-toolkit/scripts/guard_rails.py`, "--harness", "pi", ...flags],
       { timeout: 5000 },
     );
-    if (result.code !== 0) return null;
-    return JSON.parse(result.stdout) as SharedVerdict;
-  } catch {
-    // Fail open: a guard that cannot answer must not block the loop.
-    return null;
+    if (result.code !== 0) return noVerdict(`guard exited ${result.code}`);
+    const verdict = JSON.parse(result.stdout) as Partial<SharedVerdict> | null;
+    const decision = verdict?.decision;
+    if (decision !== "allow" && decision !== "deny" && decision !== "warn") {
+      return noVerdict("guard returned no decision");
+    }
+    return verdict as SharedVerdict;
+  } catch (err) {
+    // Fail open in an interactive session: a guard that cannot answer must
+    // not block the loop. A worker session fails closed instead.
+    return noVerdict(err instanceof Error ? err.message : "guard error");
   }
+}
+
+function sharedGuard(pi: ExtensionAPI, tool: string, filePath: string) {
+  return runSharedGuard(pi, ["--tool", tool, "--cwd", path.dirname(filePath), "--path", filePath]);
 }
 
 // Bash-family companion check (core.hooksPath override/redirect, --no-verify,
 // direct .git/config writes) -- see agent-scripts/guard_rails.py's module
 // docstring for the full rule. The hook-defeat checks fire only on a
-// protected branch; the question-answers command deny fires everywhere.
-// Elsewhere guard_rails.py itself allows without even needing the
-// git-commit blocking logic above, since the two checks are independent.
-async function sharedBashGuard(
-  pi: ExtensionAPI,
-  cwd: string,
-  command: string,
-): Promise<SharedVerdict | null> {
-  try {
-    const result = await pi.exec(
-      "python3",
-      [
-        `${process.env.HOME}/.agent-toolkit/scripts/guard_rails.py`,
-        "--harness",
-        "pi",
-        "--tool",
-        "bash",
-        "--cwd",
-        cwd,
-        "--command",
-        command,
-      ],
-      { timeout: 5000 },
-    );
-    if (result.code !== 0) return null;
-    return JSON.parse(result.stdout) as SharedVerdict;
-  } catch {
-    // Fail open: a guard that cannot answer must not block the loop.
-    return null;
-  }
+// protected branch; the question-answers command deny fires everywhere; the
+// worker policy fires in a foreman worker session.
+function sharedBashGuard(pi: ExtensionAPI, cwd: string, command: string) {
+  return runSharedGuard(pi, ["--tool", "bash", "--cwd", cwd, "--command", command]);
 }
 
 export default function (pi: ExtensionAPI) {

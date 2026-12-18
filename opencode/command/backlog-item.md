@@ -267,6 +267,21 @@ Delegate to the `review-diff` skill via opencode's native skill tool (`skill({ n
 ## 11. Land
 Delegate to the `land` skill via opencode's native skill tool (`skill({ name: "land" })`) with this item's worktree path and slug. It owns the commit gate (showing step 10's report), the merge/push/cleanup gate, and the close (`review` then `approve`, with `gate-pass` evidence when the item has a gate). Each of its gates stops for the user. Don't commit, merge, or close the item outside it.
 
+## Foreman worker sessions
+
+When `AGENT_TOOLKIT_WORKER` is set, you are a foreman worker, with or without
+`--handoff`, and your guard enforces the worker policy. Foreman-only actions
+(push, merging into the default branch, deleting branches or worktrees,
+tracker lifecycle and acceptance commands, driving other panes, toolkit data
+files) are refused outright: do not retry or work around them. After the
+commit, stop before `land`'s merge/push/cleanup gate and leave landing to the
+foreman, as `--handoff` does. Each `git commit`, dependency install and write
+outside the repository is refused until the foreman approves that one action.
+When one is denied — under Copilot the denial reads only "Denied by
+preToolUse hook" — ask the foreman with your question tool, naming the exact
+command, and after an affirmative answer retry the same command once. One
+approval covers one action, so ask again for the next one.
+
 ## `--handoff`
 
 Valid only as `/backlog-item --auto <slug> --handoff`: one named item, with no
@@ -293,7 +308,8 @@ output. Write no file when nothing was queued: an absent file already means
 when it goes out never reaches the foreman.
 
 Leave the branch unmerged for the foreman to land (rebase, merge, push,
-close). Without `--handoff`, behaviour is unchanged.
+close). Without `--handoff`, behaviour is unchanged, except that a foreman
+worker still stops as "Foreman worker sessions" says.
 
 ---
 

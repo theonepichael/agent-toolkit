@@ -106,12 +106,14 @@ def test_the_guard_script_is_stdlib_only() -> None:
     ]
     allowed = {
         "argparse",
+        "contextlib",
         "datetime",
         "io",
         "json",
         "os",
         "re",
         "shlex",
+        "signal",
         "subprocess",
         "sys",
         "dataclasses",
@@ -121,5 +123,6 @@ def test_the_guard_script_is_stdlib_only() -> None:
         "migration_lock",
         "backlog_claim_lookup",
         "worktree_provenance",
+        "worker_policy",
     }
     assert set(imports) <= allowed, set(imports) - allowed

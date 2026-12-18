@@ -96,6 +96,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`work_tracker_storage.py`](#agentscriptsworktrackerstoragepy) | Backlog persistence, lock coordination, and journal primitives. |
 | [`work_tracker_types.py`](#agentscriptsworktrackertypespy) | Backlog data model — the on-disk shapes shared across the work_tracker stack. |
 | [`worker_invariant_audit.py`](#agentscriptsworkerinvariantauditpy) | worker_invariant_audit.py — read-only audit of real pi worker runs. |
+| [`worker_policy.py`](#agentscriptsworkerpolicypy) | Foreman-worker capability policy: what an unattended worker may not do, and what it may do once per foreman approval. |
 | [`worker_run_metrics.py`](#agentscriptsworkerrunmetricspy) | worker_run_metrics.py — read-only worker-run metrics report. |
 | [`worktree.py`](#agentscriptsworktreepy) | worktree.py — automated worktree creation and dependency bootstrapping. |
 | [`worktree_provenance.py`](#agentscriptsworktreeprovenancepy) | Per-worktree backlog provenance: one explicit marker, shared predicates. |
@@ -212,7 +213,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_validate.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_validate.py`, `test/test_worker_policy.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -1078,7 +1079,7 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `--verbose/-v`
 - Environment: `GUARD_RAILS_LIVE_REPO`, `GUARD_RAILS_NO_FAST_PATH`, `GUARD_RAILS_OFF`
 - Explicit exit codes: `0`
-- Depends on: `agent_toolkit_paths.py`, `backlog_claim_lookup.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
+- Depends on: `agent_toolkit_paths.py`, `backlog_claim_lookup.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worker_policy.py`, `worktree_provenance.py`
 - Public classes:
   - `class Request` — A normalized tool call: what family, from where, against which path (write-family) or command (bash-family).
   - `class Verdict`
@@ -1096,7 +1097,8 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `parse_payload(harness: str, payload: object) -> Request | None` — Normalize a harness's native hook payload.
   - `render(harness: str | None, verdict: Verdict) -> tuple[str, int]` — Shape a verdict into the harness's own reply.
   - `build_parser() -> argparse.ArgumentParser`
-- Tested by: `test/test_guard_rails.py`, `test/test_guard_rails_agy_bash.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_fast_path.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_migration_lock_adoption.py`
+  - `run(argv: list[str] | None = None) -> int` — :func:`main`, failing closed in a worker session: an error or the worker deadline denies the call there.
+- Tested by: `test/test_guard_rails.py`, `test/test_guard_rails_agy_bash.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_fast_path.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/guard_rails_report.py`
 
@@ -1295,6 +1297,10 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
     - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
+  - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS>` — grant a marked worker one approval-tier action (commit, dependency or outside-write); exit 3 on wrong-worker or record-unreadable
+    - `agent` — the worker's herdr agent name
+    - `--expect-pane` — the pane this worker runs in (required)
+    - `--class` — the approval-tier action to allow once (choices computed at runtime; required)
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when agy's transcript cannot be read
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -1318,7 +1324,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
 - Explicit exit codes: `1`, `2`
 - Failure states: `herdr-drift`, `herdr-refused`, `interrupted`, `invalid`, `item-state`, `live-tab`, `precondition`, `probe-failed`, `prompt-unconfirmed`, `store-unreadable`, `unclassified`, `usage`, `watch-locked`, `watch-refused`, `wrong-target`
-- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `ci_status.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worker_run_metrics.py`, `worktree.py`
+- Depends on: `agent_toolkit_paths.py`, `agy_workspace_trust.py`, `analyze_sessions.py`, `ci_status.py`, `cli_common.py`, `failure_contract.py`, `foreman_authority.py`, `foreman_queue.py`, `guard_rails.py`, `llm_backends.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `work_tracker_types.py`, `worker_policy.py`, `worker_run_metrics.py`, `worktree.py`
 - Exceptions:
   - `class RefusedError(RuntimeError)` — A launch that must not proceed, with a reason fit to show the user.
   - `class AnswerOutcome(Exception)` — A needs_manual / submitted_unconfirmed outcome, carrying its exit code.
@@ -1330,6 +1336,9 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `class OutcomeState(StrEnum)` — States a ``herdr_queue_runner`` ``answer``/``handoff`` JSON outcome can carry.
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
+  - `worker_gh_config_dir() -> Path` — An empty ``GH_CONFIG_DIR`` for worker tabs, so ``gh`` and the ``gh auth git-credential`` push helper find no hosts.
+  - `reset_worker_gh_config_dir() -> None` — Recreate the worker ``GH_CONFIG_DIR`` empty, so a ``hosts.yml`` left in it by an earlier session never reaches the next worker.
+  - `worker_env_pairs(slug: str, cwd: str) -> list[str]` — The env pairs that mark a worker tab for the guard's worker policy and strip its gh and push credentials (see ``worker_policy``).
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.
   - `foreman_capture_env(slug: str) -> str` — The env pair that points a handoff worker at its capture file.
   - `launch_log_file() -> Path` — The launch ledger: one JSONL record per completed launch.
@@ -1338,7 +1347,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `resolve_launch_target(args: argparse.Namespace) -> None` — Fill ``args.kind`` and ``args.model`` from the per-machine defaults.
   - `check_launchable(*, slug: str) -> None` — Refuse a launch for an item no worker may take, or no item at all.
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
-  - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
+  - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None, worker_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.
   - `build_tab_list_argv() -> list[str]` — `herdr tab list` argv.
   - `build_agent_list_argv() -> list[str]` — `herdr agent list` argv.
@@ -1389,8 +1398,8 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
   - `build_run_status(run: str) -> dict[str, object]` — The run's live state as the JSON object ``run-status`` prints.
   - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
-- Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_run_metrics.py`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
+- Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_policy.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
 
@@ -2426,6 +2435,32 @@ worker_invariant_audit.py — read-only audit of real pi worker runs.
   - `audit(sessions: list[WorkerSession], launches: dict[str, worker_run_metrics.Launch], git: GitRunner, *, allowed: tuple[Path, ...], scratch: tuple[Path, ...], review_roots: tuple[Path, ...] = ()) -> dict[str, CheckResult]` — Run all four checks over ``sessions``; one aggregate result per invariant.
   - `build_parser() -> argparse.ArgumentParser`
 - Tested by: `test/test_worker_invariant_audit.py`
+
+### `agent-scripts/worker_policy.py`
+
+Foreman-worker capability policy: what an unattended worker may not do, and what it may do once per foreman approval.
+
+- Installed at: `~/.agent-toolkit/scripts/worker_policy.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI: none (library module).
+- Environment: `PI_WORKER_CAPTURE_FILE`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`
+- Public classes:
+  - `class Match` — One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it for the audit trail; for an approval, ``rule`` is the approval class.
+- Public functions:
+  - `worker_slug(env: dict[str, str] | None = None) -> str | None` — The worker marker's slug, or None in a session the launcher did not mark.
+  - `worker_root(env: dict[str, str] | None = None) -> str | None` — The worker's launch directory from the launcher's env, or None.
+  - `shell_tokens(command: str) -> list[str]` — Shell words and control operators, keeping a newline as a command separator (a backslash-newline continues the line, as in the shell).
+  - `simple_commands(tokens: list[str]) -> list[list[str]]` — Split shell tokens into simple commands' argv lists, dropping redirect targets, leading ``VAR=value`` assignments and plain wrappers (``env``, ``command``, ``nohup``...).
+  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False) -> Match | None` — The policy hit for one simple command's argv, or None.
+  - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
+  - `denied_data_reason(path: str) -> str | None` — Why a write to ``path`` (already absolute) is a protected toolkit data file, or None.
+  - `classify_data_command(command: str) -> Match | None` — A deny for a Bash command naming a protected toolkit data file.
+  - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write-family call to ``path`` (absolute).
+  - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
+  - `write_approval(slug: str, approval_class: str, root: str, *, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``, bound to the worker's launch directory ``root``; replaces an unused one of the same class.
+  - `consume_approval(slug: str, approval_class: str, root: str | None, *, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.
+- Tested by: `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/worker_run_metrics.py`
 

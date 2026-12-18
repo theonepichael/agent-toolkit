@@ -557,6 +557,19 @@ is available — no launch output or an older runner's result without the field
 — do not guess the transport: ask the operator (step 7), or in an unattended
 run park and report it per step 9.
 
+A pi, agy or Copilot worker this runner launched carries the worker-policy
+marker. Its guard refuses foreman-only actions (push, merges into the default
+branch, branch and worktree removal, tracker lifecycle commands, driving other
+panes) and allows each `git commit`, dependency install and write outside its
+repository only against a one-shot approval. `commit_approval` therefore
+starts with `herdr_queue_runner.py grant <agent> --expect-pane <pane> --class
+commit`: run it before the answer, or the worker's commit is denied. When a
+worker asks to approve a dependency install or an outside write, review the
+exact command first, then grant `--class dependency` or `--class
+outside-write` the same way and answer. Read the `grant` outcome's `state` per
+`grant --help`. Each grant expires unused after 30 minutes. A worker launched
+before the marker existed carries none and is unaffected.
+
 For pi, `answer` hands the decision to the worker's question tool as data: the
 tool takes it and logs a result attributed to the foreman. When the tool does
 not take it within `--channel-timeout-s` (a worker started before the tool

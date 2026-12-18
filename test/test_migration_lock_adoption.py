@@ -435,6 +435,17 @@ def test_enforce_forwarder_dev_status_exits_75(exclusive_holder):
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_enforce_worker_approval_write_and_consume_refuse(exclusive_holder, home):
+    import worker_policy
+
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        worker_policy.write_approval("atk-toy", "commit", "/w/root")
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        worker_policy.consume_approval("atk-toy", "commit", "/w/root")
+    assert_all_released()
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
 def test_enforce_grill_write_exits_75(exclusive_holder, monkeypatch, capsys):
     import grill
 

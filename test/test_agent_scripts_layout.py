@@ -100,6 +100,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "worker_run_metrics.py",
         "worktree.py",
         "worktree_provenance.py",
+        "worker_policy.py",
     )
 )
 
@@ -150,7 +151,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 65, f"expected 65 script links, got {len(script_links)}"
+    assert len(script_links) == 66, f"expected 66 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

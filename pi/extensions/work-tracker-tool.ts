@@ -12,6 +12,7 @@ import { formatScriptFailure } from "./script-lib/script-output";
 // call landing.
 
 const WORK_TRACKER_PATH = join(homedir(), ".agent-toolkit", "scripts", "work_tracker.py");
+const GUARD_RAILS_PATH = join(homedir(), ".agent-toolkit", "scripts", "guard_rails.py");
 
 const ACTIONS = [
   "render",
@@ -310,6 +311,51 @@ export function assertFields(action: Action, params: WorkTrackerParams): void {
   if (action === "obe" && (params.reason === undefined) === (params.reasonFile === undefined)) {
     throw new Error('action "obe" requires exactly one of reason, reasonFile');
   }
+}
+
+function shellQuote(word: string): string {
+  return /^[A-Za-z0-9_./:=@%+-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Ask the shared guard whether a foreman worker may run this tracker
+ * subcommand, and throw unless it allows. Fails closed: a guard that cannot
+ * answer refuses in a worker session.
+ */
+async function assertWorkerMayRun(
+  pi: ExtensionAPI,
+  argv: string[],
+  cwd: string,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  let reason = "guard-rails could not decide; a worker session fails closed";
+  try {
+    const result = await pi.exec(
+      "python3",
+      [
+        GUARD_RAILS_PATH,
+        "--harness",
+        "pi",
+        "--tool",
+        "bash",
+        "--cwd",
+        cwd,
+        "--command",
+        // The whole argv, shell-quoted: `run` carries a child command the
+        // policy must judge too.
+        ["work_tracker.py", ...argv].map(shellQuote).join(" "),
+      ],
+      { signal, timeout: 5000 },
+    );
+    if (result.code === 0) {
+      const verdict = JSON.parse(result.stdout) as { decision?: unknown; reason?: unknown };
+      if (verdict.decision === "allow" || verdict.decision === "warn") return;
+      if (typeof verdict.reason === "string" && verdict.reason) reason = verdict.reason;
+    }
+  } catch {
+    // fall through to the refusal
+  }
+  throw new Error(reason);
 }
 
 export function buildArgv(action: Action, params: WorkTrackerParams): string[] {
@@ -765,6 +811,13 @@ export default function (pi: ExtensionAPI) {
       const argv = buildArgv(typed.action, typed);
       const cwd =
         typed.action === "start" && typed.cwd ? typed.cwd : ctx ? getEffectiveCwd(ctx) : undefined;
+
+      // A foreman worker's tracker calls get the same worker policy as its
+      // Bash calls (agent-scripts/worker_policy.py): this tool runs the CLI
+      // through pi.exec, which no tool_call guard sees.
+      if ((process.env.AGENT_TOOLKIT_WORKER ?? "").trim() !== "") {
+        await assertWorkerMayRun(pi, argv, cwd ?? process.cwd(), signal);
+      }
 
       // pi.exec's ExecOptions has no `env` field (confirmed against the
       // real, installed dist/core/exec.d.ts -- {signal?, timeout?, cwd?}

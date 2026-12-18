@@ -141,7 +141,7 @@
       "reason": "rowLabel exact formatted output (TUI display line)."
     },
     {
-      "fingerprint": "anthropic/claude-sonnet-4-5 — context free",
+      "fingerprint": "anthropic/claude-sonnet-4-5 \u2014 context free",
       "reason": "rowLabel exact formatted output (degraded-metadata display line)."
     }
   ],
@@ -281,7 +281,7 @@
   ],
   "test/test_analyze_sessions.py": [
     {
-      "fingerprint": "(turn-level digest — no intra-turn context)",
+      "fingerprint": "(turn-level digest \u2014 no intra-turn context)",
       "reason": "User-facing search-output label; the wording identifies the digest scope."
     }
   ],
@@ -355,7 +355,7 @@
       "reason": "Exact formatted output of bucket_summary(); the recap-prompt fact format is the contract (see the test's deliberate-format comment)."
     },
     {
-      "fingerprint": "[12:30] Port the widget — open→obe; reason: upstream shipped it",
+      "fingerprint": "[12:30] Port the widget \u2014 open\u2192obe; reason: upstream shipped it",
       "reason": "Exact formatted output of render_changelog(); the recap-prompt fact format is the contract (the reason must reach the recap model, named by summary not slug)."
     }
   ],
@@ -385,7 +385,7 @@
       "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
     },
     {
-      "fingerprint": "[update] numeric id '1' requires --if-rev <N> to guard against a stale position — refusing (no write).",
+      "fingerprint": "[update] numeric id '1' requires --if-rev <N> to guard against a stale position \u2014 refusing (no write).",
       "reason": "User-facing diagnostic message whose wording is the contract (see the test's deliberate-wording comment)."
     },
     {
@@ -523,7 +523,7 @@
       "reason": "Wording contract: asserts the Copilot make-skill copy states its missing structured-choice tool."
     },
     {
-      "fingerprint": "Display stdout verbatim — do not narrate, do not reformat",
+      "fingerprint": "Display stdout verbatim \u2014 do not narrate, do not reformat",
       "reason": "Wording contract: asserts the agy dashboard copy's display instruction (rendered skill text)."
     },
     {
@@ -704,7 +704,7 @@
     },
     {
       "fingerprint": "{\"agents\": {}, \"membership\": [], \"pending_gone\": []}",
-      "reason": "Fixture data — the exact initial state file JSON content."
+      "reason": "Fixture data \u2014 the exact initial state file JSON content."
     },
     {
       "fingerprint": "Approve commit? Answer: Yes (schema value: true)",
@@ -745,7 +745,7 @@
       "reason": "User-facing CLI usage error; the exact message is the argparse contract."
     },
     {
-      "fingerprint": "VS Code settings — WSL detected but no Windows-side 'code' CLI found on PATH",
+      "fingerprint": "VS Code settings \u2014 WSL detected but no Windows-side 'code' CLI found on PATH",
       "reason": "User-facing skip reason reported by the VS Code seeder."
     },
     {
@@ -761,11 +761,11 @@
       "reason": "User-facing drift message embedding the diverged file path; the path is data."
     },
     {
-      "fingerprint": "not found — already restored, or removed outside install.sh",
+      "fingerprint": "not found \u2014 already restored, or removed outside install.sh",
       "reason": "User-facing rollback anomaly message; the wording distinguishes restored vs wiped."
     },
     {
-      "fingerprint": "not found — already wiped, or removed outside install.sh",
+      "fingerprint": "not found \u2014 already wiped, or removed outside install.sh",
       "reason": "User-facing rollback anomaly message; the wording distinguishes wiped vs restored."
     },
     {
@@ -773,7 +773,7 @@
       "reason": "User-facing rollback summary line naming the package; the package name is data."
     },
     {
-      "fingerprint": "✗ 'pi' CLI binary is not installed on PATH",
+      "fingerprint": "\u2717 'pi' CLI binary is not installed on PATH",
       "reason": "User-facing missing-binary message (stderr form); the binary name is data."
     },
     {
@@ -787,25 +787,25 @@
   ],
   "test/test_link_drift_check.py": [
     {
-      "fingerprint": "links: broken-source (1); wrong-target (1) — run",
+      "fingerprint": "links: broken-source (1); wrong-target (1) \u2014 run",
       "reason": "check()'s exact formatted summary line (with the fix pointer); the function's output is the contract."
     }
   ],
   "test/test_link_inspect.py": [
     {
-      "fingerprint": "/a — ~/managed is declared exclusive to this repo, but no links.toml entry produces it",
+      "fingerprint": "/a \u2014 ~/managed is declared exclusive to this repo, but no links.toml entry produces it",
       "reason": "render_findings' exact formatted bucket message; the function's output is the contract."
     },
     {
-      "fingerprint": "/b — ~/managed is declared exclusive to this repo, but no links.toml entry produces it",
+      "fingerprint": "/b \u2014 ~/managed is declared exclusive to this repo, but no links.toml entry produces it",
       "reason": "render_findings' exact formatted bucket message; the function's output is the contract."
     },
     {
-      "fingerprint": "</h/.claude/g.md> — points at /x, but links.toml says claude/g.md",
+      "fingerprint": "</h/.claude/g.md> \u2014 points at /x, but links.toml says claude/g.md",
       "reason": "render_findings' exact formatted bucket message; the function's output is the contract."
     },
     {
-      "fingerprint": "</h/.claude/scripts> — declared exclusive, but unreadable (denied), so it could not be audited",
+      "fingerprint": "</h/.claude/scripts> \u2014 declared exclusive, but unreadable (denied), so it could not be audited",
       "reason": "render_findings' exact formatted bucket message; the function's output is the contract."
     }
   ],
@@ -823,11 +823,11 @@
       "reason": "Line of the generated grounded-wrapper shell script (diagnostic format string); generated content."
     },
     {
-      "fingerprint": "stalled after 0.2s with no output — killed (attempt 1 stalled; attempt 2 stalled)",
+      "fingerprint": "stalled after 0.2s with no output \u2014 killed (attempt 1 stalled; attempt 2 stalled)",
       "reason": "Wording test: the attempt-suffix wording is the subject (the test's comment says so)."
     },
     {
-      "fingerprint": "timed out after 2s — killed (attempt 1 stalled; attempt 2 timed out)",
+      "fingerprint": "timed out after 2s \u2014 killed (attempt 1 stalled; attempt 2 timed out)",
       "reason": "Wording test: the attempt-suffix wording is the subject (the test's comment says so)."
     },
     {
@@ -980,7 +980,7 @@
   "test/test_rename_transition.py": [
     {
       "fingerprint": "OLD_TOOL_CODEX_MODEL -> NEW_TOOL_CODEX_MODEL",
-      "reason": "report_main's exact output line naming the legacy→new env-var mapping; the env-var names are the contract."
+      "reason": "report_main's exact output line naming the legacy\u2192new env-var mapping; the env-var names are the contract."
     }
   ],
   "test/test_adversarial_review.py": [
@@ -1059,12 +1059,12 @@
   ],
   "test/test_sessionstart_checks.py": [
     {
-      "fingerprint": "[sessionstart] ~/.claude/scripts/retired_activity_zz.py is a broken link — its owning repo may have retired it; drop its CHECKS line in sessionstart_checks.py",
+      "fingerprint": "[sessionstart] ~/.claude/scripts/retired_activity_zz.py is a broken link \u2014 its owning repo may have retired it; drop its CHECKS line in sessionstart_checks.py",
       "reason": "User-facing sessionstart notice naming the retired script path; the path is data, the notice wording is the output."
     },
     {
       "fingerprint": "~/.claude/scripts/watchcommit_activity.py",
-      "reason": "Filesystem path — the extracted script path (foreign_script's return) is the subject, not a message."
+      "reason": "Filesystem path \u2014 the extracted script path (foreign_script's return) is the subject, not a message."
     }
   ],
   "test/test_slug_check.py": [
@@ -1075,7 +1075,7 @@
   ],
   "test/test_standup.py": [
     {
-      "fingerprint": "work_backlog_prefixes not configured in config.json — backlog source skipped",
+      "fingerprint": "work_backlog_prefixes not configured in config.json \u2014 backlog source skipped",
       "reason": "Structured skip-reason data value (a reason field); the string is stored data, not prose."
     }
   ],
@@ -1093,7 +1093,7 @@
   ],
   "test/test_adversarial_review_panel.py": [
     {
-      "fingerprint": "pi — round 2 (synthesis): prompt exceeds payload limit with round-2 replies; 1 of 2 replies omitted (Reviewer B); summary built from 1 of 2 replies plus round-1 positions",
+      "fingerprint": "pi \u2014 round 2 (synthesis): prompt exceeds payload limit with round-2 replies; 1 of 2 replies omitted (Reviewer B); summary built from 1 of 2 replies plus round-1 positions",
       "reason": "Wording contract: pins the shared elision notice byte-for-byte to the pre-refactor round-2 failure line, which the older fragment assertions could not catch."
     },
     {
@@ -1108,11 +1108,11 @@
   "agent-scripts/work_tracker_mutation.py": [
     {
       "fingerprint": "os.replace in _publish_verifier_token",
-      "reason": "Verifier-token publication renames the in-flight '.token.new' into place after the item save succeeds, so the old token stays valid until the new item is persisted — the same hash-gated rename protocol, not a content write."
+      "reason": "Verifier-token publication renames the in-flight '.token.new' into place after the item save succeeds, so the old token stays valid until the new item is persisted \u2014 the same hash-gated rename protocol, not a content write."
     },
     {
       "fingerprint": "os.replace in _recover_verifier_token",
-      "reason": "Verifier-token recovery promotes a staged '.token.new' into place only when its hash matches the item's persisted verifier_token_sha256 — a hash-gated rename of an existing file, not a temp-file content write the shared writer could express."
+      "reason": "Verifier-token recovery promotes a staged '.token.new' into place only when its hash matches the item's persisted verifier_token_sha256 \u2014 a hash-gated rename of an existing file, not a temp-file content write the shared writer could express."
     },
     {
       "fingerprint": "os.replace in rename_item",
@@ -1147,14 +1147,14 @@
   ],
   "agent-scripts/settings_seed.py": [
     {
-      "fingerprint": "git-call: git -C …",
+      "fingerprint": "git-call: git -C \u2026",
       "reason": "An argv prefix consumed by a *required injected* runner (install.run_command), whose return type is install.CommandResult (.ok/.stdout), not a CompletedProcess: seed_file's run_command parameter is documented as never defaulted and install.py passes it precisely so tests can stub the installer's whole external world with one monkeypatch. Migrating it is a seam redesign plus a test-contract rewrite, not a call-site move; the missing timeout is install.run_command's, tracked separately."
     }
   ],
   "agent-scripts/rename_transition.py": [
     {
       "fingerprint": "os.rename in run_transforms",
-      "reason": "Store-directory moves (os.rename(old, new) on whole directories) inside migration_lock.exclusive — not a file-content publish."
+      "reason": "Store-directory moves (os.rename(old, new) on whole directories) inside migration_lock.exclusive \u2014 not a file-content publish."
     },
     {
       "fingerprint": "sys.exit in <module>",
@@ -1178,7 +1178,7 @@
     },
     {
       "fingerprint": "os.rename in _probe_os_rename",
-      "reason": "Sandbox API probe: exercises the guarded os.rename — a rename, not a temp-file content write."
+      "reason": "Sandbox API probe: exercises the guarded os.rename \u2014 a rename, not a temp-file content write."
     },
     {
       "fingerprint": "os.replace in _probe_os_replace",
@@ -1188,7 +1188,7 @@
   "install.py": [
     {
       "fingerprint": "os.replace in symlink",
-      "reason": "Atomic symlink repoint: stages a symlink under a dot-prefixed sibling name and renames it over the dest. The temp object is a link, not file bytes, and rename(2) never descends into a directory symlink — the shared writer cannot do this."
+      "reason": "Atomic symlink repoint: stages a symlink under a dot-prefixed sibling name and renames it over the dest. The temp object is a link, not file bytes, and rename(2) never descends into a directory symlink \u2014 the shared writer cannot do this."
     }
   ],
   "test/test_gen_permissions.py": [
@@ -1207,7 +1207,7 @@
   ],
   "test/test_worker_run_metrics.py": [
     {
-      "fingerprint": "† send-back classification incomplete: malformed events",
+      "fingerprint": "\u2020 send-back classification incomplete: malformed events",
       "reason": "Exact output contract: the spec pins this footnote text for a row with malformed send-back events."
     }
   ],
@@ -1317,6 +1317,12 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
+    }
+  ],
+  "agent-scripts/worker_policy.py": [
+    {
+      "fingerprint": "os.rename in consume_approval",
+      "reason": "Claims a one-shot approval record by renaming it to a per-process name before reading it, so two concurrent guard calls cannot both use it; a claim-by-rename of an existing file, not a content publish the shared writer could express."
     }
   ]
 }

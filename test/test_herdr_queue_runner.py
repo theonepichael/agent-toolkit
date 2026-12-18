@@ -883,6 +883,7 @@ class SmokeTests(DelegateTests):
                 "launch",
                 "watch",
                 "answer",
+                "grant",
                 "handoff",
                 "close",
                 "probe",

@@ -858,3 +858,64 @@ describe("workTrackerExtension failure output", () => {
     await expect(run()).rejects.toThrow(new Error(lockErr));
   });
 });
+
+describe("work_tracker tool in a foreman worker session", () => {
+  async function runAs(
+    worker: string | undefined,
+    action: string,
+    guard: { code: number; stdout: string },
+  ): Promise<{ calls: string[][]; error: unknown }> {
+    const saved = process.env.AGENT_TOOLKIT_WORKER;
+    if (worker === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+    else process.env.AGENT_TOOLKIT_WORKER = worker;
+    const calls: string[][] = [];
+    let toolDef: any;
+    const mockPi = {
+      registerTool: (def: any) => {
+        toolDef = def;
+      },
+      exec: async (cmd: string, argv: string[]) => {
+        calls.push([cmd, ...argv]);
+        if (cmd === "python3") return { ...guard, stderr: "" };
+        return { code: 0, stdout: "ok", stderr: "" };
+      },
+    } as any;
+    workTrackerExtension(mockPi);
+    let error: unknown;
+    try {
+      const params =
+        action === "obe" ? { action, slug: "atk-x", reason: "gone" } : { action, slug: "atk-x" };
+      await toolDef.execute("c", params, undefined, undefined, undefined);
+    } catch (err) {
+      error = err;
+    } finally {
+      if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+      else process.env.AGENT_TOOLKIT_WORKER = saved;
+    }
+    return { calls, error };
+  }
+
+  const deny = { code: 0, stdout: JSON.stringify({ decision: "deny", reason: "blocked" }) };
+  const allow = { code: 0, stdout: JSON.stringify({ decision: "allow" }) };
+
+  test("a denied lifecycle action never reaches the tracker", async () => {
+    const { calls, error } = await runAs("atk-x", "obe", deny);
+    expect(error).toBeInstanceOf(Error);
+    expect(calls.length).toBe(1);
+    expect(calls[0]!.at(-1)).toMatch(/^work_tracker\.py obe atk-x /);
+  });
+
+  test("an allowed action runs, and a guard failure refuses", async () => {
+    expect((await runAs("atk-x", "show", allow)).calls.length).toBe(2);
+    const failed = await runAs("atk-x", "show", { code: 1, stdout: "" });
+    expect(failed.error).toBeInstanceOf(Error);
+    expect(failed.calls.length).toBe(1);
+  });
+
+  test("an interactive session does not consult the guard", async () => {
+    const { calls, error } = await runAs(undefined, "obe", deny);
+    expect(error).toBeUndefined();
+    expect(calls.length).toBe(1);
+    expect(calls[0]![0]).toBe("env");
+  });
+});

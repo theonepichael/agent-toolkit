@@ -255,6 +255,7 @@ import guard_rails  # noqa: E402
 import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
 import work_tracker_storage  # noqa: E402
+import worker_policy  # noqa: E402
 from work_tracker_impl import (  # noqa: E402
     BacklogConfigError,
     load_backlog_config,
@@ -276,6 +277,41 @@ TOOLKIT_DATA_VIA = ("work_tracker_storage",)
 
 UNATTENDED_ENV = "PI_AGENT_UNATTENDED=1"
 """Set on the tab so it is in pi's environment before pi starts."""
+
+WORKER_MARKED_KINDS = ("pi", "agy", "copilot")
+"""Kinds whose worker tab carries the worker-policy marker and no gh or push
+credentials. codex is left out: it self-lands, pushing its own merge."""
+
+
+def worker_gh_config_dir() -> Path:
+    """An empty ``GH_CONFIG_DIR`` for worker tabs, so ``gh`` and the
+    ``gh auth git-credential`` push helper find no hosts."""
+    return cli_common.state_dir() / "agent-toolkit" / "worker-gh-empty"
+
+
+def reset_worker_gh_config_dir() -> None:
+    """Recreate the worker ``GH_CONFIG_DIR`` empty, so a ``hosts.yml`` left
+    in it by an earlier session never reaches the next worker."""
+    directory = worker_gh_config_dir()
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
+def worker_env_pairs(slug: str, cwd: str) -> list[str]:
+    """The env pairs that mark a worker tab for the guard's worker policy and
+    strip its gh and push credentials (see ``worker_policy``)."""
+    return [
+        f"{worker_policy.WORKER_ENV}={slug}",
+        f"{worker_policy.WORKER_ROOT_ENV}={cwd}",
+        f"GH_CONFIG_DIR={worker_gh_config_dir()}",
+        # gh prefers these to its config files; empty reads as unset.
+        "GH_TOKEN=",
+        "GITHUB_TOKEN=",
+        "GH_ENTERPRISE_TOKEN=",
+        "GITHUB_ENTERPRISE_TOKEN=",
+        "GIT_TERMINAL_PROMPT=0",
+    ]
+
 
 COPILOT_REASONING_EFFORTS = (
     "none",
@@ -359,6 +395,7 @@ def _append_launch_record(
     tab: str,
     worker_session: str | None = None,
     worker_harness: str | None = None,
+    cwd: str | None = None,
 ) -> None:
     """Append one record to the launch ledger; never raises.
 
@@ -384,6 +421,7 @@ def _append_launch_record(
         "model": model,
         "worker_session": worker_session,
         "worker_harness": worker_harness,
+        "cwd": cwd,
     }
     try:
         with migration_lock.shared("launch-log", quiet=True), _launch_log_lock():
@@ -725,13 +763,20 @@ LAUNCH_KINDS = ("pi", "copilot", "agy", "codex")
 # follows the matching row instead of re-deriving the harness's transport; the
 # skill keeps the approval authority and the safety rules that must survive
 # lost output.
+_GRANT_COMMIT = (
+    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py grant {agent} "
+    "--expect-pane {pane} --class commit"
+)
+
 COMMIT_APPROVAL_STEPS: dict[str, str] = {
     "pi": (
-        "approve with: python3 ~/.agent-toolkit/scripts/"
+        f"grant the commit with: {_GRANT_COMMIT}; then approve with: "
+        "python3 ~/.agent-toolkit/scripts/"
         "herdr_queue_runner.py answer {agent} "
         "--expect-pane {pane} --index 1"
     ),
     "copilot": (
+        f"grant the commit with: {_GRANT_COMMIT}; then "
         "read the open ask_user requestedSchema from events.jsonl; approve "
         "with: python3 ~/.agent-toolkit/scripts/"
         "herdr_queue_runner.py answer {agent} --expect-pane {pane} "
@@ -739,7 +784,10 @@ COMMIT_APPROVAL_STEPS: dict[str, str] = {
         "No, so select the affirmative choice explicitly, never by cursor or "
         "guessed index"
     ),
-    "agy": 'approve with: herdr agent prompt {agent} "<approval text>"',
+    "agy": (
+        f"grant the commit with: {_GRANT_COMMIT}; then approve with: "
+        'herdr agent prompt {agent} "<approval text>"'
+    ),
     "codex": (
         'approve the commit gate with: herdr agent prompt {agent} "yes"; '
         "codex self-lands, so its later merge/push gate follows step 7"
@@ -802,15 +850,25 @@ def canonical_prefix(prefix: str) -> str:
 
 
 def build_tab_argv(
-    *, cwd: str, label: str, kind: str = "pi", handoff_slug: str | None = None
+    *,
+    cwd: str,
+    label: str,
+    kind: str = "pi",
+    handoff_slug: str | None = None,
+    worker_slug: str | None = None,
 ) -> list[str]:
     """`herdr tab create` argv. For pi, the env pair is what makes the worker unattended;
-    a handoff launch also points the worker at its digest capture file the same way."""
+    a handoff launch also points the worker at its digest capture file the same way.
+    A worker launch (``worker_slug``) of a pi, agy or copilot worker also gets the
+    worker-policy marker and an empty gh config (:func:`worker_env_pairs`)."""
     argv = ["tab", "create", "--cwd", cwd, "--label", label]
     if kind == "pi":
         argv += ["--env", UNATTENDED_ENV]
     if handoff_slug:
         argv += ["--env", foreman_capture_env(handoff_slug)]
+    if worker_slug and kind in WORKER_MARKED_KINDS:
+        for pair in worker_env_pairs(worker_slug, cwd):
+            argv += ["--env", pair]
     argv += ["--no-focus"]
     return argv
 
@@ -4447,6 +4505,7 @@ class OutcomeState(StrEnum):
     LINE_FOUND = "line-found"
     STALE_LINE = "stale-line"
     NO_LINE = "no-line"
+    GRANTED = "granted"
 
 
 class AnswerOutcome(Exception):
@@ -5281,6 +5340,98 @@ def cmd_answer(args: argparse.Namespace) -> None:
         raise failure_contract.DeclaredResult(2) from exc
 
 
+def cmd_grant(args: argparse.Namespace) -> None:
+    """Grant a marked worker one approval-tier action (``commit``,
+    ``dependency`` or ``outside-write``).
+
+    Writes a one-shot approval record the worker's guard consumes on its next
+    matching call (see ``worker_policy``), bound to the worker's launch
+    directory and expiring after ``worker_policy.APPROVAL_TTL_S`` seconds. Run
+    it before answering the worker's approval question with ``answer`` (or,
+    for agy, ``herdr agent prompt``). Exit 0 with ``granted``; 3 with
+    ``needs_manual`` and nothing written when the pane is not this agent's
+    (``wrong-worker``) or its launch record has no slug or directory
+    (``record-unreadable``); 2 when herdr refuses. Every nonzero exit here is
+    an answer, not a failure, so ``grant`` prints no failure footer.
+
+    ``granted``: answer the worker's question so it retries the command once.
+    ``wrong-worker``: nothing written; check ``<agent>`` and ``--expect-pane``.
+    ``record-unreadable``: nothing written; the worker was launched before
+        launch records named its directory, so relaunch it or approve by hand.
+    """
+    try:
+        _run_grant(args)
+    except AnswerOutcome as oc:
+        print(
+            json.dumps(
+                {
+                    "state": oc.state,
+                    "result": oc.result,
+                    "input_sent": oc.input_sent,
+                    "reason": oc.reason,
+                }
+            )
+        )
+        raise failure_contract.DeclaredResult(oc.code) from oc
+    except RefusedError as exc:
+        print(
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.DeclaredResult(2) from exc
+
+
+def _run_grant(args: argparse.Namespace) -> None:
+    require_herdr_env(os.environ)
+    agent, pane = args.agent, args.expect_pane
+    info = parse_agent_get(herdr(build_agent_get_argv(agent)))
+    if info is None:
+        raise RefusedError(f"agent get for {agent!r} returned no recognizable status")
+    if info["pane"] != pane:
+        _answer_outcome(
+            3,
+            OutcomeState.WRONG_WORKER,
+            "needs_manual",
+            "none",
+            f"pane is {info['pane']!r}, expected {pane!r}",
+        )
+    record = _ledger_record(pane)
+    slug = record.get("slug") if record else None
+    cwd = record.get("cwd") if record else None
+    if record is None or record.get("agent") != agent:
+        _answer_outcome(
+            3,
+            OutcomeState.WRONG_WORKER,
+            "needs_manual",
+            "none",
+            f"no launch record for agent {agent!r} in pane {pane!r}",
+        )
+    if not isinstance(slug, str) or not isinstance(cwd, str) or not slug or not cwd:
+        _answer_outcome(
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            "the launch record names no slug or directory",
+        )
+    try:
+        granted = worker_policy.write_approval(slug, args.approval_class, cwd)
+    except (OSError, ValueError) as exc:
+        raise RefusedError(f"could not write the approval: {exc}") from exc
+    print(
+        json.dumps(
+            {
+                "state": OutcomeState.GRANTED,
+                "slug": slug,
+                "class": args.approval_class,
+                "expires_at": granted["expires_at"],
+            }
+        )
+    )
+
+
 def cmd_handoff(args: argparse.Namespace) -> None:
     """Print a worker's last FOREMAN-HANDOFF line from its own session record.
 
@@ -5795,9 +5946,18 @@ def spawn_in_new_tab(
     no tab to clean up) and must never be retried here.
     """
     name = agent_name_for(label)
+    worker_slug = launch_slug if launch_kind == "worker" else None
+    if worker_slug and kind in WORKER_MARKED_KINDS:
+        reset_worker_gh_config_dir()
     for attempt in range(AGENT_START_TIMEOUT_RETRIES + 1):
         created = herdr(
-            build_tab_argv(cwd=cwd, label=label, kind=kind, handoff_slug=handoff_slug)
+            build_tab_argv(
+                cwd=cwd,
+                label=label,
+                kind=kind,
+                handoff_slug=handoff_slug,
+                worker_slug=worker_slug,
+            )
         )
         result = created["result"]
         pane = result["root_pane"]["pane_id"]  # type: ignore[index]
@@ -5903,6 +6063,7 @@ def spawn_in_new_tab(
                 tab=tab,
                 worker_session=session_id,
                 worker_harness=kind,
+                cwd=cwd,
             )
         return summary
     raise AssertionError("unreachable: loop always returns or raises")
@@ -7397,6 +7558,27 @@ def build_parser() -> argparse.ArgumentParser:
         "falling back to esc-then-prompt (default 10)",
     )
     answer.set_defaults(func=cmd_answer)
+
+    grant = sub.add_parser(
+        "grant",
+        description=inspect.cleandoc(cmd_grant.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="grant a marked worker one approval-tier action (commit, "
+        "dependency or outside-write); exit 3 on wrong-worker or "
+        "record-unreadable",
+    )
+    grant.add_argument("agent", help="the worker's herdr agent name")
+    grant.add_argument(
+        "--expect-pane", required=True, help="the pane this worker runs in"
+    )
+    grant.add_argument(
+        "--class",
+        dest="approval_class",
+        required=True,
+        choices=worker_policy.APPROVAL_CLASSES,
+        help="the approval-tier action to allow once",
+    )
+    grant.set_defaults(func=cmd_grant)
 
     handoff = sub.add_parser(
         "handoff",

@@ -450,4 +450,68 @@ describe("bash handler delegates to the shared guard", () => {
     expect(argv).toContain("bash");
     expect(argv).toContain("ls");
   });
+
+  test("a worker session fails closed when the shared guard cannot answer", async () => {
+    const saved = process.env.AGENT_TOOLKIT_WORKER;
+    const noAnswers = [
+      { code: 1, stdout: "", stderr: "Traceback" },
+      { code: 0, stdout: "{}", stderr: "" },
+    ];
+    try {
+      for (const [worker, response] of [undefined, "atk-toy-item"].flatMap((w) =>
+        noAnswers.map((r) => [w, r] as const),
+      )) {
+        if (worker === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+        else process.env.AGENT_TOOLKIT_WORKER = worker;
+        const { handler, setResponse } = loadBashHandler();
+        setResponse(response);
+        const bash = await handler(
+          { toolName: "bash", input: { command: "git commit -m x" } },
+          { hasUI: false, cwd: "/repo" },
+        );
+        const write = await handler(
+          { toolName: "write", input: { path: "/repo/x.py" } },
+          { hasUI: false, cwd: "/repo" },
+        );
+        if (worker === undefined) {
+          expect(bash).toBeUndefined();
+          expect(write).toBeUndefined();
+        } else {
+          expect(bash?.block).toBe(true);
+          expect(write?.block).toBe(true);
+        }
+      }
+    } finally {
+      if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+      else process.env.AGENT_TOOLKIT_WORKER = saved;
+    }
+  });
+
+  test("a worker session fails closed when the shared guard call throws", async () => {
+    const saved = process.env.AGENT_TOOLKIT_WORKER;
+    process.env.AGENT_TOOLKIT_WORKER = "atk-toy-item";
+    try {
+      const listeners = new Map<string, ((...args: any[]) => any)[]>();
+      const mockPi = {
+        events: { on: () => () => {}, emit: () => {} },
+        on: (event: string, handler: (...args: any[]) => any) => {
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+        },
+        registerCommand: () => {},
+        exec: async () => {
+          throw new Error("timed out");
+        },
+      } as unknown as ExtensionAPI;
+      guardRailsExtension(mockPi);
+      const handler = listeners.get("tool_call")![0]!;
+      const result = await handler(
+        { toolName: "bash", input: { command: "ls" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      expect(result?.block).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+      else process.env.AGENT_TOOLKIT_WORKER = saved;
+    }
+  });
 });

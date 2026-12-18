@@ -424,6 +424,10 @@ src = "agent-scripts/worktree_provenance.py"
 dest = "~/.agent-toolkit/scripts/worktree_provenance.py"
 
 [[link]]
+src = "agent-scripts/worker_policy.py"
+dest = "~/.agent-toolkit/scripts/worker_policy.py"
+
+[[link]]
 src = "agent-scripts/ticket_artifacts.py"
 dest = "~/.agent-toolkit/scripts/ticket_artifacts.py"
 
