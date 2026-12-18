@@ -1,14 +1,14 @@
 # GitHub Copilot CLI — pre-approves the shared backlog/pending/standup tooling.
-# Copilot's --allow-tool wildcard matching only works on single-word command
-# stems (git, gh) per `copilot help permissions` — a per-script pattern like
-# shell(python3 ~/.agent-toolkit/scripts/work_tracker.py:*) never matches, so this
-# pre-approves python3 broadly rather than just our scripts. Tighten this if
-# Copilot ships richer prefix matching (their docs say it's coming).
-# With RTK's Copilot hook installed, commands it wraps reach the permission
-# check as `rtk <cmd>` (e.g. `git push` -> `rtk git push`), so these git grants
-# do not match there; see copilot/CLAUDE_CODE_PARITY.md section 8. The
-# `git log:*` / `git diff:*` patterns are also limited by the single-word-stem
-# wildcard caveat above, even without RTK.
+# `copilot help permissions` (1.0.128) matches git/gh/npm/cargo/go and similar
+# tools by first subcommand: `shell(git log:*)` covers `git log ...`, and `:*`
+# matches the command plus anything after it. Only the first subcommand is part
+# of the name, so a per-script `python3 <path>` pattern is unsupported (not a
+# documented form, not probed); python3 stays broadly pre-approved, so the
+# `shell(python3:*)` rule is unchanged.
+# RTK: a wrapped `git push` was denied as `rtk` on 12-17, and the 12-18 probe
+# saw a bare `git log` with no permission event and `rtk git diff --stat HEAD`
+# denied as `rtk`. Command-keyed rules stay unreliable for commands that
+# reach the check with an `rtk` prefix; see copilot/CLAUDE_CODE_PARITY.md §8.
 alias copilot-work='copilot \
   --allow-tool "shell(python3:*)" \
   --allow-tool "shell(git status)" --allow-tool "shell(git log:*)" \

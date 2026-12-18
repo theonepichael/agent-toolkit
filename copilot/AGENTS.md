@@ -16,14 +16,15 @@ workflow logic these skills wrap lives in `agent-scripts/`.
   hand-edit a skill here — edit the template or the harness parameter table
   and regenerate; hand-edits are silently overwritten.
 - `copilot/aliases.zsh`'s `--allow-tool` pre-approval is broader than it
-  looks: Copilot's wildcard matching only works on single-word command
-  stems (`git`, `gh`) per `copilot help permissions`, so a per-script
-  pattern like `shell(python3 ~/.agent-toolkit/scripts/work_tracker.py:*)` never
-  matches. The alias pre-approves `python3` broadly instead — see the
-  comment at the top of the file before tightening or copying this
-  pattern. With RTK's Copilot hook installed, commands it wraps are rewritten
-  to `rtk <cmd>` before the permission check, so the git allow rules do not
-  match there; see `copilot/CLAUDE_CODE_PARITY.md` section 8.
+  looks: `copilot help permissions` (1.0.128) matches git/gh/npm/cargo/go by
+  first subcommand — `shell(git log:*)` covers `git log ...`, `:*` adds the
+  arguments; a per-script `python3 <path>` pattern is unsupported (not a
+  documented form, not probed), so python3 stays broad. See the comment at the
+  top of the file before tightening or copying this pattern. RTK: a wrapped
+  `git push` was denied as `rtk` on 12-17; on 12-18 a bare `git log` drew no
+  permission event and an `rtk git diff` was denied as `rtk`, so command-keyed
+  rules stay unreliable for commands reaching the check with an `rtk` prefix;
+  see `copilot/CLAUDE_CODE_PARITY.md` section 8.
 - Full porting/parity record (confirmed facts, verification results,
   install-state notes) lives in `copilot/CLAUDE_CODE_PARITY.md` — read it
   before changing how a skill or hook behaves relative to Claude Code.

@@ -528,14 +528,14 @@ the one check left that matters once the shell is granted) and the worker flags
 
 Probed while building it:
 
-- **RTK rewrites commands before the permission check.** With RTK's
-  `rtk hook copilot` installed, `git -C <repo> push origin main` reaches the
-  permission check as `rtk git -C … push …` with identifier `rtk`, so neither
-  `--allow-tool 'shell(git:*)'` nor `--deny-tool 'shell(git push)'` matched it
-  (headless result `denied-no-approval-rule…`, not a deny rule). Command-keyed
-  rules are unreliable for any command RTK wraps (`git`, `pytest`, `bun`,
-  `make`, `cat`; `rtk rewrite <cmd>` shows which), which is why
-  `copilot-foreman` adds no shell rules and no deny rule.
+- **2026-12-17: RTK rewrote a `git push` before the permission check.** With
+  RTK's `rtk hook copilot` installed, `git -C <repo> push origin main` reaches
+  the permission check as `rtk git -C … push …` with identifier `rtk`, so
+  neither `--allow-tool 'shell(git:*)'` nor `--deny-tool 'shell(git push)'`
+  matched it (headless result `denied-no-approval-rule…`, not a deny rule).
+  Command-keyed rules were unreliable for that wrapped push, which is why
+  `copilot-foreman` adds no shell rules and no deny rule. A 2026-12-18 re-probe
+  is below; keep this observation as history, not as a general rule.
 - **Scoped write rule.** `write(<path>/**)` with an absolute path approves a
   create under it with no permission request, and a create elsewhere still asks.
 - **Live headless check** from the main checkout,
@@ -544,6 +544,31 @@ Probed while building it:
   `python3 ~/.agent-toolkit/scripts/work_tracker.py show …`, `printenv` of the
   marker, and a create under `data/foreman/` raised no permission request. A
   create in a scratch repository raised a write request, as intended.
+
+### Re-probe 2026-12-18 (CLI 1.0.128, session `89fcfd54-c4a1-4909-a9fc-08640d67c0fe`)
+
+Headless `copilot-work -p` from a scratch git repo; from that session's
+`events.jsonl` (correlated by `toolCallId`):
+
+- `git log --oneline -1` ×5: `tool.execution_start.arguments.command` bare,
+  success, no `permission.requested`; `hook.start` preToolUse
+  `toolCalls[0].args.command` bare, postToolUse `toolArgs.command = "rtk git
+  log --oneline -1"` — a view difference, not proof the executed command changed.
+- Diff: `tool.execution_start.arguments.command` and preToolUse input already
+  `rtk git diff --stat HEAD` ("without wrappers"), prefix not proven hook-added;
+  `permission.requested.permissionRequest`: `kind: shell`, that `fullCommandText`,
+  `commands[0].identifier: "rtk"`, `allowMatchIdentifier: null`;
+  `permission.completed.result.kind`:
+  `denied-no-approval-rule-and-could-not-request-from-user`,
+  `permission.completed.decisionSource: unattended_fallback`.
+
+Mixed — bare `git log` drew no permission event while `rtk git diff` missed
+`shell(git diff:*)` and was denied as `rtk` (`rtk hook check` predicts both
+rewrites). Subcommand matching rests on `copilot help permissions` (1.0.128),
+not this probe: `git log` is read-only and that help says read-only commands
+run without asking, so this event does not prove a `shell(git log:*)` match.
+Per-script `python3 <path>` patterns stay unsupported; broad `shell(python3:*)`
+stays.
 
 Interactive drill (2026-12-17, CLI 1.0.128): a pane started with
 `copilot-foreman <scratch repo>` ran step 2, one send-back and the landing
