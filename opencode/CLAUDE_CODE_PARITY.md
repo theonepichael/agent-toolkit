@@ -836,9 +836,9 @@ this setup:
 
 - `GrepTool` enforces `external_directory` on directory/traversal `path` inputs
   (blocking `.local`, sibling directories, and `/etc`), but evaluates `"grep"`
-  permission on the search pattern rather than filename rules, so a grep whose
-  `path` or `include` names a gitignored `.env` file returns its contents too
-  (not only unignored files).
+  permission on the search pattern rather than filename rules. The grounded
+  containment wrapper redacts `.env*`/`*.env` files in the reviewed workspace,
+  so grep finds no contents there even when the tool itself is allowed.
 - `read` enforces `external_directory` against the requested path string rather
   than resolving symlinks inside the target directory that point outward.
 - Enterprise managed settings load after inline `OPENCODE_CONFIG_CONTENT`; post-run

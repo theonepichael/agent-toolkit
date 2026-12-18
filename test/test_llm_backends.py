@@ -3173,7 +3173,7 @@ class CodexShadowHomeTests(unittest.TestCase):
                 llm_backends.os.path, "expanduser", return_value=str(home)
             ):
                 assert (
-                    llm_backends._codex_auth_exposure(auth)
+                    llm_backends._auth_exposure(auth, "codex")
                     == "elsewhere/auth.json"
                 )
 
@@ -3186,7 +3186,7 @@ class CodexShadowHomeTests(unittest.TestCase):
                 llm_backends.os.path, "expanduser", return_value=str(home)
             ):
                 with self.assertRaises(llm_backends.IsolationError):
-                    llm_backends._codex_auth_exposure(auth)
+                    llm_backends._auth_exposure(auth, "codex")
 
     def test_codex_auth_exposure_refuses_tmp_file(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3196,7 +3196,7 @@ class CodexShadowHomeTests(unittest.TestCase):
                 llm_backends.os.path, "expanduser", return_value=str(home)
             ):
                 with self.assertRaises(llm_backends.IsolationError):
-                    llm_backends._codex_auth_exposure(real)
+                    llm_backends._auth_exposure(real, "codex")
 
     def test_codex_auth_exposure_none_outside_home_and_tmp(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -3205,7 +3205,7 @@ class CodexShadowHomeTests(unittest.TestCase):
             with patch.object(
                 llm_backends.os.path, "expanduser", return_value=str(home)
             ):
-                assert llm_backends._codex_auth_exposure(real) is None
+                assert llm_backends._auth_exposure(real, "codex") is None
 
     def test_sweep_removes_only_owned_marker_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -4566,6 +4566,183 @@ class OpencodeGroundedConfigAndSeedTests(_ContainmentStubbed):
         payload = json.loads(stdout)
         self.assertEqual(payload["val"], "forwarded-secret")
         self.assertFalse(any("forwarded-secret" in tok for tok in payload["argv"]))
+
+
+class OpencodeGroundedContainmentTests(_ContainmentStubbed):
+    """Grounded opencode re-exposes only its credentials and install root.
+
+    The broad top-level descriptor stays intact for text-only and image
+    reviews, which have no runtime config injection; only the grounded
+    effective descriptor is narrowed.
+    """
+
+    def _fixture(self, home: Path) -> Path:
+        pkg = home / ".opencode"
+        (pkg / "bin").mkdir(parents=True)
+        (pkg / "package.json").write_text("{}\n")
+        script = pkg / "bin" / "opencode"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        auth = home / ".local/share/opencode/auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text("{}\n")
+        return script
+
+    def test_grounded_argv_narrows_exposure_and_marks_hides(self) -> None:
+        # HOME must be outside /tmp, which the auth helper refuses to expose.
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            script = self._fixture(home)
+            target = home / "repo"
+            target.mkdir()
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: str(script) if b == "opencode" else None,
+                ),
+                patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": ""}),
+            ):
+                cmd = llm_backends.build_isolated_command(
+                    "opencode", "p", mode="grounded", target_dir=target
+                )
+                text_cmd = llm_backends.build_isolated_command(
+                    "opencode", "p", mode="text-only"
+                )
+        # The wrapper serialises exposure as one token: a prefix-only check
+        # would already pass on the broad baseline descriptor.
+        self.assertIn("SB_EXPOSE=", cmd)
+        exposed = next(a for a in cmd if a.startswith("SB_EXPOSE="))
+        self.assertEqual(exposed, "SB_EXPOSE=")
+        auth_rel = ".local/share/opencode/auth.json"
+        self.assertIn(f"SB_EXPOSE_FILE={auth_rel}", cmd)
+        ro = next(a for a in cmd if a.startswith("SB_EXPOSE_RO=")).removeprefix(
+            "SB_EXPOSE_RO="
+        ).split()
+        self.assertIn(".config/opencode", ro)
+        self.assertIn(".opencode", ro)
+        self.assertIn("SB_TARGET_HIDE=.env* *.env *.env.*", cmd)
+        self.assertIn("SB_TARGET_HIDE_EXCEPT=*.env.example", cmd)
+        self.assertIn(str(script), cmd)
+        text_exposed = next(a for a in text_cmd if a.startswith("SB_EXPOSE="))
+        broad = text_exposed.removeprefix("SB_EXPOSE=").split()
+        self.assertEqual(
+            broad, [".config", ".local", ".cache", ".opencode", ".bun"]
+        )
+        text_env = [a for a in text_cmd if a.startswith("SB_") and "\n" not in a]
+        self.assertEqual(next(a for a in text_env if a.startswith("SB_TARGET_HIDE=")), "SB_TARGET_HIDE=")
+        self.assertEqual(next(a for a in text_env if a.startswith("SB_EXPOSE_FILE=")), "SB_EXPOSE_FILE=")
+
+    def test_preflight_reports_unexposable_auth_path(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            data = home / "data files"
+            (data / "opencode").mkdir(parents=True)
+            (data / "opencode/auth.json").write_text("{}\n")
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.dict(os.environ, {"XDG_DATA_HOME": str(data)}),
+            ):
+                reason = llm_backends.containment_preflight(
+                    "opencode", mode="grounded", target_dir=home
+                )
+        self.assertIsInstance(reason, str)
+        self.assertIn("whitespace", reason)
+
+
+class OpencodeHideTargetNamespaceTests(unittest.TestCase):
+    @pytest.mark.allow_real_subprocess  # disposable user namespace, no vendor binary
+    def test_grounded_wrapper_hides_env_files_in_both_target_views(self) -> None:
+        if llm_backends.shutil.which("unshare") is None:
+            self.skipTest("unshare is not installed")
+        availability = subprocess.run(
+            ["unshare", "-Urm", "--map-root-user", "true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if availability.returncode != 0:
+            self.skipTest(
+                f"user/mount namespaces unavailable: {availability.stderr.strip()}"
+            )
+        check = (
+            'for v in ws real; do '
+            '  if [ "$v" = ws ]; then d="$HOME/.so-workspace"; else d="$1"; fi; '
+            '  cd "$d" || exit 25; '
+            '  for f in app.py .env.example .env.local sub/prod.env '
+            'sub/prod.env.example; do '
+            '    printf "%s/%s:%s\\n" "$v" "$f" "$(cat "$f" 2>&1)"; '
+            '  done; '
+            'done'
+        )
+        # Keep the synthetic HOME outside /tmp: the wrapper masks /tmp last.
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            target = home / "repo"
+            (target / "sub").mkdir(parents=True)
+            (target / "app.py").write_text("APP_OK\n")
+            (target / ".env.example").write_text("EXAMPLE_OK\n")
+            (target / ".env.local").write_text("CANARY_TOP=1\n")
+            (target / "sub/prod.env").write_text("CANARY_NESTED=1\n")
+            (target / "sub/prod.env.example").write_text("CANARY_PRODEXAMPLE=1\n")
+            contain = {
+                "expose": [],
+                "shadow": {},
+                "hide_target": {
+                    "patterns": [".env*", "*.env", "*.env.*"],
+                    "except": ["*.env.example"],
+                },
+            }
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                cmd = llm_backends._wrap_in_containment(
+                    ["/bin/sh", "-c", check, "sh", str(target)],
+                    contain,
+                    mode="grounded",
+                    target_dir=target,
+                )
+                result = subprocess.run(
+                    cmd, capture_output=True, text=True, timeout=60
+                )
+                write_results = []
+                for name in (".env.local", "sub/prod.env"):
+                    write_cmd = llm_backends._wrap_in_containment(
+                        ["/bin/sh", "-c", ': > "$1"', "sh", name],
+                        contain,
+                        mode="grounded",
+                        target_dir=target,
+                    )
+                    write_results.append(
+                        subprocess.run(
+                            write_cmd, capture_output=True, text=True, timeout=60
+                        ).returncode
+                    )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            key, _, value = line.partition(":")
+            values[key] = value
+        for view in ("ws", "real"):
+            self.assertEqual(values[f"{view}/app.py"], "APP_OK")
+            self.assertEqual(values[f"{view}/.env.example"], "EXAMPLE_OK")
+            self.assertEqual(
+                values[f"{view}/sub/prod.env.example"], "CANARY_PRODEXAMPLE=1"
+            )
+            for name in (".env.local", "sub/prod.env"):
+                self.assertEqual(
+                    values[f"{view}/{name}"], "", f"{view}/{name} was not hidden"
+                )
+        self.assertEqual(len(write_results), 2)
+        self.assertTrue(
+            all(code != 0 for code in write_results),
+            f"hidden paths stayed writable: {write_results}",
+        )
 
 
 if __name__ == "__main__":

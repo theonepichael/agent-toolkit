@@ -132,7 +132,7 @@ BACKEND_ISOLATION: dict[str, dict[str, object]] = {
         # auth.json (a single file, not the whole codex home, so a symlinked
         # auth.json exposes only its final target) and, read-only, the
         # binary's install tree (resolved at build time). The auth.json is
-        # computed at build time; see _codex_auth_exposure.
+        # computed at build time; see _auth_exposure.
         "_grounded": {"tools_reach": OS_CONTAINED},
         "_contain": {"expose": [], "shadow": {}},
     },
@@ -208,6 +208,21 @@ BACKEND_ISOLATION: dict[str, dict[str, object]] = {
         "_contain": {
             "expose": [".config", ".local", ".cache", ".opencode", ".bun"],
             "shadow": {},
+        },
+        # Grounded mode re-enables read/grep/glob, so the broad text-only
+        # exposure would let an in-repo link reach ~/.local/share/opencode and
+        # other private dirs. Narrow it here; the text-only builder and image
+        # reviews keep the descriptor above (they have no runtime config).
+        "_grounded": {
+            "_contain": {
+                "expose": [],
+                "expose_ro": [".config/opencode"],
+                "shadow": {},
+                "hide_target": {
+                    "patterns": [".env*", "*.env", "*.env.*"],
+                    "except": ["*.env.example"],
+                },
+            }
         },
         "tools_execution": ["--agent", "adversary"],
         "tools_reach": OS_CONTAINED,
@@ -303,13 +318,23 @@ def _cached_containment_preflight(
     # build_isolated_command would also resolve the backend command and build
     # codex's credential shim. Only wrapper configuration is replicated here; the
     # bind operations themselves always come from _CONTAINMENT_SCRIPT.
-    wrapper_backend = backend if backend in {"pi", "copilot"} else None
+    wrapper_backend = (
+        backend
+        if backend in {"pi", "copilot"}
+        or (backend == "opencode" and mode == "grounded")
+        else None
+    )
     expose_ro_extra: list[str] | None = None
+    if backend == "opencode" and mode == "grounded":
+        try:
+            contain["expose_file"] = _opencode_auth_exposure()
+        except IsolationError as exc:
+            return str(exc)
     if backend == "codex" and mode == "grounded":
         auth_json = _codex_auth_json_realpath(_codex_real_home())
         try:
             exposure = (
-                _codex_auth_exposure(auth_json) if auth_json is not None else None
+                _auth_exposure(auth_json, "codex") if auth_json is not None else None
             )
         except IsolationError as exc:
             return str(exc)
@@ -450,8 +475,8 @@ def _opencode_grounded_permissions(
     Notes on upstream OpenCode v2.4.4 behavior (verified live):
     - ``GrepTool`` enforces ``external_directory`` on directory/traversal ``path``
       inputs, while evaluating ``"grep"`` permission on search pattern rather than
-      filename rules (so a grep targeting or matching a gitignored ``.env`` inside
-      the target directory still returns its contents).
+      filename rules. The contained workspace redacts ``.env*``/``*.env`` files, so
+      a grep for their contents finds nothing even though the tool is allowed.
     - ``read`` checks ``external_directory`` on the requested path, not resolved
       symlinks inside the target directory.
     - Enterprise managed settings load after inline ``OPENCODE_CONFIG_CONTENT``;
@@ -615,7 +640,7 @@ def build_isolated_command(
             auth_json = _codex_auth_json_realpath(real_home)
             contain = dict(spec.get("_contain", {}))
             exposure = (
-                _codex_auth_exposure(auth_json) if auth_json is not None else None
+                _auth_exposure(auth_json, "codex") if auth_json is not None else None
             )
             contain["expose"] = []
             contain["expose_file"] = [exposure] if exposure is not None else []
@@ -753,11 +778,14 @@ def build_isolated_command(
             cmd += ["-m", model]
         cmd.append(prompt)
         if contained:
+            contain = dict(effective.get("_contain", {}))  # type: ignore[arg-type]
+            contain["expose_file"] = _opencode_auth_exposure()
             cmd = _wrap_in_containment(
                 cmd,
-                spec.get("_contain", {}),
+                contain,
                 target_dir=target_dir,
                 mode=mode,
+                backend=backend,
             )
         return cmd
 
@@ -877,6 +905,12 @@ mount_tmpfs() {
     if ! mount -t tmpfs tmpfs "$1"; then
         printf 'containment preflight failed: tmpfs mount path=%s\n' "$1" >&2
         exit 70
+    fi
+}
+hide_view_file() {
+    if [ -e "$1/$2" ]; then
+        mount --bind "$STAGE/blank" "$1/$2" || exit 70
+        remount_readonly "$1/$2" || exit 70
     fi
 }
 
@@ -1017,6 +1051,37 @@ if [ -d "$STAGE/target" ] && [ -n "${SB_TARGET_DIR:-}" ] && [ -n "${SB_BIND_TARG
     esac
 fi
 
+# Content redaction for grounded reviewers. GrepTool checks its permission
+# against the search pattern, not the filename, so a filename deny cannot stop
+# grep printing a .env file. Bind an empty file over every matching regular
+# file in the wrapper-created target views instead; the real repo is untouched.
+# This runs before /tmp is blanked because STAGE lives there.
+if [ -d "$STAGE/target" ] && [ -n "${SB_TARGET_HIDE:-}" ]; then
+    : > "$STAGE/blank"
+    find "$STAGE/target" -type f -print > "$STAGE/hide-list"
+    while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        rel=${f#"$STAGE/target"/}
+        base=${rel##*/}
+        hidden=0
+        for pat in $SB_TARGET_HIDE; do
+            case "$base" in
+                $pat) hidden=1 ;;
+            esac
+        done
+        for pat in ${SB_TARGET_HIDE_EXCEPT:-}; do
+            case "$base" in
+                $pat) hidden=0 ;;
+            esac
+        done
+        [ "$hidden" = 1 ] || continue
+        hide_view_file "$H/.so-workspace" "$rel"
+        if [ -n "${SB_BIND_TARGET_REAL:-}" ] && [ -n "${SB_TARGET_DIR:-}" ]; then
+            hide_view_file "$SB_TARGET_DIR" "$rel"
+        fi
+    done < "$STAGE/hide-list"
+fi
+
 # Blank /tmp and land in the target directory (or empty cwd). $HOME alone is not
 # the user's data: scratch files, worktrees and anything the caller happens to
 # be sitting in are all reachable otherwise.
@@ -1091,6 +1156,22 @@ def _script_interpreter(script: Path) -> Path | None:
     if interp.startswith("/"):
         return Path(interp)
     return None
+
+
+def _opencode_auth_exposure() -> list[str]:
+    """HOME-relative opencode auth file to re-expose, or an empty list.
+
+    ``XDG_DATA_HOME`` decides where opencode keeps auth.json (default
+    ``~/.local/share``); resolution, whitespace and /tmp refusals are shared
+    with codex via ``_auth_exposure``.
+    """
+    home = Path(os.path.expanduser("~")).resolve()
+    data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share")
+    auth = data / "opencode" / "auth.json"
+    if not auth.is_file():
+        return []
+    exposure = _auth_exposure(auth, "opencode")
+    return [exposure] if exposure is not None else []
 
 
 def _backend_install_exposure(backend: str) -> tuple[str | None, list[str]]:
@@ -1201,7 +1282,7 @@ def _codex_uses_keyring(real_home: Path) -> bool:
     )
 
 
-def _codex_auth_exposure(auth_json: Path) -> str | None:
+def _auth_exposure(auth_json: Path, backend: str) -> str | None:
     """The ``$HOME``-relative path of the resolved auth.json to re-expose.
 
     Returns the file's relative path (e.g. ``".codex/auth.json"``) when the
@@ -1219,17 +1300,21 @@ def _codex_auth_exposure(auth_json: Path) -> str | None:
         rel = None
     if rel is not None:
         if any(c.isspace() for c in str(rel)):
+            hint = (
+                " — point CODEX_HOME at a path without spaces"
+                if backend == "codex"
+                else ""
+            )
             raise IsolationError(
-                f"codex: the auth.json path {str(rel)!r} contains whitespace, "
-                "which the containment wrapper cannot expose — point "
-                "CODEX_HOME at a path without spaces"
+                f"{backend}: the auth.json path {str(rel)!r} contains whitespace, "
+                "which the containment wrapper cannot expose" + hint
             )
         return str(rel)
     if real.is_relative_to(Path("/tmp").resolve()):
+        hint = " — move it under $HOME or outside /tmp" if backend == "codex" else ""
         raise IsolationError(
-            f"codex: grounded mode cannot expose the auth.json at {real} — "
-            "it is under /tmp, which containment blanks; move it under $HOME "
-            "or outside /tmp"
+            f"{backend}: grounded mode cannot expose the auth.json at {real} — "
+            "it is under /tmp, which containment blanks" + hint
         )
     return None
 
@@ -1328,6 +1413,10 @@ def _wrap_in_containment(
     expose = list(contain.get("expose", []))  # type: ignore[arg-type]
     expose_ro = list(contain.get("expose_ro", []))  # type: ignore[arg-type]
     expose_file = list(contain.get("expose_file", []))  # type: ignore[arg-type]
+    hide = contain.get("hide_target", {})
+    hide_spec = hide if isinstance(hide, dict) else {}
+    hide_patterns = list(hide_spec.get("patterns", []))  # type: ignore[arg-type]
+    hide_except = list(hide_spec.get("except", []))  # type: ignore[arg-type]
     if expose_ro_extra:
         for entry in expose_ro_extra:
             if entry and entry not in expose and entry not in expose_ro:
@@ -1354,6 +1443,8 @@ def _wrap_in_containment(
         f"SB_EXPOSE_FILE={' '.join(expose_file)}",
         f"SB_SHADOW_DIR={shadow_dir}",
         f"SB_SHADOW_OMIT={' '.join(omit)}",
+        f"SB_TARGET_HIDE={' '.join(hide_patterns)}",
+        f"SB_TARGET_HIDE_EXCEPT={' '.join(hide_except)}",
     ]
     if mode == "grounded":
         effective_target = (target_dir or Path.cwd()).resolve()
@@ -1454,7 +1545,7 @@ def eligibility_report(
                 auth_json = _codex_auth_json_realpath(real_home)
                 if auth_json is not None:
                     try:
-                        _codex_auth_exposure(auth_json)
+                        _auth_exposure(auth_json, "codex")
                     except IsolationError as exc:
                         reason = str(exc)
         report[name] = {
