@@ -31,7 +31,8 @@ successful add: a blocker-relationship reminder when other READY or IN
 PROGRESS items exist — the default compact confirmation does not list those
 items, so run `render` (or pass `--full` to the add) to see them — and,
 separately, an out-of-scope reminder when any rejected concept is on file
-(see "Proactive capture: rejected ideas" below). Read the blocker-relevant
+(see "Out-of-scope commands" below, and "Proactive capture: rejected ideas"
+in the shared instructions). Read the blocker-relevant
 items and judge, semantically, whether any listed item has a blocker
 relationship with the one just added, in either direction.
 
