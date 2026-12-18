@@ -152,3 +152,210 @@ def test_bash_keeps_legacy_alias(tmp_path: Path) -> None:
     assert "--add-dir" not in result.stdout
     for grant in GRANTS:
         assert grant in result.stdout
+
+
+# --- copilot-foreman -------------------------------------------------------
+
+FOREMAN_ARGV_SCRIPT = r'''
+source "$ALIAS_FILE" || exit $?
+copilot() {
+  print -r -- "MARKER=${AGENT_TOOLKIT_COPILOT_FOREMAN-unset}"
+  for arg in "$@"; do print -r -- "$arg"; done
+}
+cd "$START_DIR" || exit $?
+copilot-foreman ${(f)FOREMAN_ARGS}
+'''
+
+GIT_IDENTITY = ("-c", "user.name=t", "-c", "user.email=t@example.invalid")
+
+
+def _git(*args: str | Path) -> None:
+    _require("git")
+    subprocess.run(
+        ["git", *GIT_IDENTITY, *map(str, args)],
+        check=True,
+        capture_output=True,
+        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull},
+    )
+
+
+def _repo(path: Path) -> Path:
+    path.mkdir(parents=True)
+    _git("init", "-q", "-b", "main", path)
+    _git("-C", path, "commit", "-q", "--allow-empty", "-m", "init")
+    return path.resolve()
+
+
+def _run_foreman(
+    home: Path, start: Path, *args: str, ok: bool = True
+) -> subprocess.CompletedProcess[str]:
+    _require("zsh")
+    env = _env(home)
+    env["START_DIR"] = str(start)
+    env["FOREMAN_ARGS"] = "\n".join(args)
+    result = subprocess.run(
+        ["zsh", "-f", "-c", FOREMAN_ARGV_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ok:
+        assert result.returncode == 0, result.stderr
+    return result
+
+
+def _foreman_expected(home: Path, checkout: Path, *repo_roots: Path) -> list[str]:
+    argv = ["MARKER=1", *_expected(home, checkout)]
+    for root in repo_roots:
+        argv.extend(("--add-dir", str(root)))
+    data = home / ".agent-toolkit" / "data"
+    argv.extend(("--allow-tool", f"write({data}/**)"))
+    return argv
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_grants_cwd_repo_and_its_worktree_parent(tmp_path: Path) -> None:
+    home, checkout = _layout(tmp_path, "cwd", "linked")
+    repo = _repo(tmp_path / "cwd" / "projects" / "app")
+    (repo / "src").mkdir()
+    out = _run_foreman(home, repo / "src").stdout.splitlines()
+    assert out == _foreman_expected(home, checkout, repo, repo.parent)
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_without_a_linked_install_keeps_the_anchor_prefix(
+    tmp_path: Path,
+) -> None:
+    home, _ = _layout(tmp_path, "absent", "absent")
+    repo = _repo(tmp_path / "absent" / "projects" / "app")
+    out = _run_foreman(home, repo).stdout.splitlines()
+    data = home / ".agent-toolkit" / "data"
+    assert out == [
+        "MARKER=1",
+        *_expected(home),
+        *("--add-dir", str(repo), "--add-dir", str(repo.parent)),
+        *("--allow-tool", f"write({data}/**)"),
+    ]
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+@pytest.mark.regression(
+    "copilot-foreman-worktree-outside-granted-parent",
+    "At index 15 diff: '--allow-tool' != '--add-dir'",
+)
+def test_foreman_grants_a_worktree_its_parent_grant_does_not_cover(
+    tmp_path: Path,
+) -> None:
+    home, checkout = _layout(tmp_path, "homewt", "linked")
+    repo = _repo(home / "app")
+    worktree = home / "app-feature"
+    _git("-C", repo, "worktree", "add", "-q", worktree, "-b", "feature")
+    out = _run_foreman(home, tmp_path, str(worktree)).stdout.splitlines()
+    assert out == _foreman_expected(home, checkout, repo, worktree)
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+@pytest.mark.regression(
+    "copilot-foreman-refuses-home-checkout",
+    "assert 0 == 2",
+)
+def test_foreman_refuses_a_checkout_at_home(tmp_path: Path) -> None:
+    home, _ = _layout(tmp_path, "homeitself", "linked")
+    _git("init", "-q", "-b", "main", home)
+    _git("-C", home, "commit", "-q", "--allow-empty", "-m", "init")
+    result = _run_foreman(home, home, ok=False)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "refusing to grant" in result.stderr
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+@pytest.mark.regression(
+    "copilot-foreman-separate-git-dir-grants-checkout",
+    "At index 14 diff:",
+)
+def test_foreman_grants_a_separate_git_dir_checkout_not_its_metadata(
+    tmp_path: Path,
+) -> None:
+    home, checkout = _layout(tmp_path, "sepgit", "linked")
+    meta = tmp_path / "sepgit" / "meta"
+    meta.mkdir()
+    app = tmp_path / "sepgit" / "projects" / "app"
+    app.parent.mkdir(parents=True)
+    _git("init", "-q", "-b", "main", f"--separate-git-dir={meta / '.git'}", app)
+    out = _run_foreman(home, app).stdout.splitlines()
+    assert out == _foreman_expected(home, checkout, app.resolve(), app.parent.resolve())
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_resolves_a_linked_worktree_to_its_main_checkout(
+    tmp_path: Path,
+) -> None:
+    home, checkout = _layout(tmp_path, "wt", "linked")
+    repo = _repo(tmp_path / "wt" / "projects" / "app")
+    worktree = repo.parent / "app-feature"
+    _git("-C", repo, "worktree", "add", "-q", worktree, "-b", "feature")
+    out = _run_foreman(home, tmp_path, str(worktree)).stdout.splitlines()
+    assert out == _foreman_expected(home, checkout, repo, repo.parent)
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_takes_several_repos_dedupes_roots_and_passes_flags_through(
+    tmp_path: Path,
+) -> None:
+    home, checkout = _layout(tmp_path, "multi", "linked")
+    _git("init", "-q", "-b", "main", checkout)
+    _git("-C", checkout, "commit", "-q", "--allow-empty", "-m", "init")
+    other = _repo(tmp_path / "multi" / "projects" / "app")
+    out = _run_foreman(
+        home, tmp_path, str(checkout), str(other), "--", "--model", "m"
+    ).stdout.splitlines()
+    # The checkout root is already granted by copilot-work's prefix.
+    expected = _foreman_expected(
+        home, checkout, checkout.parent, other, other.parent
+    )
+    assert out == [*expected, "--model", "m"]
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_never_grants_home_as_a_worktree_parent(tmp_path: Path) -> None:
+    home, checkout = _layout(tmp_path, "homerepo", "linked")
+    repo = _repo(home / "app")
+    result = _run_foreman(home, repo)
+    assert result.stdout.splitlines() == _foreman_expected(home, checkout, repo)
+    assert "not granting" in result.stderr
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_refuses_a_directory_outside_any_repo(tmp_path: Path) -> None:
+    home, _ = _layout(tmp_path, "norepo", "linked")
+    plain = tmp_path / "norepo" / "plain"
+    plain.mkdir()
+    result = _run_foreman(home, plain, ok=False)
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "not a git repository" in result.stderr
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_keeps_spaced_paths_whole(tmp_path: Path) -> None:
+    home, checkout = _layout(tmp_path, "home with space", "linked")
+    repo = _repo(tmp_path / "home with space" / "my projects" / "app")
+    out = _run_foreman(home, repo).stdout.splitlines()
+    assert out == _foreman_expected(home, checkout, repo, repo.parent)
+
+
+@pytest.mark.allow_real_subprocess  # bash must still source the file cleanly
+def test_bash_defines_no_foreman_function(tmp_path: Path) -> None:
+    _require("bash")
+    home = tmp_path / "bash-home"
+    home.mkdir()
+    result = subprocess.run(
+        ["bash", "-c", 'source "$ALIAS_FILE" && ! type copilot-foreman'],
+        env=_env(home),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

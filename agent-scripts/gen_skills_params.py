@@ -3271,6 +3271,26 @@ _FOREMAN_DESCRIPTION = (
     "'dispatch', 'dispatch these items', or 'dispatch sub agents'."
 )
 
+# Copilot checks every path a tool names and prompts for writes; this skill's
+# allowed-tools already grants the shell. copilot-foreman (copilot/aliases.zsh)
+# grants the roots a foreman touches and writes under the data dir, and sets
+# the marker this check reads. Claude Code's copy renders the token empty.
+_FOREMAN_COPILOT_SESSION_PREFLIGHT = """
+This pane must have been started with `copilot-foreman`, which grants the
+toolkit, each repository and its worktrees, and writes under the toolkit data
+folder. Check it here; the resume preflight runs it too:
+
+```bash
+test "${AGENT_TOOLKIT_COPILOT_FOREMAN:-}" = 1
+```
+
+Fails? Tell the operator to quit and restart this pane with
+`copilot-foreman <repo>...` (one argument per repository the run lands in;
+none means the current directory), then stop. Done when the check passes. The
+prompts that remain (URLs, edits to repository files, paths outside those
+roots) are the operator's to answer in this pane.
+"""
+
 FOREMAN_PARAMS: dict[str, dict[str, str]] = {
     "claude": {
         "FRONTMATTER": f"""\
@@ -3278,6 +3298,8 @@ FOREMAN_PARAMS: dict[str, dict[str, str]] = {
 name: foreman
 description: "{_FOREMAN_DESCRIPTION}"
 ---""",
+        "SESSION_PREFLIGHT": "",
+        "RESUME_SESSION_PREFLIGHT": "",
     },
     "copilot": {
         "FRONTMATTER": f"""\
@@ -3286,6 +3308,11 @@ name: foreman
 description: "{_FOREMAN_DESCRIPTION}"
 allowed-tools: shell
 ---""",
+        "SESSION_PREFLIGHT": _FOREMAN_COPILOT_SESSION_PREFLIGHT,
+        "RESUME_SESSION_PREFLIGHT": (
+            "\nRun step 1's `copilot-foreman` marker check first; it fails? Stop as"
+            " step 1 says.\n"
+        ),
     },
 }
 

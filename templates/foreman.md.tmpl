@@ -23,7 +23,7 @@ test "${HERDR_ENV:-}" = 1
 
 Fails? Say you are not running inside herdr and stop. Do not fall back to
 anything, and never drive the UI-focused pane.
-
+{{SESSION_PREFLIGHT}}
 ### Known limitation: Claude Code's own auto-mode classifier
 
 When **this session itself** is a Claude Code session running in Auto Mode,
@@ -814,7 +814,7 @@ Resume the run in a new session with:
 ```
 
 ### Resume preflight
-
+{{RESUME_SESSION_PREFLIGHT}}
 Confirm the prior coordinator has relinquished the run, from its handoff or
 the operator. A fork or task notification does not transfer ownership. If
 another coordinator is active or ownership is unclear, stop and ask the

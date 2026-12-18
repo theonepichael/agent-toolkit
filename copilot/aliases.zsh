@@ -37,5 +37,70 @@ if [[ -n ${ZSH_VERSION-} ]]; then
     fi
     alias copilot-work="copilot${dirs}${aliases[copilot-work]#copilot}"
   }
+
+  # copilot-foreman [repo ...] [-- copilot-args ...]: start a foreman pane.
+  # The foreman skill already grants the shell tool, so what stalls a foreman
+  # is path verification and file writes. On top of copilot-work, grant each
+  # repo main checkout plus its parent (worktree.py puts worktrees beside the
+  # checkout) and writes under the toolkit data dir; edits to repo files and
+  # URLs keep prompting. Repos default to the current directory. The marker
+  # lets the foreman preflight tell this start from a bare copilot.
+  copilot-foreman() {
+    emulate -L zsh
+    local -a repos passthrough grants
+    local repo common main user_home=${HOME:A} anchor=$HOME/.agent-toolkit
+    anchor=${anchor:A}
+    if (( ${argv[(I)--]} )); then
+      repos=("${(@)argv[1,${argv[(i)--]}-1]}")
+      passthrough=("${(@)argv[${argv[(i)--]}+1,-1]}")
+    else
+      repos=("$@")
+    fi
+    (( $#repos )) || repos=("$PWD")
+    local top gitdir parent_granted
+    for repo in "${repos[@]}"; do
+      top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)
+      if (( $? )) || [[ -z $top ]]; then
+        print -ru2 -- "copilot-foreman: not a git repository: $repo"
+        return 2
+      fi
+      top=${top:A}
+      common=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
+      gitdir=$(git -C "$repo" rev-parse --absolute-git-dir)
+      if [[ $gitdir == $common ]]; then
+        main=$top
+      else
+        # A linked worktree: its main checkout owns the common git dir.
+        main=${common:A:h}
+        if [[ $(git -C "$main" rev-parse --absolute-git-dir 2>/dev/null) != $common ]]; then
+          print -ru2 -- "copilot-foreman: no main checkout for $repo (git dir $common)"
+          return 2
+        fi
+      fi
+      if [[ $main == $user_home || $main == / ]]; then
+        print -ru2 -- "copilot-foreman: refusing to grant $main as a repository root"
+        return 2
+      fi
+      grants+=("$main")
+      parent_granted=1
+      if [[ ${main:h} == $user_home || ${main:h} == / ]]; then
+        parent_granted=0
+        print -ru2 -- "copilot-foreman: not granting ${main:h} for worktrees of $main; their paths will prompt"
+      else
+        grants+=("${main:h}")
+      fi
+      # A worktree the parent grant does not cover gets its own root.
+      if [[ $top != $main ]] && { (( ! parent_granted )) || [[ ${top:h} != ${main:h} ]] }; then
+        grants+=("$top")
+      fi
+    done
+    local prefix=${aliases[copilot-work]#copilot} granted=" ${aliases[copilot-work]} " dir
+    local -a flags
+    for dir in "${(u)grants[@]}"; do
+      [[ $granted == *" --add-dir ${(q)dir} "* ]] || flags+=(--add-dir "$dir")
+    done
+    flags+=(--allow-tool "write($anchor/data/**)")
+    eval "AGENT_TOOLKIT_COPILOT_FOREMAN=1 copilot $prefix ${(j: :)${(q)flags[@]}} ${(j: :)${(q)passthrough[@]}}"
+  }
   '
 fi

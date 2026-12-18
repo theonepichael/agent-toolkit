@@ -505,6 +505,46 @@ handoff and landing (`7857a63`). Each point below was observed in that run's
   the adversarial-review and review-diff backends; the first in-repo write came
   15 minutes after start.
 
+## 8. Foreman session start: `copilot-foreman` (2026-12-17, CLI 1.0.128)
+
+A foreman pane started as a bare `copilot` stalled on 18 permission prompts in
+the 2026-12-17 drill (its `events.jsonl`): 17 were path prompts
+(`promptRequest.kind: "path"`) for `~/.agent-toolkit/data/…`, the checkout's
+templates and `~/.agent-toolkit/scripts/*` (the grant records the resolved
+checkout path), and one was a write prompt. None were tool prompts: every
+Copilot skill's `allowed-tools: shell` grants the whole shell tool once the
+skill loads. The worker had none (`--allow-all-tools --allow-all-paths`).
+
+Operator decision: `copilot-foreman [repo ...] [-- copilot-args]`
+(`copilot/aliases.zsh`, zsh only) is `copilot-work` plus an `--add-dir` for
+each repository's main checkout and its parent (where `worktree.py` puts
+worktrees; `$HOME` and `/` are never granted), `--allow-tool
+'write(<anchor>/data/**)'`, and `AGENT_TOOLKIT_COPILOT_FOREMAN=1`, which the
+foreman's step-1 preflight checks. It keeps a path boundary, as §6 does for the
+work alias, because a foreman's roots are bounded; edits to repository files and
+URL access still prompt. Rejected: `--allow-all`/`--yolo` (auto-approves URLs,
+the one check left that matters once the shell is granted) and the worker flags
+(the worker's path set is unbounded; a foreman's is not).
+
+Probed while building it:
+
+- **RTK rewrites commands before the permission check.** With RTK's
+  `rtk hook copilot` installed, `git -C <repo> push origin main` reaches the
+  permission check as `rtk git -C … push …` with identifier `rtk`, so neither
+  `--allow-tool 'shell(git:*)'` nor `--deny-tool 'shell(git push)'` matched it
+  (headless result `denied-no-approval-rule…`, not a deny rule). Command-keyed
+  rules are unreliable for any command RTK wraps (`git`, `pytest`, `bun`,
+  `make`, `cat`; `rtk rewrite <cmd>` shows which), which is why
+  `copilot-foreman` adds no shell rules and no deny rule.
+- **Scoped write rule.** `write(<path>/**)` with an absolute path approves a
+  create under it with no permission request, and a create elsewhere still asks.
+- **Live headless check** from the main checkout,
+  `copilot-foreman <worktree> -- -p …`: reading `data/backlog/config.json`, a
+  file in a sibling worktree (granted by the parent root),
+  `python3 ~/.agent-toolkit/scripts/work_tracker.py show …`, `printenv` of the
+  marker, and a create under `data/foreman/` raised no permission request. A
+  create in a scratch repository raised a write request, as intended.
+
 ---
 
 ## Sources

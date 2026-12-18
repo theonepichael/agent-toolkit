@@ -31,6 +31,20 @@ test "${HERDR_ENV:-}" = 1
 Fails? Say you are not running inside herdr and stop. Do not fall back to
 anything, and never drive the UI-focused pane.
 
+This pane must have been started with `copilot-foreman`, which grants the
+toolkit, each repository and its worktrees, and writes under the toolkit data
+folder. Check it here; the resume preflight runs it too:
+
+```bash
+test "${AGENT_TOOLKIT_COPILOT_FOREMAN:-}" = 1
+```
+
+Fails? Tell the operator to quit and restart this pane with
+`copilot-foreman <repo>...` (one argument per repository the run lands in;
+none means the current directory), then stop. Done when the check passes. The
+prompts that remain (URLs, edits to repository files, paths outside those
+roots) are the operator's to answer in this pane.
+
 ### Known limitation: Claude Code's own auto-mode classifier
 
 When **this session itself** is a Claude Code session running in Auto Mode,
@@ -821,6 +835,8 @@ Resume the run in a new session with:
 ```
 
 ### Resume preflight
+
+Run step 1's `copilot-foreman` marker check first; it fails? Stop as step 1 says.
 
 Confirm the prior coordinator has relinquished the run, from its handoff or
 the operator. A fork or task notification does not transfer ownership. If

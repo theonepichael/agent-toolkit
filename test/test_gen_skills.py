@@ -1563,6 +1563,28 @@ class ForemanResumePreflightTests(unittest.TestCase):
                 self.assertIn("#resume-preflight", unattended, path)
 
 
+class ForemanCopilotSessionPreflightTests(unittest.TestCase):
+    """Only the Copilot foreman checks it was started by copilot-foreman."""
+
+    def test_copilot_step_one_checks_the_launcher_marker(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        marker = 'test "${AGENT_TOOLKIT_COPILOT_FOREMAN:-}" = 1'
+        for harness in gs.SKILL_HARNESSES["foreman"]:
+            path = gs.OUTPUT_PATHS[("foreman", harness)]
+            entry = _section(rendered[path], "## 1. Preflight", "## 2.")
+            with self.subTest(harness=harness):
+                resume = _section(
+                    rendered[path], "### Resume preflight", "## 9."
+                )
+                if harness == "copilot":
+                    self.assertIn(marker, entry, path)
+                    self.assertIn("copilot-foreman <repo>", entry, path)
+                    self.assertIn("`copilot-foreman` marker check", resume, path)
+                else:
+                    self.assertNotIn("AGENT_TOOLKIT_COPILOT_FOREMAN", entry, path)
+                    self.assertNotIn("copilot-foreman", resume, path)
+
+
 class EndToEndTests(unittest.TestCase):
     """Assert the real templates + params render to exactly what's committed."""
 
