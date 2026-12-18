@@ -3290,7 +3290,7 @@ new one, `--check` catches it the same as any other stale content.
 | --- | --- |
 | `/adversarial-review` | `backlog-item` |
 | `/analyze-sessions` | `backlog-item` |
-| `/backlog-item` | `adversarial-review`, `dashboard`, `foreman`, `grill-me`, `land`, `review-diff`, `shunt-artifacts`, `spec` |
+| `/backlog-item` | `adversarial-review`, `dashboard`, `foreman`, `grill-me`, `land`, `make-skill`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/dashboard` | `recap` |
 | `/draft-voice` | — |
 | `/foreman` | `backlog-item`, `land`, `retro`, `review-diff`, `shunt-artifacts`, `spec` |

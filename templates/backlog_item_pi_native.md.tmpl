@@ -263,6 +263,7 @@ An external executor never sees step 8: whichever handoff prompt you send, appen
 TDD in the worktree: a failing test that proves the gap the plan names,
 then the minimal implementation.
 
+- **Skill text or docs only?** Add no test file and change no test: this step's failing-test demand does not apply. Its red/green is make-skill's fresh-session body probe — probe the pre-change copy for red and the new body for green — or an existing doc check that already covers it.
 - **Simplest fix first.** Implement the spec's Simplest fix (from a grill plan, its chosen approach). If it proves insufficient, revise that line and its reason before growing the code past it.
 - **Test points first.** Before writing a test, name where each one goes (a public seam, never internals) and what it catches and misses. Name any the plan didn't when you report the diff.
 - **No tautological tests.** Expected values come from an independent source (a literal, a worked example, the spec), never recomputed the way the code computes them.
