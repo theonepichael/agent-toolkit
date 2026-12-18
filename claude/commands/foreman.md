@@ -545,7 +545,7 @@ never by cursor or guessed index. Do not send a prompt while the picker is
 open. A send-back is not an approval: it goes through step 5 first, so the
 round is recorded before the worker is told. If no usable `commit_approval`
 is available — no launch output or an older runner's result without the field
-— do not guess the transport: ask the operator (step 7), or in an unattended
+— read the current item's `commit_approval` from `herdr_queue_runner.py run-status --run <run>`; if status has none, do not guess the transport: ask the operator (step 7), or in an unattended
 run park and report it per step 9.
 
 A pi, agy or Copilot worker this runner launched carries the worker-policy
@@ -877,7 +877,7 @@ operator to reconcile before running checks or acting on workers.
 
 Read live state with `herdr_queue_runner.py run-status --run <run>` (items,
 agents, panes, worktrees, main/CI and `watch_lock_held`); never trust the
-handoff for it. Use the handoff's running-check pointers to account for checks
+handoff for it. At a commit gate, read the live item's `commit_approval` from that same row instead of relying on the prior session's launch output. Use the handoff's running-check pointers to account for checks
 still running. If workers need watching, re-arm `watch --run <run>` with the
 handoff's cap flags before rerunning checks or acting on workers. When
 `watch_lock_held` is true or re-arming reports lock contention, stop for

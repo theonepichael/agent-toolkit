@@ -7064,7 +7064,11 @@ def _repo_status(root: Path) -> dict[str, object]:
 
 
 def build_run_status(run: str) -> dict[str, object]:
-    """The run's live state as the JSON object ``run-status`` prints."""
+    """The run's live state as JSON, with each item's ``commit_approval``.
+
+    ``commit_approval`` is the launch-style command for that item's live
+    worker, or null when no live worker or launch record supplies one.
+    """
     members = _foreman_call(lambda: foreman_queue.members(run))
     parked = _foreman_call(lambda: foreman_queue.parked(run))
     names = {agent_name_for(slug) for slug in _foreman_call(foreman_queue.all_members)}
@@ -7134,6 +7138,22 @@ def build_run_status(run: str) -> dict[str, object]:
                 worktree, uncommitted = str(candidate), bool(status.stdout.strip())
                 break
         live = agents.get(agent_name_for(slug))
+        commit_approval: str | None = None
+        if live is not None:
+            agent = live["name"]
+            pane = live.get("pane_id")
+            if isinstance(pane, str) and pane.strip():
+                record = _ledger_record(pane)
+                if record is not None:
+                    harness = record.get("worker_harness")
+                    if (
+                        record.get("agent") == agent
+                        and isinstance(harness, str)
+                        and harness in COMMIT_APPROVAL_STEPS
+                    ):
+                        commit_approval = COMMIT_APPROVAL_STEPS[harness].format(
+                            agent=agent, pane=pane
+                        )
         rows.append(
             {
                 "slug": slug,
@@ -7147,6 +7167,7 @@ def build_run_status(run: str) -> dict[str, object]:
                 "agent_status": live["status"] if live else None,
                 "worktree": worktree,
                 "uncommitted": uncommitted,
+                "commit_approval": commit_approval,
             }
         )
     unassigned = [
