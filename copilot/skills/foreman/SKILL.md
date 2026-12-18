@@ -465,7 +465,9 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 
 - **Prescription check** — before prescribing a rule, a line or a deletion in feedback,
   check it against the real code path and real data (callers, live records) and
-  reproduce its claimed effect; drop one that fails before it is sent.
+  reproduce its claimed effect; drop one that fails before it is sent. For a
+  skill or doc wording change, search the repo's test paths for the current
+  text, then run the relevant checks against the proposed change.
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
 - **Stale docstrings and comments** — docstrings and comments describing the
@@ -556,9 +558,8 @@ Otherwise ask the operator (step 7), or send the change back via step 5.
 
 ## 5. Send-back
 
-Before prescribing a rule, a line or a deletion in feedback, check it against
-the real code path and real data (callers, live records) and reproduce its
-claimed effect; record a wrong prescription already sent with `--fault foreman`.
+Apply step 4's **Prescription check** before sending feedback. Record a wrong
+prescription already sent with `--fault foreman`.
 
 Write the feedback to a file outside any repo
 (`~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md`), then record the send-back
@@ -730,9 +731,12 @@ keyed by criterion number (`"1"`..`"N"`, not the criterion text) whose
 `--evidence` value so `$(...)` reaches bash unexpanded, and a pipeline inside
 an `--evidence` command must carry its own `set -o pipefail`. The command
 refuses unless the main checkout is on the merge target and the worktree HEAD
-is the reviewed commit; it records each `--evidence` command through
-`work_tracker.py run` and stops before anything is pushed if any command exits
-non-zero. It also refuses, before recording any evidence, unless the
+is the reviewed commit. It runs and records each `--evidence` command in that
+worktree through `work_tracker.py run` before merging. If a criterion requires
+leaving tests untouched, pass `git diff --quiet <merge target>...HEAD -- <test paths>`
+as an `--evidence` command, using the repo's actual test paths.
+The command stops before pushing if any evidence command exits non-zero.
+It also refuses, before recording any evidence, unless the
 worktree's repository is listed in the backlog config's `land_allowed_repos`
 (empty by default): an unlisted repository stops at the reviewed local branch
 — no merge, push, cleanup or manual completion. For an item with independent_verifier, it checks the token file and gate-passes with the path `acceptance-set` printed (`~/.agent-toolkit/data/backlog/verifier/<slug>.token` by default, never the token value),
