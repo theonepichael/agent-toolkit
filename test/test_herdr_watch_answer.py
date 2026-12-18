@@ -2532,6 +2532,186 @@ class HandoffSubcommandTests(unittest.TestCase):
 COPILOT_SESSION_ID = "11111111-2222-4333-8444-555555555555"
 
 
+class CopilotLifecycleTests(unittest.TestCase):
+    def test_replay_uses_the_current_launch_on_a_reused_pane(self) -> None:
+        """Drive the same launch ledger through watch, answer and handoff."""
+        tmp_path = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(
+            mock.patch.dict(
+                os.environ,
+                {
+                    "HOME": str(tmp_path),
+                    "AGENT_TOOLKIT_HOME": str(tmp_path / "toolkit"),
+                    "HERDR_ENV": "1",
+                },
+            )
+        )
+        self.enterContext(
+            mock.patch.object(
+                herdr_queue_runner,
+                "resolve_backlog_item",
+                return_value={"id": "atk-example"},
+            )
+        )
+        self.enterContext(
+            mock.patch(
+                "work_tracker_impl.item_target_repo", return_value=("example", None)
+            )
+        )
+        self.enterContext(
+            mock.patch.object(
+                herdr_queue_runner, "prepare_worker_worktree", return_value="/tmp/wt"
+            )
+        )
+        self.enterContext(
+            mock.patch.object(
+                herdr_queue_runner.cli_common, "run_git", HandoffGitStub()
+            )
+        )
+
+        workers: list[CopilotAnswerFakeHerdr] = []
+
+        def herdr(argv: list[str]) -> dict[str, object]:
+            if argv[:2] == ["tab", "create"]:
+                return {
+                    "result": {
+                        "root_pane": {"pane_id": "w:p1"},
+                        "tab": {"tab_id": "w:t1"},
+                    }
+                }
+            if argv[:2] == ["agent", "start"]:
+                session = argv[argv.index("--session-id") + 1]
+                events = (
+                    tmp_path / ".copilot" / "session-state" / session / "events.jsonl"
+                )
+                events.parent.mkdir(parents=True)
+                events.write_bytes(
+                    (COPILOT_EVENTS_DIR / "ask-user-open-choice.jsonl").read_bytes()
+                )
+                workers.append(
+                    CopilotAnswerFakeHerdr(
+                        events, session_id=session, records_prompt=False
+                    )
+                )
+                return {"result": {}}
+            worker = workers[-1]
+            if argv[:2] == ["agent", "list"]:
+                agent = worker(["agent", "get"])["result"]["agent"]
+                return {
+                    "result": {
+                        "agents": [
+                            {
+                                **agent,
+                                "name": "atk-example",
+                                "state_change_seq": len(workers),
+                            }
+                        ]
+                    }
+                }
+            return worker(argv)
+
+        def run(*argv: str) -> tuple[int, dict[str, object]]:
+            output = io.StringIO()
+            with (
+                mock.patch.object(sys, "argv", ["herdr_queue_runner.py", *argv]),
+                redirect_stdout(output),
+            ):
+                try:
+                    herdr_queue_runner.main()
+                except SystemExit as exc:
+                    return int(exc.code or 0), json.loads(output.getvalue() or "{}")
+            return 0, json.loads(output.getvalue())
+
+        self.enterContext(mock.patch.object(herdr_queue_runner, "herdr", herdr))
+        for _ in range(2):
+            code, launch = run(
+                "launch", "--slug", "atk-example", "--kind", "copilot", "--handoff"
+            )
+            assert code == 0
+            assert launch["session_id"] == workers[-1].session_id
+        previous, current = workers
+        assert previous.session_id != current.session_id
+
+        polls = 0
+        elapsed = 0.0
+
+        def advance_clock(seconds: float) -> None:
+            nonlocal elapsed, polls
+            elapsed += seconds
+            prompts = current.prompts()
+            if len(prompts) < 2:  # The only prompt so far launched the worker.
+                return
+            polls += 1
+            # Give the old launch the same receipt before the live one writes it.
+            if polls in (1, 3):
+                recipient = previous if polls == 1 else current
+                with recipient.events_path.open("a", encoding="utf-8") as handle:
+                    handle.write(_copilot_event_log(_copilot_user(prompts[-1][3])))
+
+        with (
+            mock.patch.object(herdr_queue_runner.time, "sleep", advance_clock),
+            mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: elapsed),
+            mock.patch.object(
+                herdr_queue_runner.time, "time", lambda: 1_800_000_000 + elapsed
+            ),
+        ):
+            code, watch = run(
+                "watch",
+                "atk-example",
+                "--state",
+                str(tmp_path / "watch.json"),
+                "--timeout-s",
+                "1",
+            )
+            assert code == 0
+            assert watch["attention"] == {
+                "atk-example": {"status": "blocked", "seq": 2}
+            }
+            code, answer = run(
+                "answer", "atk-example", "--expect-pane", "w:p1", "--index", "1"
+            )
+        assert (code, answer["state"], answer["input_sent"]) == (
+            0,
+            "answered",
+            "submitted",
+        )
+        assert (polls, len(current.prompts())) == (3, 2)
+
+        ledger = herdr_queue_runner.launch_log_file().read_text(encoding="utf-8")
+        records = [json.loads(line) for line in ledger.splitlines()]
+        assert [
+            (row["slug"], row["pane"], row["worker_session"]) for row in records
+        ] == [
+            ("atk-example", "w:p1", previous.session_id),
+            ("atk-example", "w:p1", current.session_id),
+        ]
+
+        # The old handoff must be ignored even when its SHA still matches HEAD.
+        handoff = _copilot_event_log(
+            json.dumps(
+                {
+                    "type": "assistant.message",
+                    "data": {"content": HANDOFF_LINE},
+                }
+            )
+        )
+        with previous.events_path.open("a", encoding="utf-8") as handle:
+            handle.write(handoff)
+        args = ("handoff", "atk-example", "--expect-pane", "w:p1")
+        code, missing = run(*args)
+        assert (code, missing["state"]) == (3, "no-line")
+
+        with current.events_path.open("a", encoding="utf-8") as handle:
+            handle.write(handoff)
+        code, found = run(*args)
+        assert code == 0
+        assert found == {
+            "state": "line-found",
+            "line": HANDOFF_LINE,
+            "source": "session",
+        }
+
+
 def _handoff_line(*, slug: str = "atk-example", commit: str = "abc123") -> str:
     return (
         f"FOREMAN-HANDOFF slug={slug} branch={slug} commit={commit} "
