@@ -710,8 +710,9 @@ python3 ~/.agent-toolkit/scripts/foreman_land.py land <slug> --sha <reviewed> \
 ```
 
 `--sha` is the reviewed commit; `--coverage` is a `{"coverage": {...}}` file
-whose `run:<N>` slots the command fills with the recorded run ids in
-`--evidence` order (a `manual:<note>` value passes through). Single-quote each
+keyed by criterion number (`"1"`..`"N"`, not the criterion text) whose
+`run:<N>` slots the command fills with the recorded run ids, `<N>` counting
+`--evidence` commands from 0 (a `manual:<note>` value passes through). Single-quote each
 `--evidence` value so `$(...)` reaches bash unexpanded, and a pipeline inside
 an `--evidence` command must carry its own `set -o pipefail`. The command
 refuses unless the main checkout is on the merge target and the worktree HEAD
