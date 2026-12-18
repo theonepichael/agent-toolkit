@@ -478,7 +478,7 @@ class FailClosedTests(GuardCase):
         cases = (
             ("{", True),
             (json.dumps({"toolName": "bash", "toolArgs": "{not json", "cwd": "/"}), True),
-            (json.dumps({"toolName": "view", "toolArgs": "{not json", "cwd": "/"}), False),
+            (json.dumps({"toolName": "view", "toolArgs": "{not json", "cwd": "/"}), True),
         )
         for stdin, denied in cases:
             for worker in (True, False):
@@ -534,8 +534,196 @@ class FailClosedTests(GuardCase):
         ):
             self.assertTrue(guard_rails._fast_path(argv))
 
+    def test_a_worker_read_is_not_answered_by_the_fast_path(self) -> None:
+        argv = ["--harness", "copilot"]
+        stdin = json.dumps(
+            {
+                "toolName": "view",
+                "toolArgs": json.dumps({"path": "/tmp/x"}),
+                "cwd": "/",
+            }
+        )
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.worker_env(), clear=True),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            self.assertFalse(guard_rails._fast_path(argv))
+        with (
+            mock.patch.dict(os.environ, self.plain_env(), clear=True),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+            mock.patch.object(sys, "stdout", out),
+        ):
+            self.assertTrue(guard_rails._fast_path(argv))
+
     def test_fast_path_marker_name_matches_the_policy(self) -> None:
         self.assertEqual(guard_rails._WORKER_ENV, worker_policy.WORKER_ENV)
+
+
+class ReadTests(GuardCase):
+    """A marked worker's read of a verifier token is denied; unmarked reads
+    and marked reads elsewhere stay allowed. Each case names a real harness
+    payload shape, not a synthetic guard verdict."""
+
+    def token_path(self) -> str:
+        return str(
+            Path(agent_toolkit_paths.path_for("work-items"))
+            / "verifier"
+            / "atk-toy-item.token"
+        )
+
+    def outside_path(self) -> str:
+        return str(self.env.root / "src" / "ordinary.py")
+
+    def _read_payload(
+        self, harness: str, tool: str, target: str, cwd: str, *, paths: object = None
+    ) -> tuple[list[str], str | None]:
+        if harness == "copilot":
+            args = (
+                {"path": target} if tool == "view" else {"paths": target if paths is None else paths}
+            )
+            return [
+                "--harness",
+                "copilot",
+            ], json.dumps({"toolName": tool, "toolArgs": json.dumps(args), "cwd": cwd})
+        if harness == "agy":
+            payload = {"toolCall": {"name": tool, "args": {"TargetFile": target, "Cwd": cwd}}}
+            return ["--harness", "agy"], json.dumps(payload)
+        return ["--harness", "pi", "--tool", tool, "--cwd", cwd, "--path", target], None
+
+    def decide_read(
+        self,
+        harness: str,
+        tool: str,
+        target: str,
+        *,
+        worker: bool = True,
+        paths: object = None,
+    ) -> str:
+        argv, stdin = self._read_payload(harness, tool, target, str(self.env.root), paths=paths)
+        out = io.StringIO()
+        env = self.worker_env() if worker else self.plain_env()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(sys, "stdin", io.StringIO(stdin or "")),
+            mock.patch.object(sys, "stdout", out),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+            mock.patch.object(guard_rails, "_delivered", False),
+        ):
+            code = guard_rails.run(argv)
+        return _decision(harness, out.getvalue(), code)
+
+    def test_a_worker_read_of_a_token_is_denied_for_every_harness(self) -> None:
+        cases = (
+            ("copilot", "view"),
+            ("copilot", "rg"),
+            ("copilot", "grep"),
+            ("agy", "view_file"),
+            ("pi", "read"),
+            ("pi", "grep"),
+        )
+        for harness, tool in cases:
+            with self.subTest(harness=harness, tool=tool):
+                self.assertEqual(
+                    self.decide_read(harness, tool, self.token_path()), "deny"
+                )
+
+    def test_unmarked_reads_and_marked_reads_elsewhere_are_allowed(self) -> None:
+        cases = (("copilot", "view"), ("agy", "view_file"), ("pi", "read"))
+        for harness, tool in cases:
+            for worker, target in (
+                (False, self.token_path()),
+                (True, self.outside_path()),
+            ):
+                with self.subTest(harness=harness, worker=worker):
+                    self.assertEqual(
+                        self.decide_read(harness, tool, target, worker=worker), "allow"
+                    )
+
+    def test_copilot_paths_list_with_a_token_member_is_denied(self) -> None:
+        outside, token = self.outside_path(), self.token_path()
+        self.assertEqual(
+            self.decide_read("copilot", "rg", outside, paths=[outside, token]), "deny"
+        )
+        self.assertEqual(
+            self.decide_read("copilot", "rg", outside, paths=[outside]), "allow"
+        )
+
+    def test_malformed_worker_read_targets_fail_closed(self) -> None:
+        outside = self.outside_path()
+        for paths in ([outside, 7], []):
+            with self.subTest(paths=paths):
+                self.assertEqual(
+                    self.decide_read("copilot", "rg", outside, paths=paths), "deny"
+                )
+        argv, _ = self._read_payload("pi", "read", "relative.py", "")
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.worker_env(), clear=True),
+            mock.patch.object(sys, "stdout", out),
+            mock.patch.object(guard_rails, "_delivered", False),
+        ):
+            code = guard_rails.run(argv)
+        self.assertEqual(_decision("pi", out.getvalue(), code), "deny")
+
+    def test_a_symlink_pointing_into_the_directory_is_denied(self) -> None:
+        backlog = self.env.scratch / "backlog"
+        real = backlog / "verifier-real"
+        real.mkdir(parents=True)
+        (backlog / "verifier").symlink_to(real, target_is_directory=True)
+        token = real / "atk-toy-item.token"
+        token.write_text("not a real token", encoding="utf-8")
+        link = self.env.root / "src" / "note.txt"
+        link.symlink_to(token)
+        with mock.patch.object(
+            worker_policy.work_tracker_storage,
+            "verifier_dir",
+            return_value=backlog / "verifier",
+        ):
+            self.assertEqual(self.decide_read("pi", "read", str(link)), "deny")
+
+    def test_a_search_with_no_path_judges_the_cwd(self) -> None:
+        payload = json.dumps(
+            {
+                "toolName": "rg",
+                "toolArgs": json.dumps({"pattern": "x"}),
+                "cwd": str(self.env.root),
+            }
+        )
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, self.worker_env(), clear=True),
+            mock.patch.object(sys, "stdin", io.StringIO(payload)),
+            mock.patch.object(sys, "stdout", out),
+            mock.patch.object(sys, "stderr", io.StringIO()),
+            mock.patch.object(guard_rails, "_delivered", False),
+        ):
+            code = guard_rails.run(["--harness", "copilot"])
+        self.assertEqual(_decision("copilot", out.getvalue(), code), "allow")
+
+    def test_a_search_of_a_directory_containing_tokens_is_denied(self) -> None:
+        backlog = Path(agent_toolkit_paths.path_for("work-items"))
+        parent = str(backlog.parent)
+        with mock.patch.object(
+            worker_policy.work_tracker_storage,
+            "verifier_dir",
+            return_value=backlog / "verifier",
+        ):
+            self.assertEqual(self.decide_read("copilot", "rg", parent), "deny")
+            self.assertEqual(self.decide_read("pi", "grep", parent), "deny")
+            self.assertEqual(self.decide_read("copilot", "view", parent), "allow")
+
+    def test_a_symlinked_verifier_root_is_still_denied(self) -> None:
+        backlog = self.env.scratch / "backlog"
+        real = backlog / "verifier-real"
+        real.mkdir(parents=True)
+        (backlog / "verifier").symlink_to(real, target_is_directory=True)
+        token = real / "atk-toy-item.token"
+        self.assertTrue(worker_policy.is_verifier_token_path(str(token), str(backlog)))
+        self.assertFalse(
+            worker_policy.is_verifier_token_path(self.outside_path(), str(backlog))
+        )
 
 
 class LauncherTests(unittest.TestCase):

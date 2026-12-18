@@ -13,6 +13,13 @@ directory and a Bash command naming that data path -- a deterrent against a
 worker forging the foreman's answer, not a security boundary (any command
 line naming the path is refused, including other commands' arguments).
 
+Read-family tool calls are a third family: outside a worker session they are
+a plain allow (pi's extension does not even call this script for them), and
+in a marked worker session the shared worker policy denies one that names
+the verifier token directory or searches a directory containing it (see
+``worker_policy.denied_read_reason`` / ``is_verifier_parent``). The other two
+families keep their existing rules.
+
 Claude Code, agy and Copilot pipe their native hook payload in on stdin and
 get their native verdict back on stdout. Pi and opencode already hold the
 parsed values, so they pass them as flags and read a neutral JSON verdict.
@@ -93,7 +100,7 @@ unchanged.
 Usage:
     guard_rails.py --harness claude|agy|copilot        read stdin, write that harness's verdict
     guard_rails.py --harness pi --tool T --cwd D --path P
-                                                       pi's write-family form, audit-labelled
+                                                       pi's write/read-family form, audit-labelled
     guard_rails.py --harness pi --tool bash --cwd D --command C
                                                        pi's bash-family form, audit-labelled
     guard_rails.py --harness opencode --tool T --cwd D --path P
@@ -108,9 +115,10 @@ Flags
                   harness's payload on stdin and answer in its shape; pi and
                   opencode use the neutral flag form and only label the audit
                   trail
-  --tool NAME     tool name, for the neutral form
+  --tool NAME     tool name for the neutral form; bash takes --command,
+                  write/read/grep take --path
   --cwd DIR       session working directory, for the neutral form
-  --path PATH     target file path, for the neutral write-family form
+  --path PATH     target file path, for the neutral write/read-family forms
   --command CMD   shell command, for the neutral bash-family form
   --quiet, -q     suppress non-essential output
   --verbose, -v   emit extra diagnostic messages to stderr
@@ -168,6 +176,11 @@ WRITE_TOOLS = {
     "str_replace_editor",
     "apply_patch",
 }
+# Read-family names from the harnesses whose pre-tool hooks reach this guard:
+# pi ``read``/``grep``, Copilot ``view``/``rg``/``grep``, agy ``view_file``.
+# Claude's ``Read`` also lands here (the family is case-insensitive), which
+# extends the same worker deny to it without a separate rule.
+READ_TOOLS = {"read", "grep", "view", "view_file", "rg"}
 
 
 def tool_family(name: object) -> str:
@@ -181,6 +194,8 @@ def tool_family(name: object) -> str:
         return "write"
     if lowered in ("bash", "run_command"):
         return "bash"
+    if lowered in READ_TOOLS:
+        return "read"
     return ""
 
 
@@ -495,7 +510,11 @@ def _fast_decide(
                 return None
             tool, target = "bash", command
             rule = "GUARD_RAILS_OFF" if off else "default-allow"
-        else:  # a tool family no bash or write rule acts on
+        else:  # read, or any other family no bash/write rule acts on
+            # A read only needs the allow here: pi does not call the guard
+            # outside a worker session, and a worker never takes the fast
+            # path. Parsing the target twice buys nothing.
+            tool, target, rule = "", "", "default-allow"
             tool, target, rule = "", "", "default-allow"
     if not off and _layout_error_reason() is not None:
         return None
@@ -591,6 +610,10 @@ class Request:
     path: str
     command: str = ""
     paths: tuple[str, ...] = ()
+    # The harness's original tool name: search tools (grep/rg) treat an
+    # empty path as the cwd and must also reject a search rooted above the
+    # verifier directory. The family alone cannot tell them from a read.
+    name: str = ""
 
 
 @dataclass(frozen=True)
@@ -1948,6 +1971,52 @@ def _worker_bash_matches(command: str, cwd: str) -> list[worker_policy.Match]:
     return matches
 
 
+def _worker_read_candidates(path: str, cwd: str) -> list[str]:
+    """The target a read/search opens: pi supplies a literal leading tilde,
+    so expand it, and resolve relative paths against the session cwd."""
+    expanded = os.path.expanduser(path)
+    if os.path.isabs(expanded):
+        return [expanded]
+    if os.path.isabs(cwd):
+        return [os.path.join(cwd, expanded)]
+    return []
+
+
+def _worker_read_verdict(req: Request) -> Verdict | None:
+    """Deny a worker read of the verifier token directory, and deny a
+    search rooted at or above it. Fail closed on an unattributable target."""
+    is_search = req.name in ("grep", "rg")
+    for path in req.paths or (req.path,):
+        if not isinstance(path, str) or not path.strip():
+            if not is_search:
+                return Verdict(
+                    "deny",
+                    "A worker read with no path is blocked.",
+                    rule="worker-read-unattributable",
+                )
+            path = req.cwd  # a search with no path searches the cwd
+        candidates = _worker_read_candidates(path, req.cwd)
+        if not candidates:
+            return Verdict(
+                "deny",
+                "A worker read with no resolvable path is blocked.",
+                rule="worker-read-unattributable",
+            )
+        for target in candidates:
+            reason = worker_policy.denied_read_reason(target)
+            covered = reason is not None or (
+                is_search and worker_policy.is_verifier_parent(target)
+            )
+            if covered:
+                return Verdict(
+                    "deny",
+                    f"Reading {reason or 'a directory containing verifier tokens'} "
+                    "is blocked in a worker session.",
+                    rule="worker-toolkit-data-read",
+                )
+    return None
+
+
 def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
     """The foreman-worker policy (see ``worker_policy``) for a session the
     launcher marked as a worker: a hard deny, or an approval-tier call that
@@ -1959,6 +2028,10 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
         if data is not None:
             matches.append(data)
         matches += _worker_bash_matches(req.command, req.cwd)
+    elif req.tool == "read":
+        denial = _worker_read_verdict(req)
+        if denial is not None:
+            return denial
     elif req.tool == "write":
         root = worker_policy.worker_root()
         for path in req.paths or (req.path,):
@@ -2059,6 +2132,7 @@ def parse_payload(harness: str, payload: object) -> Request | None:
     if not isinstance(payload, dict):
         return None
     raw_command = None
+    paths: tuple[str, ...] = ()
     try:
         if harness == "claude":
             args = payload.get("tool_input") or {}
@@ -2092,6 +2166,19 @@ def parse_payload(harness: str, payload: object) -> Request | None:
                 )
             args = decoded
             path = args.get("path") or args.get("file_path") or ""
+            paths: tuple[str, ...] = ()
+            if tool_family(name) == "read":
+                raw_paths = args.get("paths")
+                if isinstance(raw_paths, str):
+                    paths = (raw_paths,)
+                elif (
+                    isinstance(raw_paths, list)
+                    and raw_paths
+                    and all(isinstance(p, str) and p for p in raw_paths)
+                ):
+                    paths = tuple(raw_paths)
+                elif raw_paths is not None:
+                    return None  # malformed target list fails closed for workers
             raw_command = args.get("command")
             command = raw_command or ""
             raw_cwd = cwd
@@ -2104,6 +2191,14 @@ def parse_payload(harness: str, payload: object) -> Request | None:
     if raw_command is not None and not isinstance(raw_command, str):
         return None
     cwd = raw_cwd or ""
+    if harness == "copilot" and paths:
+        return Request(
+            tool=tool_family(name),
+            cwd=cwd,
+            path=paths[0],
+            paths=paths,
+            name=str(name),
+        )
     if harness == "agy":
         # agy's run_command carries the session cwd in args.Cwd; a protojson
         # transcript serialises it with literal surrounding quotes, so strip
@@ -2114,7 +2209,7 @@ def parse_payload(harness: str, payload: object) -> Request | None:
     family = tool_family(name)
     if not family:
         return None
-    return Request(tool=family, cwd=cwd, path=path, command=command)
+    return Request(tool=family, cwd=cwd, path=path, command=command, name=str(name))
 
 
 def render(harness: str | None, verdict: Verdict) -> tuple[str, int]:
@@ -2187,7 +2282,7 @@ def _unreadable_guarded_call(harness: str, payload: object) -> bool:
         name = call.get("name") if isinstance(call, dict) else None
     else:
         name = payload.get("toolName")
-    return tool_family(name) in ("bash", "write")
+    return tool_family(name) in ("bash", "write", "read")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2267,6 +2362,19 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             payload = None
         req = parse_payload(stdin_harness, payload) if payload is not None else None
+        if (
+            req is not None
+            and req.tool == "read"
+            and worker_policy.worker_slug() is None
+        ):
+            # No worker to judge: an allow needs neither the read rules nor
+            # an audit target. pi skips the guard entirely outside workers;
+            # the other harnesses keep this cheap common path.
+            verdict = Verdict("allow")
+            out, code = render(stdin_harness, verdict)
+            _emit(out)
+            _audit_verdict(stdin_harness, None, verdict)
+            return code
         if req is None:
             unread = Verdict("allow")
             if (
@@ -2312,7 +2420,14 @@ def main(argv: list[str] | None = None) -> int:
         cwd=args.cwd or "",
         path=args.path or "",
         command=args.command or "",
+        name=args.tool or "",
     )
+    if req.tool == "read" and worker_policy.worker_slug() is None:
+        verdict = Verdict("allow")
+        out, code = render(None, verdict)
+        _emit(out)
+        _audit_verdict(neutral_harness, None, verdict)
+        return code
     verdict = evaluate(req, claims)
     out, code = render(None, verdict)
     _emit(out)

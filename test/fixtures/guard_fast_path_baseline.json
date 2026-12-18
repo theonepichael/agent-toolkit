@@ -653,19 +653,6 @@
     "exit": 0,
     "stdout": "{\"decision\": \"deny\", \"reason\": \"git --no-verify is blocked on a protected branch -- it would skip the no-commit-on-main hook entirely.\"}\n"
   },
-  "neutral-read": {
-    "audit": [
-      {
-        "decision": "allow",
-        "harness": "",
-        "rule": "default-allow",
-        "target": "<REPO>/README.md",
-        "tool": ""
-      }
-    ],
-    "exit": 0,
-    "stdout": "{\"decision\": \"allow\", \"reason\": \"\"}\n"
-  },
   "off-broken-claude-bash-ls": {
     "audit": [],
     "exit": 0,

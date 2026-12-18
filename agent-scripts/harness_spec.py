@@ -509,13 +509,13 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
         },
         "copilot": {
             "type": "command",
-            "matcher": "create|edit|apply_patch|bash",
+            "matcher": "create|edit|apply_patch|bash|view|rg|grep",
             "bash": "python3 ~/.agent-toolkit/scripts/guard_rails.py --harness copilot",
             "timeoutSec": 10,
         },
         "agy": {
             "block": "worktree-guard",
-            "matcher": "write_to_file|replace_file_content|run_command",
+            "matcher": "write_to_file|replace_file_content|run_command|view_file",
             "command": "python3 ~/.agent-toolkit/scripts/guard_rails.py --harness agy",
             "timeout": 10,
             "type": "command",

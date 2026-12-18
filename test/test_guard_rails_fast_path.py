@@ -335,3 +335,4 @@ def test_neutral_bash_fast_path_claims_without_reading_stdin(harness: str) -> No
     assert record["harness"] == harness
     assert record["tool"] == "bash"
     assert record["target"] == "ls"
+

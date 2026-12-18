@@ -8,7 +8,8 @@ reach the harness and every hook it spawns. ``guard_rails.py`` reads them and,
 only when the marker is set, consults this module:
 
 * **Hard deny** (the foreman does these): ``git push``, a ``git merge`` into a
-  protected branch, branch deletion, ``git worktree remove``; the
+  protected branch, branch deletion, ``git worktree remove``; a read of the
+  verifier token directory by any harness's read-family tool; the
   ``work_tracker.py`` lifecycle and acceptance commands in
   :data:`DENIED_TRACKER_SUBCOMMANDS`; ``herdr`` commands that drive or close a
   pane, agent or tab; ``herdr_queue_runner.py`` ``answer``/``close``/``launch``/
@@ -450,15 +451,39 @@ def _real(path: Path | str) -> str:
     return os.path.realpath(os.path.expanduser(str(path)))
 
 
+def verifier_dir(backlog: str | None = None) -> Path:
+    """The real verifier token directory under a toolkit work-items root."""
+    if backlog is None:
+        return Path(_real(work_tracker_storage.verifier_dir()))
+    return Path(_real(Path(_real(backlog)) / "verifier"))
+
+
+def is_verifier_token_path(path: str, backlog: str | None = None) -> bool:
+    """Whether ``path`` is the verifier token directory or below it."""
+    target = Path(_real(path))
+    verifier = verifier_dir(backlog)
+    return target == verifier or verifier in target.parents
+
+
+def is_verifier_parent(path: str, backlog: str | None = None) -> bool:
+    """Whether ``path`` is a directory the verifier token directory sits
+    under. A recursive search rooted there would print the tokens."""
+    return Path(_real(path)) in verifier_dir(backlog).parents
+
+
+def denied_read_reason(path: str) -> str | None:
+    """Why a read of ``path`` is a protected verifier token, or None."""
+    return "the verifier token directory" if is_verifier_token_path(path) else None
+
+
 def denied_data_reason(path: str) -> str | None:
     """Why a write to ``path`` (already absolute) is a protected toolkit data
     file, or None."""
     target = _real(path)
     backlog = Path(_real(agent_toolkit_paths.path_for("work-items")))
-    verifier = backlog / "verifier"
     foreman = backlog.parent / "foreman"
     target_path = Path(target)
-    if target_path == verifier or verifier in target_path.parents:
+    if is_verifier_token_path(path, str(backlog)):
         return "the verifier token directory"
     if target_path == backlog / "config.json":
         return "the backlog config"

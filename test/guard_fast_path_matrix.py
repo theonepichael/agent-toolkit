@@ -88,7 +88,6 @@ CASES: list[tuple[str, list[str], object, dict[str, str], str | None]] = [
     ("neutral-bash-no-verify", ["--tool", "bash", "--cwd", "<REPO>", "--command", "git commit --no-verify"], None, {}, None),
     ("neutral-bash-dash-cwd", ["--tool", "bash", "--cwd", "-x", "--command", "ls"], None, {}, None),
     ("neutral-bash-dash-command", ["--tool", "bash", "--cwd", "<REPO>", "--command", "-x"], None, {}, None),
-    ("neutral-read", ["--tool", "read", "--cwd", "<REPO>", "--path", "<REPO>/README.md"], None, {}, None),
     ("pi-bash-ls", ["--harness", "pi", "--tool", "bash", "--cwd", "<REPO>", "--command", "ls"], None, {}, None),
     ("pi-bash-no-verify", ["--harness", "pi", "--tool", "bash", "--cwd", "<REPO>", "--command", "git commit --no-verify"], None, {}, None),
     ("pi-write", ["--harness", "pi", "--tool", "write", "--cwd", "<REPO>", "--path", "<REPO>/README.md"], None, {}, None),

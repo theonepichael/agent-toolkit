@@ -249,6 +249,22 @@ function sharedBashGuard(pi: ExtensionAPI, cwd: string, command: string) {
   return runSharedGuard(pi, ["--tool", "bash", "--cwd", cwd, "--command", command]);
 }
 
+/** The path a read-family tool actually opens. The cwd extension rewrites
+ * relative paths and leaves `~` literal (or embedded after a cwd prefix), so
+ * normalise both here before handing the path to the shared guard. */
+export function readTarget(filePath: unknown, cwd: string): string {
+  const given = typeof filePath === "string" && filePath.trim() ? filePath.trim() : cwd;
+  // Pi supplies a literal leading tilde; cwd.ts resolves relative paths but
+  // does not expand tildes (pi/extensions/cwd.ts:277-283).
+  const expanded =
+    given === "~"
+      ? homedir()
+      : given.startsWith("~/")
+        ? path.join(homedir(), given.slice(2))
+        : given;
+  return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(cwd, expanded);
+}
+
 export default function (pi: ExtensionAPI) {
   // /trust-session broadcasts here (see its comment
   // for why the channel name is a duplicated literal rather than an import).
@@ -325,6 +341,39 @@ export default function (pi: ExtensionAPI) {
         return { block: true, reason: bashVerdict.reason ?? "Blocked by guard-rails" };
       }
 
+      return undefined;
+    }
+
+    // Read-family calls are checked only by the shared guard: unmarked
+    // sessions get its fast-path allow, marked worker sessions get the
+    // verifier-token-directory deny. grep's path is optional and defaults
+    // to its search root, which is the session's effective cwd.
+    if (isToolCallEventType("read", event) || isToolCallEventType("grep", event)) {
+      // A non-worker read is unconditionally allowed; do not pay for a
+      // subprocess on every ordinary read (the brief's worker-only routing).
+      if (!isWorkerSession()) return undefined;
+      const supplied: unknown = event.input.path;
+      const blank =
+        supplied === undefined ||
+        supplied === null ||
+        (typeof supplied === "string" && !supplied.trim());
+      const target =
+        typeof supplied === "string" && !blank
+          ? readTarget(supplied, activeCwd)
+          : event.toolName === "grep" && blank
+            ? readTarget(supplied, activeCwd)
+            : "";
+      const verdict = await runSharedGuard(pi, [
+        "--tool",
+        event.toolName,
+        "--cwd",
+        activeCwd,
+        "--path",
+        target,
+      ]);
+      if (verdict?.decision === "deny") {
+        return { block: true, reason: verdict.reason ?? "Blocked by guard-rails" };
+      }
       return undefined;
     }
 

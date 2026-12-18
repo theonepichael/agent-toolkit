@@ -63,7 +63,9 @@ class CopilotBashParsingTests(unittest.TestCase):
         req = guard_rails.parse_payload(
             "copilot", json.loads(_payload("ls -la"))
         )
-        self.assertEqual(req, guard_rails.Request("bash", "/repo", "", "ls -la"))
+        self.assertEqual(
+            req, guard_rails.Request("bash", "/repo", "", "ls -la", name="bash")
+        )
 
     def test_a_working_directory_key_stands_in_for_a_missing_cwd(self) -> None:
         """GitHub's hooks reference names the session directory

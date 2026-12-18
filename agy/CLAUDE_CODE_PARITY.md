@@ -230,7 +230,8 @@ without confirming against the actual installed binary's
 
 `agy/hooks.json` gains a `worktree-guard` hook set calling
 `agent-scripts/guard_rails.py --harness agy`, matching
-`write_to_file|replace_file_content|run_command`. agy's shell tool is
+`write_to_file|replace_file_content|run_command|view_file` (a marked
+worker's read of the verifier token directory is denied). agy's shell tool is
 `run_command` (command arg `CommandLine`, cwd arg `Cwd`), so shell commands
 now get the same hook-defeat checks Claude Code's Bash tool gets
 (`evaluate_bash_override`: `--no-verify`, `core.hooksPath` override/

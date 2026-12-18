@@ -4,7 +4,7 @@
     "preToolUse": [
       {
         "type": "command",
-        "matcher": "create|edit|apply_patch|bash",
+        "matcher": "create|edit|apply_patch|bash|view|rg|grep",
         "bash": "python3 ~/.agent-toolkit/scripts/guard_rails.py --harness copilot",
         "timeoutSec": 10
       }

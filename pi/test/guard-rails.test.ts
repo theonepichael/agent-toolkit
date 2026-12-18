@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "./helpers/tap";
 import guardRailsExtension, {
@@ -6,6 +7,7 @@ import guardRailsExtension, {
   isDangerousRm,
   isGuardRailsEnabled,
   isProtectedPath,
+  readTarget,
   resetGuardEffectiveCwd,
 } from "../extensions/guard-rails";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -514,4 +516,151 @@ describe("bash handler delegates to the shared guard", () => {
       else process.env.AGENT_TOOLKIT_WORKER = saved;
     }
   });
+});
+
+describe("readTarget", () => {
+  test("resolves a relative path against the given cwd", () => {
+    expect(readTarget("src/x.py", "/repo")).toBe("/repo/src/x.py");
+  });
+
+  test("a missing path uses the cwd (pi grep's omitted path)", () => {
+    expect(readTarget(undefined, "/repo/sub")).toBe("/repo/sub");
+    expect(readTarget("  ", "/repo/sub")).toBe("/repo/sub");
+  });
+
+  test("expands a leading tilde (pi leaves it literal)", () => {
+    expect(readTarget("~/.agent-toolkit/data", "/repo")).toBe(
+      join(homedir(), ".agent-toolkit", "data"),
+    );
+  });
+});
+
+describe("read handler routes worker reads to the shared guard", () => {
+  function withWorker<T>(fn: () => Promise<T>): Promise<T> {
+    const saved = process.env.AGENT_TOOLKIT_WORKER;
+    process.env.AGENT_TOOLKIT_WORKER = "atk-toy-item";
+    return fn().finally(() => {
+      if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
+      else process.env.AGENT_TOOLKIT_WORKER = saved;
+    });
+  }
+
+  function loadReadHandler() {
+    const listeners = new Map<string, ((...args: any[]) => any)[]>();
+    const execCalls: { cmd: string; argv: string[] }[] = [];
+    let execResponse = { code: 0, stdout: JSON.stringify({ decision: "allow" }), stderr: "" };
+    const mockPi = {
+      events: {
+        on: (event: string, handler: (...args: any[]) => any) => {
+          const list = listeners.get(event) ?? [];
+          list.push(handler);
+          listeners.set(event, list);
+          return () => {};
+        },
+        emit: () => {},
+      },
+      on: (event: string, handler: (...args: any[]) => any) => {
+        const list = listeners.get(event) ?? [];
+        list.push(handler);
+        listeners.set(event, list);
+      },
+      registerCommand: () => {},
+      exec: async (cmd: string, argv: string[]) => {
+        execCalls.push({ cmd, argv });
+        return execResponse;
+      },
+    } as unknown as ExtensionAPI;
+    guardRailsExtension(mockPi);
+    const handler = listeners.get("tool_call")?.[0];
+    if (!handler) throw new Error("read handler not registered");
+    return {
+      handler,
+      execCalls,
+      changeCwd: (cwd: string) => listeners.get("cwd-change")?.[0]?.({ cwd }),
+      setResponse: (r: { code: number; stdout: string; stderr: string }) => {
+        execResponse = r;
+      },
+    };
+  }
+
+  test("a marked worker's read is blocked when the shared guard denies", () =>
+    withWorker(async () => {
+      const { handler, execCalls, setResponse } = loadReadHandler();
+      setResponse({
+        code: 0,
+        stdout: JSON.stringify({ decision: "deny", reason: "the verifier token directory" }),
+        stderr: "",
+      });
+      const result = await handler(
+        { toolName: "read", input: { path: "/tmp/verifier/atk-toy-item.token" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      expect(result).toEqual({ block: true, reason: "the verifier token directory" });
+      expect(execCalls.length).toBe(1);
+      const argv = execCalls[0]!.argv;
+      expect(argv).toContain("read");
+      expect(argv).toContain("/tmp/verifier/atk-toy-item.token");
+      expect(argv.filter((a) => a === "--harness").length).toBe(1);
+      expect(argv[argv.indexOf("--harness") + 1]).toBe("pi");
+    }));
+
+  test("an unmarked read does not call the guard at all", async () => {
+    const saved = process.env.AGENT_TOOLKIT_WORKER;
+    delete process.env.AGENT_TOOLKIT_WORKER;
+    try {
+      const { handler, execCalls } = loadReadHandler();
+      const result = await handler(
+        { toolName: "read", input: { path: "/repo/README.md" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      expect(result).toBeUndefined();
+      expect(execCalls.length).toBe(0);
+    } finally {
+      if (saved !== undefined) process.env.AGENT_TOOLKIT_WORKER = saved;
+    }
+  });
+
+  test("grep with no path checks the effective cwd after a cwd change", () =>
+    withWorker(async () => {
+      resetGuardEffectiveCwd();
+      const { handler, execCalls, changeCwd } = loadReadHandler();
+      changeCwd("/repo/sub");
+      await handler({ toolName: "grep", input: { pattern: "x" } }, { hasUI: false, cwd: "/repo" });
+      const argv = execCalls[0]!.argv;
+      expect(argv[argv.indexOf("--path") + 1]).toBe("/repo/sub");
+      expect(argv[argv.indexOf("--cwd") + 1]).toBe("/repo/sub");
+      resetGuardEffectiveCwd();
+    }));
+
+  test("a leading tilde is expanded before the guard is called", () =>
+    withWorker(async () => {
+      const { handler, execCalls } = loadReadHandler();
+      await handler(
+        { toolName: "read", input: { path: "~/.agent-toolkit/data/backlog" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      const argv = execCalls[0]!.argv;
+      expect(argv[argv.indexOf("--path") + 1]).toBe(
+        join(homedir(), ".agent-toolkit", "data", "backlog"),
+      );
+    }));
+
+  test("a read with no path sends an empty target, not the cwd", () =>
+    withWorker(async () => {
+      const { handler, execCalls } = loadReadHandler();
+      await handler({ toolName: "read", input: {} }, { hasUI: false, cwd: "/repo" });
+      const argv = execCalls[0]!.argv;
+      expect(argv[argv.indexOf("--path") + 1]).toBe("");
+    }));
+
+  test("a non-string grep path is malformed, not an omitted path", () =>
+    withWorker(async () => {
+      const { handler, execCalls } = loadReadHandler();
+      await handler(
+        { toolName: "grep", input: { path: 7, pattern: "x" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      const argv = execCalls[0]!.argv;
+      expect(argv[argv.indexOf("--path") + 1]).toBe("");
+    }));
 });

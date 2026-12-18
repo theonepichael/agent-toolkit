@@ -83,9 +83,9 @@ class NormalizeToolTests(unittest.TestCase):
         """The family is a string, always: callers compare it against the
         family names, so a falsy non-string would be a type error they cannot
         see."""
-        for name in (None, 123, False, ["edit"]):
+        for name in (None, 123, False, ["edit"], "Glob"):
             self.assertEqual(guard_rails.tool_family(name), "", name)
-        self.assertEqual(guard_rails.tool_family("Read"), "")
+        self.assertEqual(guard_rails.tool_family("Read"), "read")
 
 
 class PayloadParsingTests(unittest.TestCase):
@@ -129,7 +129,9 @@ class PayloadParsingTests(unittest.TestCase):
         req = guard_rails.parse_payload(
             "copilot", {"toolName": "edit", "toolArgs": {"path": "/repo/a.py"}}
         )
-        self.assertEqual(req, guard_rails.Request("write", "", "/repo/a.py"))
+        self.assertEqual(
+            req, guard_rails.Request("write", "", "/repo/a.py", name="edit")
+        )
 
     def test_malformed_payload_yields_no_request_rather_than_raising(self) -> None:
         self.assertIsNone(guard_rails.parse_payload("claude", {"nonsense": True}))
@@ -165,7 +167,7 @@ class PayloadParsingTests(unittest.TestCase):
             "claude",
             {"tool_name": "Bash", "tool_input": {"command": None}, "cwd": None},
         )
-        self.assertEqual(req, guard_rails.Request("bash", "", "", ""))
+        self.assertEqual(req, guard_rails.Request("bash", "", "", "", name="Bash"))
 
     def test_claude_bash_payload_extracts_the_command(self) -> None:
         req = guard_rails.parse_payload(
@@ -865,7 +867,9 @@ class MainTests(unittest.TestCase):
             )
         self.assertEqual(code, 0)
         req, _claims = ev.call_args.args
-        self.assertEqual(req, guard_rails.Request("write", "/wt", "/wt/a.py"))
+        self.assertEqual(
+            req, guard_rails.Request("write", "/wt", "/wt/a.py", name="Write")
+        )
 
     def test_agy_destructive_bash_call_denied_before_evaluate(self) -> None:
         """agy is one of the two harnesses with no layer that can ask a human,

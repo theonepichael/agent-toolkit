@@ -104,8 +104,11 @@ the operator:
   no finite root list covers what a worker reads, and each gap stalls it on a
   path-access prompt that `answer` does not drive. The protection layer is
   `guard_rails.py` (`--harness copilot`), which covers `create`/`edit`, an
-  `apply_patch` as a write to every path its patch names, and bash (the
-  hook-defeat checks plus `sudo`/`rm -rf` denies, like agy's). What it does not
+  `apply_patch` as a write to every path its patch names, bash (the
+  hook-defeat checks plus `sudo`/`rm -rf` denies, like agy's), and read/search
+  calls (`view`, `rg`, `grep`) — in a worker session a read of the verifier
+  token directory is denied, so the worker cannot grade its own acceptance.
+  What it does not
   cover: a shell write into another session's claimed worktree — the claim
   guard is write-family only (see `guard_rails.py`'s "Accepted gaps"); its
   main-checkout write denial applies only while an item is in progress for that
