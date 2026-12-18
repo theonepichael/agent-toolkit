@@ -3287,6 +3287,7 @@ class WatchCostTests(unittest.TestCase):
             except SystemExit as e:
                 code = int(e.code or 0)
         text = out.getvalue()
+        self.last_stdout = text
         return code, (json.loads(text) if text.strip() else {}), err.getvalue()
 
     # ── per-agent caps ──────────────────────────────────────────────────────
@@ -3328,6 +3329,48 @@ class WatchCostTests(unittest.TestCase):
         self.assertEqual(set(out["cost"]["agents"]), {"atk-pi"})
         self.assertEqual(out["cost"]["alerts"], {})
         self.assertEqual(code, 124)
+
+    def test_compact_drops_session_paths_and_keeps_alerts(self) -> None:
+        over = self.session("compact-over", [2.0, 2.5])
+        healthy = self.session("compact-ok", [1.0])
+        base = ["atk-w1", "--cost-cap-agent", "4"]
+
+        def rest(payload: dict[str, object]) -> dict[str, object]:
+            return {k: v for k, v in payload.items() if k != "cost"}
+
+        agents = [_pi_agent("atk-w1", "working", 3, over)]
+        code, default, _ = self.run_watch(base, agents)
+        self.assertEqual(code, 0)
+        self.assertGreater(self.last_stdout.count("\n"), 1)
+        code, compact, _ = self.run_watch([*base, "--compact"], agents)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.last_stdout.splitlines()), 1)
+        self.assertNotIn(over, self.last_stdout)
+        expected = dict(default["cost"]["agents"]["atk-w1"])
+        del expected["session"]
+        self.assertEqual(compact["cost"]["agents"]["atk-w1"], expected)
+        self.assertEqual(compact["cost"]["alerts"], default["cost"]["alerts"])
+        self.assertEqual(rest(compact), rest(default))
+
+        agents = [_pi_agent("atk-w1", "working", 3, healthy)]
+        code, default, _ = self.run_watch(base, agents)
+        self.assertEqual(code, 124)
+        code, compact, _ = self.run_watch([*base, "--compact"], agents)
+        self.assertEqual((code, compact["timeout"]), (124, True))
+        self.assertEqual(len(self.last_stdout.splitlines()), 1)
+        self.assertNotIn(healthy, self.last_stdout)
+        expected = dict(default["cost"]["agents"]["atk-w1"])
+        del expected["session"]
+        self.assertEqual(compact["cost"]["agents"]["atk-w1"], expected)
+        self.assertEqual(compact["cost"]["alerts"], default["cost"]["alerts"])
+        self.assertEqual(rest(compact), rest(default))
+
+        sections = ("cost", "aic", "planning", "calls", "elapsed")
+        report = {s: {"agents": {"a": {"session": s, "keep": 1}}} for s in sections}
+        out = json.loads(herdr_queue_runner._watch_json(report, True))
+        self.assertEqual(out, {s: {"agents": {"a": {"keep": 1}}} for s in sections})
+        self.assertEqual(report["cost"]["agents"]["a"]["session"], "cost")
+        self.assertEqual(report["elapsed"]["agents"]["a"]["session"], "elapsed")
 
     def test_agent_over_cap_alerts_and_ack_snoozes_one_step(self) -> None:
         s = self.session("w1", [2.0, 2.5])
@@ -6525,6 +6568,7 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
             except SystemExit as e:
                 code = int(e.code or 0)
         text = out.getvalue()
+        self.last_stdout = text
         return code, (json.loads(text) if text.strip() else {}), err.getvalue()
 
     @pytest.mark.regression(
@@ -6660,14 +6704,18 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
             out["attention"], {"atk-peer": {"status": "blocked", "seq": 3}}
         )
         self.assertIn("atk-agy", out["refused"])
-        # Nothing printed was acked: the peer reports again next time.
+        default_refused = out["refused"]
+        # Nothing printed was acked: the peer reports again next time. Compact
+        # keeps the refused map and prints one line.
         code, out, err = self.run_watch(
-            ["atk-agy", "atk-peer", "--timeout-s", "0"], [agents]
+            ["atk-agy", "atk-peer", "--timeout-s", "0", "--compact"], [agents]
         )
         self.assertEqual(code, 2, err)
         self.assertEqual(
             out["attention"], {"atk-peer": {"status": "blocked", "seq": 3}}
         )
+        self.assertEqual(out["refused"], default_refused)
+        self.assertEqual(len(self.last_stdout.splitlines()), 1)
 
     @pytest.mark.regression(
         "watch-refuses-an-unrecognised-step-status",

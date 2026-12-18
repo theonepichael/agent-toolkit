@@ -254,11 +254,12 @@ not valid with pi, agy, or codex.
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --run <run> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--ack-cost <token>]... [--ack-error <token>]...
+python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --run <run> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--compact] [--ack-cost <token>]... [--ack-error <token>]...
 ```
 
 `watch --run <run>` uses that run's fixed watch-state file; pass exactly one of
-`--run` or `--state <file>`.
+`--run` or `--state <file>`. `--compact` drops per-agent session paths,
+prints each report on one line.
 
 Always pass `--strict`: every `<agent>` just came from a `launch` you ran
 (or a prior watch's `--prefix` membership), so it must already be in

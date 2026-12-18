@@ -181,7 +181,7 @@ Usage:
                              [--cost-step <usd>] [--cost-remind-s <n>]
                              [--call-cap-agent <calls>] [--call-cap-total <calls>]
                              [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>]
-                             [--planning-note-usd <usd>]
+                             [--planning-note-usd <usd>] [--compact]
                              [--ack-cost <token>]...
     herdr_queue_runner.py answer <agent> --expect-pane <pane>
                              (--option <label> | --index <n> | --other --text <text>)
@@ -2725,6 +2725,24 @@ def _agy_step_state(db_path: Path | None, *, agent: str) -> _AgyStepState:
     return _AgyStepState.SETTLED
 
 
+def _watch_json(payload: dict[str, object], compact: bool) -> str:
+    """Serialize one watch report; compact drops per-agent session paths only."""
+    if compact:
+        payload = dict(payload)
+        for name in ("cost", "aic", "planning", "calls", "elapsed"):
+            if isinstance(section := payload.get(name), dict) and isinstance(
+                section.get("agents"), dict
+            ):
+                payload[name] = {
+                    **section,
+                    "agents": {
+                        a: {k: v for k, v in e.items() if k != "session"}
+                        for a, e in section.get("agents", {}).items()
+                    },
+                }
+    return json.dumps(payload, indent=None if compact else 2)
+
+
 def _cmd_watch(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
     state_path = (
@@ -3028,7 +3046,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 # already applied, and nothing shown here is acked. The report
                 # goes out with it so a peer's pending attention still lands.
                 _save_watch_state(state_path, state)
-                print(json.dumps({**report, "refused": refusals}, indent=2))
+                print(_watch_json({**report, "refused": refusals}, args.compact))
                 raise RefusedError(
                     "; ".join(refusals[name] for name in sorted(refusals)),
                     state=QueueState.WATCH_REFUSED,
@@ -3045,12 +3063,12 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 or planning_alerts
             ):
                 _save_watch_state(state_path, state)
-                print(json.dumps(report, indent=2))
+                print(_watch_json(report, args.compact))
                 return
 
             _save_watch_state(state_path, state)
             if time.monotonic() >= deadline:
-                print(json.dumps({**report, "timeout": True}, indent=2))
+                print(_watch_json({**report, "timeout": True}, args.compact))
                 raise failure_contract.DeclaredResult(WATCH_TIMEOUT_EXIT)
             time.sleep(poll)
 
@@ -3064,6 +3082,7 @@ def cmd_watch(args: argparse.Namespace) -> None:
     cannot be read, the report goes out with a ``refused`` map and the command
     exits 2 (a failure: stderr ends with one footer). Call/elapsed caps measure
     the pane's recorded agy session; child agy sessions are not counted.
+    ``--compact`` prints one line and omits per-agent session paths; nothing else changes.
     """
     try:
         _cmd_watch(args)
@@ -7300,6 +7319,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="USD",
         help="report a one-line planning note for a watched pi worker whose session "
         "spend reaches USD with no file written yet (report-only, acked via --ack-cost)",
+    )
+    watch.add_argument(
+        "--compact",
+        action="store_true",
+        help="print one-line reports without per-agent session paths",
     )
     watch.add_argument(
         "--ack-cost",

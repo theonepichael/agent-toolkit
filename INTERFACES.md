@@ -1251,7 +1251,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: the backlog config's default_worker_kind, else pi; its default_worker_model applies only to that kind) (choices computed at runtime)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
-  - `watch <agents> [--prefix <PREFIX>] [--state <STATE>] [--run <RUN>] [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--ack-cost TOKEN]` — report the first of N agents that needs attention
+  - `watch <agents> [--prefix <PREFIX>] [--state <STATE>] [--run <RUN>] [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--compact] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
     - `--state` — watch state file
@@ -1276,6 +1276,7 @@ Launch supported agents in herdr tabs to work backlog items.
     - `--elapsed-cap-agent` — elapsed-time cap (seconds) fallback for a watched agy agent with an unreadable database
     - `--elapsed-cap-total` — aggregate elapsed-time cap (seconds) fallback for watched agy agents with unreadable databases
     - `--planning-note-usd` — report a one-line planning note for a watched pi worker whose session spend reaches USD with no file written yet (report-only, acked via --ack-cost)
+    - `--compact` — print one-line reports without per-agent session paths
     - `--ack-cost` — acknowledge a cost/call/elapsed/planning alert by the 'ack' token its report printed (repeatable; needs the cap or flag that produced it)
   - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>] [--channel-timeout-s <CHANNEL_TIMEOUT_S>]` — answer a pi question call or a Copilot ask_user call by option, index or --other
     - `agent` — the worker's herdr agent name
