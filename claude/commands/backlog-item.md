@@ -239,6 +239,12 @@ checks. Show each check's result lines from its log (pass/fail counts, any
 failure's message), not the full stream — "should work" is not verification
 (CLAUDE.md).
 
+**Size target.** Before asking for commit approval — and again after review or
+`shunt-artifacts` restaging — when the brief or spec states a size target,
+compare `git diff --cached --numstat` added lines with it (the named count,
+production unless stated; tests separate). If over, trim to fit and re-review,
+or state in the commit-approval request how far over it is and why.
+
 ## 10. Review
 Delegate to the `review-diff` skill (Skill tool) with this item's worktree path and its spec (the `-spec.md` path in `related_files`, when there is one) — every item that changes code, scripts or skill text, no ask, `--auto` included; a plain-docs change skips it and the commit gate says "review-diff did not run (doc-only)". It reviews step 9's staged tree with a non-Claude reviewer (same-model subagent fallback), triages each finding fix or reject-with-reason, applies simplifications in round 1, fixes and re-verifies, max 2 rounds. Keep the report it prints (reviewer, spec and rounds lines, triage table): step 11's commit gate shows it. Don't commit here.
 

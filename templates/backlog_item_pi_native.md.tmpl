@@ -279,6 +279,12 @@ changes again, re-establish the clean worktree/index delta, and rerun the
 checks. Show each check's result lines from its log (pass/fail counts, any
 failure's message), not the full stream — "should work" is not verification (CLAUDE.md).
 
+**Size target.** Before asking for commit approval — and again after review or
+`shunt-artifacts` restaging — when the brief or spec states a size target,
+compare `git diff --cached --numstat` added lines with it (the named count,
+production unless stated; tests separate). If over, trim to fit and re-review,
+or state in the commit-approval request how far over it is and why.
+
 ## 10. Review
 Load `/skill:review-diff` with this item's worktree path and its spec (the
 `-spec.md` path in `related_files`, when there is one) — every item that
