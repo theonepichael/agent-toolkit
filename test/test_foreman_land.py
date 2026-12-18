@@ -38,8 +38,9 @@ def control():
 cmd = sys.argv[1]
 log = os.environ.get("FAKE_WT_LOG")
 if log:
+    line = json.dumps(sys.argv[1:]) if cmd == "verifier-check" else cmd
     with open(log, "a") as fh:
-        fh.write(cmd + "\\n")
+        fh.write(line + "\\n")
 if cmd == "show":
     slug = sys.argv[2]
     c = control()
@@ -103,6 +104,10 @@ elif cmd == "run":
                 else:
                     fh.write(json.dumps(result))
     sys.exit(0)
+elif cmd == "verifier-check":
+    c = control()
+    print(c.get("verifier_check_stderr", ""), file=sys.stderr)
+    sys.exit(c.get("verifier_check_exit", 0))
 elif cmd in ("gate-pass", "review", "approve"):
     sys.exit(control().get(cmd.replace("-", "_") + "_exit", 0))
 elif cmd == "cited-by":
@@ -203,6 +208,28 @@ def _land_kwargs(repo: Path, wt: Path, sha: str, tmp_path: Path, **overrides):
     )
     kwargs.update(overrides)
     return kwargs
+
+
+def _verifier_setup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int = 0,
+    stderr: str = "",
+) -> tuple[Path, Path, str, Path]:
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    _set_control(tmp_path, monkeypatch, {
+        "item": {
+            "id": "atk-x", "status": "in-progress", "integration_branch": None,
+            "gate": {"required": True, "criteria": ["c1", "c2"]},
+            "acceptance": {"independent_verifier": True},
+        },
+        "verifier_check_exit": exit_code,
+        "verifier_check_stderr": stderr,
+    })
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    return repo, worktree, sha, log
 
 
 def _set_control(
@@ -1527,6 +1554,58 @@ def test_land_cli_refusal_prints_one_footer(
     assert lines[-2].startswith("[foreman_land] next: ")
     assert lines[-1] == "[foreman_land] reason=repo-not-allowed"
     assert sum(line.startswith("[foreman_land] reason=") for line in lines) == 1
+
+
+@pytest.mark.regression("land-verifier-token-preflight", "Failed: DID NOT RAISE FailureExit")
+@pytest.mark.allow_real_subprocess
+def test_verifier_token_preflight_refuses_before_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, sha, log = _verifier_setup(tmp_path, monkeypatch, exit_code=1)
+    with pytest.raises(failure_contract.FailureExit) as exc:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert exc.value.state == foreman_land.LandState.VERIFIER_TOKEN_INVALID
+    assert exc.value.code == 2
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "show",
+        json.dumps(["verifier-check", "atk-x", "--verifier-token-file", str(tmp_path / "token")]),
+    ]
+
+
+@pytest.mark.regression("land-verifier-check-error-diagnostic", "Failed: DID NOT RAISE FailureExit")
+@pytest.mark.allow_real_subprocess
+def test_verifier_check_error_diagnostic_forwarded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    repo, worktree, sha, log = _verifier_setup(
+        tmp_path, monkeypatch, exit_code=2, stderr="store unreadable"
+    )
+    with pytest.raises(failure_contract.FailureExit) as exc:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert exc.value.state == foreman_land.LandState.VERIFIER_TOKEN_INVALID
+    assert exc.value.code == 2
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "show",
+        json.dumps(["verifier-check", "atk-x", "--verifier-token-file", str(tmp_path / "token")]),
+    ]
+    assert "store unreadable" in capsys.readouterr().err
+
+
+@pytest.mark.regression("land-verifier-preflight-order", "Right contains one more item: 'cited-by'")
+@pytest.mark.allow_real_subprocess
+def test_verifier_item_preflight_runs_before_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree, sha, log = _verifier_setup(tmp_path, monkeypatch)
+    digest = foreman_land.foreman_dir() / "atk-x-digest.json"
+    digest.parent.mkdir(parents=True, exist_ok=True)
+    digest.write_text('{"offers": []}', encoding="utf-8")
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert log.read_text(encoding="utf-8").splitlines() == [
+        "show",
+        json.dumps(["verifier-check", "atk-x", "--verifier-token-file", str(tmp_path / "token")]),
+        "run", "gate-pass", "review", "approve", "cited-by",
+    ]
 
 
 @pytest.mark.allow_real_subprocess

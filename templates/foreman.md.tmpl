@@ -196,7 +196,7 @@ not valid with pi, agy, or codex.
   picker frame". Criteria freeze when
   work starts, so leave an unconfirmed cause out; step 4's cause check
   covers it. `independent_verifier: true` when a non-worker verifier must
-  gate-pass. The command prints the token-file path (`<data dir>/verifier/<slug>.token`). Keep that path
+  gate-pass. The command prints the token-file path (`{{TOOLKIT_DATA}}/backlog/verifier/<slug>.token`, by default `~/.agent-toolkit/data/backlog/verifier/<slug>.token`) — pass that printed path. Keep that path
   **private** — never put it in item notes, feedback files, or worker
   prompts; a worker that holds it is the verifier and self-grades.
 
@@ -715,8 +715,7 @@ is the reviewed commit; it records each `--evidence` command through
 non-zero. It also refuses, before recording any evidence, unless the
 worktree's repository is listed in the backlog config's `land_allowed_repos`
 (empty by default): an unlisted repository stops at the reviewed local branch
-— no merge, push, cleanup or manual completion. It gate-passes with the
-token-file path (never the token value),
+— no merge, push, cleanup or manual completion. For an item with independent_verifier, it checks the token file and gate-passes with the path `acceptance-set` printed (`{{TOOLKIT_DATA}}/backlog/verifier/<slug>.token` by default, never the token value),
 fast-forwards and pushes, then reviews and approves. Each step stops the
 command on failure with a footer naming the step reached and a safe next step;
 after a push it never tells you to undo the push. After approve the command cleans up: it deletes the item's own files under

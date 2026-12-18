@@ -75,6 +75,7 @@ class LandState(StrEnum):
     RUN_RESULT_UNREADABLE = "run-result-unreadable"
     RUN_OUTCOME_UNKNOWN = "run-outcome-unknown"
     EVIDENCE_FAILED = "evidence-failed"
+    VERIFIER_TOKEN_INVALID = "verifier-token-invalid"
     GATE_PASS_FAILED = "gate-pass-failed"
     MERGE_FAILED = "merge-failed"
     PUSH_FAILED = "push-failed"
@@ -111,6 +112,10 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
     LandState.RUN_RESULT_UNREADABLE: "the run result could not be read; report that and do not rerun the command",
     LandState.RUN_OUTCOME_UNKNOWN: "the work_tracker run may have executed the command before failing; report that the outcome is unknown and do not rerun the command",
     LandState.EVIDENCE_FAILED: "the evidence command failed (nonzero exit); fix the underlying failure and rerun",
+    LandState.VERIFIER_TOKEN_INVALID: (
+        "pass the path acceptance-set printed "
+        "(~/.agent-toolkit/data/backlog/verifier/<slug>.token) and rerun"
+    ),
     LandState.GATE_PASS_FAILED: "gate-pass failed; read the error above and rerun from gate-pass",
     LandState.MERGE_FAILED: "the fast-forward merge failed; nothing was pushed; resolve in the main checkout and rerun",
     LandState.PUSH_FAILED: "the push may not have happened; inspect 'git rev-parse main origin/main' and retry the push or fix forward — never reset or force-push",
@@ -602,6 +607,26 @@ def land(
     except (OSError, json.JSONDecodeError) as exc:
         _fail(f"cannot read coverage file: {exc}", LandState.COVERAGE_MISMATCH)
     cov = _validate_coverage(coverage, len(evidence), criteria)
+
+    acceptance = item.get("acceptance")
+    need_verifier = isinstance(acceptance, dict) and bool(
+        acceptance.get("independent_verifier")
+    )
+    if need_verifier:
+        proc = _run_tool(
+            tools.work_tracker,
+            ["verifier-check", slug, "--verifier-token-file", verifier_token_file],
+            capture=True,
+        )
+        _raise_on_child_75("work_tracker verifier-check", proc.returncode)
+        if proc.returncode != 0:
+            detail = proc.stderr.strip()
+            _fail(
+                f"verifier-check failed: {detail}"
+                if detail
+                else "verifier-check refused this item's token file",
+                LandState.VERIFIER_TOKEN_INVALID,
+            )
 
     _print_digest(slug)
     run_ids = _record_evidence(tools, slug, worktree_path, evidence, full_sha)
