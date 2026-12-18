@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""foreman_land.py — the foreman's landing and mutant checks as one command.
+"""foreman_land.py — the foreman's landing, mutant and staged-size checks.
 
 Usage:
     foreman_land.py land <slug> --sha <reviewed> --agent <agent> --pane <pane> \
@@ -8,14 +8,23 @@ Usage:
     foreman_land.py mutants --worktree <path> --tests <file> \
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
         [--runner {pytest,bun}] [--staged]
+    foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
 worktree's repository; --staged snapshots the staged index instead of refusing
 a dirty worktree (it still needs committer identity); --quiet/-q, --verbose/-v.
+``size-check`` reads a JSON budget with ``base`` (full commit SHA),
+``production_added`` and ``test_added`` (nonnegative limits), ``test_roots``
+(repository-relative directories), and optional ``no_new_test_files`` (boolean).
+It reports staged additions since base, unmeasured binary paths, new test files,
+and a fingerprint of the budget and staged diff as JSON. A valid report exits
+0, including when its status is ``needs-justification`` or
+``prohibited-test-files``. An invalid budget or snapshot, or a changed
+``--expect-fingerprint``, exits 2.
 Env vars: none.
 Files read: the backlog config, the coverage template, the digest, the item's
-foreman artifacts, and (in staged mode) a copy of the worktree's index.
+foreman artifacts, the size budget, and the worktree's index for staged checks.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
@@ -32,8 +41,10 @@ Requires Python 3.12+.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -100,7 +111,15 @@ class MutantState(StrEnum):
     RUNNER_MISSING = "runner-missing"
 
 
-_ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
+class SizeState(StrEnum):
+    INVALID_SIZE_BUDGET = "invalid-size-budget"
+    SIZE_SNAPSHOT_UNREADABLE = "size-snapshot-unreadable"
+    SIZE_SNAPSHOT_CHANGED = "size-snapshot-changed"
+
+
+_ADVICE: dict[
+    failure_contract.SharedState | LandState | MutantState | SizeState, str
+] = {
     LandState.WRONG_CHECKOUT: "confirm the main checkout is on the merge target and the worktree HEAD is the reviewed commit, then rerun",
     LandState.WORKTREE_DIRTY: "settle the worktree's uncommitted or untracked changes (shunt or commit them) before rerunning",
     LandState.COVERAGE_MISMATCH: "fix the coverage file so its keys are 1..N and every run:<N> index is inside the evidence list, then rerun",
@@ -136,6 +155,9 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
         "install bun on PATH, or rerun with --runner pytest if this repository "
         "has a pytest suite, then rerun"
     ),
+    SizeState.INVALID_SIZE_BUDGET: "use the budget file and SHA-256 recorded by the foreman",
+    SizeState.SIZE_SNAPSHOT_UNREADABLE: "check the worktree, pinned base and Git output before retrying",
+    SizeState.SIZE_SNAPSHOT_CHANGED: "remeasure and review the new staged diff before requesting approval",
     failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
     failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
     failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
@@ -144,7 +166,7 @@ _ADVICE: dict[failure_contract.SharedState | LandState | MutantState, str] = {
 
 def _fail(
     message: str,
-    state: failure_contract.SharedState | LandState | MutantState,
+    state: failure_contract.SharedState | LandState | MutantState | SizeState,
     *,
     code: int = 2,
 ) -> NoReturn:
@@ -460,6 +482,7 @@ def _foreman_files(slug: str) -> list[Path]:
     names = (
         "acceptance.json",
         "brief.md",
+        "size-budget.json",
         "feedback-1.md",
         "feedback-2.md",
         "feedback-3.md",
@@ -1031,10 +1054,145 @@ def cmd_mutants(args: argparse.Namespace) -> None:
         raise failure_contract.DeclaredResult(1)
 
 
+def cmd_size_check(args: argparse.Namespace) -> None:
+    """Report staged additions against a pinned budget and exact diff."""
+    try:
+        budget_bytes = Path(args.budget).read_bytes()
+        budget = json.loads(budget_bytes)
+    except (OSError, ValueError) as exc:
+        _fail(str(exc), SizeState.INVALID_SIZE_BUDGET)
+    budget_digest = hashlib.sha256(budget_bytes).hexdigest()
+    if budget_digest != args.budget_sha256:
+        _fail(
+            "size budget digest does not match the brief", SizeState.INVALID_SIZE_BUDGET
+        )
+    allowed = {
+        "base",
+        "production_added",
+        "test_added",
+        "test_roots",
+        "no_new_test_files",
+    }
+    if not isinstance(budget, dict) or budget.keys() - allowed:
+        _fail(
+            "size budget must be a JSON object with known fields",
+            SizeState.INVALID_SIZE_BUDGET,
+        )
+    base = budget.get("base")
+    if not isinstance(base, str) or not re.fullmatch(
+        r"[0-9a-f]{40}(?:[0-9a-f]{24})?", base
+    ):
+        _fail("base must be a full Git commit SHA", SizeState.INVALID_SIZE_BUDGET)
+    limits = {
+        "production": budget.get("production_added"),
+        "tests": budget.get("test_added"),
+    }
+    if any(type(limit) is not int or limit < 0 for limit in limits.values()):
+        _fail(
+            "production_added and test_added must be nonnegative integers",
+            SizeState.INVALID_SIZE_BUDGET,
+        )
+    roots = budget.get("test_roots")
+    if (
+        not isinstance(roots, list)
+        or not roots
+        or any(
+            not isinstance(root, str)
+            or "\0" in root
+            or any(part in ("", ".", "..") for part in root.split("/"))
+            for root in roots
+        )
+    ):
+        _fail(
+            "test_roots must name repository-relative directories without trailing slashes",
+            SizeState.INVALID_SIZE_BUDGET,
+        )
+    prohibit = budget.get("no_new_test_files", False)
+    if not isinstance(prohibit, bool):
+        _fail("no_new_test_files must be a boolean", SizeState.INVALID_SIZE_BUDGET)
+
+    if any(
+        os.environ.get(name)
+        for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    ):
+        _fail(
+            "Git environment overrides the requested worktree or index",
+            SizeState.SIZE_SNAPSHOT_UNREADABLE,
+        )
+    snapshot = cli_common.staged_git_diff(args.worktree, base=base)
+    if snapshot is None:
+        _fail(
+            "Git could not read the staged diff against the pinned base",
+            SizeState.SIZE_SNAPSHOT_UNREADABLE,
+        )
+    try:
+        entries, additions = cli_common.parse_raw_numstat(snapshot)
+    except ValueError as exc:
+        _fail(str(exc), SizeState.SIZE_SNAPSHOT_UNREADABLE)
+    paths = {entry[-1] for entry in entries}
+    if (
+        paths != additions.keys()
+        or len(paths) != len(entries)
+        or any(status not in {"A", "D", "M", "T"} for _, _, _, _, status, _ in entries)
+    ):
+        _fail(
+            "Git raw and numstat paths differ or the index has unresolved statuses",
+            SizeState.SIZE_SNAPSHOT_UNREADABLE,
+        )
+
+    fingerprint = hashlib.sha256(budget_bytes + b"\0" + snapshot).hexdigest()
+    if args.expect_fingerprint is not None and args.expect_fingerprint != fingerprint:
+        _fail(
+            "staged size fingerprint changed since review",
+            SizeState.SIZE_SNAPSHOT_CHANGED,
+        )
+
+    counts = dict.fromkeys(limits, 0)
+    unmeasured: dict[str, list[str]] = {key: [] for key in limits}
+    new_tests: list[str] = []
+    for old_mode, new_mode, _, _, status, path in entries:
+        count = additions[path]
+        is_test = any(path.startswith(root + "/") for root in roots)
+        group = "tests" if is_test else "production"
+        if count is None or "160000" in (old_mode, new_mode):
+            unmeasured[group].append(path)
+        else:
+            counts[group] += count
+        if is_test and status == "A":
+            new_tests.append(path)
+
+    excess = {key: max(0, counts[key] - limit) for key, limit in limits.items()}
+    status = "within-target"
+    if any(excess.values()) or any(unmeasured.values()):
+        status = "needs-justification"
+    if prohibit and new_tests:
+        status = "prohibited-test-files"
+    print(
+        json.dumps(
+            {
+                "status": status,
+                "base": base,
+                "budget_sha256": budget_digest,
+                "fingerprint": fingerprint,
+                "new_test_files": new_tests,
+                **{
+                    key: {
+                        "added": counts[key],
+                        "limit": limit,
+                        "over_by": excess[key],
+                        "unmeasured": unmeasured[key],
+                    }
+                    for key, limit in limits.items()
+                },
+            }
+        )
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = failure_contract.ContractArgumentParser(
         script="foreman_land",
-        description="The foreman's landing and mutant checks as one command.",
+        description="The foreman's landing, mutant and staged-size checks.",
     )
     verbosity_parent = argparse.ArgumentParser(add_help=False)
     cli_common.add_verbosity_args(verbosity_parent)
@@ -1084,6 +1242,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="test the staged index instead of refusing a dirty worktree",
     )
+    size_parser = subparsers.add_parser(
+        "size-check",
+        help="measure staged additions against the brief",
+        parents=[verbosity_parent],
+    )
+    size_parser.add_argument("--worktree", required=True, metavar="<path>")
+    size_parser.add_argument("--budget", required=True, metavar="<file>")
+    size_parser.add_argument("--budget-sha256", required=True, metavar="<digest>")
+    size_parser.add_argument(
+        "--expect-fingerprint",
+        metavar="<digest>",
+        help="refuse if the staged report has changed",
+    )
     return parser
 
 
@@ -1095,6 +1266,8 @@ def _run_main() -> None:
         cmd_land(args)
     elif subcommand == "mutants":
         cmd_mutants(args)
+    elif subcommand == "size-check":
+        cmd_size_check(args)
 
 
 def main() -> None:

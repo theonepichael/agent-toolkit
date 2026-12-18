@@ -4105,86 +4105,15 @@ def _git_blob_diff(repo_dir: str, old_oid: str, new_oid: str) -> bytes | None:
     return proc.stdout
 
 
-def _git_slug_check_snapshot(repo_dir: str) -> bytes | None:
-    """One ``git diff --cached -z --raw --numstat`` invocation.
-
-    Paths, OIDs, and binary classification in a single atomic capture:
-    ``git diff --cached`` compares the index against HEAD (and against the
-    empty tree on an unborn HEAD), and each staged blob is later read back
-    by its immutable ``--raw`` OID, so nothing re-reads the live index per
-    file. ``None`` on any git failure (never "clean").
-    """
-    proc = cli_common.run_git(
-        [
-            "diff",
-            "--cached",
-            "-z",
-            "--raw",
-            "--numstat",
-            "--no-abbrev",
-            "--no-renames",
-            "--no-ext-diff",
-            "--no-textconv",
-        ],
-        cwd=repo_dir,
-        text=False,
-    )
-    if proc is None or proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
 def _parse_slug_check_snapshot(
     output: bytes,
 ) -> tuple[list[tuple[str, str, str, str, str, str]], dict[str, bool]]:
-    """Parse combined ``--raw --numstat -z`` output into ``(entries, binary)``.
-
-    ``--raw`` records come first (``:mode mode old new status\0path\0``),
-    then ``--numstat`` records (``added\tremoved\tpath\0``). Raises
-    :class:`ValidationError` on any malformed record, missing path, or
-    duplicate path — a malformed snapshot must never pass silently.
-    """
-    tokens = output.split(b"\0")
-    entries: list[tuple[str, str, str, str, str, str]] = []
-    binary: dict[str, bool] = {}
-    i = 0
-    n = len(tokens)
-    # raw phase: each entry is <meta>\0<path>\0
-    while i < n and tokens[i].startswith(b":"):
-        meta = tokens[i]
-        i += 1
-        parts = meta.decode("ascii", "replace").split()
-        if len(parts) != 5:
-            raise ValidationError(
-                f"[slug-check] malformed raw diff entry: {meta[:80]!r}"
-            )
-        old_mode = parts[0][1:]
-        new_mode = parts[1]
-        old_oid = parts[2]
-        new_oid = parts[3]
-        status = parts[4]
-        if i >= n or not tokens[i]:
-            raise ValidationError(
-                f"[slug-check] raw diff entry missing its path: {meta[:80]!r}"
-            )
-        path = tokens[i].decode("utf-8", "surrogateescape")
-        i += 1
-        entries.append((old_mode, new_mode, old_oid, new_oid, status, path))
-    # numstat phase: the remaining records
-    for rec in tokens[i:]:
-        if not rec:
-            continue
-        added, sep, rest = rec.partition(b"\t")
-        removed, sep2, path_b = rest.partition(b"\t")
-        if not sep or not sep2 or not path_b:
-            raise ValidationError(
-                f"[slug-check] malformed numstat record: {rec[:80]!r}"
-            )
-        path = path_b.decode("utf-8", "surrogateescape")
-        if path in binary:
-            raise ValidationError(f"[slug-check] duplicate path in numstat: {path!r}")
-        binary[path] = added == b"-" or removed == b"-"
-    return entries, binary
+    """Read the staged file records and classify their binary contents."""
+    try:
+        entries, additions = cli_common.parse_raw_numstat(output)
+    except ValueError as exc:
+        raise ValidationError(f"[slug-check] {exc}") from exc
+    return entries, {path: count is None for path, count in additions.items()}
 
 
 def _parse_blob_text_diff(diff: bytes) -> list[tuple[int, str]] | None:
@@ -4376,7 +4305,7 @@ def slug_check(
         raise ValidationError(
             f"[slug-check] not a git repository (or unreadable): {repo}"
         )
-    snapshot = _git_slug_check_snapshot(toplevel)
+    snapshot = cli_common.staged_git_diff(toplevel)
     if snapshot is None:
         raise ValidationError(
             f"[slug-check] git diff failed in {toplevel} — refusing to pass clean"

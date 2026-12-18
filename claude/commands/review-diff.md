@@ -103,6 +103,9 @@ CLAUDE.md or the repo's written conventions counts as breaking
 this change. A real issue outside that, including extra hardening of
 code this diff adds against inputs the item never names, is a reject
 (reason `out of scope: <what>`) that also gets a backlog offer (CLAUDE.md's proactive-capture rule).
+Reject a fix that would exceed a brief's size target or increase an existing
+overage unless it addresses an acceptance criterion or another concrete failure
+within the scope above. Record the failure the extra changes prevent when keeping the fix.
 A finding asking a skill-text or docs-only diff to add a test pinning its wording is a **reject** (reason: backlog-item step 8 exempts skill-text/docs-only changes from a test file;
 see `test/AGENTS.md`'s "Assert structure, not prose"); attach no backlog offer.
 Add each item under the reviewer's "Simplifications:" to the table with

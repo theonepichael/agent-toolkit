@@ -219,7 +219,9 @@ the shared instructions file or the repo's written conventions; revise the plan
 for those. Record every other finding (extra hardening, rare-input
 handling, an adjacent bug) as `deferred: out of scope` in the critique notes
 and offer it as a follow-up backlog item. The plan stays the smallest change
-that meets the item.
+that meets the item. If a finding would exceed the stated size target or
+increase an existing overage, defer it unless it fixes a concrete failure
+covered by the scope above.
 
 ## 7. Handoff
 **Under `--auto`, skip the question:** implement in this session, now. Only a
@@ -286,11 +288,18 @@ changes again, re-establish the clean worktree/index delta, and rerun the
 checks. Show each check's result lines from its log (pass/fail counts, any
 failure's message), not the full stream — "should work" is not verification (CLAUDE.md).
 
-**Size target.** Before asking for commit approval — and again after review or
-`shunt-artifacts` restaging — when the brief or spec states a size target,
-compare `git diff --cached --numstat` added lines with it (the named count,
-production unless stated; tests separate). If over, trim to fit and re-review,
-or state in the commit-approval request how far over it is and why.
+**Size target.** For a Foreman brief with a JSON budget, run
+`python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
+on the staged diff before requesting commit approval and again after review or
+`shunt-artifacts` changes the index. Use the digest Foreman provided, not a
+digest recomputed from a changed budget. A failed or missing measurement or
+`prohibited-test-files` result stops the approval request. For
+`needs-justification`, trim the diff and recheck, or include the report,
+its fingerprint, and the acceptance criterion or concrete failure addressed
+by each excess or unmeasured contribution. A new fingerprint needs fresh
+review of the justification. For a brief with only a prose size target,
+compare staged added lines with `git diff --cached --numstat` and report any
+excess with its reason.
 
 **Mutants before commit.** From this staged tree, run one mutant per acceptance
 criterion with `python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --staged --worktree <worktree>

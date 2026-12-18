@@ -185,12 +185,20 @@
     "arg mutants --tests: (required)",
     "arg mutants --verbose/-v: ",
     "arg mutants --worktree: (required)",
+    "arg size-check --budget-sha256: (required)",
+    "arg size-check --budget: (required)",
+    "arg size-check --expect-fingerprint: \u2014 refuse if the staged report has changed",
+    "arg size-check --quiet/-q: ",
+    "arg size-check --verbose/-v: ",
+    "arg size-check --worktree: (required)",
     "exit codes: 1, 2",
-    "failure states: [[\"approve-failed\", false], [\"baseline-failed\", false], [\"branch-delete-failed\", false], [\"close-failed\", false], [\"coverage-mismatch\", false], [\"evidence-failed\", false], [\"gate-pass-failed\", false], [\"interrupted\", false], [\"item-unready\", false], [\"merge-failed\", false], [\"mutant-timeout\", false], [\"provenance-unverified\", false], [\"push-failed\", false], [\"repo-not-allowed\", false], [\"report-unreadable\", false], [\"review-failed\", false], [\"run-not-recorded\", false], [\"run-outcome-unknown\", false], [\"run-refused\", false], [\"run-result-unreadable\", false], [\"runner-missing\", false], [\"snapshot-failed\", false], [\"unclassified\", false], [\"usage\", false], [\"verifier-token-invalid\", false], [\"worktree-dirty\", false], [\"worktree-remove-failed\", false], [\"wrong-checkout\", false]]",
+    "failure states: [[\"approve-failed\", false], [\"baseline-failed\", false], [\"branch-delete-failed\", false], [\"close-failed\", false], [\"coverage-mismatch\", false], [\"evidence-failed\", false], [\"gate-pass-failed\", false], [\"interrupted\", false], [\"invalid-size-budget\", false], [\"item-unready\", false], [\"merge-failed\", false], [\"mutant-timeout\", false], [\"provenance-unverified\", false], [\"push-failed\", false], [\"repo-not-allowed\", false], [\"report-unreadable\", false], [\"review-failed\", false], [\"run-not-recorded\", false], [\"run-outcome-unknown\", false], [\"run-refused\", false], [\"run-result-unreadable\", false], [\"runner-missing\", false], [\"size-snapshot-changed\", false], [\"size-snapshot-unreadable\", false], [\"snapshot-failed\", false], [\"unclassified\", false], [\"usage\", false], [\"verifier-token-invalid\", false], [\"worktree-dirty\", false], [\"worktree-remove-failed\", false], [\"wrong-checkout\", false]]",
     "handler land: ",
     "handler mutants: ",
+    "handler size-check: Report staged additions against a pinned budget and exact diff.",
     "subcommand land: land a reviewed item",
-    "subcommand mutants: run a mutation check"
+    "subcommand mutants: run a mutation check",
+    "subcommand size-check: measure staged additions against the brief"
   ],
   "gen_adversarial_review.py": [
     "arg (top-level) --check: \u2014 exit 1 (with diffs on stderr) if any copy, the contract shape, or a guard phrase is stale",

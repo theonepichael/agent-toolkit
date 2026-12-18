@@ -442,7 +442,10 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
 
         self.assertEqual(
             set(foreman_land._ADVICE),
-            set(foreman_land.LandState) | set(foreman_land.MutantState) | shared,
+            set(foreman_land.LandState)
+            | set(foreman_land.MutantState)
+            | set(foreman_land.SizeState)
+            | shared,
         )
         self.assertEqual(
             failure_contract.shared_next_step_violations(foreman_land._ADVICE), []

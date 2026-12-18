@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -267,6 +268,105 @@ def _commit_files(worktree: Path, files: dict[str, str]) -> None:
     )
 
 
+def _size_args(tmp_path: Path, worktree: Path, base: str) -> list[str]:
+    budget = tmp_path / "budget.json"
+    contents = json.dumps({
+        "base": base,
+        "production_added": 1,
+        "test_added": 1,
+        "test_roots": ["tests", "tests/nested"],
+        "no_new_test_files": True,
+    }).encode()
+    budget.write_bytes(contents)
+    return [
+        "size-check", "--worktree", str(worktree), "--budget", str(budget),
+        "--budget-sha256", hashlib.sha256(contents).hexdigest(),
+    ]
+
+
+@pytest.mark.allow_real_subprocess  # Git and the CLI run only against temp files.
+def test_size_check_counts_the_staged_change_from_the_budget_base(tmp_path: Path) -> None:
+    repo, _ = _init_repo(tmp_path / "repo")
+    base = _rev(repo, "HEAD")
+    worktree, _ = _add_worktree(repo, "size-fixture")
+    args = _size_args(tmp_path, worktree, base)
+    program = [sys.executable, str(REPO_ROOT / "agent-scripts" / "foreman_land.py")]
+
+    def run(*extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*program, *args, *extra], capture_output=True, text=True)
+
+    first = run()
+    assert first.returncode == 0, first.stderr
+    original = json.loads(first.stdout)
+    assert original["status"] == "within-target"
+    assert original["production"]["added"] == 1
+
+    test_path = "tests/nested/test\tnew.py"
+    (worktree / test_path).parent.mkdir(parents=True)
+    (worktree / test_path).write_text("one\ntwo\n", encoding="utf-8")
+    (worktree / "asset").write_bytes(b"\x00binary")
+    subprocess.run(
+        ["git", "-C", str(worktree), "add", "--", test_path, "asset"], check=True
+    )
+    # Unstaged lines must not count.
+    (worktree / test_path).write_text("one\ntwo\nthree\n", encoding="utf-8")
+    changed = run()
+    assert changed.returncode == 0, changed.stderr
+    report = json.loads(changed.stdout)
+    assert report["status"] == "prohibited-test-files"
+    assert report["production"] == {
+        "added": 1, "limit": 1, "over_by": 0, "unmeasured": ["asset"],
+    }
+    assert report["tests"] == {"added": 2, "limit": 1, "over_by": 1, "unmeasured": []}
+    assert report["new_test_files"] == [test_path]
+    assert report["fingerprint"] != original["fingerprint"]
+    assert run("--expect-fingerprint", report["fingerprint"]).returncode == 0
+    stale = run("--expect-fingerprint", original["fingerprint"])
+    assert stale.returncode == 2
+    assert "reason=size-snapshot-changed\n" in stale.stderr
+
+    # Equal numstat counts do not make a changed staged blob the reviewed diff.
+    (worktree / test_path).write_text("new\ntext\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(worktree), "add", "--", test_path], check=True
+    )
+    assert run("--expect-fingerprint", report["fingerprint"]).returncode == 2
+
+    # A worker cannot replace the originally provisioned budget.
+    budget_path = tmp_path / "budget.json"
+    revised = json.loads(budget_path.read_bytes())
+    revised["no_new_test_files"] = False
+    contents = json.dumps(revised).encode()
+    budget_path.write_bytes(contents)
+    invalid = run()
+    assert invalid.returncode == 2
+    assert "reason=invalid-size-budget\n" in invalid.stderr
+
+    args[-1] = hashlib.sha256(contents).hexdigest()
+    allowed = run()
+    assert allowed.returncode == 0, allowed.stderr
+    assert json.loads(allowed.stdout)["status"] == "needs-justification"
+
+
+def test_size_check_refuses_malformed_git_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = _size_args(tmp_path, tmp_path, "a" * 40)
+    monkeypatch.setattr(sys, "argv", ["foreman_land.py", *args])
+    monkeypatch.setattr(
+        foreman_land.cli_common, "run_git",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            [], 0, b"1\t0\tfile.py\x00", b""
+        ),
+    )
+    with pytest.raises(SystemExit) as error:
+        foreman_land.main()
+    assert error.value.code == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "reason=size-snapshot-unreadable\n" in captured.err
+
+
 @pytest.fixture(autouse=True)
 def _toolkit_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Per-test toolkit home whose config allows the fixture repos."""
@@ -350,10 +450,13 @@ def test_digest_printed_before_cleanup(tmp_path: Path, capsys: pytest.CaptureFix
     digest = foreman_land.foreman_dir() / "atk-x-digest.json"
     digest.parent.mkdir(parents=True, exist_ok=True)
     digest.write_text('{"offers": [{"kind": "backlog", "id": "x"}]}', encoding="utf-8")
+    budget = digest.with_name("atk-x-size-budget.json")
+    budget.write_text("{}", encoding="utf-8")
     foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
     out = capsys.readouterr().out
     assert "backlog" in out
     assert not digest.exists()  # deleted at cleanup, but only after being printed
+    assert not budget.exists()
 
 
 @pytest.mark.allow_real_subprocess
@@ -1391,9 +1494,12 @@ def test_cited_by_nonzero_keeps_artifacts(
     digest = foreman_land.foreman_dir() / "atk-x-digest.json"
     digest.parent.mkdir(parents=True, exist_ok=True)
     digest.write_text('{"offers": []}', encoding="utf-8")
+    budget = digest.with_name("atk-x-size-budget.json")
+    budget.write_text("{}", encoding="utf-8")
     _set_control(tmp_path, monkeypatch, control)
     foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
     assert digest.exists()
+    assert budget.exists()
     assert token in capsys.readouterr().err
 
 

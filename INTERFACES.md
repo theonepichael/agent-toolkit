@@ -49,7 +49,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`failure_contract.py`](#agentscriptsfailurecontractpy) | Shared failure-state contract for agent-run scripts. |
 | [`fault_checkpoint.py`](#agentscriptsfaultcheckpointpy) | Named crash points for proving what a killed process leaves behind. |
 | [`foreman_authority.py`](#agentscriptsforemanauthoritypy) | The operator's written grant for an unattended foreman run. |
-| [`foreman_land.py`](#agentscriptsforemanlandpy) | foreman_land.py — the foreman's landing and mutant checks as one command. |
+| [`foreman_land.py`](#agentscriptsforemanlandpy) | foreman_land.py — the foreman's landing, mutant and staged-size checks. |
 | [`foreman_queue.py`](#agentscriptsforemanqueuepy) | Pick an unattended foreman run's next items, and keep its per-run ledger. |
 | [`gen_adversarial_review.py`](#agentscriptsgenadversarialreviewpy) | gen_adversarial_review.py — regenerate the adversarial-review skill copies (one per harness, named in HARNESS_TABLE) from one canonical template. |
 | [`gen_hooks.py`](#agentscriptsgenhookspy) | gen_hooks.py — compile lifecycle hooks across Claude, Copilot, and agy. |
@@ -457,6 +457,8 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
   - `binary_version(binary: str, *, timeout: float = _VERSION_TIMEOUT_SECONDS, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None) -> str` — Run ``<binary> --version`` and return the extracted version string.
   - `run_git(args: Sequence[str], *, cwd: Path | str | None = None, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS, text: bool = True, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None` — Run ``git <args>`` under a timeout and return the finished process.
+  - `staged_git_diff(cwd: Path | str, *, base: str | None = None) -> bytes | None` — Read one combined raw and numstat snapshot of the staged index.
+  - `parse_raw_numstat(output: bytes) -> tuple[list[tuple[str, str, str, str, str, str]], dict[str, int | None]]` — Read Git's NUL-delimited raw records and additions (None for binary).
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
@@ -587,11 +589,11 @@ The operator's written grant for an unattended foreman run.
 
 ### `agent-scripts/foreman_land.py`
 
-foreman_land.py — the foreman's landing and mutant checks as one command.
+foreman_land.py — the foreman's landing, mutant and staged-size checks.
 
 - Installed at: `~/.agent-toolkit/scripts/foreman_land.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
-- CLI (`argparse`): The foreman's landing and mutant checks as one command.
+- CLI (`argparse`): The foreman's landing, mutant and staged-size checks.
   - `--quiet/-q`
   - `--verbose/-v`
 - Subcommands:
@@ -608,14 +610,20 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
     - `--mutant` (required)
     - `--runner` — test runner (default: bun lockfile present and no .venv/bin/python, else pytest) (choices: pytest, bun)
     - `--staged` — test the staged index instead of refusing a dirty worktree
+  - `size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]` — measure staged additions against the brief
+    - `--worktree` (required)
+    - `--budget` (required)
+    - `--budget-sha256` (required)
+    - `--expect-fingerprint` — refuse if the staged report has changed
 - Filesystem constants:
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
-- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
+- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree_provenance.py`
 - Public classes:
   - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.
   - `class MutantState(StrEnum)` — Failure states for ``mutants``'s script-level boundary.
+  - `class SizeState(StrEnum)`
   - `class ToolPaths` — Executable paths ``land`` shells out to, injectable for tests.
 - Public functions:
   - `default_tool_paths() -> ToolPaths`
@@ -623,7 +631,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
   - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None, quiet: bool = False) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
   - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
-- Subcommand handlers: `cmd_land`, `cmd_mutants`
+- Subcommand handlers: `cmd_land`, `cmd_mutants`, `cmd_size_check`
 - Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/foreman_queue.py`
@@ -3058,8 +3066,14 @@ named doc, not regenerating this file.
 
 | Doc | Status |
 | --- | --- |
+| `agy/skills/backlog-item/SKILL.md` | OK |
+| `claude/commands/backlog-item.md` | OK |
 | `claude/commands/foreman.md` | OK |
+| `codex/skills/backlog-item/SKILL.md` | OK |
+| `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
+| `opencode/command/backlog-item.md` | OK |
+| `pi/skills/backlog-item/SKILL.md` | OK |
 
 ### `gen_adversarial_review.py`
 

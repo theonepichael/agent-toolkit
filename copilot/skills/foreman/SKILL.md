@@ -232,6 +232,16 @@ not valid with pi, agy, or codex.
   `herdr agent prompt <agent> "Brief: read <path> before your spec and
   follow it"`.
 
+  For separately measured production and test targets, write
+  `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` beside the brief. Set
+  `base` to the full agreed merge-base commit, `production_added` and
+  `test_added` to nonnegative added-line limits, and `test_roots` to the repo's
+  test directories relative to its root (no trailing slashes). Set
+  `no_new_test_files: true` when the brief prohibits new test files.
+  Retain the SHA-256 of the budget in the run's own brief record and supply
+  both path and digest to the worker before the spec. Only the foreman updates
+  this budget, with the operator's agreement.
+
 - **Unblocking and splitting blockers** — keep slots full: after each
   landing, launch the next eligible non-overlapping item straight away,
   without waiting to be asked. Unblock a
@@ -527,7 +537,15 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
-contract and step 4's checklist. Only the transport for approving
+contract and step 4's checklist. For a JSON size budget, require the worker's
+size-check report. Rerun
+`python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest> --expect-fingerprint <fingerprint>`
+with the digest saved before launch and the reported staged fingerprint.
+Send back a missing or malformed report, any failed remeasurement (including
+a budget digest mismatch or changed fingerprint), prohibited test files, or an
+overage without justification tied to that fingerprint. Approve a justified excess
+or unmeasured contribution only when the extra work serves a named acceptance
+criterion or a concrete failure in scope. Only the transport for approving
 it depends on the worker's harness. When commit authority is delegated
 (step 7) or the operator approves that one commit, read the `commit_approval`
 field in that worker's `launch` JSON result and follow its command. Copilot's

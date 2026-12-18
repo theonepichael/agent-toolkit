@@ -1349,6 +1349,67 @@ def run_git(
         return None
 
 
+def staged_git_diff(cwd: Path | str, *, base: str | None = None) -> bytes | None:
+    """Read one combined raw and numstat snapshot of the staged index."""
+    args = [
+        "diff",
+        "--cached",
+        "--raw",
+        "--numstat",
+        "-z",
+        "--no-abbrev",
+        "--no-relative",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+    ]
+    if base is not None:
+        args.extend(("--ignore-submodules=none", f"{base}^{{commit}}"))
+    proc = run_git([*args, "--"], cwd=cwd, text=False)
+    if proc is None or proc.returncode != 0 or not isinstance(proc.stdout, bytes):
+        return None
+    return proc.stdout
+
+
+def parse_raw_numstat(
+    output: bytes,
+) -> tuple[list[tuple[str, str, str, str, str, str]], dict[str, int | None]]:
+    """Read Git's NUL-delimited raw records and additions (None for binary)."""
+    if output and not output.endswith(b"\0"):
+        raise ValueError("unterminated Git diff record")
+    tokens = output.split(b"\0")[:-1]
+    entries: list[tuple[str, str, str, str, str, str]] = []
+    index = 0
+    while index < len(tokens) and tokens[index].startswith(b":"):
+        meta = tokens[index]
+        fields = meta[1:].decode("ascii").split()
+        if len(fields) != 5:
+            raise ValueError(f"malformed raw diff entry: {meta[:80]!r}")
+        if index + 1 == len(tokens) or not tokens[index + 1]:
+            raise ValueError(f"raw diff entry missing its path: {meta[:80]!r}")
+        path = tokens[index + 1].decode("utf-8", "surrogateescape")
+        old_mode, new_mode, old_oid, new_oid, status = fields
+        entries.append((old_mode, new_mode, old_oid, new_oid, status, path))
+        index += 2
+
+    additions: dict[str, int | None] = {}
+    for token in tokens[index:]:
+        fields = token.split(b"\t", 2)
+        if len(fields) != 3 or not fields[2]:
+            raise ValueError(f"malformed numstat record: {token[:80]!r}")
+        added, removed, path_b = fields
+        path = path_b.decode("utf-8", "surrogateescape")
+        if path in additions:
+            raise ValueError(f"duplicate path in numstat: {path!r}")
+        if added == removed == b"-":
+            additions[path] = None
+        elif added.isdigit() and removed.isdigit():
+            additions[path] = int(added)
+        else:
+            raise ValueError(f"invalid numstat counts for {path!r}")
+    return entries, additions
+
+
 def state_dir() -> Path:
     """The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
 
