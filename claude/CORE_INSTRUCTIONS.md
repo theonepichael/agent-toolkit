@@ -446,12 +446,13 @@ used for backlog capture.
   `git worktree add` or execute bare bootstrap scripts (`scripts/bootstrap-worktree.sh`,
   etc.) for backlog items.
 
-  For ad-hoc work outside of any backlog item, create the worktree manually:
+  For ad-hoc work outside of any backlog item, give `worktree.py` the repo and
+  a branch name; it creates `../<repo-name>-<branch>` and installs
+  dependencies in the same step:
 
   ```bash
-  git -C <repo> worktree add ../<repo-name>-<branch> -b <branch>
+  python3 ~/.agent-toolkit/scripts/worktree.py --repo <repo> --branch <branch>
   ```
-  Then install dependencies immediately before running tests, lint, or dev/build commands.
 
   This sidesteps concurrent-session collisions by construction — repos
   routinely get worked from more than one tool in parallel against the same
