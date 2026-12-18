@@ -785,6 +785,8 @@ def mutants(
 ) -> list[tuple[str, bool, str]]:
     """Run a mutation check; returns [(file, caught, reason), ...]."""
     worktree_path = worktree.resolve()
+    if not _worktree_clean(worktree_path):
+        _fail("worktree is not clean", LandState.WORKTREE_DIRTY)
     runner = _select_runner(worktree_path, runner)
     if runner == "pytest":
         if python is None:

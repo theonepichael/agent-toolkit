@@ -566,6 +566,114 @@ def test_mutants_survivor_exits_declared_result(tmp_path: Path, monkeypatch: pyt
         foreman_land.cmd_mutants(args)
 
 
+def _spy_git_and_forbid_past_clean_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[list[str]]:
+    """Record git calls and raise if mutants goes past the clean-worktree refusal."""
+    seen: list[list[str]] = []
+    real_git = foreman_land._git
+
+    def spy_git(argv, cwd):
+        seen.append(list(argv))
+        return real_git(argv, cwd)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("mutants reached past the dirty-worktree refusal")
+
+    monkeypatch.setattr(foreman_land, "_git", spy_git)
+    monkeypatch.setattr(foreman_land.tempfile, "mkdtemp", forbidden)
+    monkeypatch.setattr(foreman_land.worktree_provenance, "read_head", forbidden)
+    monkeypatch.setattr(foreman_land, "_select_runner", forbidden)
+    monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
+    monkeypatch.setattr(foreman_land, "_run_bun", forbidden)
+    return seen
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_dirty_tracked_edit_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: the dirty-worktree refusal runs before snapshot, HEAD read and
+    runner selection; mutant (drop the check) reaches the forbidden spies."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    (worktree / "mod.py").write_text(
+        'VERSION = "1.0"\n\ndef value():\n    return 2\n', encoding="utf-8"
+    )
+    seen = _spy_git_and_forbid_past_clean_check(monkeypatch)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=tmp_path / "no-python",
+        )
+    assert ctx.value.state == foreman_land.LandState.WORKTREE_DIRTY
+    assert seen == [["status", "--porcelain", "--untracked-files=all"]]
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_untracked_file_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: an untracked file refuses before snapshot and runner; mutant
+    (drop the check) reaches the forbidden spies."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    (worktree / "untracked.txt").write_text("x\n", encoding="utf-8")
+    seen = _spy_git_and_forbid_past_clean_check(monkeypatch)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=tmp_path / "no-python",
+        )
+    assert ctx.value.state == foreman_land.LandState.WORKTREE_DIRTY
+    assert seen == [["status", "--porcelain", "--untracked-files=all"]]
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_cli_dirty_worktree_footer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+) -> None:
+    """Guard: the mutants CLI exits 2 with one worktree-dirty footer and the
+    standard advice line on stderr for a dirty worktree."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    (worktree / "untracked.txt").write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "foreman_land.py",
+            "mutants",
+            "--worktree",
+            str(worktree),
+            "--tests",
+            "test_sample.py",
+            "--mutant",
+            "mod.py",
+            "return 1",
+            "return 2",
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        foreman_land.main()
+    assert exc.value.code == 2
+    lines = capsys.readouterr().err.splitlines()
+    assert any("worktree is not clean" in line for line in lines)
+    footer = [
+        line
+        for line in lines
+        if line.startswith("[foreman_land] next:")
+        or line.startswith("[foreman_land] reason=")
+    ]
+    expected_footer = [
+        f"[foreman_land] next: {foreman_land._ADVICE[foreman_land.LandState.WORKTREE_DIRTY]}",
+        "[foreman_land] reason=worktree-dirty",
+    ]
+    assert footer == expected_footer
+    assert lines[-2:] == expected_footer
+
+
 # ── guard tests ──────────────────────────────────────────────────────────────
 # Each test below pins one remaining guard. For this behaviour-preserving
 # refactor the test passes on the pre-change code by construction; its red
@@ -1537,21 +1645,29 @@ def test_mutants_missing_python(tmp_path: Path) -> None:
 
 
 @pytest.mark.allow_real_subprocess
-@pytest.mark.parametrize("kind", ["empty-repo", "plain-dir"])
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ("empty-repo", foreman_land.MutantState.SNAPSHOT_FAILED),
+        ("plain-dir", foreman_land.LandState.WORKTREE_DIRTY),
+    ],
+)
 def test_mutants_unreadable_head(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, expected: object
 ) -> None:
-    """Guard: a worktree whose HEAD cannot be read → SNAPSHOT_FAILED before
-    any snapshot is created. Mutant (drop the full_sha None half) reaches
-    mkdtemp for a plain dir; the head_problem half is masked because read_head
-    only returns a problem together with full_sha None."""
+    """Guard: no snapshot is created for an unreadable worktree. empty-repo
+    pins the unreadable-HEAD refusal (mutant dropping the whole check reaches
+    mkdtemp; either half alone is masked because read_head returns a problem
+    together with full_sha None); plain-dir pins the clean-worktree
+    refusal's precedence (mutant dropping the guard falls through to
+    read_head → SNAPSHOT_FAILED, failing the state assertion)."""
     target = tmp_path / kind
     target.mkdir()
     if kind == "empty-repo":
         subprocess.run(["git", "init", "-q", str(target)], check=True)
 
     def forbidden(prefix: str = "") -> str:
-        raise AssertionError("snapshot created for an unreadable HEAD")
+        raise AssertionError("snapshot created for an unreadable worktree")
 
     monkeypatch.setattr(foreman_land.tempfile, "mkdtemp", forbidden)
     with pytest.raises(failure_contract.FailureExit) as ctx:
@@ -1561,7 +1677,7 @@ def test_mutants_unreadable_head(
             mutants=[("mod.py", "return 1", "return 2")],
             python=Path(sys.executable),
         )
-    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+    assert ctx.value.state == expected
 
 
 @pytest.mark.allow_real_subprocess
@@ -2047,6 +2163,7 @@ def test_mutants_bun_partial_report_not_caught(tmp_path: Path) -> None:
 @pytest.mark.allow_real_subprocess
 def test_mutants_bun_real_caught_survives_and_node_modules(tmp_path: Path) -> None:
     worktree = _bun_repo(tmp_path, {
+        ".gitignore": "node_modules/\n",
         "bun.lock": "",
         "mod.ts": 'export const VERSION = "1.0";\nexport function value(): number { return 1; }\n',
         "tests/value.test.ts": (
