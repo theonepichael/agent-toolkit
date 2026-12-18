@@ -217,7 +217,7 @@ conversation:
 For a work-related item, only the first two options are on the table —
 don't offer the opencode/GLM route at all.
 
-An external executor never sees step 8: whichever handoff prompt you send, append step 8's four rules (simplest fix first, test points first, no tautological tests, prove a forced red) word for word.
+An external executor never sees step 8: whichever handoff prompt you send, append step 8's four rules (simplest fix first, test points first, no tautological tests, prove a forced red) and its skill-text-or-docs-only rule, all word for word.
 
 ## 8. Red, green
 TDD in the worktree: a failing test that proves the gap the plan names, then the minimal implementation.

@@ -272,7 +272,7 @@ conversation:
   explicitly which, and whether to keep the child's partial diff as a
   starting point or wipe it first — don't pick automatically.
 
-An external executor never sees step 8: whichever handoff prompt you send, append step 8's four rules (simplest fix first, test points first, no tautological tests, prove a forced red) word for word.
+An external executor never sees step 8: whichever handoff prompt you send, append step 8's four rules (simplest fix first, test points first, no tautological tests, prove a forced red) and its skill-text-or-docs-only rule, all word for word.
 
 ## 8. Red, green
 Work inside the worktree resolved in step 1 — `cd` there (or use `git -C`)
