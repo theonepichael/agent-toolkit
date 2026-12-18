@@ -1350,9 +1350,18 @@ agreement with praise. Skip preamble.
 {plan_text}
 """
 
+_GROUNDED_SANDBOX_NOTE = (
+    "Your read-only tools may be sandboxed: files outside the reviewed "
+    "directory, including a linked worktree's Git data (its .git file points "
+    "into the main repository), may be hidden. If a missing outside file is in "
+    "a hidden location, report it as unverified, not as a finding."
+)
+
 GROUNDED_CRITIQUE_PROMPT = """\
 You are reviewing a plan written by another AI assistant.
 Your job is to find problems, not to summarize or agree.
+
+{sandbox_note}
 
 You have read-only access to the codebase. Use your read/grep/find tools to inspect
 cited files, verify method signatures, check existing patterns, and validate
@@ -1419,9 +1428,12 @@ rubric, say so briefly — don't pad agreement with praise. Skip preamble.
 {plan_text}
 """
 
-DIFF_TOOLS_GROUNDED = """You have read-only access to the codebase. Use your read/grep/find tools to read
+DIFF_TOOLS_GROUNDED = (
+    """You have read-only access to the codebase. Use your read/grep/find tools to read
 the changed files in full, find callers of changed functions, and check the
 tests, before you report a finding. Never attempt to write or edit files."""
+    "\n" + _GROUNDED_SANDBOX_NOTE
+)
 
 DIFF_TOOLS_TEXT_ONLY = """Respond in plain prose only: you have no tools, so never emit tool-call
 markup (XML like <tool_calls>, JSON tool-call blocks, or fenced tool
@@ -1555,6 +1567,7 @@ def build_prompt(
     focus_section = FOCUS_SECTION.format(hints=hints) if hints else ""
     tmpl = GROUNDED_CRITIQUE_PROMPT if grounded else CRITIQUE_PROMPT
     return tmpl.format(
+        sandbox_note=_GROUNDED_SANDBOX_NOTE,
         plan_text=sanitized_plan_text,
         focus_section=focus_section,
         rejected_feedback_section=_rejected_feedback_policy_section(
@@ -4208,7 +4221,7 @@ _PANEL_SCRIPT = str(Path(__file__).resolve())
 _PANEL_GROUNDED_TOOLS = (
     "You have read-only access to the codebase. Use your read/grep/find tools "
     "to inspect cited files and verify assumptions against real code before "
-    "you answer. Never attempt to write or edit files."
+    "you answer. Never attempt to write or edit files." + "\n" + _GROUNDED_SANDBOX_NOTE
 )
 
 _PANEL_TEXT_ONLY_TOOLS = (

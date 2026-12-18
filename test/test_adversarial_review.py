@@ -5547,6 +5547,23 @@ class CmdProbeTests(unittest.TestCase):
         self.assertEqual(detail.count(cli_common.EXCERPT_MARKER), 1)
 
 
+class GroundedSandboxNoteTests(unittest.TestCase):
+    def test_grounded_prompts_share_the_sandbox_note(self) -> None:
+        note = adversarial_review._GROUNDED_SANDBOX_NOTE
+        renderers = (
+            lambda g: adversarial_review.build_prompt("PLAN_UNIQUE_TEXT", None, grounded=g),
+            lambda g: adversarial_review.build_prompt("+x", None, diff=True, grounded=g),
+            lambda g: adversarial_review._panel_round1_prompt("brief", None, grounded=g, n=2),
+        )
+        for name, render in zip(("plan", "diff", "panel"), renderers):
+            with self.subTest(name=name):
+                grounded = render(True)
+                self.assertIn(note, grounded)
+                self.assertNotIn(note, render(False))
+                if name == "plan":
+                    self.assertLess(grounded.index(note), grounded.index("PLAN_UNIQUE_TEXT"))
+
+
 class DiffReviewTests(unittest.TestCase):
     """`review --diff`: the staged diff is the input, with a bug-hunting prompt."""
 
