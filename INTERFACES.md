@@ -602,11 +602,12 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
     - `--coverage` (required)
     - `--verifier-token-file` (required)
     - `--worktree` — item worktree; land against its repository, not the caller's
-  - `mutants --worktree <path> --tests <file> --mutant <MUTANT> [--runner {pytest,bun}]` — run a mutation check
+  - `mutants --worktree <path> --tests <file> --mutant <MUTANT> [--runner {pytest,bun}] [--staged]` — run a mutation check
     - `--worktree` (required)
     - `--tests` (required)
     - `--mutant` (required)
     - `--runner` — test runner (default: bun lockfile present and no .venv/bin/python, else pytest) (choices: pytest, bun)
+    - `--staged` — test the staged index instead of refusing a dirty worktree
 - Filesystem constants:
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
@@ -620,7 +621,7 @@ foreman_land.py — the foreman's landing and mutant checks as one command.
   - `default_tool_paths() -> ToolPaths`
   - `foreman_dir() -> Path`
   - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None, quiet: bool = False) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
-  - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
+  - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_land`, `cmd_mutants`
 - Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`

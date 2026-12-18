@@ -7,16 +7,19 @@ Usage:
         [--worktree <path>]
     foreman_land.py mutants --worktree <path> --tests <file> \
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
-        [--runner {pytest,bun}]
+        [--runner {pytest,bun}] [--staged]
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
-worktree's repository; --quiet/-q, --verbose/-v.
+worktree's repository; --staged snapshots the staged index instead of refusing
+a dirty worktree (it still needs committer identity); --quiet/-q, --verbose/-v.
 Env vars: none.
 Files read: the backlog config, the coverage template, the digest, the item's
-foreman artifacts.
+foreman artifacts, and (in staged mode) a copy of the worktree's index.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
-and ``work_tracker.py run --result-file`` is handed a temp path.
+and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
+writes a temporary index copy outside the repo; its tree and commit are
+unreferenced objects in the worktree's repository, with no ref or index write.
 Exit codes: 0 success; 1 a surviving mutant (``mutants``, no footer); 2 a
 classified failure with a failure-contract footer on stderr; 75 a
 migration-lock refusal — during evidence recording the refused write may
@@ -36,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -183,8 +186,10 @@ def _raise_on_child_75(tool: str, returncode: int) -> None:
         )
 
 
-def _git(argv: Sequence[str], cwd: Path) -> subprocess.CompletedProcess[str] | None:
-    return cli_common.run_git(list(argv), cwd=cwd, timeout=_GIT_TIMEOUT)
+def _git(
+    argv: Sequence[str], cwd: Path, *, env: Mapping[str, str] | None = None
+) -> subprocess.CompletedProcess[str] | None:
+    return cli_common.run_git(list(argv), cwd=cwd, timeout=_GIT_TIMEOUT, env=env)
 
 
 def _git_ok(argv: Sequence[str], cwd: Path, state: LandState, what: str) -> None:
@@ -799,6 +804,31 @@ def _select_runner(worktree: Path, runner: str | None) -> str:
     return "bun" if bun_lock and not has_pytest_venv else "pytest"
 
 
+def _snapshot_oid(proc: subprocess.CompletedProcess[str] | None, what: str) -> str:
+    if proc is None or proc.returncode != 0:
+        detail = "" if proc is None else (proc.stderr.strip() or proc.stdout.strip())
+        _fail(f"{what}: {detail}", MutantState.SNAPSHOT_FAILED)
+    return proc.stdout.rstrip("\n")
+
+
+def _staged_snapshot(worktree: Path) -> str:
+    """Snapshot the staged index as an unreferenced commit, without writing
+    the live index, creating a ref, or touching the worktree."""
+    gitdir = _git(["rev-parse", "--absolute-git-dir"], worktree)
+    if gitdir is None or gitdir.returncode != 0 or not gitdir.stdout.strip():
+        _fail("could not resolve the worktree git dir", MutantState.SNAPSHOT_FAILED)
+    try:
+        with tempfile.TemporaryDirectory(prefix="foreman-mutants-index-") as scratch:
+            index_copy = Path(scratch) / "index"
+            shutil.copyfile(Path(gitdir.stdout.strip()) / "index", index_copy)
+            env = {"GIT_INDEX_FILE": str(index_copy)}
+            tree = _snapshot_oid(_git(["write-tree"], worktree, env=env), "write-tree")
+    except OSError as exc:
+        _fail(f"could not copy the staged index: {exc}", MutantState.SNAPSHOT_FAILED)
+    commit = _git(["commit-tree", tree, "-p", "HEAD", "-m", "staged mutants"], worktree)
+    return _snapshot_oid(commit, "commit-tree")
+
+
 def mutants(
     *,
     worktree: Path,
@@ -807,10 +837,11 @@ def mutants(
     python: Path | None = None,
     runner: str | None = None,
     bun: Path | None = None,
+    staged: bool = False,
 ) -> list[tuple[str, bool, str]]:
     """Run a mutation check; returns [(file, caught, reason), ...]."""
     worktree_path = worktree.resolve()
-    if not _worktree_clean(worktree_path):
+    if not staged and not _worktree_clean(worktree_path):
         _fail("worktree is not clean", LandState.WORKTREE_DIRTY)
     runner = _select_runner(worktree_path, runner)
     if runner == "pytest":
@@ -839,12 +870,15 @@ def mutants(
         run_tests = _run_bun
         executable = bun_path
 
-    full_sha, head_problem = worktree_provenance.read_head(worktree_path)
-    if head_problem is not None or full_sha is None:
-        _fail(
-            f"cannot read the worktree HEAD: {head_problem}",
-            MutantState.SNAPSHOT_FAILED,
-        )
+    if staged:
+        full_sha = _staged_snapshot(worktree_path)
+    else:
+        full_sha, head_problem = worktree_provenance.read_head(worktree_path)
+        if head_problem is not None or full_sha is None:
+            _fail(
+                f"cannot read the worktree HEAD: {head_problem}",
+                MutantState.SNAPSHOT_FAILED,
+            )
 
     tmp = Path(tempfile.mkdtemp(prefix="foreman-mutants-"))
     copy = tmp / "repo"
@@ -984,6 +1018,7 @@ def cmd_mutants(args: argparse.Namespace) -> None:
         tests=list(args.tests or []),
         mutants=triples,
         runner=getattr(args, "runner", None),
+        staged=getattr(args, "staged", False),
     )
     caught_count = 0
     for file, caught, reason in results:
@@ -1043,6 +1078,11 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="{pytest,bun}",
         help="test runner (default: bun lockfile present and no .venv/bin/python, else pytest)",
+    )
+    mutants_parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="test the staged index instead of refusing a dirty worktree",
     )
     return parser
 

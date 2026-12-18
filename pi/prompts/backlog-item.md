@@ -291,6 +291,15 @@ compare `git diff --cached --numstat` added lines with it (the named count,
 production unless stated; tests separate). If over, trim to fit and re-review,
 or state in the commit-approval request how far over it is and why.
 
+**Mutants before commit.** From this staged tree, run one mutant per acceptance
+criterion with `python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --staged --worktree <worktree>
+--tests <file> --mutant <file> <old> <new>` (one invocation per criterion;
+committer identity must be configured). Each must exit 0 with `caught` — its
+test ran and failed, not a collection or setup error. Carry each criterion,
+mutation, test and result into the commit-approval request. Rerun if review
+fixes or `shunt-artifacts` changes the staged index; the foreman still picks
+its own mutant at landing.
+
 ## 10. Review
 Load `/skill:review-diff` with this item's worktree path and its spec (the
 `-spec.md` path in `related_files`, when there is one) — every item that

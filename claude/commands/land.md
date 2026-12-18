@@ -51,6 +51,10 @@ report (its reviewer, spec and rounds lines, and triage table) with the diff.
 "review-diff did not run", with the reason, e.g. "(doc-only)" — and do not
 run it silently from here.
 
+If step 9's mutants ran against an earlier index (review fixes or
+`shunt-artifacts` staged code since), rerun them against the current staged
+tree and carry the results into this approval prompt.
+
 **Contract-touch callout.** If the item's `acceptance` criteria cite contract
 files (`refs[].path`), check whether this staged tree touches any of them:
 run `python3 ~/.agent-toolkit/scripts/work_tracker.py contract-touch <slug> --repo <path>`

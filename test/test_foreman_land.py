@@ -2291,3 +2291,84 @@ def test_mutants_bun_real_partial_load_error_not_caught(tmp_path: Path) -> None:
         runner="bun", bun=Path(_BUN),
     )
     assert results == [("mod.ts", False, "test-error")]
+
+
+# ── staged-index mutants (worker pre-commit) ────────────────────────────────
+def _staged_only_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """HEAD says 1, the index says 2, and the working file says 3."""
+    _repo, wt, _ = _mutants_repo(tmp_path)
+    (wt / "mod.py").write_text('VERSION = "1.0"\n\ndef value():\n    return 2\n', encoding="utf-8")
+    (wt / "test_sample.py").write_text("from mod import value\ndef test_value(): assert value() == 2\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(wt), "add", "mod.py", "test_sample.py"], check=True)
+    (wt / "mod.py").write_text('VERSION = "1.0"\n\ndef value():\n    return 3\n', encoding="utf-8")
+    return _repo, wt
+
+
+def _mutants_kwargs(wt: Path) -> dict:
+    return dict(worktree=wt, tests=["test_sample.py"],
+                mutants=[("mod.py", "return 2", "return 9")],
+                python=Path(sys.executable), staged=True)
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_staged_sees_index_not_head(tmp_path: Path) -> None:
+    _repo, wt = _staged_only_repo(tmp_path)
+    gitdir = subprocess.run(["git", "-C", str(wt), "rev-parse", "--absolute-git-dir"], check=True, capture_output=True, text=True).stdout.strip()
+    state = lambda: (Path(gitdir, "index").read_bytes(), subprocess.run(["git", "-C", str(wt), "for-each-ref"], check=True, capture_output=True, text=True).stdout, (wt / "mod.py").read_text())
+    before = state()
+    assert foreman_land.mutants(**_mutants_kwargs(wt)) == [("mod.py", True, "caught")]
+    assert state() == before
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_staged_head_snapshot_misses_staged_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _repo, wt = _staged_only_repo(tmp_path)
+    head = _rev(wt, "HEAD")
+    monkeypatch.setattr(foreman_land, "_staged_snapshot", lambda wt: head)
+    assert foreman_land.mutants(**_mutants_kwargs(wt)) == [("mod.py", False, "missing-target")]
+
+
+@pytest.mark.parametrize("fail", ["rev-parse", "write-tree", "commit-tree", "copy"])
+@pytest.mark.allow_real_subprocess
+def test_mutants_staged_snapshot_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: str
+) -> None:
+    _repo, wt = _staged_only_repo(tmp_path)
+    real_git = foreman_land._git
+    def fake_git(argv, cwd, *, env=None):
+        if fail in ("rev-parse", "write-tree", "commit-tree") and argv[:1] == [fail]:
+            return subprocess.CompletedProcess(argv, 1, "", "bad")
+        return real_git(argv, cwd, env=env)
+    monkeypatch.setattr(foreman_land, "_git", fake_git)
+    if fail == "copy":
+        monkeypatch.setattr(foreman_land.shutil, "copyfile", lambda *a, **k: (_ for _ in ()).throw(OSError("no index")))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(**_mutants_kwargs(wt))
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_staged_survivor_exits_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _repo, wt = _staged_only_repo(tmp_path)
+    py = wt / ".venv/bin/python"
+    py.parent.mkdir(parents=True)
+    py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    py.chmod(0o755)
+    monkeypatch.setattr(sys, "argv", ["foreman_land.py", "mutants", "--worktree", str(wt), "--tests", "test_sample.py", "--mutant", "mod.py", 'VERSION = "1.0"', 'VERSION = "2.0"', "--staged"])
+    with pytest.raises(SystemExit) as exc:
+        foreman_land.main()
+    assert exc.value.code == 1
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_staged_includes_new_index_file(tmp_path: Path) -> None:
+    _repo, wt = _staged_only_repo(tmp_path)
+    (wt / "added.py").write_text("ANSWER = 9\n")
+    (wt / "test_added.py").write_text("from added import ANSWER\ndef test_a(): assert ANSWER == 9\n")
+    subprocess.run(["git", "-C", str(wt), "add", "added.py", "test_added.py"], check=True)
+    kw = _mutants_kwargs(wt)
+    kw["tests"] = ["test_added.py"]
+    kw["mutants"] = [("added.py", "ANSWER = 9", "ANSWER = 8")]
+    assert foreman_land.mutants(**kw) == [("added.py", True, "caught")]

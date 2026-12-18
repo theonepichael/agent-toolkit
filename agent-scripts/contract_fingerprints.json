@@ -181,6 +181,7 @@
     "arg mutants --mutant: (required)",
     "arg mutants --quiet/-q: ",
     "arg mutants --runner: \u2014 test runner (default: bun lockfile present and no .venv/bin/python, else pytest) (choices: pytest, bun)",
+    "arg mutants --staged: \u2014 test the staged index instead of refusing a dirty worktree",
     "arg mutants --tests: (required)",
     "arg mutants --verbose/-v: ",
     "arg mutants --worktree: (required)",
