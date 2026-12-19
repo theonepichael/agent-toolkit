@@ -4482,7 +4482,12 @@ class WorkerCredentialTests(unittest.TestCase):
                 value,
             )
         # Positive control: with the user config directly, askpass must run.
+        # Drop the Copilot-style injection too: a git new enough to honour
+        # its credential.interactive=never would skip askpass by itself.
         env["GIT_CONFIG_GLOBAL"] = str(home_cfg)
+        for key in [k for k in env if k.startswith("GIT_CONFIG_")]:
+            if key not in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"):
+                del env[key]
         ask_git("credential", "fill")
         self.assertIn("askpass", marks.read_text())
 
