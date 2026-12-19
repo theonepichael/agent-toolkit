@@ -1917,8 +1917,10 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
     the first allow that carries a rule (a suppressed repeat stale-base warning
     must keep its rule rather than report as a plain default allow).
 
-    ``claims`` is a read-only ``BacklogClaimLookup``; it is the only path to
-    the backlog store here and must not be mutated."""
+    ``claims`` is a read-only ``BacklogClaimLookup`` and must not be mutated.
+    In a marked worker session, ``worker_policy`` also reads the backlog store
+    (read-only) to decide whether a decisions-directory write is the worker's
+    own artifact."""
     if os.environ.get("GUARD_RAILS_OFF") == "1":
         return Verdict("allow", rule="GUARD_RAILS_OFF")
     verdict = _evaluate_shared(req, claims)
