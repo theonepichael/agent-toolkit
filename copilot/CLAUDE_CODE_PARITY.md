@@ -628,11 +628,17 @@ therefore relies on `guard_rails.py --harness copilot` exiting 2, and the
 JSON verdict it also prints is inert today, kept only in case a later
 release starts reading it.
 
-**The block carries no reason.** Whatever the hook writes to stdout or
-stderr, the model sees exactly `Denied by preToolUse hook: hook exited with
-code 2` — confirmed in run 3. So on Copilot the guard stops the write but
-cannot say why, and cannot suggest the worktree remedy. Every other harness
-surfaces the reason in full.
+**The block carries its reason since 1.0.128 (re-probed 2026-12-20).** In
+2026-09, whatever the hook wrote, the model saw exactly `Denied by preToolUse
+hook: hook exited with code 2` (run 3). Two throwaway `copilot -p
+--output-format json` runs on 1.0.128 (`mai-code-2-flash`) used a repo-level
+hook that denied `bash` with exit 2. When stdout carried
+`permissionDecision: "deny"` and `permissionDecisionReason`, the tool result
+and the model both showed `Denied by preToolUse hook: <reason>`. When stdout
+carried only the guard's old `{"decision", "reason"}`, they showed `hook exited
+with code 2`, as before. stderr was never shown. `guard_rails.py --harness
+copilot` now emits both keys on a deny and still exits 2, so a Copilot worker
+can tell a hard deny from an approval-tier one.
 
 **Covered tool set (2026-12-08).** The `preToolUse` matcher is
 `create|edit|apply_patch|bash`: the four tools a Copilot worker actually writes

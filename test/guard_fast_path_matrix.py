@@ -6,8 +6,10 @@ test/fixtures/guard_fast_path_baseline.json from the pre-fast-path script.
 That committed baseline is what the identity tests compare against: comparing
 the new fast path only against the new module's own slow path could not catch
 a change both paths share. The two non-string Claude Bash crash entries were
-updated when payload validation began returning an allow verdict, and cases
-added since that recording establish the same fast/slow contract.
+updated when payload validation began returning an allow verdict, the
+Copilot deny entries when the Copilot verdict gained
+``permissionDecision``/``permissionDecisionReason``, and cases added since
+that recording establish the same fast/slow contract.
 
 Each case runs the real script in a subprocess under a throwaway ``HOME``
 holding a git repository on ``main``, so the bash rules see a protected

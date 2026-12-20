@@ -2323,13 +2323,18 @@ def render(harness: str | None, verdict: Verdict) -> tuple[str, int]:
     if harness == "copilot":
         # Probed 2026-09-01: Copilot honours the EXIT CODE only. A JSON
         # {"decision":"deny"} on exit 0 was ignored and the write went
-        # through. It also surfaces neither stdout nor stderr to the agent --
-        # the model sees only "Denied by preToolUse hook: hook exited with
-        # code 2" -- so the reason is emitted on the chance a later release
-        # starts showing it, not because it is read today.
+        # through, so a deny still exits 2. Re-probed 2026-12-20 (Copilot
+        # 1.0.128): the model sees "Denied by preToolUse hook: <reason>" when
+        # stdout carries permissionDecisionReason, and only "hook exited with
+        # code 2" when it carries just "reason"; stderr is never shown. The
+        # reason is what lets a worker tell a hard deny from an
+        # approval-tier one.
         out = {"decision": "deny" if verdict.decision == "deny" else "allow"}
         if verdict.reason:
             out["reason"] = verdict.reason
+        if verdict.decision == "deny":
+            out["permissionDecision"] = "deny"
+            out["permissionDecisionReason"] = verdict.reason
         return json.dumps(out), (2 if verdict.decision == "deny" else 0)
     return json.dumps({"decision": verdict.decision, "reason": verdict.reason}), 0
 

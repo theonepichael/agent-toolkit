@@ -98,7 +98,7 @@
   "broken-copilot-view": {
     "audit": [],
     "exit": 2,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"malformed layout pointer <HOME>/.agent-toolkit/data/toolkit_state.json: expected schema 1, got 999; fix or remove it\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"malformed layout pointer <HOME>/.agent-toolkit/data/toolkit_state.json: expected schema 1, got 999; fix or remove it\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"malformed layout pointer <HOME>/.agent-toolkit/data/toolkit_state.json: expected schema 1, got 999; fix or remove it\"}\n"
   },
   "broken-neutral-bash-ls": {
     "audit": [],
@@ -459,7 +459,7 @@
       }
     ],
     "exit": 2,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rm -rf blocked: no human is watching this session to confirm it\"}\n"
   },
   "copilot-bash-ls": {
     "audit": [
@@ -485,7 +485,7 @@
       }
     ],
     "exit": 2,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"git --no-verify is blocked on a protected branch -- it would skip the no-commit-on-main hook entirely.\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"git --no-verify is blocked on a protected branch -- it would skip the no-commit-on-main hook entirely.\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"git --no-verify is blocked on a protected branch -- it would skip the no-commit-on-main hook entirely.\"}\n"
   },
   "copilot-bash-nonstr-command": {
     "audit": [
@@ -550,7 +550,7 @@
       }
     ],
     "exit": 2,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"sudo blocked: no human is watching this session to confirm it\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"sudo blocked: no human is watching this session to confirm it\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"sudo blocked: no human is watching this session to confirm it\"}\n"
   },
   "copilot-bash-working-directory": {
     "audit": [

@@ -107,8 +107,10 @@ the operator:
   guard is write-family only (see `guard_rails.py`'s "Accepted gaps"); its
   main-checkout write denial applies only while an item is in progress for that
   repository, and the repo lookup is lexical, so a symlinked path outside a repo
-  is not checked. A denial also shows the model only "Denied by preToolUse
-  hook", never the reason.
+  is not checked. A denial shows the model "Denied by preToolUse hook:"
+  followed by the guard's reason (Copilot 1.0.128 reads the hook's
+  `permissionDecisionReason`), so a worker can tell a hard deny from one that
+  needs your approval.
 
 - **Copilot worker gates use an interactive question picker.** herdr reports
   the worker as blocked while its `ask_user` call is open; `herdr agent prompt`

@@ -249,12 +249,23 @@ class VerdictRenderingTests(unittest.TestCase):
         self.assertEqual(warn["decision"], "allow")
         self.assertIn("y", warn["reason"])
 
-    def test_copilot_deny_uses_the_exit_code_since_json_is_ignored(self) -> None:
+    def test_copilot_deny_blocks_by_exit_code_and_carries_its_reason(self) -> None:
         """Probed live 2026-09-01: Copilot honours exit 2 only. A JSON verdict
-        on exit 0 was ignored and the write proceeded."""
+        on exit 0 was ignored and the write proceeded. Re-probed 2026-12-20
+        (Copilot 1.0.128): with ``permissionDecisionReason`` on stdout the
+        model sees ``Denied by preToolUse hook: <reason>``; with only
+        ``reason`` it sees ``hook exited with code 2``."""
         out, code = guard_rails.render("copilot", guard_rails.Verdict("deny", "x"))
         self.assertEqual(code, 2)
-        self.assertEqual(json.loads(out), {"decision": "deny", "reason": "x"})
+        self.assertEqual(
+            json.loads(out),
+            {
+                "decision": "deny",
+                "reason": "x",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "x",
+            },
+        )
         allow_out, allow_code = guard_rails.render(
             "copilot", guard_rails.Verdict("allow")
         )
