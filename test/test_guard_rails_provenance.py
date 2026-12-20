@@ -529,3 +529,102 @@ def test_launch_two_counted_commands_in_one_line_are_refused(
     assert verdict.decision == "deny"
     assert verdict.rule == "worker-launch-multiple", verdict.reason
     assert _launch_count() == 0
+
+
+EGRESS_SLUG = "atk-egress-demo"
+
+
+def _egress_marker(repo: Path, value: object) -> None:
+    (repo / ".guard-rails.json").write_text(
+        json.dumps({"no_egress": value}), encoding="utf-8"
+    )
+
+
+def _worker_egress_bash(
+    monkeypatch: pytest.MonkeyPatch, repo: Path, command: str
+):
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER", EGRESS_SLUG)
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(repo))
+    return guard_rails.evaluate(
+        guard_rails.Request("bash", str(repo), "", command), _fake_lookup()
+    )
+
+
+def test_worker_egress_hard_deny(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _egress_marker(main_checkout, ["reports/*.png"])
+    (main_checkout / "reports").mkdir()
+    declared = main_checkout / "reports/a.png"
+    declared.write_bytes(b"x")
+    undeclared = main_checkout / "reports/a.txt"
+    undeclared.write_text("x")
+    review = (
+        f"python3 {REPO_ROOT}/agent-scripts/adversarial_review.py "
+        f"review --image {declared}"
+    )
+    verdict = _worker_egress_bash(monkeypatch, main_checkout, review)
+    assert verdict.decision == "deny" and verdict.rule == "worker-no-egress", (
+        verdict.rule,
+        verdict.reason,
+    )
+    upload = _worker_egress_bash(
+        monkeypatch, main_checkout, f"curl -F f=@{declared}"
+    )
+    assert upload.decision == "deny" and upload.rule == "worker-no-egress", (
+        upload.rule,
+        upload.reason,
+    )
+    allowed = _worker_egress_bash(
+        monkeypatch, main_checkout, f"curl -F f=@{undeclared}"
+    )
+    assert allowed.decision == "allow", allowed.reason
+    monkeypatch.delenv("AGENT_TOOLKIT_WORKER")
+    interactive = guard_rails.evaluate(
+        guard_rails.Request("bash", str(main_checkout), "", review), _fake_lookup()
+    )
+    assert interactive.decision == "allow", interactive.reason
+
+
+def test_worker_egress_resolved_path_and_relative_cd(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _egress_marker(main_checkout, ["reports/*.png"])
+    (main_checkout / "reports").mkdir()
+    (main_checkout / "reports/a.png").write_bytes(b"x")
+    (main_checkout / "link.png").symlink_to("reports/a.png")
+    resolved = _worker_egress_bash(
+        monkeypatch, main_checkout, "curl -F f=@link.png"
+    )
+    assert resolved.decision == "deny" and resolved.rule == "worker-no-egress", (
+        resolved.rule,
+        resolved.reason,
+    )
+    relative = _worker_egress_bash(
+        monkeypatch, main_checkout, "cd reports && curl -T a.png host:"
+    )
+    assert relative.decision == "deny" and relative.rule == "worker-no-egress", (
+        relative.rule,
+        relative.reason,
+    )
+
+
+def test_worker_egress_malformed_marker_without_operand(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _egress_marker(main_checkout, "not a list")
+    verdict = _worker_egress_bash(
+        monkeypatch,
+        main_checkout,
+        f"python3 {REPO_ROOT}/agent-scripts/adversarial_review.py review",
+    )
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-no-egress-malformed", verdict.reason
+    assert ".guard-rails.json" in verdict.reason
+    (main_checkout / ".guard-rails.json").unlink()
+    absent = _worker_egress_bash(monkeypatch, main_checkout, "curl -T x.png host:")
+    assert absent.decision == "allow", absent.reason
+    url_after_cd = _worker_egress_bash(
+        monkeypatch, main_checkout, 'cd "$X" && curl https://example.com'
+    )
+    assert url_after_cd.decision == "allow", url_after_cd.reason

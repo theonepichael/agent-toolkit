@@ -12,8 +12,9 @@ only when the marker is set, consults this module:
   verifier token directory by any harness's read-family tool; the
   ``work_tracker.py`` lifecycle and acceptance commands in
   :data:`DENIED_TRACKER_SUBCOMMANDS`; ``herdr`` commands that drive or close a
-  pane, agent or tab; ``herdr_queue_runner.py`` ``answer``/``close``/``launch``/
-  ``grant``/``watch``; and the toolkit data files in
+  pane, agent or tab; handing a declared ``no_egress`` file to a review or
+  upload command (``classify_no_egress``); ``herdr_queue_runner.py``
+  ``answer``/``close``/``launch``/``grant``/``watch``; and the toolkit data files in
   :func:`denied_data_reason` (backlog ``config.json``, the launch ledger, watch
   state, the verifier token directory), by write or by any Bash command naming
   them.
@@ -483,16 +484,15 @@ def classify_argv(
     branch_of: Callable[[str], str | None],
     switched_to_protected: bool = False,
     target_unresolved: bool = False,
-    on_argv: Callable[[list[str]], None] | None = None,
+    on_argv: Callable[[list[str], str], None] | None = None,
 ) -> Match | None:
     """The policy hit for one simple command's argv, or None. ``on_argv``
-    sees every simple command this function judges, including a child a
-    ``work_tracker run --`` executes, so the launch matcher reuses this
-    traversal instead of scanning raw text."""
+    sees every judged command with its effective cwd, so launch and egress
+    matchers reuse this traversal instead of scanning raw text."""
     if not argv:
         return None
     if on_argv is not None:
-        on_argv(argv)
+        on_argv(argv, cwd)
     head = os.path.basename(argv[0])
     if head == "git":
         return _classify_git(
@@ -543,7 +543,7 @@ def classify_tokens(
     tokens: list[str],
     cwd: str,
     branch_of: Callable[[str], str | None],
-    on_argv: Callable[[list[str]], None] | None = None,
+    on_argv: Callable[[list[str], str], None] | None = None,
 ) -> list[Match]:
     """Every policy hit across one command line's simple commands, in order.
     A ``cd`` earlier in the line moves where later git commands run, and a
@@ -710,7 +710,7 @@ def _own_decisions_artifact(target: Path, slug: str) -> bool:
 
 
 @dataclass(frozen=True)
-class FrozenFiles:
+class GlobList:
     """Declared patterns; ``problem`` means present but malformed."""
 
     declared: bool
@@ -718,29 +718,89 @@ class FrozenFiles:
     problem: str = ""
 
 
-def parse_frozen_files(data: object) -> FrozenFiles:
-    """Validate the ``frozen_files`` key of a parsed marker body."""
-    if not isinstance(data, dict) or "frozen_files" not in data:
-        return FrozenFiles(False)
-    raw = data["frozen_files"]
+def _parse_glob_list(data: object, key: str) -> GlobList:
+    """Validate one list-of-globs key of a parsed marker body."""
+    if not isinstance(data, dict) or key not in data:
+        return GlobList(False)
+    raw = data[key]
     if not isinstance(raw, list):
-        return FrozenFiles(True, problem="not a list")
+        return GlobList(True, problem=f"{key} is not a list")
     patterns: list[str] = []
     for value in raw:
         if not isinstance(value, str) or not value:
-            return FrozenFiles(True, problem="empty or non-string pattern")
+            return GlobList(True, problem=f"{key} has an empty or non-string pattern")
         if os.path.isabs(value) or ".." in value.split("/"):
-            return FrozenFiles(True, problem="absolute or escaping pattern")
+            return GlobList(True, problem=f"{key} has an absolute or escaping pattern")
+        if "[^" in value:  # POSIX case, unlike fnmatch, uses [!...]
+            return GlobList(True, problem=f"{key} has a non-POSIX negated class")
         patterns.append(value)
-    return FrozenFiles(True, tuple(patterns))
+    return GlobList(True, tuple(patterns))
 
 
-def frozen_match(relative_path: str, declaration: FrozenFiles) -> bool:
-    """Whether a repo-relative path is frozen (any write if malformed)."""
+def parse_frozen_files(data: object) -> GlobList:
+    return _parse_glob_list(data, "frozen_files")
+
+
+def parse_no_egress(data: object) -> GlobList:
+    return _parse_glob_list(data, "no_egress")
+
+
+def glob_match(relative_path: str, declaration: GlobList) -> bool:
+    """The one repo-relative glob matcher; a malformed declaration matches all."""
     if declaration.problem:
         return True
-    return relative_path == ".guard-rails.json" or any(
-        fnmatch.fnmatchcase(relative_path, p) for p in declaration.patterns
+    return any(fnmatch.fnmatchcase(relative_path, p) for p in declaration.patterns)
+
+
+def frozen_match(relative_path: str, declaration: GlobList) -> bool:
+    """Whether a repo-relative path is frozen (any write if malformed)."""
+    return relative_path == ".guard-rails.json" or glob_match(
+        relative_path, declaration
+    )
+
+
+EGRESS_COMMANDS = frozenset({"curl", "wget", "scp", "rsync", "gh"})
+
+
+def egress_script(script: list[str]) -> bool:
+    """Whether a normalized script sends a local file to a model or uploader."""
+    name = os.path.basename(script[0]) if script else ""
+    return name == "adversarial_review.py" or name in EGRESS_COMMANDS
+
+
+def egress_operands(script: list[str]) -> list[str]:
+    """File operands of an egress script, with @/< and name= prefixes stripped."""
+    operands: list[str] = []
+    for arg in script[1:]:
+        value = arg
+        while "=" in value:
+            head, tail = value.split("=", 1)
+            if value.startswith("-") or head.isidentifier() or tail[:1] in ("@", "<"):
+                value = tail
+            else:
+                break
+        value = value.lstrip("@<")
+        if (
+            value
+            and not value.startswith("-")
+            and not re.match(r"^[a-zA-Z][\w+.-]*://", value)
+        ):
+            operands.append(value)
+    return operands
+
+
+def classify_no_egress(relative_path: str, declaration: GlobList) -> Match | None:
+    """Hard deny for handing a declared file to a non-Claude model."""
+    if not declaration.declared or not glob_match(relative_path, declaration):
+        return None
+    if declaration.problem:
+        return _deny(
+            "worker-no-egress-malformed",
+            f"no_egress in .guard-rails.json is malformed ({declaration.problem})",
+        )
+    return _deny(
+        "worker-no-egress",
+        f"no_egress file {relative_path} may not reach a non-Claude model.",
     )
 
 
@@ -775,7 +835,7 @@ def counted_match(script: list[str], declaration: CountedCommands) -> bool:
     return any(script[: len(prefix)] == list(prefix) for prefix in declaration.prefixes)
 
 
-def classify_frozen_write(relative_path: str, declaration: FrozenFiles) -> Match | None:
+def classify_frozen_write(relative_path: str, declaration: GlobList) -> Match | None:
     """The approval hit for a frozen write; ``relative_path`` is repo-relative."""
     if not declaration.declared or not frozen_match(relative_path, declaration):
         return None

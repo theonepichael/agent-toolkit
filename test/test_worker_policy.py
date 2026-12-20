@@ -1180,5 +1180,54 @@ class LaunchPolicyTests(unittest.TestCase):
         self.assertFalse(worker_policy.claim_launch_slots(LAUNCH_SLUG, 1))
         self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 0)
 
+class NoEgressPolicyTests(unittest.TestCase):
+    def test_one_validator_serves_both_keys(self) -> None:
+        frozen = worker_policy._parse_glob_list({"frozen_files": ["docs/*.md"]}, "frozen_files")
+        egress = worker_policy.parse_no_egress({"no_egress": ["assets/raw/*.png"]})
+        self.assertTrue(worker_policy.glob_match("docs/spec.md", frozen))
+        self.assertTrue(worker_policy.glob_match("assets/raw/a.png", egress))
+        self.assertFalse(worker_policy.glob_match("assets/raw/a.txt", egress))
+        self.assertFalse(worker_policy.parse_no_egress({}).declared)
+        for value in ("a.png", [""], ["../x"], ["/abs"], [3], ["[^a].png"]):
+            parsed = worker_policy.parse_no_egress({"no_egress": value})
+            hit = worker_policy.classify_no_egress("x.png", parsed)
+            self.assertTrue(parsed.problem)
+            self.assertEqual(hit.tier, "deny")
+            self.assertIn("no_egress", hit.reason)
+
+    def test_upload_and_image_operands_are_extracted(self) -> None:
+        cases = [
+            (
+                ["python3", "adversarial_review.py", "review", "--image", "a.png"],
+                ["review", "a.png"],
+            ),
+            (
+                ["python3", "adversarial_review.py", "review", "--image=b.png"],
+                ["review", "b.png"],
+            ),
+            (["curl", "-F", "f=@c.png"], ["c.png"]),
+            (["curl", "--data-binary", "@d.png"], ["d.png"]),
+            (["curl", "-T", "e.png"], ["e.png"]),
+            (["curl", "--form=f=@g.png"], ["g.png"]),
+            (["curl", "-Ff=@h.png"], ["h.png"]),
+            (["curl", "https://example.test/image.png"], []),
+            (["scp", "f.png", "host:"], ["f.png", "host:"]),
+        ]
+        for argv, expected in cases:
+            with self.subTest(argv=argv):
+                script = worker_policy._script_argv(argv)
+                self.assertTrue(worker_policy.egress_script(script))
+                self.assertEqual(worker_policy.egress_operands(script), expected)
+        self.assertFalse(worker_policy.egress_script(["echo", "a.png"]))
+
+    def test_declared_file_is_a_hard_deny(self) -> None:
+        declaration = worker_policy.parse_no_egress({"no_egress": ["reports/*.png"]})
+        hit = worker_policy.classify_no_egress("reports/a.png", declaration)
+        self.assertEqual((hit.tier, hit.rule), ("deny", "worker-no-egress"))
+        self.assertIsNone(
+            worker_policy.classify_no_egress("reports/a.txt", declaration)
+        )
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

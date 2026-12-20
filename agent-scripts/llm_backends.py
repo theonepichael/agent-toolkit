@@ -5,6 +5,9 @@ work_tracker.py's recap generation can reuse the same process-lifecycle
 handling (timeouts, process-group kills, opencode JSON-event parsing) with
 its own timeout and model choices, without duplicating it.
 
+Grounded containment blanks a target repo's declared ``no_egress`` files;
+a malformed marker refuses the run rather than hiding nothing.
+
 Requires Python 3.12+.
 """
 
@@ -27,6 +30,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import cli_common
+import worker_policy
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -363,15 +367,18 @@ def _cached_containment_preflight(
         contain["expose"] = []
         contain["expose_file"] = [exposure] if exposure is not None else []
         _, expose_ro_extra = _backend_install_exposure(backend)
-    cmd = _wrap_in_containment(
-        ["true"],
-        contain,
-        target_dir=Path(target) if target is not None else None,
-        mode=mode,
-        backend=wrapper_backend,
-        expose_ro_extra=expose_ro_extra,
-        preflight=True,
-    )
+    try:
+        cmd = _wrap_in_containment(
+            ["true"],
+            contain,
+            target_dir=Path(target) if target is not None else None,
+            mode=mode,
+            backend=wrapper_backend,
+            expose_ro_extra=expose_ro_extra,
+            preflight=True,
+        )
+    except IsolationError as exc:
+        return str(exc)
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=10, check=False
@@ -587,7 +594,9 @@ def build_isolated_command(
 
     In ``mode="grounded"``, code exploration tools are allowed
     read-only access to ``target_dir`` (or cwd), while file writes are strictly
-    prevented. In ``mode="text-only"`` (default), all tools and filesystem access are disabled.
+    prevented; a target repo's declared ``no_egress`` files are blanked in every
+    view and a malformed marker raises IsolationError. In ``mode="text-only"``
+    (default), all tools and filesystem access are disabled.
 
     Refuses rather than degrading: an incomplete descriptor, an unknown
     backend, or a containment-dependent backend on a host that cannot contain
@@ -1100,18 +1109,22 @@ fi
 
 # Content redaction for grounded reviewers. GrepTool checks its permission
 # against the search pattern, not the filename, so a filename deny cannot stop
-# grep printing a .env file. Bind an empty file over every matching regular
-# file in the wrapper-created target views instead; the real repo is untouched.
+# grep printing a .env file or a repo's declared no_egress file. Bind an empty
+# file over every matching regular file in the wrapper-created target views
+# instead; the real repo is untouched. no_egress globs travel as one
+# newline-delimited value and are matched with POSIX case against the
+# repo-relative path, so no per-file list can exceed an argument-size limit.
 # This runs before /tmp is blanked because STAGE lives there.
-if [ -d "$STAGE/target" ] && [ -n "${SB_TARGET_HIDE:-}" ]; then
+if [ -d "$STAGE/target" ] && { [ -n "${SB_TARGET_HIDE:-}" ] || [ -n "${SB_TARGET_HIDE_GLOBS:-}" ]; }; then
     : > "$STAGE/blank"
     find "$STAGE/target" -type f -print > "$STAGE/hide-list"
+    printf '%s\n' "${SB_TARGET_HIDE_GLOBS:-}" > "$STAGE/hide-globs"
     while IFS= read -r f; do
         [ -n "$f" ] || continue
         rel=${f#"$STAGE/target"/}
         base=${rel##*/}
         hidden=0
-        for pat in $SB_TARGET_HIDE; do
+        for pat in ${SB_TARGET_HIDE:-}; do
             case "$base" in
                 $pat) hidden=1 ;;
             esac
@@ -1121,6 +1134,16 @@ if [ -d "$STAGE/target" ] && [ -n "${SB_TARGET_HIDE:-}" ]; then
                 $pat) hidden=0 ;;
             esac
         done
+        if [ "$hidden" != 1 ] && [ -n "${SB_TARGET_HIDE_GLOBS:-}" ]; then
+            full_rel=$rel
+            if [ -n "${SB_TARGET_HIDE_PREFIX:-}" ]; then full_rel="$SB_TARGET_HIDE_PREFIX/$rel"; fi
+            while IFS= read -r pat; do
+                [ -n "$pat" ] || continue
+                case "$full_rel" in
+                    $pat) hidden=1 ;;
+                esac
+            done < "$STAGE/hide-globs"
+        fi
         [ "$hidden" = 1 ] || continue
         hide_view_file "$H/.so-workspace" "$rel"
         if [ -n "${SB_BIND_TARGET_REAL:-}" ] && [ -n "${SB_TARGET_DIR:-}" ]; then
@@ -1455,6 +1478,32 @@ def _sweep_stale_codex_homes(max_age_s: int = 86400) -> int:
     return removed
 
 
+def _target_no_egress(target: Path | None) -> tuple[Path, worker_policy.GlobList]:
+    """(repo root, declaration); Git owns the repo boundary, fail loud."""
+    if target is None or not any(
+        os.path.lexists(str(p / cli_common.GUARD_MARKER))
+        for p in (target, *target.parents)
+    ):
+        return Path(), worker_policy.GlobList(False)
+    proc = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=target)
+    if proc is None or proc.returncode != 0:
+        return Path(), worker_policy.GlobList(False)  # no repo, no declaration
+    root = Path(str(proc.stdout).rstrip("\n"))
+    data, problem = cli_common.guard_marker_data(str(root))
+    if problem:
+        raise IsolationError(
+            f"grounded review refused: malformed guard marker ({problem}) "
+            f"at {root / cli_common.GUARD_MARKER}"
+        )
+    declaration = worker_policy.parse_no_egress(data)
+    if declaration.problem:
+        raise IsolationError(
+            f"grounded review refused: malformed guard marker "
+            f"({declaration.problem}) at {root / cli_common.GUARD_MARKER}"
+        )
+    return root, declaration
+
+
 def _wrap_in_containment(
     cmd: list[str],
     contain: dict[str, object],
@@ -1479,6 +1528,9 @@ def _wrap_in_containment(
     entry with the named files omitted. Grounded agy drops the shadow entirely
     and re-exposes only its resolved credentials via ``expose_file``.
 
+    Grounded ``no_egress`` files are blanked by the shared hide loop; a
+    malformed marker refuses the wrapper.
+
     ``expose_ro`` holds read-only re-exposures (the backend's install root and
     interpreter): bound back and remounted read-only so a compromised model
     cannot modify its own binary. ``expose_file`` holds writable single-file
@@ -1500,6 +1552,15 @@ def _wrap_in_containment(
     hide_spec = hide if isinstance(hide, dict) else {}
     hide_patterns = list(hide_spec.get("patterns", []))  # type: ignore[arg-type]
     hide_except = list(hide_spec.get("except", []))  # type: ignore[arg-type]
+    hide_globs: list[str] = []
+    hide_prefix = ""
+    if mode == "grounded":
+        effective = (target_dir or Path.cwd()).resolve()
+        root, declaration = _target_no_egress(effective)
+        if declaration.declared:
+            rel_root = os.path.relpath(effective, root.resolve()).replace(os.sep, "/")
+            hide_prefix = "" if rel_root == "." else rel_root
+            hide_globs = list(declaration.patterns)
     if expose_ro_extra:
         for entry in expose_ro_extra:
             if entry and entry not in expose and entry not in expose_ro:
@@ -1528,9 +1589,11 @@ def _wrap_in_containment(
         f"SB_SHADOW_OMIT={' '.join(omit)}",
         f"SB_TARGET_HIDE={' '.join(hide_patterns)}",
         f"SB_TARGET_HIDE_EXCEPT={' '.join(hide_except)}",
+        f"SB_TARGET_HIDE_GLOBS={'\n'.join(hide_globs)}",
+        f"SB_TARGET_HIDE_PREFIX={hide_prefix}",
     ]
     if mode == "grounded":
-        effective_target = (target_dir or Path.cwd()).resolve()
+        effective_target = effective
         env_vars.append(f"SB_TARGET_DIR={effective_target}")
         # Bind at the real absolute path only when the target is under $HOME
         # and not already inside a re-exposed dir (whose full-dir bind makes

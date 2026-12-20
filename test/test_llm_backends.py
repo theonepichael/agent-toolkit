@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, redirect_stderr
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
@@ -4796,6 +4796,97 @@ class OpencodeHideTargetNamespaceTests(unittest.TestCase):
             f"hidden paths stayed writable: {write_results}",
         )
 
+
+class NoEgressContainmentTests(unittest.TestCase):
+    def _target(self, root: Path, declaration: object) -> Path:
+        target = root / "repo"
+        (target / "reports").mkdir(parents=True)
+        (target / ".guard-rails.json").write_text(
+            json.dumps({"no_egress": declaration}), encoding="utf-8"
+        )
+        (target / "reports/a.png").write_text("CANARY_PNG=1\n", encoding="utf-8")
+        (target / "reports/a.txt").write_text("PLAIN_OK\n", encoding="utf-8")
+        (target / "app.py").write_text("APP_OK\n", encoding="utf-8")
+        return target
+
+    @staticmethod
+    def _git(root: Path) -> Mock:
+        return Mock(returncode=0, stdout=str(root))
+
+    def test_malformed_marker_refuses_preflight_naming_the_marker(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            target = self._target(Path(td), "not a list")
+            with patch.object(
+                llm_backends.cli_common, "run_git", return_value=self._git(target)
+            ):
+                reason = llm_backends.containment_preflight(
+                    "opencode", mode="grounded", target_dir=target
+                )
+        self.assertIsInstance(reason, str)
+        self.assertIn(".guard-rails.json", reason)
+
+    @pytest.mark.allow_real_subprocess  # disposable user namespace, no vendor binary
+    def test_grounded_wrapper_blanks_a_nested_glob_in_a_subdirectory(self) -> None:
+        if llm_backends.shutil.which("unshare") is None:
+            self.skipTest("unshare is not installed")
+        availability = subprocess.run(
+            ["unshare", "-Urm", "--map-root-user", "true"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if availability.returncode != 0:
+            self.skipTest(
+                f"user/mount namespaces unavailable: {availability.stderr.strip()}"
+            )
+        check = (
+            'for v in ws real; do '
+            '  if [ "$v" = ws ]; then d="$HOME/.so-workspace"; else d="$1"; fi; '
+            '  cd "$d" || exit 25; '
+            '  for f in nested/frame.png nested/plain.txt; do '
+            '    printf "%s/%s:%s\\n" "$v" "$f" "$(cat "$f" 2>&1)"; '
+            '  done; '
+            'done'
+        )
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            repo = home / "repo"
+            (repo / "reports/nested").mkdir(parents=True)
+            (repo / ".guard-rails.json").write_text(
+                json.dumps({"no_egress": ["reports/**/*.png"]}), encoding="utf-8"
+            )
+            (repo / "reports/nested/frame.png").write_text("CANARY_PNG=1\n", encoding="utf-8")
+            (repo / "reports/nested/plain.txt").write_text("PLAIN_OK\n", encoding="utf-8")
+            target = repo / "reports"
+            contain = {"expose": [], "shadow": {}}
+            with (
+                patch.object(
+                    llm_backends.cli_common, "run_git", return_value=self._git(repo)
+                ),
+                patch.dict(os.environ, {"HOME": str(home)}),
+            ):
+                cmd = llm_backends._wrap_in_containment(
+                    ["/bin/sh", "-c", check, "sh", str(target)],
+                    contain,
+                    mode="grounded",
+                    target_dir=target,
+                )
+                result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                self.assertIn("SB_TARGET_HIDE_GLOBS=reports/**/*.png", cmd)
+                self.assertIn("SB_TARGET_HIDE_PREFIX=reports", cmd)
+                real_contents = (target / "nested/frame.png").read_text(encoding="utf-8")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            key, _, value = line.partition(":")
+            values[key] = value
+        for view in ("ws", "real"):
+            self.assertEqual(values[f"{view}/nested/plain.txt"], "PLAIN_OK")
+            self.assertEqual(values[f"{view}/nested/frame.png"], "")
+        self.assertEqual(real_contents, "CANARY_PNG=1\n")
 
 class AgyGroundedContainmentTests(_ContainmentStubbed):
     """Grounded agy narrows HOME exposure and reuses the target hide mechanism.

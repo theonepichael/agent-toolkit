@@ -597,10 +597,6 @@ TOOLKIT_DATA = "writer"
 PROTECTED_BRANCHES = {"main", "master"}
 GIT_TIMEOUT = 2.0
 
-# Repo-root marker a repository uses to declare its gitignored provenance
-# roots (see _declared_provenance_roots).
-_GUARD_MARKER = ".guard-rails.json"
-
 # Shell control operators a value-token scan must stop at -- past one of
 # these, whatever follows belongs to a different command, not an argument to
 # the git-config invocation being scanned (e.g. `git config core.hooksPath ||
@@ -823,35 +819,28 @@ def _busy_item(common_dir: str, items: list[dict]) -> str | None:
 def _guard_marker_data(
     info: RepoInfo,
 ) -> tuple[dict[str, object] | None, str | None]:
-    """(parsed marker, problem); ``None`` with no problem means absent. Frozen
-    checks fail closed on a problem; provenance roots keep dropping it."""
-    if not info.toplevel:
-        return None, None
-    marker = Path(info.toplevel) / _GUARD_MARKER
-    if marker.is_symlink():
-        return None, "symlinked marker"
-    if not marker.exists():
-        return None, None
-    if not marker.is_file():
-        return None, "marker is not a regular file"
-    try:
-        data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, "unreadable marker"
-    if not isinstance(data, dict):
-        return None, "marker is not a JSON object"
-    return data, None
+    """(parsed marker, problem); the shared reader keeps absent, declared and
+    malformed distinct. Frozen checks fail closed on a problem."""
+    return cli_common.guard_marker_data(info.toplevel)
 
 
-def _frozen_declaration(info: RepoInfo) -> worker_policy.FrozenFiles:
+def _no_egress_declaration(info: RepoInfo) -> worker_policy.GlobList:
+    """The repo's no-egress declaration; a marker problem fails closed."""
+    data, problem = _guard_marker_data(info)
+    if problem:
+        return worker_policy.GlobList(True, problem=problem)
+    return worker_policy.parse_no_egress(data)
+
+
+def _frozen_declaration(info: RepoInfo) -> worker_policy.GlobList:
     """The repo's frozen-file declaration; a problem fails closed."""
     data, problem = _guard_marker_data(info)
     if problem:
-        return worker_policy.FrozenFiles(True, problem=problem)
+        return worker_policy.GlobList(True, problem=problem)
     return (
         worker_policy.parse_frozen_files(data)
         if data is not None
-        else worker_policy.FrozenFiles(False)
+        else worker_policy.GlobList(False)
     )
 
 
@@ -881,29 +870,60 @@ def _worker_launch_check(scripts: list[list[str]], cwd: str) -> tuple[int, str |
     return sum(worker_policy.counted_match(s, declaration) for s in scripts), None
 
 
-def _frozen_write_hit(path: str, cwd: str) -> worker_policy.Match | None:
-    """Approval hit for a frozen write; lexical and resolved paths both match."""
-    for info in (
+def _declared_path_hit(
+    path: str,
+    cwd: str,
+    declaration_of: Callable[[RepoInfo], worker_policy.GlobList] = _frozen_declaration,
+    classify: Callable[
+        [str, worker_policy.GlobList], worker_policy.Match | None
+    ] = worker_policy.classify_frozen_write,
+) -> worker_policy.Match | None:
+    """Match lexical and resolved paths against the repo holding the file."""
+    infos = [
         _repo_info_at_or_above(cwd),
         _repo_info_at_or_above(os.path.dirname(path) or cwd),
-    ):
+    ]
+    resolved = os.path.realpath(path)
+    infos.append(_repo_info_at_or_above(os.path.dirname(resolved) or cwd))
+    for info in infos:
         if info is None or not info.toplevel:
             continue
-        declaration = _frozen_declaration(info)
+        declaration = declaration_of(info)
         if not declaration.declared:
             continue
         top = os.path.realpath(info.toplevel)
-        resolved = os.path.realpath(path)
-        candidates = [os.path.abspath(path)]
-        if resolved == top or top in Path(resolved).parents:
-            candidates.append(resolved)
+        candidates = [os.path.abspath(path), resolved]
         for candidate in candidates:
             relative = os.path.relpath(candidate, top).replace(os.sep, "/")
             if relative == ".." or relative.startswith("../"):
-                continue  # an outside-repo write keeps the outside-write rule
-            hit = worker_policy.classify_frozen_write(relative, declaration)
+                continue  # an outside-repo path keeps the outside-write rule
+            hit = classify(relative, declaration)
             if hit is not None:
                 return hit
+    return None
+
+
+def _egress_script_hit(script: list[str], cwd: str) -> worker_policy.Match | None:
+    """Hard deny for a normalized egress script in a declaring repo.
+
+    A relative operand after an unresolvable ``cd`` is not checked; absolute
+    operands still resolve.
+    """
+    if not worker_policy.egress_script(script):
+        return None
+    info = _repo_info_at_or_above(cwd)
+    declaration = (
+        _no_egress_declaration(info) if info else worker_policy.GlobList(False)
+    )
+    if declaration.problem:
+        return worker_policy.classify_no_egress(".guard-rails.json", declaration)
+    for operand in worker_policy.egress_operands(script):
+        path = operand if os.path.isabs(operand) else os.path.join(cwd, operand)
+        hit = _declared_path_hit(
+            path, cwd, _no_egress_declaration, worker_policy.classify_no_egress
+        )
+        if hit is not None:
+            return hit
     return None
 
 
@@ -2061,7 +2081,7 @@ def _top_level_of(directory: str) -> str | None:
 def _worker_bash_matches(
     command: str,
     cwd: str,
-    on_argv: Callable[[list[str]], None] | None = None,
+    on_argv: Callable[[list[str], str], None] | None = None,
 ) -> list[worker_policy.Match]:
     """Worker-policy hits in ``command`` and in any ``bash -c`` it nests."""
     tokens = worker_policy.shell_tokens(_strip_heredoc_bodies(command))
@@ -2146,10 +2166,14 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
             matches.append(data)
         scripts: list[list[str]] = []
 
-        def collect(argv: list[str]) -> None:
+        def collect(argv: list[str], effective_cwd: str) -> None:
             script = worker_policy._script_argv(argv) or argv
-            if script:
-                scripts.append(script)
+            if not script:
+                return
+            scripts.append(script)
+            hit = _egress_script_hit(script, effective_cwd)
+            if hit is not None:
+                matches.append(hit)
 
         matches += _worker_bash_matches(req.command, req.cwd, collect)
         counted, problem = _worker_launch_check(scripts, req.cwd)
@@ -2170,7 +2194,7 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
             )
             if hit is not None:
                 matches.append(hit)
-            frozen = _frozen_write_hit(os.path.abspath(path), req.cwd)
+            frozen = _declared_path_hit(os.path.abspath(path), req.cwd)
             if frozen is not None:
                 matches.append(frozen)
     for match in matches:

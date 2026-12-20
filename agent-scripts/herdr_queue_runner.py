@@ -5698,9 +5698,7 @@ def cmd_grant(args: argparse.Namespace) -> None:
         raise failure_contract.DeclaredResult(2) from exc
 
 
-def _committed_frozen_declaration(
-    slug: str, worktree: str
-) -> worker_policy.FrozenFiles:
+def _committed_frozen_declaration(slug: str, worktree: str) -> worker_policy.GlobList:
     """Read frozen_files from the merge target's committed tree, never the worktree."""
     root = Path(worktree)
     if not root.is_dir():
@@ -5735,18 +5733,18 @@ def _committed_frozen_declaration(
         raise RefusedError("cannot read the committed declaration entry")
     records = [r for r in entry.stdout.split("\0") if r]
     if not records:
-        return worker_policy.FrozenFiles(False)
+        return worker_policy.GlobList(False)
     if records[0].split(None, 1)[0] not in ("100644", "100755"):
-        return worker_policy.FrozenFiles(True, problem="marker is not a regular file")
+        return worker_policy.GlobList(True, problem="marker is not a regular file")
     blob = cli_common.run_git(["show", f"{oid}:.guard-rails.json"], cwd=root)
     if blob is None or blob.returncode != 0:
         raise RefusedError("cannot read the committed declaration")
     try:
         data = json.loads(blob.stdout)
     except ValueError:
-        return worker_policy.FrozenFiles(True, problem="malformed .guard-rails.json")
+        return worker_policy.GlobList(True, problem="malformed .guard-rails.json")
     if not isinstance(data, dict):
-        return worker_policy.FrozenFiles(True, problem="marker is not a JSON object")
+        return worker_policy.GlobList(True, problem="marker is not a JSON object")
     return worker_policy.parse_frozen_files(data)
 
 

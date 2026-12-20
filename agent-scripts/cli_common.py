@@ -38,6 +38,34 @@ TOOLKIT_DATA = "infrastructure"
 _SUPPRESSED_LEVEL = logging.CRITICAL + 1
 _MODULE_LOGGER_NAME = "cli_common"
 
+GUARD_MARKER = ".guard-rails.json"
+
+
+def guard_marker_data(
+    directory: str | None,
+) -> tuple[dict[str, object] | None, str | None]:
+    """(parsed marker, problem); only a missing marker is absent."""
+    if not directory:
+        return None, None
+    marker = Path(directory) / GUARD_MARKER
+    try:
+        info = marker.lstat()
+    except FileNotFoundError:
+        return None, None
+    except OSError as exc:
+        return None, f"unreadable marker ({exc.strerror or 'lstat failed'})"
+    if stat.S_ISLNK(info.st_mode):
+        return None, "symlinked marker"
+    if not stat.S_ISREG(info.st_mode):
+        return None, "marker is not a regular file"
+    try:
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "unreadable marker"
+    if not isinstance(data, dict):
+        return None, "marker is not a JSON object"
+    return data, None
+
 
 class ModelCatalogueError(ValueError):
     """A model catalogue could not be read or did not have an expected shape."""

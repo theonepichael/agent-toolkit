@@ -431,6 +431,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `class ModelCatalogue` — A fail-loud model catalogue with optional per-model thinking levels.
   - `class Palette` — ANSI colorizer that no-ops when color isn't appropriate.
 - Public functions:
+  - `guard_marker_data(directory: str | None) -> tuple[dict[str, object] | None, str | None]` — (parsed marker, problem); only a missing marker is absent.
   - `parse_agy_model_catalogue(output: str) -> ModelCatalogue` — Parse agy's ``id<TAB>Display Name`` model listing.
   - `load_agy_model_catalogue(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout: int = 60) -> ModelCatalogue` — Read agy's model catalogue, raising instead of silently passing.
   - `load_pi_model_catalogue(*, home: Path | None = None, provider: str | None = None) -> ModelCatalogue` — Read pi's structured models-store.json for one or all providers.
@@ -1491,7 +1492,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
 - Environment: `CODEX_HOME`, `XDG_DATA_HOME`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `quota_status.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `quota_status.py`, `worker_policy.py`
 - Exceptions:
   - `class IsolationError(RuntimeError)` — A backend cannot be invoked because it does not meet the contract.
   - `class BackendError(Exception)` — A backend was invoked but failed (timeout or nonzero exit).
@@ -2451,7 +2452,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_storage.py`
 - Public classes:
   - `class Match` — One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it for the audit trail; for an approval, ``rule`` is the approval class.
-  - `class FrozenFiles` — Declared patterns; ``problem`` means present but malformed.
+  - `class GlobList` — Declared patterns; ``problem`` means present but malformed.
   - `class CountedCommands` — Declared argv prefixes; ``problem`` means present but malformed.
 - Public functions:
   - `worker_slug(env: dict[str, str] | None = None) -> str | None` — The worker marker's slug, or None in a session the launcher did not mark.
@@ -2460,19 +2461,24 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `simple_commands_with_prefix(tokens: list[str]) -> list[tuple[list[str], list[str]]]` — As :func:`simple_commands`, but pairs each argv with the leading assignments and wrappers it dropped, so a caller can tell what selected the repository without a second parser over the raw command text.
   - `simple_commands(tokens: list[str]) -> list[list[str]]` — Split shell tokens into simple commands' argv lists, dropping redirect targets, leading ``VAR=value`` assignments and plain wrappers (``env``, ``command``, ``nohup``...).
   - `directory_before(tokens: list[str], cwd: str) -> tuple[str, bool]` — The directory after the ``cd`` commands in ``tokens``, and whether any of them was unresolvable.
-  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False, on_argv: Callable[[list[str]], None] | None = None) -> Match | None` — The policy hit for one simple command's argv, or None.
-  - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None], on_argv: Callable[[list[str]], None] | None = None) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
+  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False, on_argv: Callable[[list[str], str], None] | None = None) -> Match | None` — The policy hit for one simple command's argv, or None.
+  - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None], on_argv: Callable[[list[str], str], None] | None = None) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
   - `verifier_dir(backlog: str | None = None) -> Path` — The real verifier token directory under a toolkit work-items root.
   - `is_verifier_token_path(path: str, backlog: str | None = None) -> bool` — Whether ``path`` is the verifier token directory or below it.
   - `is_verifier_parent(path: str, backlog: str | None = None) -> bool` — Whether ``path`` is a directory the verifier token directory sits under.
   - `denied_read_reason(path: str) -> str | None` — Why a read of ``path`` is a protected verifier token, or None.
   - `denied_data_reason(path: str) -> str | None` — Why a write to ``path`` (already absolute) is a protected toolkit data file, or None.
   - `classify_data_command(command: str) -> Match | None` — A deny for a Bash command naming a protected toolkit data file.
-  - `parse_frozen_files(data: object) -> FrozenFiles` — Validate the ``frozen_files`` key of a parsed marker body.
-  - `frozen_match(relative_path: str, declaration: FrozenFiles) -> bool` — Whether a repo-relative path is frozen (any write if malformed).
+  - `parse_frozen_files(data: object) -> GlobList`
+  - `parse_no_egress(data: object) -> GlobList`
+  - `glob_match(relative_path: str, declaration: GlobList) -> bool` — The one repo-relative glob matcher; a malformed declaration matches all.
+  - `frozen_match(relative_path: str, declaration: GlobList) -> bool` — Whether a repo-relative path is frozen (any write if malformed).
+  - `egress_script(script: list[str]) -> bool` — Whether a normalized script sends a local file to a model or uploader.
+  - `egress_operands(script: list[str]) -> list[str]` — File operands of an egress script, with @/< and name= prefixes stripped.
+  - `classify_no_egress(relative_path: str, declaration: GlobList) -> Match | None` — Hard deny for handing a declared file to a non-Claude model.
   - `parse_counted_commands(data: object) -> CountedCommands` — Validate the ``counted_commands`` key of a parsed marker body.
   - `counted_match(script: list[str], declaration: CountedCommands) -> bool` — Whether a normalized script argv starts with a declared prefix.
-  - `classify_frozen_write(relative_path: str, declaration: FrozenFiles) -> Match | None` — The approval hit for a frozen write; ``relative_path`` is repo-relative.
+  - `classify_frozen_write(relative_path: str, declaration: GlobList) -> Match | None` — The approval hit for a frozen write; ``relative_path`` is repo-relative.
   - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write call; own decisions artifacts are exempt.
   - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
   - `launch_record_path(agent: str) -> Path` — The durable launch record for ``agent``, beside the approvals.
