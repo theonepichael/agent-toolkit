@@ -250,3 +250,36 @@ stdin carries `{"toolCall": {"name", "args"}, "stepIdx"}`, and the hook
 answers on stdout with `{"decision": "allow"|"deny"|"ask"|"force_ask",
 "reason": "..."}`. Unlike Copilot, agy passes `reason` straight through to
 the model, so the guard's remediation advice actually lands.
+
+## Grounded reviewer containment
+
+Text-only agy is contained with `~/.local` and `~/.cache` exposed and a
+rebuilt `~/.gemini` that omits `GEMINI.md` (its OAuth token and the global
+instruction file live together). Grounded agy re-enables read tools, so that
+broad view would let an in-repo symlink reach `~/.local/share` or `~/.cache`
+and let the reviewer read a gitignored `.env`. Its grounded descriptor
+therefore exposes no whole HOME directory: it re-exposes only the two resolved
+OAuth files (`~/.gemini/oauth_creds.json` and
+`~/.gemini/antigravity-cli/antigravity-oauth-token`) as single-file binds and
+the binary's own install directory (`~/.local/bin`, read-only), and hides
+`.env*` / `*.env` / `*.env.*` except `*.env.example` in both views of the
+reviewed workspace. A symlinked credential is refused rather than exposing a
+path agy cannot look up under containment.
+
+Install shape probed 2026-12-20 with `agy 1.6.1` on the legacy `~/.gemini/`
+layout: `which agy` is the regular ELF `~/.local/bin/agy`, and a
+`package.json` at `$HOME` makes the shared install-root resolver walk past
+`.local/bin` to `$HOME`; the grounded path falls back to the binary's own
+directory. The first contained call with the uncorrected descriptor died
+`exit 127` (`sh: exec: ~/.local/bin/agy: not found`); after the
+fallback it completed with output `OK` (`build_isolated_command("agy",
+"Reply with exactly OK.", model="claude-opus-5-5-low", mode="grounded")`,
+target = this worktree, run via `run_backend_command` with a 180 s timeout).
+The narrow descriptor was verified with a contained live call
+(`claude-opus-5-5-low`, trivial prompt, output `OK`) and with a real-wrapper
+canary probe: `.env` canaries and symlink canaries into `.local`/`.cache` are
+unreadable in both the `.so-workspace` and real target views. As with
+opencode, filename redaction covers regular files only — a symlinked `.env`
+in the workspace is not blanked; blanket symlink masking was explicitly
+rejected. Re-probe if the install moves to `~/.antigravity/` or the credential
+layout changes.

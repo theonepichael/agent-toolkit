@@ -861,6 +861,10 @@
     {
       "fingerprint": "time.monotonic",
       "reason": "Performance regression guard - a generous wall-clock upper bound because speed is the behavior under test; the budget is named in the test's own comment."
+    },
+    {
+      "fingerprint": ".gemini/antigravity-cli/antigravity-oauth-token",
+      "reason": "A credential path (data) asserted as the exact exposed-file list; the path is the point of the containment test, not prose."
     }
   ],
   "test/test_machine_id.py": [

@@ -247,6 +247,22 @@ BACKEND_ISOLATION: dict[str, dict[str, object]] = {
             "expose": [".local", ".cache"],
             "shadow": {".gemini": ["GEMINI.md"]},
         },
+        # Grounded mode re-enables read tools, so the broad text-only exposure
+        # would let an in-repo link reach ~/.local/share and ~/.cache wholesale.
+        # The dedicated grounded builder re-exposes only agy's resolved OAuth
+        # files via expose_file and its resolved binary/install root via the
+        # shared _backend_install_exposure; the whole .gemini shadow would also
+        # expose past conversations.
+        "_grounded": {
+            "_contain": {
+                "expose": [],
+                "shadow": {},
+                "hide_target": {
+                    "patterns": [".env*", "*.env", "*.env.*"],
+                    "except": ["*.env.example"],
+                },
+            }
+        },
         "tools_execution": OS_CONTAINED,
         "tools_reach": OS_CONTAINED,
         "skills": OS_CONTAINED,
@@ -330,6 +346,12 @@ def _cached_containment_preflight(
             contain["expose_file"] = _opencode_auth_exposure()
         except IsolationError as exc:
             return str(exc)
+    if backend == "agy" and mode == "grounded":
+        try:
+            contain["expose_file"] = _agy_grounded_exposure()
+        except IsolationError as exc:
+            return str(exc)
+        _, expose_ro_extra = _backend_install_exposure("agy")
     if backend == "codex" and mode == "grounded":
         auth_json = _codex_auth_json_realpath(_codex_real_home())
         try:
@@ -789,6 +811,31 @@ def build_isolated_command(
             )
         return cmd
 
+    if backend == "agy" and mode == "grounded":
+        # Same shape as opencode's grounded branch: narrow effective descriptor,
+        # resolved credentials as single-file exposures, resolved binary and its
+        # narrow install root from the shared resolver. The static text-only
+        # path below is untouched.
+        invoke, ro = _backend_install_exposure("agy")
+        if invoke is None:
+            raise IsolationError(
+                "agy: executable not found on PATH; refusing to run a bare "
+                "name under grounded containment"
+            )
+        cmd = [invoke, "--print", prompt]
+        if model:
+            cmd += ["--model", model]
+        contain = dict(effective.get("_contain", {}))  # type: ignore[arg-type]
+        contain["expose_file"] = _agy_grounded_exposure()
+        cmd = _wrap_in_containment(
+            cmd,
+            contain,
+            target_dir=target_dir,
+            mode=mode,
+            expose_ro_extra=ro,
+        )
+        return cmd
+
     cmd = list(spec["_base"])  # type: ignore[arg-type]
     if spec.get("_prompt_follows_base"):
         cmd.append(prompt)
@@ -1174,6 +1221,35 @@ def _opencode_auth_exposure() -> list[str]:
     return [exposure] if exposure is not None else []
 
 
+def _agy_grounded_exposure() -> list[str]:
+    """HOME-relative agy OAuth files to re-expose in grounded mode.
+
+    Reuses ``_auth_exposure`` for resolution and its whitespace/tmp refusals.
+    A symlinked credential is refused: the wrapper binds only the resolved path,
+    so agy's lexical lookup path would be missing once the .gemini shadow is
+    dropped in grounded mode.
+    """
+    home = Path(os.path.expanduser("~")).resolve()
+    gemini = home / ".gemini"
+    candidates = (
+        gemini / "oauth_creds.json",
+        gemini / "antigravity-cli" / "antigravity-oauth-token",
+    )
+    exposures: list[str] = []
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        if candidate.is_symlink():
+            raise IsolationError(
+                f"agy: credential {candidate} is a symlink; grounded "
+                "containment cannot preserve its lookup path"
+            )
+        exposure = _auth_exposure(candidate, "agy")
+        if exposure is not None and exposure not in exposures:
+            exposures.append(exposure)
+    return exposures
+
+
 def _backend_install_exposure(backend: str) -> tuple[str | None, list[str]]:
     """Resolve a backend to ``(invoke_path, read-only exposures)``.
 
@@ -1210,10 +1286,16 @@ def _backend_install_exposure(backend: str) -> tuple[str | None, list[str]]:
             exposures.append(rel)
 
     # Install root: the nearest package.json up the tree (npm), else the
-    # binary's own directory (a native binary's install dir).
+    # binary's own directory (a native binary's install dir). Stop at the
+    # HOME boundary: a package.json at HOME (or above) is not an install root
+    # — taking HOME there drops its relative path and leaves the binary
+    # absent under containment (observed as exit 127 for agy). This does not
+    # narrow genuine package roots such as ~/.opencode.
     root = resolved.parent
     node = resolved.parent
     while True:
+        if node == home:
+            break
         if (node / "package.json").is_file():
             root = node
             break
@@ -1283,7 +1365,7 @@ def _codex_uses_keyring(real_home: Path) -> bool:
 
 
 def _auth_exposure(auth_json: Path, backend: str) -> str | None:
-    """The ``$HOME``-relative path of the resolved auth.json to re-expose.
+    """The ``$HOME``-relative path of the resolved credential to re-expose.
 
     Returns the file's relative path (e.g. ``".codex/auth.json"``) when the
     resolved auth.json is under ``$HOME``; ``None`` when it is outside both
@@ -1391,18 +1473,19 @@ def _wrap_in_containment(
     namespace but mounts nothing contains nothing.
 
     ``shadow`` handles the awkward case where credentials and the instruction
-    file live in the *same* directory: agy's OAuth token and its GEMINI.md are
-    both under ~/.gemini, so hiding the directory wholesale drops it into an
-    interactive Google OAuth flow. That directory is rebuilt entry by entry
-    with the named files omitted.
+    file live in the *same* directory: agy's text-only OAuth token and its
+    GEMINI.md are both under ~/.gemini, so hiding the directory wholesale drops
+    it into an interactive Google OAuth flow. That directory is rebuilt entry by
+    entry with the named files omitted. Grounded agy drops the shadow entirely
+    and re-exposes only its resolved credentials via ``expose_file``.
 
     ``expose_ro`` holds read-only re-exposures (the backend's install root and
     interpreter): bound back and remounted read-only so a compromised model
     cannot modify its own binary. ``expose_file`` holds writable single-file
-    re-exposures (codex's resolved auth.json): bound back so a symlinked
-    auth.json resolves to its final target without exposing its whole parent
-    directory, and kept writable so a token refresh writes through to the real
-    file. ``backend`` supplies the executable to resolve — its resolved
+    re-exposures (codex's resolved auth.json, agy's resolved OAuth files):
+    bound back without exposing the whole parent directory, and kept writable
+    so a token refresh writes through to the real file. ``backend`` supplies
+    the executable to resolve — its resolved
     absolute path replaces ``cmd[0]`` (so the PATH-entry symlink farm is not
     needed), and its narrow install root / interpreter are added to
     ``expose_ro`` rather than any whole top-level dir. When ``cmd[0]`` is not

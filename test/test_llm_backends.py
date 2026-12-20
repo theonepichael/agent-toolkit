@@ -370,6 +370,7 @@ class ContainmentPreflightTests(unittest.TestCase):
             home.mkdir()
             target = root / "target"
             target.mkdir()
+            real_which = llm_backends.shutil.which
             with (
                 patch.object(
                     llm_backends,
@@ -383,6 +384,11 @@ class ContainmentPreflightTests(unittest.TestCase):
                         ["unshare", "true"], 0, "", ""
                     ),
                 ) as run,
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: None if b == "agy" else real_which(b),
+                ),
             ):
                 self.assertIsNone(
                     llm_backends.containment_preflight(
@@ -395,14 +401,25 @@ class ContainmentPreflightTests(unittest.TestCase):
                     )
                 )
 
-        wrap.assert_called_once_with(
-            ["true"],
-            llm_backends.BACKEND_ISOLATION["agy"]["_contain"],
-            target_dir=target.resolve(),
-            mode="grounded",
-            backend=None,
-            expose_ro_extra=None,
-            preflight=True,
+        wrap.assert_called_once()
+        args, kwargs = wrap.call_args
+        contain = args[1]
+        self.assertEqual(args[0], ["true"])
+        self.assertEqual(contain["expose"], [])
+        self.assertEqual(contain["shadow"], {})
+        self.assertEqual(
+            contain["hide_target"]["patterns"], [".env*", "*.env", "*.env.*"]
+        )
+        self.assertEqual(contain["expose_file"], [])
+        self.assertEqual(
+            kwargs,
+            {
+                "target_dir": target.resolve(),
+                "mode": "grounded",
+                "backend": None,
+                "expose_ro_extra": [],
+                "preflight": True,
+            },
         )
         run.assert_called_once()
 
@@ -940,9 +957,14 @@ class RunAgyTests(_ContainmentStubbed):
     def test_33c_containment_stages_target_dir_in_grounded_mode(self) -> None:
         """In grounded mode, containment stages the target before tmpfs and
         binds it read-only at the workspace path."""
-        with patch.object(
-            llm_backends, "run_backend_command", return_value="t"
-        ) as mock_run:
+        with (
+            patch.object(
+                llm_backends, "run_backend_command", return_value="t"
+            ) as mock_run,
+            patch.object(
+                llm_backends.shutil, "which", return_value="/fake/agy"
+            ),
+        ):
             llm_backends.run_agy(
                 "p",
                 model="m",
@@ -2010,7 +2032,14 @@ class RunFunctionsLoggingTests(_ContainmentStubbed, _LogPathRedirected):
             "opencode": llm_backends.run_opencode,
         }[backend]
         with patcher:
-            runner("p", model="m", timeout=timeout, mode=mode)
+            if backend == "agy":
+                # Grounded agy resolves its executable; CI has no agy binary.
+                with patch.object(
+                    llm_backends.shutil, "which", return_value="/fake/agy"
+                ):
+                    runner("p", model="m", timeout=timeout, mode=mode)
+            else:
+                runner("p", model="m", timeout=timeout, mode=mode)
 
     def test_every_shared_runner_records_mode_and_budget(self) -> None:
         # Each runner has its own call site, so a dropped keyword in one of them
@@ -2965,6 +2994,29 @@ class GroundedContainmentExposureTests(unittest.TestCase):
         assert invoke == str(binfile)
         assert ".local/bin" in ro
         assert ".local" not in ro
+
+    def test_backend_install_exposure_package_json_at_home_is_not_a_root(self) -> None:
+        """A package.json at HOME is not an install root; keep the bin dir."""
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            bindir = home / ".local/bin"
+            bindir.mkdir(parents=True)
+            binfile = bindir / "agy"
+            binfile.write_bytes(b"\x7fELF")
+            (home / "package.json").write_text("{}\n")
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: str(binfile) if b == "agy" else None,
+                ),
+            ):
+                invoke, ro = llm_backends._backend_install_exposure("agy")
+        assert invoke == str(binfile)
+        assert ro == [".local/bin"]
 
     def test_backend_install_exposure_empty_when_not_on_path(self) -> None:
         with patch.object(llm_backends.shutil, "which", return_value=None):
@@ -4743,6 +4795,264 @@ class OpencodeHideTargetNamespaceTests(unittest.TestCase):
             all(code != 0 for code in write_results),
             f"hidden paths stayed writable: {write_results}",
         )
+
+
+class AgyGroundedContainmentTests(_ContainmentStubbed):
+    """Grounded agy narrows HOME exposure and reuses the target hide mechanism.
+
+    Text-only agy keeps the broad descriptor; only the grounded effective view
+    changes. The argv and preflight tests mock the wrapper boundary; the canary
+    tests below run the real wrapper under a disposable user namespace.
+    """
+
+    def _fixture(self, home: Path) -> Path:
+        binary = home / ".local/bin/agy"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        # A package.json at $HOME makes the shared resolver return no root,
+        # so these tests exercise the narrow binary-directory fallback.
+        (home / "package.json").write_text("{}\n")
+        for rel in (
+            ".gemini/oauth_creds.json",
+            ".gemini/antigravity-cli/antigravity-oauth-token",
+        ):
+            cred = home / rel
+            cred.parent.mkdir(parents=True, exist_ok=True)
+            cred.write_text("{}\n")
+        return binary
+
+    @staticmethod
+    def _sb(cmd: list[str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for token in cmd:
+            if token.startswith("SB_") and "\n" not in token:
+                key, _, value = token.partition("=")
+                out[key] = value
+        return out
+
+    def test_agy_grounded_argv_narrows_exposure_and_marks_hides(self) -> None:
+        # HOME must be outside /tmp: the wrapper masks /tmp last.
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            binary = self._fixture(home)
+            target = home / "repo"
+            target.mkdir()
+            real_which = llm_backends.shutil.which
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: str(binary)
+                    if b == "agy"
+                    else real_which(b),
+                ),
+                patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": ""}),
+            ):
+                cmd = llm_backends.build_isolated_command(
+                    "agy", "p", mode="grounded", target_dir=target
+                )
+                text_cmd = llm_backends.build_isolated_command(
+                    "agy", "p", mode="text-only"
+                )
+        grounded = self._sb(cmd)
+        text = self._sb(text_cmd)
+        self.assertEqual(grounded["SB_EXPOSE"], "")
+        self.assertEqual(grounded["SB_SHADOW_DIR"], "")
+        self.assertEqual(grounded["SB_EXPOSE_RO"], ".local/bin")
+        self.assertEqual(
+            grounded["SB_EXPOSE_FILE"].split(),
+            [
+                ".gemini/oauth_creds.json",
+                ".gemini/antigravity-cli/antigravity-oauth-token",
+            ],
+        )
+        self.assertEqual(
+            grounded["SB_TARGET_HIDE"], ".env* *.env *.env.*"
+        )
+        self.assertEqual(grounded["SB_TARGET_HIDE_EXCEPT"], "*.env.example")
+        self.assertIn(str(binary), cmd)
+        self.assertEqual(text["SB_EXPOSE"], ".local .cache")
+        self.assertEqual(text["SB_SHADOW_DIR"], ".gemini")
+        self.assertEqual(text["SB_TARGET_HIDE"], "")
+
+    def test_preflight_and_dispatch_emit_the_same_narrow_exposure(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            binary = self._fixture(home)
+            target = home / "repo"
+            target.mkdir()
+            real_which = llm_backends.shutil.which
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: str(binary)
+                    if b == "agy"
+                    else real_which(b),
+                ),
+                patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": ""}),
+            ):
+                dispatch = llm_backends.build_isolated_command(
+                    "agy", "p", mode="grounded", target_dir=target
+                )
+                with (
+                    patch.object(
+                        llm_backends,
+                        "_wrap_in_containment",
+                        wraps=llm_backends._wrap_in_containment,
+                    ) as wrap,
+                    patch.object(
+                        llm_backends.subprocess,
+                        "run",
+                        return_value=subprocess.CompletedProcess(
+                            ["true"], 0, "", ""
+                        ),
+                    ) as run,
+                ):
+                    self.assertIsNone(
+                        llm_backends.containment_preflight(
+                            "agy", mode="grounded", target_dir=target
+                        )
+                    )
+                contain = wrap.call_args.args[1]
+                self.assertEqual(
+                    wrap.call_args.kwargs["expose_ro_extra"], [".local/bin"]
+                )
+                self.assertIsNone(wrap.call_args.kwargs.get("backend"))
+                # Compare the argv actually handed to the subprocess, not a
+                # reconstruction from intercepted wrapper arguments.
+                preflight_cmd = run.call_args.args[0]
+            dispatch_env = self._sb(dispatch)
+            preflight_env = self._sb(preflight_cmd)
+        self.assertEqual(dispatch_env["SB_EXPOSE"], "")
+        self.assertEqual(dispatch_env["SB_SHADOW_DIR"], "")
+        self.assertEqual(dispatch_env["SB_EXPOSE_RO"], ".local/bin")
+        preflight_env.pop("SB_PREFLIGHT", None)
+        self.assertEqual(preflight_env, dispatch_env)
+
+    def test_symlinked_credential_is_refused_before_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            binary = self._fixture(home)
+            cred = home / ".gemini/oauth_creds.json"
+            cred.unlink()
+            real_target = home / "elsewhere/creds.json"
+            real_target.parent.mkdir()
+            real_target.write_text("{}\n")
+            cred.symlink_to(real_target)
+            target = home / "repo"
+            target.mkdir()
+            real_which = llm_backends.shutil.which
+            with (
+                patch.object(
+                    llm_backends.os.path, "expanduser", return_value=str(home)
+                ),
+                patch.object(
+                    llm_backends.shutil,
+                    "which",
+                    side_effect=lambda b: str(binary)
+                    if b == "agy"
+                    else real_which(b),
+                ),
+                patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": ""}),
+            ):
+                with self.assertRaisesRegex(
+                    llm_backends.IsolationError, "symlink"
+                ):
+                    llm_backends.build_isolated_command(
+                        "agy", "p", mode="grounded", target_dir=target
+                    )
+
+
+class AgyGroundedCanaryTests(unittest.TestCase):
+    """Real-wrapper canary checks for the grounded agy reviewer."""
+
+    @staticmethod
+    def _namespace_available() -> bool:
+        return llm_backends.containment_available()
+
+    def _run_wrapper(self, home: Path, target: Path, check: str) -> subprocess.CompletedProcess[str]:
+        real_which = llm_backends.shutil.which
+        binary = home / ".local/bin/agy"
+        with (
+            patch.object(
+                llm_backends.os.path, "expanduser", return_value=str(home)
+            ),
+            patch.object(
+                llm_backends.shutil,
+                "which",
+                side_effect=lambda b: str(binary)
+                if b == "agy"
+                else real_which(b),
+            ),
+            patch.dict(os.environ, {"HOME": str(home), "XDG_DATA_HOME": ""}),
+        ):
+            cmd = llm_backends.build_isolated_command(
+                "agy", "p", mode="grounded", target_dir=target
+            )
+            # Keep the exact wrapper argv dispatch built, replacing only the
+            # backend command after the `sh` marker.
+            sh_idx = cmd.index("sh", cmd.index("-c"))
+            wrapper = [
+                *cmd[: sh_idx + 1],
+                "/bin/sh", "-c", check, "sh", str(target),
+            ]
+            return subprocess.run(wrapper, capture_output=True, text=True, timeout=90)
+
+    @pytest.mark.allow_real_subprocess  # disposable user namespace; no vendor binary
+    def test_grounded_wrapper_hides_env_and_blocks_home_links(self) -> None:
+        if not self._namespace_available():
+            self.skipTest("user/mount namespaces unavailable")
+        check = (
+            'for v in ws real; do '
+            '  if [ "$v" = ws ]; then d="$HOME/.so-workspace"; else d="$1"; fi; '
+            '  cd "$d" || exit 25; '
+            '  for f in app.py .env.example .env.local sub/prod.env '
+            'link_local link_cache; do '
+            '    printf "%s/%s:%s\\n" "$v" "$f" "$(cat "$f" 2>&1)"; '
+            '  done; '
+            'done'
+        )
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            binary = home / ".local/bin/agy"
+            binary.parent.mkdir(parents=True)
+            binary.write_text("#!/bin/sh\nexit 0\n")
+            target = home / "repo"
+            (target / "sub").mkdir(parents=True)
+            (target / "app.py").write_text("APP_OK\n")
+            (target / ".env.example").write_text("EXAMPLE_OK\n")
+            (target / ".env.local").write_text("CANARY_IGNORED=1\n")
+            (target / "sub/prod.env").write_text("CANARY_UNIGNORED=1\n")
+            for rel, value in (
+                (".local/share/atk-canary/secret.txt", "CANARY_LOCAL=1\n"),
+                (".cache/atk-canary/secret.txt", "CANARY_CACHE=1\n"),
+            ):
+                canary = home / rel
+                canary.parent.mkdir(parents=True, exist_ok=True)
+                canary.write_text(value)
+            (target / "link_local").symlink_to(home / ".local/share/atk-canary/secret.txt")
+            (target / "link_cache").symlink_to(home / ".cache/atk-canary/secret.txt")
+            result = self._run_wrapper(home, target, check)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        values: dict[str, str] = {}
+        for line in result.stdout.splitlines():
+            key, _, value = line.partition(":")
+            values[key] = value
+        for view in ("ws", "real"):
+            self.assertEqual(values[f"{view}/app.py"], "APP_OK")
+            self.assertEqual(values[f"{view}/.env.example"], "EXAMPLE_OK")
+            self.assertEqual(values[f"{view}/.env.local"], "")
+            self.assertEqual(values[f"{view}/sub/prod.env"], "")
+            for name in ("link_local", "link_cache"):
+                self.assertNotIn("CANARY_", values[f"{view}/{name}"])
 
 
 if __name__ == "__main__":
