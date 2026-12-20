@@ -944,10 +944,11 @@ class GrantTests(unittest.TestCase):
     def _grant(
         self, record: dict[str, object] | None,
         live_pane: str = "w:p1", worktree: str | None = "/w/wt",
+        approval_class: str = "commit",
     ) -> tuple[str, int]:
         args = mock.Mock(
             agent="atk-toy-item", expect_pane="w:p1",
-            approval_class="commit", worktree=worktree,
+            approval_class=approval_class, worktree=worktree,
         )
         out = io.StringIO()
         with (
@@ -991,6 +992,18 @@ class GrantTests(unittest.TestCase):
                 SLUG, "commit", "/w/root", commit_target="/w/wt",
                 top_level_of=lambda path: "/w/wt",
             )
+        )
+
+    def test_grant_launch_class_needs_no_worktree(self) -> None:
+        record = {"agent": "atk-toy-item", "pane": "w:p1", "slug": SLUG, "cwd": "/w/root"}
+        out, code = self._grant(record, worktree=None, approval_class="launch")
+        self.assertEqual((code, json.loads(out)["state"]), (0, "granted"))
+        written = json.loads(
+            (worker_policy.approvals_dir(SLUG) / "launch.json").read_text()
+        )
+        self.assertEqual(written["root"], os.path.realpath("/w/root"))
+        self.assertTrue(
+            worker_policy.consume_approval(SLUG, "launch", "/w/root")
         )
 
     def test_grant_refuses_a_mismatched_or_unusable_record(self) -> None:
@@ -1076,6 +1089,96 @@ class FrozenPolicyTests(unittest.TestCase):
         malformed = worker_policy.parse_frozen_files({"frozen_files": "bad"})
         self.assertIn(".guard-rails.json", worker_policy.classify_frozen_write("src/x.py", malformed).reason)
 
+LAUNCH_SLUG = "atk-launch-demo"
+
+
+class LaunchPolicyTests(unittest.TestCase):
+    """Launcher-kept launch budget: declaration validation, prefix matching
+    through the guard's script normalization, and the atomic slot claim."""
+
+    def setUp(self) -> None:
+        budgets = agent_toolkit_paths.path_for("question-answers") / "launch-budgets"
+        approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
+        self.addCleanup(lambda: _rmtree(budgets))
+        self.addCleanup(lambda: _rmtree(approvals))
+
+    def test_declaration_states_and_prefix_matching(self) -> None:
+        self.assertEqual(worker_policy.parse_counted_commands({}), worker_policy.CountedCommands(False))
+        declared = worker_policy.parse_counted_commands(
+            {"counted_commands": [["pkg.mod", "sub"], ["x.py"]]}
+        )
+        self.assertTrue(declared.declared)
+        self.assertFalse(declared.problem)
+        self.assertTrue(worker_policy.counted_match(["pkg.mod", "sub", "go"], declared))
+        self.assertTrue(worker_policy.counted_match(["x.py", "go"], declared))
+        self.assertFalse(worker_policy.counted_match(["other"], declared))
+        for bad in ("x", [], [[]], [["x", ""]], [123]):
+            with self.subTest(bad=bad):
+                self.assertTrue(
+                    worker_policy.parse_counted_commands({"counted_commands": bad}).problem
+                )
+
+    def test_matching_through_uv_and_python(self) -> None:
+        declared = worker_policy.parse_counted_commands(
+            {"counted_commands": [["pkg.mod", "sub"], ["x.py"]]}
+        )
+        uv = worker_policy._script_argv(["uv", "run", "python", "-m", "pkg.mod", "sub", "go"])
+        self.assertEqual(uv, ["pkg.mod", "sub", "go"])
+        self.assertTrue(worker_policy.counted_match(uv, declared))
+        py = worker_policy._script_argv(["python3", "x.py", "go"])
+        self.assertEqual(py, ["x.py", "go"])
+        self.assertTrue(worker_policy.counted_match(py, declared))
+
+    def test_budget_and_slot_records(self) -> None:
+        worker_policy.write_launch_budget(LAUNCH_SLUG, 2)
+        self.assertTrue(worker_policy.claim_launch_slots(LAUNCH_SLUG, 2))
+        self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 2)
+        self.assertFalse(worker_policy.claim_launch_slots(LAUNCH_SLUG, 1))
+        self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 2)
+        # A relaunch changes the cap, never the count.
+        worker_policy.write_launch_budget(LAUNCH_SLUG, 3)
+        self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 2)
+        self.assertTrue(worker_policy.claim_launch_slots(LAUNCH_SLUG, 1))
+        self.assertTrue(worker_policy.claim_launch_slots(LAUNCH_SLUG, 1, extra=True))
+        self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 4)
+        # A grant at limit 0 still occupies the first slot.
+        zero = LAUNCH_SLUG + "-zero"
+        worker_policy.write_launch_budget(zero, 0)
+        self.assertTrue(worker_policy.claim_launch_slots(zero, 1, extra=True))
+        self.assertEqual(worker_policy.launch_count(zero), 1)
+
+    def test_two_calls_cannot_both_take_the_last_slot(self) -> None:
+        import threading
+
+        slug = LAUNCH_SLUG + "-race"
+        worker_policy.write_launch_budget(slug, 2)
+        slots = worker_policy.launch_budget_dir(slug) / "slots"
+        slots.mkdir(parents=True, exist_ok=True)
+        (slots / "1").touch()  # one slot left: k=2
+        barrier = threading.Barrier(2)
+        results: list[bool] = []
+
+        def claim() -> None:
+            barrier.wait()
+            results.append(worker_policy.claim_launch_slots(slug, 1))
+
+        threads = [threading.Thread(target=claim) for _ in range(2)]
+        for thread in threads: thread.start()
+        for thread in threads: thread.join()
+        self.assertEqual(sorted(results), [False, True])
+        self.assertEqual(worker_policy.launch_count(slug), 2)
+
+    def test_grant_without_a_budget_still_counts(self) -> None:
+        slug = LAUNCH_SLUG + "-nobudget"
+        self.assertTrue(worker_policy.claim_launch_slots(slug, 1, extra=True))
+        self.assertEqual(worker_policy.launch_count(slug), 1)
+
+    def test_a_malformed_budget_is_zero(self) -> None:
+        path = agent_toolkit_paths.path_for("question-answers") / "launch-budgets" / LAUNCH_SLUG / "budget.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{not json", encoding="utf-8")
+        self.assertFalse(worker_policy.claim_launch_slots(LAUNCH_SLUG, 1))
+        self.assertEqual(worker_policy.launch_count(LAUNCH_SLUG), 0)
 
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

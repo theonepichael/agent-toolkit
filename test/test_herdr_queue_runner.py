@@ -4639,6 +4639,36 @@ class FrozenGrantTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertFalse(self._approval_path().exists())
 
+@mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
+class LaunchBudgetTests(LaunchTests):
+    def setUp(self) -> None:
+        super().setUp()
+        budgets = agent_toolkit_paths.path_for("question-answers") / "launch-budgets"
+        self.addCleanup(lambda: shutil.rmtree(budgets, ignore_errors=True))
+
+    def test_launch_budget_records_the_cap(self) -> None:
+        code, out, err = self.run_main(
+            ["launch", "--slug", "atk-example", "--cwd", "/tmp", "--launch-budget", "3"]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertTrue(json.loads(out)["agent"])
+        record = json.loads(
+            (agent_toolkit_paths.path_for("question-answers")
+             / "launch-budgets" / "atk-example" / "budget.json").read_text()
+        )
+        self.assertEqual(record, {"limit": 3})
+
+    def test_launch_rejects_a_negative_budget(self) -> None:
+        code, _out, err = self.run_main(
+            ["launch", "--slug", "atk-example", "--cwd", "/tmp", "--launch-budget", "-1"]
+        )
+        self.assertNotEqual(code, 0)
+        self.assertIn("non-negative", err)
+
+    def test_grant_help_names_the_launch_class(self) -> None:
+        code, out, err = self.run_main(["grant", "--help"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("frozen-edit,launch}", out)
 
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

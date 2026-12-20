@@ -579,6 +579,7 @@ import argparse
 import contextlib
 import shlex
 import signal
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -852,6 +853,32 @@ def _frozen_declaration(info: RepoInfo) -> worker_policy.FrozenFiles:
         if data is not None
         else worker_policy.FrozenFiles(False)
     )
+
+
+def _counted_declaration(info: RepoInfo) -> worker_policy.CountedCommands:
+    """The repo's counted-command declaration; a marker problem fails closed."""
+    data, problem = _guard_marker_data(info)
+    if problem:
+        return worker_policy.CountedCommands(True, problem=problem)
+    return (
+        worker_policy.parse_counted_commands(data)
+        if data is not None
+        else worker_policy.CountedCommands(False)
+    )
+
+
+def _worker_launch_check(scripts: list[list[str]], cwd: str) -> tuple[int, str | None]:
+    """Counted commands and declaration problem from the one existing
+    traversal's scripts; one declaration lookup uses the call's cwd."""
+    info = _repo_info_at_or_above(cwd)
+    if info is None or not info.toplevel:
+        return 0, None
+    declaration = _counted_declaration(info)
+    if not declaration.declared or not scripts:
+        return 0, None
+    if declaration.problem:
+        return len(scripts), declaration.problem  # fail closed for any program
+    return sum(worker_policy.counted_match(s, declaration) for s in scripts), None
 
 
 def _frozen_write_hit(path: str, cwd: str) -> worker_policy.Match | None:
@@ -2031,15 +2058,19 @@ def _top_level_of(directory: str) -> str | None:
     return info.toplevel
 
 
-def _worker_bash_matches(command: str, cwd: str) -> list[worker_policy.Match]:
+def _worker_bash_matches(
+    command: str,
+    cwd: str,
+    on_argv: Callable[[list[str]], None] | None = None,
+) -> list[worker_policy.Match]:
     """Worker-policy hits in ``command`` and in any ``bash -c`` it nests."""
     tokens = worker_policy.shell_tokens(_strip_heredoc_bodies(command))
-    matches = worker_policy.classify_tokens(tokens, cwd, _branch_of)
+    matches = worker_policy.classify_tokens(tokens, cwd, _branch_of, on_argv)
     for i in range(len(tokens)):
         nested = _nested_shell_command(tokens, i)
         if nested is not None:
             nested_cwd, unresolved = worker_policy.directory_before(tokens[:i], cwd)
-            hits = _worker_bash_matches(nested, nested_cwd)
+            hits = _worker_bash_matches(nested, nested_cwd, on_argv)
             if unresolved:
                 hits = [
                     worker_policy.Match(h.tier, h.rule, h.reason, target=None)
@@ -2101,13 +2132,27 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
     """The foreman-worker policy (see ``worker_policy``) for a session the
     launcher marked as a worker: a hard deny, or an approval-tier call that
     is allowed only by consuming one foreman approval. None when the policy
-    has nothing to say, so the shared verdict stands."""
+    has nothing to say, so the shared verdict stands.
+
+    Counted launches spend launcher-owned slots. The slot is claimed only
+    after the whole call is classified and any co-occurring approval is
+    confirmed consumable, so a refused line never burns a slot.
+    """
     matches: list[worker_policy.Match] = []
+    counted, problem = 0, None
     if req.tool == "bash":
         data = worker_policy.classify_data_command(req.command)
         if data is not None:
             matches.append(data)
-        matches += _worker_bash_matches(req.command, req.cwd)
+        scripts: list[list[str]] = []
+
+        def collect(argv: list[str]) -> None:
+            script = worker_policy._script_argv(argv) or argv
+            if script:
+                scripts.append(script)
+
+        matches += _worker_bash_matches(req.command, req.cwd, collect)
+        counted, problem = _worker_launch_check(scripts, req.cwd)
     elif req.tool == "read":
         denial = _worker_read_verdict(req)
         if denial is not None:
@@ -2131,7 +2176,31 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
     for match in matches:
         if match.tier == "deny":
             return Verdict("deny", match.reason, rule=match.rule)
+
+    launch_reason = (
+        "A counted launch past its budget needs a one-shot foreman approval. "
+        + worker_policy.ASK_FOREMAN
+    )
+    if counted and problem:
+        matches.append(
+            worker_policy.Match(
+                "approval",
+                "launch",
+                f"A launch in a repo with a malformed .guard-rails.json ({problem}) needs a one-shot foreman approval. {worker_policy.ASK_FOREMAN}",
+            )
+        )
+
     approvals = matches  # every remaining hit is approval-tier
+    if not approvals and counted:
+        if worker_policy.claim_launch_slots(slug, counted):
+            return Verdict("allow", rule="worker-launch-counted")
+        if counted > 1:
+            return Verdict(
+                "deny",
+                "This command holds more counted launches than the budget allows; run counted launches one at a time.",
+                rule="worker-launch-multiple",
+            )
+        approvals = [worker_policy.Match("approval", "launch", launch_reason)]
     if not approvals:
         return None
     if len(approvals) > 1 and (
@@ -2154,6 +2223,16 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
         commit_target=commit_target,
         top_level_of=_top_level_of,
     ):
+        if counted and not worker_policy.claim_launch_slots(
+            slug,
+            max(counted, 1) if approval_class == "launch" else counted,
+            extra=approval_class == "launch",
+        ):
+            return Verdict(
+                "deny",
+                "The launch approval was spent but its count could not be recorded; ask the foreman for another launch approval.",
+                rule="worker-launch-count-write-failed",
+            )
         return Verdict("allow", rule=f"worker-approval-used-{approval_class}")
     return Verdict(
         "deny", approvals[0].reason, rule=f"worker-approval-needed-{approval_class}"

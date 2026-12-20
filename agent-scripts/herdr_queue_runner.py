@@ -183,6 +183,7 @@ Usage:
     herdr_queue_runner.py launch --slug <slug> [--run <run>] [--model <model>]
                              [--reasoning-effort <level>]
                              [--kind {pi,copilot,agy,codex}] [--handoff]
+                             [--launch-budget <n>]
     herdr_queue_runner.py watch <agent>... [--prefix <prefix>]
                              (--state <file> | --run <run>)
                              [--ack <name>=<seq>]... [--ack-gone <name>]...
@@ -1813,6 +1814,17 @@ def _positive_int(raw: str) -> int:
         raise argparse.ArgumentTypeError(f"{raw!r} is not an integer") from exc
     if value <= 0:
         raise argparse.ArgumentTypeError(f"{raw!r} must be > 0")
+    return value
+
+
+def _nonnegative_int(raw: str) -> int:
+    """argparse type: an integer >= 0 (a launch budget may be zero)."""
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{raw!r} is not an integer") from exc
+    if value < 0:
+        raise argparse.ArgumentTypeError(f"{raw!r} must be non-negative")
     return value
 
 
@@ -5637,12 +5649,14 @@ def cmd_answer(args: argparse.Namespace) -> None:
 
 def cmd_grant(args: argparse.Namespace) -> None:
     """Grant a marked worker one approval-tier action (``commit``,
-    ``dependency``, ``outside-write`` or ``frozen-edit``).
+    ``dependency``, ``outside-write``, ``frozen-edit`` or ``launch``).
 
     Writes a one-shot approval record the worker's guard consumes on its next
-    matching call (see ``worker_policy``). Dependency and outside-write records
-    bind to the worker's launch directory; a ``commit`` record binds to the
-    real path given by ``--worktree`` (required) instead. All expire after
+    matching call (see ``worker_policy``). Dependency, outside-write and launch
+    records bind to the worker's launch directory; a ``commit`` record binds to
+    the real path given by ``--worktree`` (required) instead. A ``launch`` grant
+    needs no ``--worktree`` and allows exactly one more counted launch. All
+    expire after
     ``worker_policy.APPROVAL_TTL_S`` seconds. Worker identity comes from the
     durable launch record launch wrote, not the best-effort telemetry ledger.
     Run it before answering the worker's approval question with ``answer`` (or,
@@ -6328,6 +6342,7 @@ def spawn_in_new_tab(
     handoff_slug: str | None = None,
     launch_slug: str | None = None,
     launch_kind: str = "worker",
+    launch_budget: int | None = None,
     reasoning_effort: str | None = None,
 ) -> dict[str, object]:
     """Create a tab, start an agent in it, and hand it its prompt.
@@ -6345,6 +6360,15 @@ def spawn_in_new_tab(
     worker_slug = launch_slug if launch_kind == "worker" else None
     if worker_slug and kind in WORKER_MARKED_KINDS:
         reset_worker_gh_config_dir()
+    if worker_slug and launch_budget is not None:
+        # Before agent start: a publish failure refuses the launch without
+        # leaving a live, unprompted tab to clean up.
+        try:
+            worker_policy.write_launch_budget(worker_slug, launch_budget)
+        except (OSError, ValueError, migration_lock.MigrationLockBusy) as exc:
+            raise RefusedError(
+                f"cannot publish the launch budget for {worker_slug!r}: {exc}"
+            ) from exc
     for attempt in range(AGENT_START_TIMEOUT_RETRIES + 1):
         created = herdr(
             build_tab_argv(
@@ -7251,7 +7275,12 @@ def _looks_like_json_object(text: str) -> bool:
 
 
 def cmd_launch(args: argparse.Namespace) -> None:
-    """Create a tab, start a single-item worker, and hand it its prompt."""
+    """Create a tab, start a single-item worker, and hand it its prompt.
+
+    ``--launch-budget N`` publishes the counted-launch cap in the protected
+    question-answers area before tab creation (failure refuses the launch); it
+    is per slug and survives relaunch. Omitting it leaves the prior cap.
+    """
     require_herdr_env(os.environ)
     run = getattr(args, "run", None)
     if run is not None:
@@ -7319,6 +7348,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
         handoff_slug=handoff_slug,
         launch_slug=args.slug,
         launch_kind="worker",
+        launch_budget=getattr(args, "launch_budget", None),
         reasoning_effort=reasoning_effort,
     )
     named_worktree = (
@@ -7810,6 +7840,14 @@ def build_parser() -> argparse.ArgumentParser:
         "line, leaving the landing to the foreman (--slug --kind pi|copilot|agy "
         "only)",
     )
+    launch.add_argument(
+        "--launch-budget",
+        type=_nonnegative_int,
+        metavar="N",
+        help="number of repo-counted launch commands the worker may run before "
+        "each further one needs a foreman approval (class launch); per item, "
+        "survives relaunch",
+    )
     launch.set_defaults(func=cmd_launch)
 
     watch = sub.add_parser(
@@ -8009,8 +8047,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=inspect.cleandoc(cmd_grant.__doc__ or ""),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         help="grant a marked worker one approval-tier action (commit, "
-        "dependency, outside-write or frozen-edit); exit 3 on wrong-worker, "
-        "record-unreadable or frozen-files",
+        "dependency, outside-write, frozen-edit or launch); exit 3 on "
+        "wrong-worker, record-unreadable or frozen-files",
     )
     grant.add_argument("agent", help="the worker's herdr agent name")
     grant.add_argument(

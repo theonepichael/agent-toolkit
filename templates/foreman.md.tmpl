@@ -150,11 +150,14 @@ is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash
-python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --run <run> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff]
+python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py launch --slug <slug> --run <run> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff] [--launch-budget <n>]
 ```
 
 Always pass `--run <run>`: launch records the item in the run's membership
-ledger (launch still works without it). Record queued items not launched yet
+ledger (launch still works without it). When the brief sets a launch budget,
+pass `--launch-budget <n>` with the brief's total cap on every launch of that
+slug (and a new value when the brief changes): the cap is per item, survives a
+relaunch, and an omitted flag leaves the previous cap in force. Record queued items not launched yet
 with `python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py run-add <run> <slug>...`;
 remove them with `run-remove <run> <slug>...`.
 
@@ -577,9 +580,13 @@ from the main checkout or another worktree is refused. A merge target that
 declares `frozen_files` in its committed `.guard-rails.json` makes grant
 refuse staged frozen edits with `needs_manual`; review and retry with
 `--frozen-reviewed` (a malformed declaration stays refused). When a
-worker asks to approve a dependency install, an outside write or a frozen
-edit, review the exact command first, then grant `--class dependency`,
-`--class outside-write` or `--class frozen-edit` the same way. Read the `grant` outcome's `state` per
+repo declares `counted_commands` in its `.guard-rails.json`, a counted launch
+past the budget is denied until you grant `--class launch` (no `--worktree`);
+one grant allows exactly one more counted launch and it is counted too. When a
+worker asks to approve a dependency install, an outside write, a frozen edit
+or a launch, review the exact command first, then grant `--class dependency`,
+`--class outside-write`, `--class frozen-edit` or `--class launch` the same
+way. Read the `grant` outcome's `state` per
 `grant --help`. Each grant expires unused after 30 minutes. A worker launched
 before the marker existed carries none and is unaffected.
 

@@ -1253,7 +1253,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Launch supported agents in herdr tabs to work backlog items; a worker launch prints a `commit_approval` field with that harness's commit-gate transport.
 - Subcommands:
-  - `launch --slug <SLUG> [--run <RUN>] [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff]` — start a worker on one backlog item
+  - `launch --slug <SLUG> [--run <RUN>] [--model <MODEL>] [--reasoning-effort <REASONING_EFFORT>] [--cwd <CWD>] [--kind <KIND>] [--handoff] [--launch-budget N]` — start a worker on one backlog item
     - `--slug` — the backlog item the worker runs (required)
     - `--run` — record the launched item as a member of this foreman run
     - `--model` — pinned model; pi/agy/copilot are preflighted against their catalogues before launch
@@ -1261,6 +1261,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--cwd` — working directory for pi (--slug launches default to the item's repository main checkout; agy, codex and copilot resolve the item's worktree instead)
     - `--kind` — agent harness (default: the backlog config's default_worker_kind, else pi; its default_worker_model applies only to that kind) (choices computed at runtime)
     - `--handoff` — worker stops after its commit gate and prints the FOREMAN-HANDOFF line, leaving the landing to the foreman (--slug --kind pi|copilot|agy only)
+    - `--launch-budget` — number of repo-counted launch commands the worker may run before each further one needs a foreman approval (class launch); per item, survives relaunch
   - `watch <agents> [--prefix <PREFIX>] [--state <STATE>] [--run <RUN>] [--ack NAME=SEQ] [--ack-gone NAME] [--ack-error TOKEN] [--grace-s <GRACE_S>] --timeout-s <TIMEOUT_S> [--poll-s <POLL_S>] [--strict] [--cost-cap-agent USD] [--cost-cap-total USD] [--cost-cap-watched USD] [--aic-cap-agent AIC] [--aic-cap-watched AIC] [--aic-cost-step AIC] [--cost-step USD] [--cost-remind-s N] [--call-cap-agent CALLS] [--call-cap-total CALLS] [--elapsed-cap-agent SECONDS] [--elapsed-cap-total SECONDS] [--planning-note-usd USD] [--compact] [--ack-cost TOKEN]` — report the first of N agents that needs attention
     - `agents` — agent names to watch (nargs: +)
     - `--prefix` — also watch agents whose name has this slug-head prefix
@@ -1297,7 +1298,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
     - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
-  - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS> [--worktree <WORKTREE>] [--frozen-reviewed]` — grant a marked worker one approval-tier action (commit, dependency, outside-write or frozen-edit); exit 3 on wrong-worker, record-unreadable or frozen-files
+  - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS> [--worktree <WORKTREE>] [--frozen-reviewed]` — grant a marked worker one approval-tier action (commit, dependency, outside-write, frozen-edit or launch); exit 3 on wrong-worker, record-unreadable or frozen-files
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
     - `--class` — the approval-tier action to allow once (choices computed at runtime; required)
@@ -1382,7 +1383,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `resolve_worker_cwd(slug: str) -> str` — The item's repository main checkout, as a worker tab's starting cwd.
   - `prepare_worker_worktree(slug: str) -> str` — Validate one item and bootstrap its exact worktree before agent startup.
   - `codex_writable_roots() -> list[str]` — Runtime paths a backlog worker writes outside its worktree.
-  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker', reasoning_effort: str | None = None) -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
+  - `spawn_in_new_tab(*, cwd: str, label: str, prompt: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, handoff_slug: str | None = None, launch_slug: str | None = None, launch_kind: str = 'worker', launch_budget: int | None = None, reasoning_effort: str | None = None) -> dict[str, object]` — Create a tab, start an agent in it, and hand it its prompt.
   - `herdr(argv: list[str]) -> dict[str, object]` — Run a herdr command and return its parsed JSON result.
   - `read_pane_text(pane: str, *, source: str = 'visible') -> str` — Read a pane's terminal snapshot via `herdr pane read`.
   - `trust_prompt_refusal(*, cwd: str, kind: str, exc: RefusedError) -> RefusedError` — Report an untrusted workspace as a *possible* cause of an agy startup block.
@@ -2451,6 +2452,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
 - Public classes:
   - `class Match` — One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it for the audit trail; for an approval, ``rule`` is the approval class.
   - `class FrozenFiles` — Declared patterns; ``problem`` means present but malformed.
+  - `class CountedCommands` — Declared argv prefixes; ``problem`` means present but malformed.
 - Public functions:
   - `worker_slug(env: dict[str, str] | None = None) -> str | None` — The worker marker's slug, or None in a session the launcher did not mark.
   - `worker_root(env: dict[str, str] | None = None) -> str | None` — The worker's launch directory from the launcher's env, or None.
@@ -2458,8 +2460,8 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `simple_commands_with_prefix(tokens: list[str]) -> list[tuple[list[str], list[str]]]` — As :func:`simple_commands`, but pairs each argv with the leading assignments and wrappers it dropped, so a caller can tell what selected the repository without a second parser over the raw command text.
   - `simple_commands(tokens: list[str]) -> list[list[str]]` — Split shell tokens into simple commands' argv lists, dropping redirect targets, leading ``VAR=value`` assignments and plain wrappers (``env``, ``command``, ``nohup``...).
   - `directory_before(tokens: list[str], cwd: str) -> tuple[str, bool]` — The directory after the ``cd`` commands in ``tokens``, and whether any of them was unresolvable.
-  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False) -> Match | None` — The policy hit for one simple command's argv, or None.
-  - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
+  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False, on_argv: Callable[[list[str]], None] | None = None) -> Match | None` — The policy hit for one simple command's argv, or None.
+  - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None], on_argv: Callable[[list[str]], None] | None = None) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
   - `verifier_dir(backlog: str | None = None) -> Path` — The real verifier token directory under a toolkit work-items root.
   - `is_verifier_token_path(path: str, backlog: str | None = None) -> bool` — Whether ``path`` is the verifier token directory or below it.
   - `is_verifier_parent(path: str, backlog: str | None = None) -> bool` — Whether ``path`` is a directory the verifier token directory sits under.
@@ -2468,6 +2470,8 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `classify_data_command(command: str) -> Match | None` — A deny for a Bash command naming a protected toolkit data file.
   - `parse_frozen_files(data: object) -> FrozenFiles` — Validate the ``frozen_files`` key of a parsed marker body.
   - `frozen_match(relative_path: str, declaration: FrozenFiles) -> bool` — Whether a repo-relative path is frozen (any write if malformed).
+  - `parse_counted_commands(data: object) -> CountedCommands` — Validate the ``counted_commands`` key of a parsed marker body.
+  - `counted_match(script: list[str], declaration: CountedCommands) -> bool` — Whether a normalized script argv starts with a declared prefix.
   - `classify_frozen_write(relative_path: str, declaration: FrozenFiles) -> Match | None` — The approval hit for a frozen write; ``relative_path`` is repo-relative.
   - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write call; own decisions artifacts are exempt.
   - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
@@ -2476,6 +2480,10 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `read_launch_record(agent: str) -> dict[str, object] | None` — The launch record for ``agent``, or None when it is missing/malformed.
   - `write_approval(slug: str, approval_class: str, root: str, *, worktree: str | None = None, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``; replaces an unused one of the same class.
   - `consume_approval(slug: str, approval_class: str, root: str | None, *, commit_target: str | None = None, top_level_of: Callable[[str], str | None] | None = None, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.
+  - `launch_budget_dir(slug: str) -> Path` — The protected directory holding ``slug``'s budget and counted slots.
+  - `write_launch_budget(slug: str, limit: int) -> None` — Publish ``slug``'s cap; existing slot files are never reset.
+  - `launch_count(slug: str) -> int` — How many counted launches have taken slots for ``slug``.
+  - `claim_launch_slots(slug: str, n: int = 1, *, extra: bool = False) -> bool` — Claim ``n`` launch slots with ``O_CREAT|O_EXCL`` files, so exactly one concurrent caller takes each slot.
 - Tested by: `test/test_guard_rails_provenance.py`, `test/test_herdr_queue_runner.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/worker_run_metrics.py`

@@ -17,7 +17,8 @@ only when the marker is set, consults this module:
   :func:`denied_data_reason` (backlog ``config.json``, the launch ledger, watch
   state, the verifier token directory), by write or by any Bash command naming
   them.
-* **Approval** (one foreman approval each): ``git commit`` (class ``commit``),
+* **Approval** (one foreman approval each): a counted launch past its budget
+  (class ``launch``), ``git commit`` (class ``commit``),
   a write to a file declared frozen in the repository's ``.guard-rails.json``
   or to the declaration itself (class ``frozen-edit``; see
   :func:`parse_frozen_files`), a dependency install (class ``dependency``:
@@ -46,6 +47,12 @@ environment-selected repository, repeated ``-C``, or the equivalent) is refused
 and removes the record. The guard already denies worker writes into the
 question-answers directory and any Bash command naming it, so a worker cannot
 forge one.
+
+A repo may declare ``counted_commands`` (argv prefixes) in its
+``.guard-rails.json``: each matching simple command spends one slot whose
+budget is ``<question-answers>/launch-budgets/<slug>/budget.json`` and whose
+count is O_EXCL ``slots/<k>`` files, per item and surviving relaunch. A
+missing/malformed budget means 0; a malformed declaration fails closed.
 
 ``herdr_queue_runner.py launch`` also writes a durable per-worker record,
 ``<question-answers>/launch-records/<agent>.json``, in the same protected
@@ -84,7 +91,7 @@ TOOLKIT_DATA = "writer"
 WORKER_ENV = "AGENT_TOOLKIT_WORKER"
 WORKER_ROOT_ENV = "AGENT_TOOLKIT_WORKER_ROOT"
 
-APPROVAL_CLASSES = ("commit", "dependency", "outside-write", "frozen-edit")
+APPROVAL_CLASSES = ("commit", "dependency", "outside-write", "frozen-edit", "launch")
 APPROVAL_TTL_S = 30 * 60
 """How long a granted approval waits to be used before it is refused."""
 
@@ -476,10 +483,16 @@ def classify_argv(
     branch_of: Callable[[str], str | None],
     switched_to_protected: bool = False,
     target_unresolved: bool = False,
+    on_argv: Callable[[list[str]], None] | None = None,
 ) -> Match | None:
-    """The policy hit for one simple command's argv, or None."""
+    """The policy hit for one simple command's argv, or None. ``on_argv``
+    sees every simple command this function judges, including a child a
+    ``work_tracker run --`` executes, so the launch matcher reuses this
+    traversal instead of scanning raw text."""
     if not argv:
         return None
+    if on_argv is not None:
+        on_argv(argv)
     head = os.path.basename(argv[0])
     if head == "git":
         return _classify_git(
@@ -505,7 +518,9 @@ def classify_argv(
         child = script[script.index("--") + 1 :]
         # The tracker resolves the item's checkout (and honours --cwd) itself;
         # the child's target is not provable from the command text.
-        return classify_argv(child, cwd, branch_of, switched_to_protected, True)
+        return classify_argv(
+            child, cwd, branch_of, switched_to_protected, True, on_argv
+        )
     if name in TRACKER_SCRIPTS and sub in DENIED_TRACKER_SUBCOMMANDS:
         return _deny(
             "worker-tracker-lifecycle",
@@ -525,7 +540,10 @@ def classify_argv(
 
 
 def classify_tokens(
-    tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]
+    tokens: list[str],
+    cwd: str,
+    branch_of: Callable[[str], str | None],
+    on_argv: Callable[[list[str]], None] | None = None,
 ) -> list[Match]:
     """Every policy hit across one command line's simple commands, in order.
     A ``cd`` earlier in the line moves where later git commands run, and a
@@ -568,7 +586,7 @@ def classify_tokens(
         command_unresolved = unresolved or prefix_unresolved
         if os.path.basename(argv[0]) == "git" and _switches_to_protected(argv[1:]):
             switched = True
-        hit = classify_argv(argv, cwd, branch_of, switched, command_unresolved)
+        hit = classify_argv(argv, cwd, branch_of, switched, command_unresolved, on_argv)
         if hit is not None:
             matches.append(hit)
     if subshell:
@@ -724,6 +742,37 @@ def frozen_match(relative_path: str, declaration: FrozenFiles) -> bool:
     return relative_path == ".guard-rails.json" or any(
         fnmatch.fnmatchcase(relative_path, p) for p in declaration.patterns
     )
+
+
+@dataclass(frozen=True)
+class CountedCommands:
+    """Declared argv prefixes; ``problem`` means present but malformed."""
+
+    declared: bool
+    prefixes: tuple[tuple[str, ...], ...] = ()
+    problem: str = ""
+
+
+def parse_counted_commands(data: object) -> CountedCommands:
+    """Validate the ``counted_commands`` key of a parsed marker body."""
+    if not isinstance(data, dict) or "counted_commands" not in data:
+        return CountedCommands(False)
+    raw = data["counted_commands"]
+    if not isinstance(raw, list) or not raw:
+        return CountedCommands(True, problem="not a non-empty list")
+    if any(
+        not isinstance(v, list)
+        or not v
+        or any(not isinstance(p, str) or not p for p in v)
+        for v in raw
+    ):
+        return CountedCommands(True, problem="a prefix is empty or not all strings")
+    return CountedCommands(True, tuple(tuple(v) for v in raw))
+
+
+def counted_match(script: list[str], declaration: CountedCommands) -> bool:
+    """Whether a normalized script argv starts with a declared prefix."""
+    return any(script[: len(prefix)] == list(prefix) for prefix in declaration.prefixes)
 
 
 def classify_frozen_write(relative_path: str, declaration: FrozenFiles) -> Match | None:
@@ -918,3 +967,73 @@ def consume_approval(
         return False  # a commit consumed without a repo lookup is refused
     top = top_level_of(commit_target)
     return top is not None and _real(top) == _real(worktree)
+
+
+# ── launcher-kept launch budget ─────────────────────────────────────────────
+def launch_budget_dir(slug: str) -> Path:
+    """The protected directory holding ``slug``'s budget and counted slots."""
+    return (
+        agent_toolkit_paths.path_for("question-answers")
+        / "launch-budgets"
+        / _safe_name(slug)
+    )
+
+
+def write_launch_budget(slug: str, limit: int) -> None:
+    """Publish ``slug``'s cap; existing slot files are never reset."""
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        raise ValueError(f"not a non-negative launch budget: {limit!r}")
+    with migration_lock.shared("question-answers"):
+        directory = launch_budget_dir(slug)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cli_common.atomic_write_text(
+            directory / "budget.json", json.dumps({"limit": limit}), mode=0o600
+        )
+
+
+def launch_count(slug: str) -> int:
+    """How many counted launches have taken slots for ``slug``."""
+    try:
+        return len(list((launch_budget_dir(slug) / "slots").iterdir()))
+    except OSError:
+        return 0
+
+
+def claim_launch_slots(slug: str, n: int = 1, *, extra: bool = False) -> bool:
+    """Claim ``n`` launch slots with ``O_CREAT|O_EXCL`` files, so exactly one
+    concurrent caller takes each slot. Within the cap the lowest free k in
+    1..limit is used; a granted launch takes the first free k above the cap.
+    A failed multi-slot claim removes the files it created.
+    """
+    try:
+        budget = json.loads(
+            (launch_budget_dir(slug) / "budget.json").read_text(encoding="utf-8")
+        )
+        limit = budget["limit"] if isinstance(budget, dict) else 0
+    except (OSError, ValueError, KeyError, TypeError):
+        limit = 0
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 0:
+        limit = 0
+    directory = launch_budget_dir(slug) / "slots"
+    created: list[Path] = []
+    with migration_lock.shared("question-answers"):
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            k = limit + 1 if extra else 1
+            while len(created) < n and (extra or k <= limit):
+                path = directory / str(k)
+                try:
+                    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    k += 1
+                    continue
+                os.close(fd)
+                created.append(path)
+                k += 1
+            if len(created) == n:
+                return True
+        except OSError:
+            pass
+        for path in created:
+            path.unlink(missing_ok=True)
+        return False

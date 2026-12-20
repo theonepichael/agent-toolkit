@@ -426,3 +426,106 @@ def test_mixed_write_classes_need_separate_approvals(
     verdict = guard_rails.evaluate(guard_rails.Request("write", str(main_checkout), str(frozen), paths=(str(frozen), str(outside))), _fake_lookup())
     assert verdict.decision == "deny"
     assert verdict.rule == "worker-approval-multiple", verdict.reason
+
+
+LAUNCH_GUARD_SLUG = "atk-launch-guard"
+
+
+def _launch_marker(repo: Path, value: object) -> None:
+    (repo / ".guard-rails.json").write_text(json.dumps({"counted_commands": value}), encoding="utf-8")
+
+
+def _worker_bash(monkeypatch: pytest.MonkeyPatch, repo: Path, command: str):
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER", LAUNCH_GUARD_SLUG)
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(repo))
+    return guard_rails.evaluate(guard_rails.Request("bash", str(repo), "", command), _fake_lookup())
+
+
+def _launch_count() -> int:
+    slots = agent_toolkit_paths.path_for("question-answers") / "launch-budgets" / LAUNCH_GUARD_SLUG / "slots"
+    try:
+        return len(list(slots.iterdir()))
+    except OSError:
+        return 0
+
+
+def _clear_launch_state() -> None:
+    root = agent_toolkit_paths.path_for("question-answers")
+    for name in ("launch-budgets", "approvals"): shutil.rmtree(root / name, ignore_errors=True)
+
+
+def test_launch_budget_counts_and_grants_one_more(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_launch_state()
+    _launch_marker(main_checkout, [["pkg.mod", "trace"]])
+    worker_policy.write_launch_budget(LAUNCH_GUARD_SLUG, 2)
+    command = "uv run python -m pkg.mod trace --once"
+    first = _worker_bash(monkeypatch, main_checkout, command)
+    second = _worker_bash(monkeypatch, main_checkout, command)
+    assert (first.decision, second.decision) == ("allow", "allow"), (
+        first.reason,
+        second.reason,
+    )
+    third = _worker_bash(monkeypatch, main_checkout, command)
+    assert third.decision == "deny"
+    assert third.rule == "worker-approval-needed-launch", third.reason
+    assert _launch_count() == 2
+    worker_policy.write_approval(LAUNCH_GUARD_SLUG, "launch", str(main_checkout))
+    assert _worker_bash(monkeypatch, main_checkout, command).decision == "allow"
+    assert _launch_count() == 3
+    assert _worker_bash(monkeypatch, main_checkout, command).decision == "deny"
+
+
+def test_no_budget_needs_an_approval_on_the_first_launch(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_launch_state()
+    _launch_marker(main_checkout, [["x.py"]])
+    verdict = _worker_bash(monkeypatch, main_checkout, "python3 x.py go")
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-needed-launch", verdict.reason
+    assert _launch_count() == 0
+
+
+def test_launch_undeclared_and_interactive_are_unaffected(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_launch_state()
+    command = "uv run python -m pkg.mod trace --once"
+    assert _worker_bash(monkeypatch, main_checkout, command).decision == "allow"
+    assert _launch_count() == 0
+    _launch_marker(main_checkout, [["pkg.mod", "trace"]])
+    # Declared: the same call is now approval-tier, paired with the positives.
+    counted = _worker_bash(monkeypatch, main_checkout, command)
+    assert counted.decision == "deny"
+    assert counted.rule == "worker-approval-needed-launch", counted.reason
+    monkeypatch.delenv("AGENT_TOOLKIT_WORKER")
+    verdict = guard_rails.evaluate(guard_rails.Request("bash", str(main_checkout), "", command), _fake_lookup())
+    assert verdict.decision == "allow"
+    assert _launch_count() == 0
+
+
+def test_malformed_declaration_fails_closed_for_a_launch(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_launch_state()
+    _launch_marker(main_checkout, "not a list")
+    worker_policy.write_launch_budget(LAUNCH_GUARD_SLUG, 5)
+    verdict = _worker_bash(monkeypatch, main_checkout, "echo hello")
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-needed-launch", verdict.reason
+    assert ".guard-rails.json" in verdict.reason
+    assert _launch_count() == 0
+
+
+def test_launch_two_counted_commands_in_one_line_are_refused(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_launch_state()
+    _launch_marker(main_checkout, [["x.py"]])
+    worker_policy.write_launch_budget(LAUNCH_GUARD_SLUG, 1)
+    verdict = _worker_bash(monkeypatch, main_checkout, "python3 x.py a; python3 x.py b")
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-launch-multiple", verdict.reason
+    assert _launch_count() == 0
