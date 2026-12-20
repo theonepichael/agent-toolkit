@@ -14,3 +14,11 @@ test("the suite runs attended by default, regardless of the ambient environment"
   expect(process.env.PI_AGENT_UNATTENDED).toBeUndefined();
   expect(process.env.PI_AGENT_UNATTENDED_RESTORED).toBeUndefined();
 });
+
+// A foreman worker's tab carries AGENT_TOOLKIT_WORKER(_ROOT); inherited, it
+// switches guard-rails into worker mode (fail closed, worker policy) and
+// fails the interactive-mode guard tests. Tests that need a worker set it.
+test("the suite runs outside a foreman worker session, regardless of the ambient environment", () => {
+  expect(process.env.AGENT_TOOLKIT_WORKER).toBeUndefined();
+  expect(process.env.AGENT_TOOLKIT_WORKER_ROOT).toBeUndefined();
+});

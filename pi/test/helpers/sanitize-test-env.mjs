@@ -28,3 +28,7 @@
  */
 delete process.env.PI_AGENT_UNATTENDED;
 delete process.env.PI_AGENT_UNATTENDED_RESTORED;
+// A foreman worker's tab markers switch guard-rails into worker mode; the
+// Python suite drops them the same way (test_bootstrap.scrub_worker_env).
+delete process.env.AGENT_TOOLKIT_WORKER;
+delete process.env.AGENT_TOOLKIT_WORKER_ROOT;
