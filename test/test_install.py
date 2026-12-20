@@ -7240,6 +7240,31 @@ def test_seed_agy_hooks_reports_a_toolkit_block_difference(home):
     assert "worktree-guard" in drift
 
 
+def test_reseed_agy_hooks_keeps_herdrs_block_and_refreshes_ours(home):
+    """herdr writes its own top-level block into the live agy copy; a reseed
+    must publish the toolkit's seed without deleting that block."""
+    script = _agy_hook_script(home)
+    herdr_block = {
+        "PreInvocation": [
+            {"command": f"bash '{script}' session", "timeout": 10, "type": "command"}
+        ]
+    }
+    live = agy_seed_document()
+    live["worktree-guard"]["PreToolUse"][0]["hooks"][0]["command"] = "python3 old.py"
+    live["herdr"] = herdr_block
+    dest = home / ".gemini" / "config" / "hooks.json"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(json.dumps(live, indent=2) + "\n")
+
+    ctx = make_ctx(home, harnesses=("agy",), reseed=True)
+    assert install.seed_agy_hooks(ctx)[1] == ""
+
+    reseeded = json.loads(dest.read_text())
+    assert reseeded["herdr"] == herdr_block
+    del reseeded["herdr"]
+    assert reseeded == agy_seed_document()
+
+
 def test_herdr_migration_leaves_a_foreign_symlink_alone(home):
     """The migration only ever replaces this repo's own link."""
     foreign = home / "other-tool" / "hooks.json"
