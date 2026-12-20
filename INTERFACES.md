@@ -1268,7 +1268,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--run` — the run whose fixed watch-state file to use
     - `--ack` — acknowledge NAME at SEQ before polling (repeatable)
     - `--ack-gone` — acknowledge a gone agent before polling (repeatable)
-    - `--ack-error` — acknowledge a reported Copilot turn failure before polling (repeatable; pass the report's error ack token verbatim)
+    - `--ack-error` — acknowledge a reported Copilot turn failure or worker guard error before polling (repeatable; pass the report's error ack token verbatim)
     - `--grace-s` — suppress idle reports for this long after first sight (default 60)
     - `--timeout-s` — exit 124 after this long with nothing to report (required)
     - `--poll-s` — seconds between polls (default 15)

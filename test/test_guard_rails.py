@@ -1290,5 +1290,20 @@ class LayoutErrorTests(unittest.TestCase):
         self.assertEqual(verdict.decision, "allow")
 
 
+class AuditRecordTests(unittest.TestCase):
+    def test_worker_fields_only_in_worker_rows(self) -> None:
+        with mock.patch.dict(os.environ, {"AGENT_TOOLKIT_WORKER": "atk-w1"}):
+            worker = guard_rails._audit_record("pi", "bash", "ls", "worker-guard-error", "deny")
+            worker2 = guard_rails._audit_record("pi", "bash", "ls", "worker-guard-error", "deny")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_TOOLKIT_WORKER", None)
+            interactive = guard_rails._audit_record("pi", "bash", "ls", "default-allow", "allow")
+        self.assertEqual(worker["worker"], "atk-w1")
+        self.assertRegex(worker["nonce"], r"^[0-9a-f]{32}$")
+        self.assertNotEqual(worker["nonce"], worker2["nonce"])
+        self.assertNotIn("worker", interactive)
+        self.assertNotIn("nonce", interactive)
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

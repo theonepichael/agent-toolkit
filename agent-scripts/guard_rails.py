@@ -139,7 +139,9 @@ Environment
 
 Every delivered verdict is also appended, best-effort, to a durable JSONL
 audit trail at ``~/.agent-toolkit/data/guard_rails_audit.jsonl`` (fields: ``ts``,
-``harness``, ``tool``, redacted ``target``, ``rule``, ``decision``). That
+``harness``, ``tool``, redacted ``target``, ``rule``, ``decision``; in a
+foreman worker session also ``worker``, the ``AGENT_TOOLKIT_WORKER`` slug, and
+a per-call ``nonce`` so two denies in one clock tick stay distinct). That
 write happens strictly after the verdict is on stdout and can never alter
 or suppress it.
 
@@ -227,7 +229,7 @@ def _audit_record(
 
     import cli_common  # noqa: PLC0415
 
-    return {
+    record: dict[str, object] = {
         "ts": datetime.now(UTC).isoformat(),
         "harness": harness,
         "tool": tool,
@@ -235,6 +237,15 @@ def _audit_record(
         "rule": rule,
         "decision": decision,
     }
+    # Read the marker directly: the fast path calls this helper before the
+    # heavy imports, and worker sessions never take that path anyway.
+    worker = os.environ.get(_WORKER_ENV, "").strip()
+    if worker:
+        from uuid import uuid4  # noqa: PLC0415
+
+        record["worker"] = worker
+        record["nonce"] = uuid4().hex
+    return record
 
 
 def _append_audit_record(record: dict[str, object]) -> None:

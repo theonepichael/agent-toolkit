@@ -7221,5 +7221,189 @@ class OutcomeStateTests(unittest.TestCase):
         self.assertIn("stale-line", out.getvalue())
 
 
+class WatchGuardErrorTests(unittest.TestCase):
+    """Guard denies come from a temp audit trail; herdr is faked at its edge."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.audit = self.root / "data" / "guard_rails_audit.jsonl"
+        self.audit.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger = self.root / "launch.jsonl"
+        self.state = self.root / "watch.json"
+        self.worker = "test-worker"
+        self._write_ledger()
+
+    def _write_ledger(self, *, agent: str = "atk-w1", slug: str | None = None) -> None:
+        record = {"ts": "2026-12-20T01:00:00+00:00", "kind": "worker",
+                  "agent": agent, "pane": "p1",
+                  "slug": self.worker if slug is None else slug}
+        self.ledger.write_text(json.dumps(record) + "\n", encoding="utf-8")
+
+    @staticmethod
+    def _working() -> dict[str, object]:
+        return {"name": "atk-w1", "agent_status": "working",
+                "state_change_seq": 5, "pane_id": "p1"}
+
+    def _row(self, *, rule: str = "worker-guard-error", worker: str | None = None,
+             nonce: str = "nonce-1", ts: str = "2026-12-20T01:10:00+00:00") -> str:
+        return json.dumps({"ts": ts, "harness": "pi", "tool": "bash", "target": "",
+                           "rule": rule, "decision": "deny",
+                           "worker": self.worker if worker is None else worker,
+                           "nonce": nonce})
+
+    def _append(self, line: str) -> None:
+        with self.audit.open("a", encoding="utf-8") as handle:
+            handle.write(line + "\n")
+
+    def run_watch(self, *args: str, on_poll: Callable[[int], None] | None = None,
+                  agents: tuple[str, ...] = ("atk-w1",), listing: object = None) -> tuple[int, str, str]:
+        real = herdr_queue_runner.agent_toolkit_paths.path_for
+
+        def path_for(domain: str) -> Path:
+            return self.audit if domain == "guard-rail-log" else real(domain)
+
+        fake = WatchFakeHerdr(listing or [[self._working()]], on_poll=on_poll)
+        with (mock.patch.object(herdr_queue_runner, "herdr", fake),
+              mock.patch.object(herdr_queue_runner.time, "sleep", lambda _s: None),
+              mock.patch.object(herdr_queue_runner, "launch_log_file", lambda: self.ledger),
+              mock.patch.object(herdr_queue_runner.agent_toolkit_paths, "path_for", path_for),
+              mock.patch.dict(os.environ, {"HERDR_ENV": "1"})):
+            sys.argv = ["herdr_queue_runner.py", "watch", *agents,
+                        "--state", str(self.state), "--timeout-s", "1", *args]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as exc:
+                return int(exc.code or 0), out.getvalue(), err.getvalue()
+        return 0, out.getvalue(), err.getvalue()
+
+    def test_guard_deny_reports_while_working_and_stays_until_acked(self) -> None:
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append(self._row()) if n == 1 else None)
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        entry = report["errors"]["atk-w1"]
+        self.assertEqual((entry["type"], entry["worker"]), ("worker-guard-error", self.worker))
+        self.assertTrue(entry["ack"].startswith("error:atk-w1:-:guard-"))
+        self.assertEqual(report["attention"]["atk-w1"]["status"], "failed")
+        code, out, _ = self.run_watch()
+        self.assertEqual(code, 0)
+        self.assertIn("atk-w1", json.loads(out)["errors"])
+        code, out, _ = self.run_watch("--ack-error", entry["ack"])
+        self.assertEqual(code, 124)
+        self.assertNotIn("errors", json.loads(out))
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append(self._row(nonce="n2")) if n == 1 else None)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["errors"]["atk-w1"]["worker"], self.worker)
+
+    def test_other_rules_and_workers_are_silent(self) -> None:
+        for row in (self._row(rule="default-allow"), self._row(worker="some-other-worker")):
+            with self.subTest(row=row):
+                self.state.unlink(missing_ok=True)
+                self.audit.write_text("", encoding="utf-8")
+                self._write_ledger()
+                code, out, _ = self.run_watch(on_poll=lambda n, row=row: self._append(row) if n == 1 else None)
+                self.assertEqual(code, 124)
+                self.assertNotIn("errors", json.loads(out))
+        # Positive control: a matching deny still reports.
+        self.state.unlink(missing_ok=True)
+        self.audit.write_text("", encoding="utf-8")
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append(self._row()) if n == 1 else None)
+        self.assertEqual(code, 0)
+        self.assertIn("atk-w1", json.loads(out)["errors"])
+
+    def test_rows_from_workers_outside_the_watch_are_not_stored(self) -> None:
+        self._write_ledger(agent="another-worker")
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append(self._row()) if n == 1 else None)
+        self.assertEqual(code, 124)
+        self._write_ledger()
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append(self._row(nonce="new")) if n == 1 else None)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["errors"]["atk-w1"]["worker"], self.worker)
+
+    def test_problem_ack_is_per_agent(self) -> None:
+        with self.ledger.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"ts": "2026-12-20T01:00:00+00:00",
+                                     "agent": "atk-w2", "pane": "p2",
+                                     "slug": "other-worker"}) + "\n")
+        listing = [[self._working(),
+                    {"name": "atk-w2", "agent_status": "working",
+                     "state_change_seq": 6, "pane_id": "p2"}]]
+        code, out, _ = self.run_watch(agents=("atk-w1", "atk-w2"), listing=listing,
+                                      on_poll=lambda n: self._append("{not json") if n == 1 else None)
+        self.assertEqual(code, 0)
+        entries = json.loads(out)["errors"]
+        self.assertEqual(set(entries), {"atk-w1", "atk-w2"})
+        self.assertNotEqual(entries["atk-w1"]["ack"], entries["atk-w2"]["ack"])
+        code, out, _ = self.run_watch("--ack-error", entries["atk-w1"]["ack"],
+                                      agents=("atk-w1", "atk-w2"), listing=listing)
+        self.assertEqual(code, 0)
+        self.assertEqual(set(json.loads(out)["errors"]), {"atk-w2"})
+
+    def test_deny_outranks_an_earlier_malformed_row(self) -> None:
+        def on_poll(n: int) -> None:
+            if n == 1:
+                self._append("{not json")
+                self._append(self._row(nonce="valid"))
+        code, out, _ = self.run_watch(on_poll=on_poll)
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["errors"]["atk-w1"]["type"], "worker-guard-error")
+        self.assertEqual(report["attention"]["atk-w1"]["status"], "failed")
+
+    def test_rows_older_than_the_launch_are_ignored_after_a_reset(self) -> None:
+        code, out, _ = self.run_watch()  # seed the cursor
+        self.assertEqual(code, 124)
+        old = self._row(nonce="old", ts="2026-12-19T01:10:00+00:00")
+        self.audit.unlink(missing_ok=True)
+        self.audit.write_text(old + "\n", encoding="utf-8")
+        code, out, _ = self.run_watch()
+        self.assertEqual(code, 124)
+        self.assertNotIn("errors", json.loads(out))
+        self.audit.unlink()
+        self.audit.write_text(old + "\n" + self._row(nonce="new") + "\n", encoding="utf-8")
+        code, out, _ = self.run_watch()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["errors"]["atk-w1"]["worker"], self.worker)
+
+    def test_non_object_audit_row_reports_a_problem(self) -> None:
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append("[]") if n == 1 else None)
+        self.assertEqual(code, 0)
+        entry = json.loads(out)["errors"]["atk-w1"]
+        self.assertIn("guard-audit-invalid-row@line:1", entry["problems"])
+
+    def test_corrupt_pending_problems_state_is_refused(self) -> None:
+        state = {
+            "agents": {}, "membership": [], "pending_gone": [],
+            "guard_pending": {"guard-x": {"agent": "atk-w1", "worker": "w",
+                                            "at": "t", "message": None,
+                                            "problems": [123]}},
+        }
+        with self.assertRaises(herdr_queue_runner.RefusedError):
+            herdr_queue_runner._validate_watch_state(state)
+
+    def test_unreadable_trail_is_a_reported_problem(self) -> None:
+        self.audit.mkdir()
+        code, out, _ = self.run_watch()
+        self.assertEqual(code, 0)
+        entry = json.loads(out)["errors"]["atk-w1"]
+        self.assertIsNone(entry["message"])
+        self.assertIn("guard-audit-unreadable", entry["problems"])
+
+    def test_malformed_row_problem_survives_a_reload_until_acked(self) -> None:
+        code, out, _ = self.run_watch(on_poll=lambda n: self._append("{not json") if n == 1 else None)
+        self.assertEqual(code, 0)
+        entry = json.loads(out)["errors"]["atk-w1"]
+        self.assertEqual(entry["problems"], ["guard-audit-unparseable@line:1"])
+        code, out, _ = self.run_watch()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["errors"]["atk-w1"]["problems"],
+                         ["guard-audit-unparseable@line:1"])
+        code, out, _ = self.run_watch("--ack-error", entry["ack"])
+        self.assertEqual(code, 124)
+        self.assertNotIn("errors", json.loads(out))
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

@@ -274,7 +274,8 @@ from its acked seq, plus any member that has gone from the listing, and exits
 re-reports the same event. Exit 124 means timeout with nothing to report. The
 limitation to know: it reports current state only, so a transient block that
 resolved before a poll is not reported — for a settle you cannot afford to
-miss, lower `--poll-s`.
+miss, lower `--poll-s`. Worker guard errors are the exception: an un-acked deny
+keeps reporting until acked even after the pane recovers.
 
 Exit `2` is a refusal, not a settle: stderr names every agent whose record
 could not be read (an agy worker's conversation database, for example), and
@@ -320,6 +321,19 @@ Copilot workers left running. Record "copilot quota: pi for the
 rest of this run" and the item under the handoff file's operator decisions,
 with the error's `type` and message verbatim. Done when the pi worker is
 watched and the decision is recorded.
+
+### Worker guard errors
+
+A guard-denied worker keeps retrying while its pane says `working`, so the
+report is the signal: `attention.<name>.status` is `failed` and
+`errors.<name>` carries the `worker-guard-error` entry. The deny reason is in
+the worker's own session or pane; read that, fix the guard failure or relaunch
+per step 5, then ack with
+`--ack-error <that entry's ack>` only after acting. Reporting never
+acknowledges: an un-acked deny re-reports on later runs, and a new deny
+reports after an ack. `"message": null` with a `problems` list means the
+audit trail could not be read — inspect it; do not assume the worker is fine.
+Done when the failure is resolved or the worker is relaunched and acked.
 
 ### Spend and call caps
 

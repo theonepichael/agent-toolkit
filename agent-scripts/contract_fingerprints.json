@@ -395,7 +395,7 @@
     "arg run-remove slug: (nargs: +)",
     "arg run-status --run: (required)",
     "arg watch --ack-cost: \u2014 acknowledge a cost/call/elapsed/planning alert by the 'ack' token its report printed (repeatable; needs the cap or flag that produced it)",
-    "arg watch --ack-error: \u2014 acknowledge a reported Copilot turn failure before polling (repeatable; pass the report's error ack token verbatim)",
+    "arg watch --ack-error: \u2014 acknowledge a reported Copilot turn failure or worker guard error before polling (repeatable; pass the report's error ack token verbatim)",
     "arg watch --ack-gone: \u2014 acknowledge a gone agent before polling (repeatable)",
     "arg watch --ack: \u2014 acknowledge NAME at SEQ before polling (repeatable)",
     "arg watch --aic-cap-agent: \u2014 alert when a watched Copilot agent's session spend reaches AIC",

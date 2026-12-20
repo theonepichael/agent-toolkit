@@ -89,6 +89,20 @@ clears the error by itself. A reading problem is not acked as a confirmed
 failure. The session id comes from live agent metadata only (never the launch
 ledger, whose newest row for a reused pane can name an older session).
 
+A worker's fail-closed guard deny is read from the audit JSONL: a
+``worker-guard-error`` row whose ``worker`` matches a watched member's launch
+ledger slug reports ``attention.<name>.status`` ``failed`` even while the pane
+says ``working``, with an ``errors`` entry acked through ``--ack-error``.
+Reports carry the worker slug; names are resolved from the ledger at report
+time. Rows older than that launch are ignored; a fresh cursor starts at EOF
+and reads only the new tail, so a 21 MB shared log is not rescanned every
+poll. Reporting never acknowledges: un-acked events are kept in watch state
+and re-reported until acked, and a later deny reports again. One ``errors``
+entry per agent: a guard deny replaces any Copilot entry, a guard problem
+only fills an empty slot, and the oldest of several wins. An unreadable or
+unparseable trail is a ``problems`` entry, not no errors; an absent trail is
+empty.
+
 AIC caps likewise fail closed when Copilot's event vocabulary drifts: an
 active session with a renamed usage record reports ``unmeasured`` with
 ``unrecognised-usage@line:N`` in ``problems``, and one with assistant activity
@@ -1093,6 +1107,7 @@ def parse_agent_status(listing: dict[str, object], name: str) -> str | None:
 # ── foreman `watch` ─────────────────────────────────────────────────────────
 
 WATCH_ATTENTION_STATUSES = ("blocked", "done", "idle")
+_GUARD_RULE = "worker-guard-error"
 WATCH_DEFAULT_GRACE_S = 60
 WATCH_DEFAULT_POLL_S = 15
 WATCH_TIMEOUT_EXIT = 124
@@ -1588,11 +1603,47 @@ def _validate_watch_state(state: object) -> dict[str, object]:
             "corrupt watch state: 'pending_gone' is not a list of strings",
             state=QueueState.STORE_UNREADABLE,
         )
+    guard = {
+        key: state[key]
+        for key in ("guard_audit", "guard_pending")
+        if state.get(key) is not None
+    }
+    audit = guard.get("guard_audit")
+    if audit is not None and not (
+        isinstance(audit, dict)
+        and type(audit.get("offset")) is int
+        and audit["offset"] >= 0
+        and isinstance(audit.get("file_id"), str)
+    ):
+        raise RefusedError(
+            "corrupt watch state: invalid guard_audit",
+            state=QueueState.STORE_UNREADABLE,
+        )
+    pending = guard.get("guard_pending")
+    if pending is not None and (
+        not isinstance(pending, dict)
+        or any(
+            not isinstance(key, str)
+            or not re.fullmatch(r"guard-[0-9a-f]{16}", key)
+            or not isinstance(e, dict)
+            or not isinstance(e.get("worker"), str)
+            or not isinstance(e.get("at"), str)
+            or not (e.get("message") is None or isinstance(e.get("message"), str))
+            or not isinstance(e.get("problems", []), list)
+            or not all(isinstance(p, str) for p in e.get("problems", []))
+            for key, e in pending.items()
+        )
+    ):
+        raise RefusedError(
+            "corrupt watch state: invalid guard_pending",
+            state=QueueState.STORE_UNREADABLE,
+        )
     validated: dict[str, object] = {
         "agents": agents,
         "membership": list(membership),
         "pending_gone": list(pending_gone),
     }
+    validated.update(guard)
     if "cost_acks" in state:
         validated["cost_acks"] = _validate_cost_acks(state["cost_acks"])
     return validated
@@ -2181,6 +2232,145 @@ def _copilot_error_entry(
     return entry
 
 
+def _guard_identity(row: dict[str, object], worker: str) -> str:
+    """Ack identity for one deny: the nonce keeps same-tick calls distinct."""
+    unique = row.get("nonce") or row.get("ts", "")
+    return "guard-" + _short_hash(f"{worker}|{row.get('rule', '')}|{unique}")
+
+
+def _guard_problem_identity(name: str, at: str) -> str:
+    """One problem incident per agent, so one ack cannot hide another's."""
+    return "guard-" + _short_hash(f"problem|{name}|{at}")
+
+
+def _guard_sort_key(at: object) -> float:
+    """Comparable time across the two writers' ISO timestamp spellings."""
+    parsed = cli_common.parse_utc_timestamp(at)
+    return parsed.timestamp() if parsed is not None else 0.0
+
+
+def _after_launch(row_ts: object, launch_ts: object) -> bool:
+    """Whether a deny row belongs to the worker's current launch."""
+    row_at = cli_common.parse_utc_timestamp(row_ts)
+    launch_at = cli_common.parse_utc_timestamp(launch_ts)
+    return row_at is None or launch_at is None or row_at >= launch_at
+
+
+def _init_watch_guard_cursor(state: dict[str, object]) -> None:
+    """Start at the audit file's current end; history is not a current deny."""
+    if "guard_audit" in state:
+        return
+    try:
+        path = agent_toolkit_paths.path_for("guard-rail-log")
+        stat = path.stat()
+    except (agent_toolkit_paths.LayoutError, OSError):
+        state["guard_audit"] = {"offset": 0, "file_id": ""}
+        return
+    state["guard_audit"] = {
+        "offset": stat.st_size,
+        "file_id": f"{stat.st_dev}:{stat.st_ino}",
+    }
+
+
+def _watch_guard_errors(
+    state: dict[str, object],
+    by_name: dict[str, dict[str, object]],
+    targets: set[str],
+) -> dict[str, str]:
+    """Read only the new audit tail; return the members' slug -> name map.
+
+    Pending entries hold a worker slug, never an agent name; names are resolved
+    at report time so a worker left out of one re-arm keeps its deny.
+    """
+    pending = state.setdefault("guard_pending", {})
+
+    def add_problem(token: str) -> None:
+        at = _watch_now().isoformat()
+        for name in sorted(set(members.values()) | (set(by_name) & targets)):
+            if any(
+                isinstance(e, dict)
+                and e.get("worker") == reverse.get(name, "")
+                and e.get("message") is None
+                and e.get("problems") == [token]
+                for e in pending.values()
+            ):
+                continue
+            pending[_guard_problem_identity(name, at)] = {
+                "worker": reverse.get(name, ""),
+                "message": None,
+                "at": at,
+                "problems": [token],
+            }
+
+    members: dict[str, str] = {}
+    launches: dict[str, str] = {}
+    for name in state["membership"]:
+        if name not in by_name:
+            continue
+        pane = by_name[name].get("pane_id")
+        try:
+            record = _ledger_record(str(pane)) if pane else None
+        except agent_toolkit_paths.LayoutError:
+            record = None
+        if record is None or record.get("agent") != name:
+            continue
+        slug, ts = record.get("slug"), record.get("ts")
+        if isinstance(slug, str) and slug and isinstance(ts, str):
+            members[slug] = name
+            launches[slug] = ts
+    reverse = {name: slug for slug, name in members.items()}
+
+    try:
+        path = agent_toolkit_paths.path_for("guard-rail-log")
+        stat = path.stat()
+    except FileNotFoundError:
+        return members  # best-effort appends mean an absent trail is empty
+    except (agent_toolkit_paths.LayoutError, OSError):
+        add_problem("guard-audit-unreadable")
+        return members
+
+    cursor = state["guard_audit"]
+    file_id = f"{stat.st_dev}:{stat.st_ino}"
+    if cursor.get("file_id") != file_id or int(cursor["offset"]) > stat.st_size:
+        cursor.update(offset=0, file_id=file_id)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(int(cursor["offset"]))
+            tail = handle.read()
+    except OSError:
+        add_problem("guard-audit-unreadable")
+        return members
+
+    lines = tail.split(b"\n")
+    # The last element is either the empty string after a terminating newline
+    # or an incomplete append; neither is a complete row to consume.
+    lines.pop()
+    for index, raw in enumerate(lines, 1):
+        cursor["offset"] = int(cursor["offset"]) + len(raw) + 1
+        try:
+            row = json.loads(raw)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            add_problem(f"guard-audit-unparseable@line:{index}")
+            continue
+        if not isinstance(row, dict):
+            add_problem(f"guard-audit-invalid-row@line:{index}")
+            continue
+        if row.get("rule") != _GUARD_RULE:
+            continue
+        worker, ts = row.get("worker"), row.get("ts")
+        if not (isinstance(worker, str) and worker and isinstance(ts, str) and ts):
+            add_problem(f"guard-audit-invalid-row@line:{index}")
+            continue
+        if worker not in members or not _after_launch(ts, launches[worker]):
+            continue  # another watch's worker, or history before this launch
+        pending[_guard_identity(row, worker)] = {
+            "worker": worker,
+            "message": "worker guard error",
+            "at": ts,
+        }
+    return members
+
+
 def _copilot_error_ack_covers(
     ack: object, session_id: str | None, failure: CopilotTurnError
 ) -> bool:
@@ -2648,7 +2838,7 @@ def _measure_agy_caps(
 
 _ERROR_ACK_SESSION = re.compile(r"[0-9a-f]{16}|-")
 """Shapes ``_session_hash`` prints for an ``--ack-error`` token."""
-_ERROR_ACK_IDENTITY = re.compile(r"[0-9a-f]{16}|unreadable")
+_ERROR_ACK_IDENTITY = re.compile(r"[0-9a-f]{16}|unreadable|guard-[0-9a-f]{16}")
 """Shapes a reported turn-failure identity takes (``_short_hash`` or a problem)."""
 
 
@@ -2689,6 +2879,11 @@ def _apply_error_acks(args: argparse.Namespace, state: dict[str, object]) -> Non
     now_ts = _watch_now().timestamp()
     for token in args.ack_error:
         name, ack = _parse_error_token(token)
+        identity = str(ack.get("identity", ""))
+        if identity.startswith("guard-"):
+            # The cursor never re-reads a consumed row: no memory beyond it.
+            state.setdefault("guard_pending", {}).pop(identity, None)
+            continue
         rec = state["agents"].setdefault(
             name, {"acked_seq": 0, "first_seen_at": now_ts, "ever_working": False}
         )
@@ -2892,6 +3087,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
     with _watch_lock(state_path):
         state = _load_watch_state(state_path)
         now = time.time()
+        _init_watch_guard_cursor(state)
 
         # Acknowledgements are applied before any poll, so a crash after a
         # report but before the foreman acts re-reports the same event.
@@ -3029,12 +3225,57 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 name: _copilot_error_entry(name, session_id, failure)
                 for name, (session_id, failure) in failures.items()
             }
+            members = _watch_guard_errors(state, by_name, targets)
+            guard_entries: dict[str, tuple[int, dict[str, object]]] = {}
+            for identity, entry in state.get("guard_pending", {}).items():
+                if not isinstance(entry, dict):
+                    continue
+                worker = entry.get("worker")
+                if worker == "":
+                    names = sorted(present & targets)  # a trail problem
+                elif isinstance(worker, str) and worker in members:
+                    names = [members[worker]]
+                else:
+                    continue
+                rank = 2 if entry.get("message") is not None else 1
+                for name in names:
+                    if name not in (present & targets):
+                        continue
+                    prior = guard_entries.get(name)
+                    if prior is not None and (
+                        prior[0] > rank
+                        or (
+                            prior[0] == rank
+                            and _guard_sort_key(prior[1].get("at"))
+                            <= _guard_sort_key(entry.get("at"))
+                        )
+                    ):
+                        continue
+                    printed: dict[str, object] = {
+                        "message": entry.get("message"),
+                        "type": _GUARD_RULE,
+                        "at": entry.get("at"),
+                        "worker": worker,
+                        "ack": _copilot_error_token(name, None, identity),
+                    }
+                    if isinstance(entry.get("problems"), list):
+                        printed["problems"] = entry["problems"]
+                    guard_entries[name] = (rank, printed)
+            for name, (rank, printed) in guard_entries.items():
+                if name not in errors or rank == 2:
+                    errors[name] = printed
 
             attention: dict[str, dict[str, object]] = {}
             refusals: dict[str, str] = {}
             for name in sorted(present & targets):
                 rec = by_name[name]
                 agent = state["agents"][name]
+                if (
+                    name in guard_entries
+                    and guard_entries[name][1]["message"] is not None
+                ):
+                    attention[name] = {"status": "failed", "seq": rec["seq"]}
+                    continue
                 if name in failures and failures[name][1].confirmed:
                     # A read failure outranks the pane status: that is the whole
                     # point (herdr calls the pane done/idle after the error), and
@@ -7469,8 +7710,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--ack-error",
         action="append",
         metavar="TOKEN",
-        help="acknowledge a reported Copilot turn failure before polling "
-        "(repeatable; pass the report's error ack token verbatim)",
+        help="acknowledge a reported Copilot turn failure or worker guard "
+        "error before polling (repeatable; pass the report's error ack token "
+        "verbatim)",
     )
     watch.add_argument(
         "--grace-s",

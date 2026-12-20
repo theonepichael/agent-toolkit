@@ -1,4 +1,5 @@
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "./helpers/tap";
 import guardRailsExtension, {
@@ -455,6 +456,9 @@ describe("bash handler delegates to the shared guard", () => {
 
   test("a worker session fails closed when the shared guard cannot answer", async () => {
     const saved = process.env.AGENT_TOOLKIT_WORKER;
+    const savedToolkit = process.env.AGENT_TOOLKIT_HOME;
+    const auditRoot = mkdtempSync(join(tmpdir(), "atk-pi-noverdict-"));
+    process.env.AGENT_TOOLKIT_HOME = auditRoot;
     const noAnswers = [
       { code: 1, stdout: "", stderr: "Traceback" },
       { code: 0, stdout: "{}", stderr: "" },
@@ -486,11 +490,17 @@ describe("bash handler delegates to the shared guard", () => {
     } finally {
       if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
       else process.env.AGENT_TOOLKIT_WORKER = saved;
+      if (savedToolkit === undefined) delete process.env.AGENT_TOOLKIT_HOME;
+      else process.env.AGENT_TOOLKIT_HOME = savedToolkit;
+      rmSync(auditRoot, { recursive: true, force: true });
     }
   });
 
   test("a worker session fails closed when the shared guard call throws", async () => {
     const saved = process.env.AGENT_TOOLKIT_WORKER;
+    const savedToolkit = process.env.AGENT_TOOLKIT_HOME;
+    const auditRoot = mkdtempSync(join(tmpdir(), "atk-pi-noverdict-"));
+    process.env.AGENT_TOOLKIT_HOME = auditRoot;
     process.env.AGENT_TOOLKIT_WORKER = "atk-toy-item";
     try {
       const listeners = new Map<string, ((...args: any[]) => any)[]>();
@@ -514,7 +524,73 @@ describe("bash handler delegates to the shared guard", () => {
     } finally {
       if (saved === undefined) delete process.env.AGENT_TOOLKIT_WORKER;
       else process.env.AGENT_TOOLKIT_WORKER = saved;
+      if (savedToolkit === undefined) delete process.env.AGENT_TOOLKIT_HOME;
+      else process.env.AGENT_TOOLKIT_HOME = savedToolkit;
+      rmSync(auditRoot, { recursive: true, force: true });
     }
+  });
+
+  function withAuditRoot(fn: (log: string) => Promise<void>): Promise<void> {
+    const root = mkdtempSync(join(tmpdir(), "atk-pi-guard-audit-"));
+    const saved = {
+      HOME: process.env.HOME,
+      AGENT_TOOLKIT_HOME: process.env.AGENT_TOOLKIT_HOME,
+      AGENT_TOOLKIT_WORKER: process.env.AGENT_TOOLKIT_WORKER,
+    };
+    process.env.HOME = root;
+    process.env.AGENT_TOOLKIT_HOME = root;
+    return fn(join(root, "data", "guard_rails_audit.jsonl")).finally(() => {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      rmSync(root, { recursive: true, force: true });
+    });
+  }
+
+  const invoke = (handler: any) =>
+    handler({ toolName: "bash", input: { command: "ls" } }, { hasUI: false, cwd: "/repo" });
+
+  test("a worker's no-verdict deny appends a guard-error audit row", async () => {
+    await withAuditRoot(async (log) => {
+      process.env.AGENT_TOOLKIT_WORKER = "atk-w1";
+      const { handler, setResponse } = loadBashHandler();
+      setResponse({ code: 0, stdout: "{}", stderr: "" });
+      expect((await invoke(handler))?.block).toBe(true);
+      expect(existsSync(log)).toBe(true);
+      const row = JSON.parse(readFileSync(log, "utf8").trim());
+      expect([row.rule, row.worker, row.harness, row.decision, row.target]).toEqual([
+        "worker-guard-error",
+        "atk-w1",
+        "pi",
+        "deny",
+        "",
+      ]);
+      expect(row.nonce).toMatch(/^[0-9a-f]{32}$/);
+    });
+  });
+
+  test("no audit row for interactive sessions or a usable stdout verdict", async () => {
+    await withAuditRoot(async (log) => {
+      // Positive control: one real worker deny writes exactly one row.
+      process.env.AGENT_TOOLKIT_WORKER = "atk-w1";
+      const baseline = loadBashHandler();
+      baseline.setResponse({ code: 0, stdout: "{}", stderr: "" });
+      await invoke(baseline.handler);
+      const lineCount = () =>
+        existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").length : 0;
+      expect(lineCount()).toBe(1);
+      delete process.env.AGENT_TOOLKIT_WORKER;
+      const interactive = loadBashHandler();
+      interactive.setResponse({ code: 0, stdout: "{}", stderr: "" });
+      await invoke(interactive.handler);
+      expect(lineCount()).toBe(1);
+      process.env.AGENT_TOOLKIT_WORKER = "atk-w1";
+      const usable = loadBashHandler();
+      usable.setResponse({ code: 1, stdout: JSON.stringify({ decision: "deny" }), stderr: "" });
+      await invoke(usable.handler);
+      expect(lineCount()).toBe(1);
+    });
   });
 });
 

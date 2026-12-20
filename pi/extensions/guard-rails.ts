@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -45,16 +47,58 @@ export function isWorkerSession(): boolean {
   return (process.env.AGENT_TOOLKIT_WORKER ?? "").trim() !== "";
 }
 
+/** Mirror guard_rails.py's worker row, best effort; empty target is never read. */
+function auditNoVerdict(): void {
+  const worker = (process.env.AGENT_TOOLKIT_WORKER ?? "").trim();
+  if (!worker) return;
+  const override = process.env.AGENT_TOOLKIT_HOME;
+  if (override !== undefined && !path.isAbsolute(override)) return;
+  const log = path.join(
+    override || path.join(homedir(), ".agent-toolkit"),
+    "data",
+    "guard_rails_audit.jsonl",
+  );
+  const row = {
+    ts: new Date().toISOString(),
+    harness: "pi",
+    tool: "",
+    target: "",
+    rule: "worker-guard-error",
+    decision: "deny",
+    worker,
+    nonce: randomUUID().replace(/-/g, ""),
+  };
+  try {
+    mkdirSync(path.dirname(log), { recursive: true });
+    appendFileSync(log, `${JSON.stringify(row)}\n`);
+  } catch {
+    // Telemetry never changes the deny already on its way to the harness.
+  }
+}
+
 /**
- * What a shared guard call that produced no verdict resolves to: null (allow)
- * in an interactive session, a deny in a worker session.
+ * A worker with no verdict fails closed; `audit` is false when Python already
+ * emitted a usable verdict, so one call is not reported twice.
  */
-function noVerdict(why: string): SharedVerdict | null {
+function noVerdict(why: string, audit = true): SharedVerdict | null {
   if (!isWorkerSession()) return null;
+  if (audit) auditNoVerdict();
   return {
     decision: "deny",
     reason: `guard-rails could not decide (${why}); a worker session fails closed. Report this to the foreman.`,
   };
+}
+
+function parseVerdict(stdout: string): SharedVerdict | null {
+  try {
+    const parsed = JSON.parse(stdout) as Partial<SharedVerdict> | null;
+    const decision = parsed?.decision;
+    return decision === "allow" || decision === "deny" || decision === "warn"
+      ? (parsed as SharedVerdict)
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Read-only view of the gate, so a caller (or a test) can confirm its state. */
@@ -222,13 +266,12 @@ async function runSharedGuard(pi: ExtensionAPI, flags: string[]): Promise<Shared
       [`${process.env.HOME}/.agent-toolkit/scripts/guard_rails.py`, "--harness", "pi", ...flags],
       { timeout: 5000 },
     );
-    if (result.code !== 0) return noVerdict(`guard exited ${result.code}`);
-    const verdict = JSON.parse(result.stdout) as Partial<SharedVerdict> | null;
-    const decision = verdict?.decision;
-    if (decision !== "allow" && decision !== "deny" && decision !== "warn") {
-      return noVerdict("guard returned no decision");
+    if (result.code !== 0) {
+      return noVerdict(`guard exited ${result.code}`, parseVerdict(result.stdout) === null);
     }
-    return verdict as SharedVerdict;
+    const verdict = parseVerdict(result.stdout);
+    if (verdict === null) return noVerdict("guard returned no decision");
+    return verdict;
   } catch (err) {
     // Fail open in an interactive session: a guard that cannot answer must
     // not block the loop. A worker session fails closed instead.
