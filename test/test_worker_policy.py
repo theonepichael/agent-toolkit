@@ -967,6 +967,9 @@ class GrantTests(unittest.TestCase):
                 side_effect=AssertionError("grant read the ledger"),
             ),
             mock.patch.object(sys, "stdout", out),
+            mock.patch.object(
+                herdr_queue_runner, "_check_frozen_staged", create=True
+            ),
         ):
             try:
                 herdr_queue_runner.cmd_grant(args)
@@ -1022,6 +1025,9 @@ class GrantTests(unittest.TestCase):
                 return_value={"status": "working", "pane": "w:p1"},
             ),
             mock.patch.object(sys, "stdout", io.StringIO()),
+            mock.patch.object(
+                herdr_queue_runner, "_check_frozen_staged", create=True
+            ),
         ):
             herdr_queue_runner.cmd_grant(
                 mock.Mock(
@@ -1042,6 +1048,33 @@ class GrantTests(unittest.TestCase):
                 self.assertFalse(
                     (worker_policy.approvals_dir(SLUG) / "commit.json").exists()
                 )
+
+
+class FrozenPolicyTests(unittest.TestCase):
+    def test_repo_relative_globs_match_only_frozen_paths(self) -> None:
+        declaration = worker_policy.parse_frozen_files({"frozen_files": ["docs/spec/*.md"]})
+        self.assertTrue(worker_policy.frozen_match("docs/spec/a.md", declaration))
+        self.assertFalse(worker_policy.frozen_match("docs/spec/a.py", declaration))
+        self.assertTrue(worker_policy.frozen_match(".guard-rails.json", declaration))
+
+    def test_absent_valid_empty_and_malformed_are_distinct(self) -> None:
+        self.assertFalse(worker_policy.parse_frozen_files({}).declared)
+        empty = worker_policy.parse_frozen_files({"frozen_files": []})
+        self.assertTrue(empty.declared)
+        self.assertFalse(empty.problem)
+        for value in ("docs/*.md", [""], ["../secret"], ["/abs/path"], [3]):
+            parsed = worker_policy.parse_frozen_files({"frozen_files": value})
+            self.assertTrue(parsed.problem and worker_policy.frozen_match("src/x.py", parsed))
+
+    def test_a_frozen_write_is_approval_tier_and_names_the_path(self) -> None:
+        declaration = worker_policy.parse_frozen_files({"frozen_files": ["docs/spec/*.md"]})
+        hit = worker_policy.classify_frozen_write("docs/spec/a.md", declaration)
+        self.assertIsNotNone(hit)
+        self.assertEqual((hit.tier, hit.rule), ("approval", "frozen-edit"))
+        self.assertIn("docs/spec/a.md", hit.reason)
+        self.assertIsNone(worker_policy.classify_frozen_write("src/x.py", declaration))
+        malformed = worker_policy.parse_frozen_files({"frozen_files": "bad"})
+        self.assertIn(".guard-rails.json", worker_policy.classify_frozen_write("src/x.py", malformed).reason)
 
 
 if __name__ == "__main__":

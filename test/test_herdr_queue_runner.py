@@ -4522,5 +4522,123 @@ class WorkerCredentialTests(unittest.TestCase):
         self.assertIn("askpass", marks.read_text())
 
 
+@pytest.mark.allow_real_subprocess
+class FrozenGrantTests(unittest.TestCase):
+    """grant's frozen check against real temp git repos; herdr is faked."""
+
+    AGENT, PANE, SLUG = "atk-frozen-worker", "w:p1", "atk-frozen-item"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = Path(self.tmp.name) / "worktree"
+        self.worktree.mkdir()
+        for args in (("init", "-q", "-b", "main", "."), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t")):
+            self._git(*args)
+        (self.worktree / "src.py").write_text("pass\n", encoding="utf-8")
+        self._git("add", "src.py")
+        self._git("commit", "-q", "-m", "init")
+        approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
+        self.addCleanup(lambda: shutil.rmtree(approvals, ignore_errors=True))
+        record = {"agent": self.AGENT, "pane": self.PANE, "slug": self.SLUG, "cwd": str(self.worktree)}
+        for target, name, value in (
+            (herdr_queue_runner, "require_herdr_env", None),
+            (herdr_queue_runner, "herdr", {}),
+            (herdr_queue_runner, "parse_agent_get", {"status": "working", "pane": self.PANE}),
+            (herdr_queue_runner, "resolve_backlog_item", {"id": self.SLUG}),
+            (worker_policy, "read_launch_record", record),
+        ):
+            patcher = mock.patch.object(target, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _git(self, *args: str) -> str:
+        result = subprocess.run(["git", *args], cwd=self.worktree, capture_output=True, text=True, check=True)
+        return result.stdout.strip()
+
+    def _commit_declaration(self, value: object) -> None:
+        (self.worktree / ".guard-rails.json").write_text(json.dumps({"frozen_files": value}), encoding="utf-8")
+        self._git("add", ".guard-rails.json")
+        self._git("commit", "-q", "-m", "declare frozen")
+
+    def _stage_shell_edit(self, path: str) -> None:
+        # No write tool: grant must judge the index, not how the edit happened.
+        target = self.worktree / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("changed by shell\n", encoding="utf-8")
+        self._git("add", "--", path)
+
+    def _grant(self, reviewed: bool = False, worktree: Path | None = None) -> tuple[int, dict[str, object]]:
+        args = mock.Mock(agent=self.AGENT, expect_pane=self.PANE, approval_class="commit", worktree=str(worktree or self.worktree), frozen_reviewed=reviewed)
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdout", out):
+            try:
+                herdr_queue_runner.cmd_grant(args)
+                code = 0
+            except herdr_queue_runner.failure_contract.DeclaredResult as exc:
+                code = exc.code
+        raw = out.getvalue()
+        return code, json.loads(raw) if raw.strip().startswith("{") else {}
+
+    def _approval_path(self) -> Path:
+        return worker_policy.approvals_dir(self.SLUG) / "commit.json"
+
+    def test_a_staged_frozen_shell_edit_is_refused_and_named(self) -> None:
+        self._commit_declaration(["docs/*.md"])
+        self._stage_shell_edit("docs/spec.md")
+        code, outcome = self._grant()
+        self.assertEqual((code, outcome["state"]), (3, "frozen-files"))
+        self.assertEqual(outcome["result"], "needs_manual")
+        self.assertIn("docs/spec.md", outcome["reason"])
+        self.assertFalse(self._approval_path().exists())
+
+    def test_reviewed_and_undeclared_grants_pass(self) -> None:
+        self._stage_shell_edit("docs/spec.md")
+        code, outcome = self._grant()
+        self.assertEqual((code, outcome["state"]), (0, "granted"))
+        self._approval_path().unlink()
+        self._commit_declaration(["docs/*.md"])
+        code, outcome = self._grant(reviewed=True)
+        self.assertEqual((code, outcome["state"]), (0, "granted"))
+        self.assertTrue(self._approval_path().exists())
+
+    def test_a_worktree_copy_cannot_unfreeze_the_committed_declaration(self) -> None:
+        self._commit_declaration(["docs/*.md"])
+        self._stage_shell_edit("docs/spec.md")
+        (self.worktree / ".guard-rails.json").unlink()
+        code, outcome = self._grant()
+        self.assertEqual((code, outcome["state"]), (3, "frozen-files"))
+        self.assertFalse(self._approval_path().exists())
+
+    def test_a_malformed_committed_declaration_is_refused(self) -> None:
+        for value in ("docs/*.md", None):
+            with self.subTest(value=value):
+                self._commit_declaration(value)
+                code, outcome = self._grant(reviewed=True)
+                self.assertEqual((code, outcome["state"]), (3, "frozen-files"))
+                self.assertIn(".guard-rails.json", outcome["reason"])
+                self.assertFalse(self._approval_path().exists())
+
+    def test_without_a_declaration_grant_is_unchanged(self) -> None:
+        self._stage_shell_edit("docs/spec.md")
+        code, outcome = self._grant()
+        self.assertEqual((code, outcome["state"]), (0, "granted"))
+        self.assertTrue(self._approval_path().exists())
+
+    def test_an_unusable_worktree_is_refused_before_any_grant(self) -> None:
+        self._commit_declaration(["docs/*.md"])
+        code, _outcome = self._grant(worktree=self.worktree / "missing")
+        self.assertEqual(code, 2)
+        code, _outcome = self._grant(worktree=self.worktree / "src.py")
+        self.assertEqual(code, 2)
+        os.environ["GIT_DIR"] = str(self.worktree / ".git")
+        self.addCleanup(os.environ.pop, "GIT_DIR", None)
+        with mock.patch.object(herdr_queue_runner.cli_common, "run_git", return_value=None):
+            code, _outcome = self._grant()
+        self.assertEqual(code, 2)
+        self.assertFalse(self._approval_path().exists())
+
+
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

@@ -18,7 +18,10 @@ only when the marker is set, consults this module:
   state, the verifier token directory), by write or by any Bash command naming
   them.
 * **Approval** (one foreman approval each): ``git commit`` (class ``commit``),
-  a dependency install (class ``dependency``: ``uv add``, ``uv pip install``,
+  a write to a file declared frozen in the repository's ``.guard-rails.json``
+  or to the declaration itself (class ``frozen-edit``; see
+  :func:`parse_frozen_files`), a dependency install (class ``dependency``:
+  ``uv add``, ``uv pip install``,
   ``pip install``, ``npm``/``bun``/``pnpm``/``yarn`` adding a named package;
   ``uv sync``, ``npm ci`` and a bare ``npm install`` restore from the lockfile
   and stay allowed), and a write-tool write outside the worker's repository,
@@ -59,6 +62,7 @@ Standard library only; no CLI. Imported by ``guard_rails.py`` (consumer) and
 ``herdr_queue_runner.py`` (writer), so the record format lives in one place.
 """
 
+import fnmatch
 import json
 import os
 import re
@@ -80,7 +84,7 @@ TOOLKIT_DATA = "writer"
 WORKER_ENV = "AGENT_TOOLKIT_WORKER"
 WORKER_ROOT_ENV = "AGENT_TOOLKIT_WORKER_ROOT"
 
-APPROVAL_CLASSES = ("commit", "dependency", "outside-write")
+APPROVAL_CLASSES = ("commit", "dependency", "outside-write", "frozen-edit")
 APPROVAL_TTL_S = 30 * 60
 """How long a granted approval waits to be used before it is refused."""
 
@@ -685,6 +689,54 @@ def _own_decisions_artifact(target: Path, slug: str) -> bool:
     ):
         return False  # a corrupt or unreadable store keeps the approval
     return True
+
+
+@dataclass(frozen=True)
+class FrozenFiles:
+    """Declared patterns; ``problem`` means present but malformed."""
+
+    declared: bool
+    patterns: tuple[str, ...] = ()
+    problem: str = ""
+
+
+def parse_frozen_files(data: object) -> FrozenFiles:
+    """Validate the ``frozen_files`` key of a parsed marker body."""
+    if not isinstance(data, dict) or "frozen_files" not in data:
+        return FrozenFiles(False)
+    raw = data["frozen_files"]
+    if not isinstance(raw, list):
+        return FrozenFiles(True, problem="not a list")
+    patterns: list[str] = []
+    for value in raw:
+        if not isinstance(value, str) or not value:
+            return FrozenFiles(True, problem="empty or non-string pattern")
+        if os.path.isabs(value) or ".." in value.split("/"):
+            return FrozenFiles(True, problem="absolute or escaping pattern")
+        patterns.append(value)
+    return FrozenFiles(True, tuple(patterns))
+
+
+def frozen_match(relative_path: str, declaration: FrozenFiles) -> bool:
+    """Whether a repo-relative path is frozen (any write if malformed)."""
+    if declaration.problem:
+        return True
+    return relative_path == ".guard-rails.json" or any(
+        fnmatch.fnmatchcase(relative_path, p) for p in declaration.patterns
+    )
+
+
+def classify_frozen_write(relative_path: str, declaration: FrozenFiles) -> Match | None:
+    """The approval hit for a frozen write; ``relative_path`` is repo-relative."""
+    if not declaration.declared or not frozen_match(relative_path, declaration):
+        return None
+    if declaration.problem:
+        return _approval(
+            "frozen-edit",
+            f"A write in a repo with a malformed .guard-rails.json "
+            f"({declaration.problem})",
+        )
+    return _approval("frozen-edit", f"A write to a frozen file ({relative_path})")
 
 
 def classify_write(

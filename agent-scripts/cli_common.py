@@ -1362,9 +1362,10 @@ def staged_git_diff(cwd: Path | str, *, base: str | None = None) -> bytes | None
         "--no-renames",
         "--no-ext-diff",
         "--no-textconv",
+        "--ignore-submodules=none",
     ]
     if base is not None:
-        args.extend(("--ignore-submodules=none", f"{base}^{{commit}}"))
+        args.append(f"{base}^{{commit}}")
     proc = run_git([*args, "--"], cwd=cwd, text=False)
     if proc is None or proc.returncode != 0 or not isinstance(proc.stdout, bytes):
         return None

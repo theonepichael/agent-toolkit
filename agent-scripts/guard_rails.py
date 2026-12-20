@@ -819,22 +819,73 @@ def _busy_item(common_dir: str, items: list[dict]) -> str | None:
     return None
 
 
-def _declared_provenance_roots(info: RepoInfo) -> list[str]:
-    """Absolute realpaths of the provenance roots a repository declares in its
-    ``.guard-rails.json`` marker, or [] when it declares none. Fail closed: a
-    missing, symlinked, unreadable or malformed marker, or a root that is
-    empty, absolute, the repo root, escapes via ``..``, or resolves outside
-    the repo toplevel, is dropped -- no declaration means no allowlist."""
+def _guard_marker_data(
+    info: RepoInfo,
+) -> tuple[dict[str, object] | None, str | None]:
+    """(parsed marker, problem); ``None`` with no problem means absent. Frozen
+    checks fail closed on a problem; provenance roots keep dropping it."""
     if not info.toplevel:
-        return []
+        return None, None
     marker = Path(info.toplevel) / _GUARD_MARKER
-    if marker.is_symlink() or not marker.is_file():
-        return []
+    if marker.is_symlink():
+        return None, "symlinked marker"
+    if not marker.exists():
+        return None, None
+    if not marker.is_file():
+        return None, "marker is not a regular file"
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
+        return None, "unreadable marker"
     if not isinstance(data, dict):
+        return None, "marker is not a JSON object"
+    return data, None
+
+
+def _frozen_declaration(info: RepoInfo) -> worker_policy.FrozenFiles:
+    """The repo's frozen-file declaration; a problem fails closed."""
+    data, problem = _guard_marker_data(info)
+    if problem:
+        return worker_policy.FrozenFiles(True, problem=problem)
+    return (
+        worker_policy.parse_frozen_files(data)
+        if data is not None
+        else worker_policy.FrozenFiles(False)
+    )
+
+
+def _frozen_write_hit(path: str, cwd: str) -> worker_policy.Match | None:
+    """Approval hit for a frozen write; lexical and resolved paths both match."""
+    for info in (
+        _repo_info_at_or_above(cwd),
+        _repo_info_at_or_above(os.path.dirname(path) or cwd),
+    ):
+        if info is None or not info.toplevel:
+            continue
+        declaration = _frozen_declaration(info)
+        if not declaration.declared:
+            continue
+        top = os.path.realpath(info.toplevel)
+        resolved = os.path.realpath(path)
+        candidates = [os.path.abspath(path)]
+        if resolved == top or top in Path(resolved).parents:
+            candidates.append(resolved)
+        for candidate in candidates:
+            relative = os.path.relpath(candidate, top).replace(os.sep, "/")
+            if relative == ".." or relative.startswith("../"):
+                continue  # an outside-repo write keeps the outside-write rule
+            hit = worker_policy.classify_frozen_write(relative, declaration)
+            if hit is not None:
+                return hit
+    return None
+
+
+def _declared_provenance_roots(info: RepoInfo) -> list[str]:
+    """Absolute realpaths of provenance roots declared in ``.guard-rails.json``.
+    A missing, symlinked, unreadable or malformed marker is dropped, as is a
+    root that is empty, absolute, the repo root or escapes via ``..``."""
+    data, _problem = _guard_marker_data(info)
+    if data is None:
         return []
     roots = data.get("provenance_roots")
     if not isinstance(roots, list):
@@ -2074,13 +2125,18 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
             )
             if hit is not None:
                 matches.append(hit)
+            frozen = _frozen_write_hit(os.path.abspath(path), req.cwd)
+            if frozen is not None:
+                matches.append(frozen)
     for match in matches:
         if match.tier == "deny":
             return Verdict("deny", match.reason, rule=match.rule)
     approvals = matches  # every remaining hit is approval-tier
     if not approvals:
         return None
-    if len(approvals) > 1 and req.tool == "bash":
+    if len(approvals) > 1 and (
+        req.tool == "bash" or len({m.rule for m in approvals}) > 1
+    ):
         return Verdict(
             "deny",
             "This command holds more than one approval-tier action ("

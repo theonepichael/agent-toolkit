@@ -7163,7 +7163,8 @@ class OutcomeStateTests(unittest.TestCase):
         self.assertTrue(issubclass(herdr_queue_runner.OutcomeState, StrEnum))
         self.assertEqual(
             {state.value for state in herdr_queue_runner.OutcomeState},
-            self.ANSWER_STATES | {"line-found", "stale-line", "no-line", "granted"},
+            self.ANSWER_STATES
+            | {"line-found", "stale-line", "no-line", "granted", "frozen-files"},
         )
 
     def test_answer_docstring_documents_exactly_the_answer_states(self) -> None:

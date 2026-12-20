@@ -571,10 +571,13 @@ from the item's `worktree` in `run-status`, substitute it for the
 `WORKTREE_FROM_RUN_STATUS` placeholder in the printed command, and never run
 a command that still carries the placeholder. If status names no worktree,
 treat the commit gate as `needs_manual` rather than guessing a path. A commit
-from the main checkout or another worktree is refused. When a
-worker asks to approve a dependency install or an outside write, review the
-exact command first, then grant `--class dependency` or `--class
-outside-write` the same way and answer. Read the `grant` outcome's `state` per
+from the main checkout or another worktree is refused. A merge target that
+declares `frozen_files` in its committed `.guard-rails.json` makes grant
+refuse staged frozen edits with `needs_manual`; review and retry with
+`--frozen-reviewed` (a malformed declaration stays refused). When a
+worker asks to approve a dependency install, an outside write or a frozen
+edit, review the exact command first, then grant `--class dependency`,
+`--class outside-write` or `--class frozen-edit` the same way. Read the `grant` outcome's `state` per
 `grant --help`. Each grant expires unused after 30 minutes. A worker launched
 before the marker existed carries none and is unaffected.
 

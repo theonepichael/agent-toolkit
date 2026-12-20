@@ -13,6 +13,7 @@ repo, so mocked output would encode the very assumptions under test.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -22,7 +23,9 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
+import agent_toolkit_paths  # noqa: E402
 import guard_rails  # noqa: E402
+import worker_policy  # noqa: E402
 
 pytestmark = pytest.mark.allow_real_subprocess
 
@@ -341,3 +344,85 @@ def test_git_ignored_is_fail_closed_when_git_cannot_run(
     # It reached the shared runner (as a check-ignore probe on that toplevel),
     # not a direct spawn that happened to fail the same way.
     assert calls == [(["check-ignore", "-q", "--", "/repo/reports/x.py"], "/repo")]
+
+
+FROZEN_SLUG = "atk-frozen-demo"
+
+
+def _frozen_marker(repo: Path, value: object) -> None:
+    (repo / ".guard-rails.json").write_text(json.dumps({"frozen_files": value}), encoding="utf-8")
+
+
+def _worker_write(monkeypatch: pytest.MonkeyPatch, repo: Path, target: Path):
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER", FROZEN_SLUG)
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(repo))
+    return guard_rails.evaluate(guard_rails.Request("write", str(repo), str(target)), _fake_lookup())
+
+
+def _clear_approvals() -> None:
+    shutil.rmtree(agent_toolkit_paths.path_for("question-answers") / "approvals", ignore_errors=True)
+
+
+def test_frozen_declaration_states(main_checkout: Path) -> None:
+    info = guard_rails.repo_info(str(main_checkout))
+    assert info is not None
+    absent = guard_rails._frozen_declaration(info)
+    assert not absent.declared and not absent.problem
+    _frozen_marker(main_checkout, ["docs/*.md"])
+    declared = guard_rails._frozen_declaration(info)
+    assert declared.declared and not declared.problem
+    _frozen_marker(main_checkout, "docs/*.md")
+    assert guard_rails._frozen_declaration(info).problem
+
+
+def test_worker_frozen_write_needs_one_approval(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_approvals()
+    _frozen_marker(main_checkout, ["docs/*.md"])
+    (main_checkout / "docs").mkdir()
+    target = main_checkout / "docs" / "spec.md"
+    verdict = _worker_write(monkeypatch, main_checkout, target)
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-needed-frozen-edit", verdict.reason
+    worker_policy.write_approval(FROZEN_SLUG, "frozen-edit", str(main_checkout))
+    assert _worker_write(monkeypatch, main_checkout, target).decision == "allow"
+    assert _worker_write(monkeypatch, main_checkout, target).decision == "deny"
+    assert _worker_write(monkeypatch, main_checkout, main_checkout / "src.py").decision == "allow"
+
+
+def test_worker_cannot_unfreeze_by_editing_the_marker(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_approvals()
+    _frozen_marker(main_checkout, ["docs/*.md"])
+    verdict = _worker_write(
+        monkeypatch, main_checkout, main_checkout / ".guard-rails.json"
+    )
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-needed-frozen-edit", verdict.reason
+
+
+def test_malformed_declaration_fails_loud_for_every_write(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_approvals()
+    _frozen_marker(main_checkout, "docs/*.md")
+    verdict = _worker_write(monkeypatch, main_checkout, main_checkout / "src.py")
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-needed-frozen-edit", verdict.reason
+    assert ".guard-rails.json" in verdict.reason
+
+
+def test_mixed_write_classes_need_separate_approvals(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_approvals()
+    _frozen_marker(main_checkout, ["docs/*.md"])
+    (main_checkout / "docs").mkdir()
+    frozen, outside = main_checkout / "docs/a.md", Path("/no-repo/outside.md")
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER", FROZEN_SLUG)
+    monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(main_checkout))
+    verdict = guard_rails.evaluate(guard_rails.Request("write", str(main_checkout), str(frozen), paths=(str(frozen), str(outside))), _fake_lookup())
+    assert verdict.decision == "deny"
+    assert verdict.rule == "worker-approval-multiple", verdict.reason

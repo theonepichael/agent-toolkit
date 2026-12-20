@@ -271,6 +271,7 @@ import llm_backends  # noqa: E402
 import migration_lock  # noqa: E402
 import work_tracker_storage  # noqa: E402
 import worker_policy  # noqa: E402
+import worktree_provenance  # noqa: E402
 from work_tracker_impl import (  # noqa: E402
     BacklogConfigError,
     load_backlog_config,
@@ -4799,6 +4800,7 @@ class OutcomeState(StrEnum):
     STALE_LINE = "stale-line"
     NO_LINE = "no-line"
     GRANTED = "granted"
+    FROZEN_FILES = "frozen-files"
 
 
 class AnswerOutcome(Exception):
@@ -5635,7 +5637,7 @@ def cmd_answer(args: argparse.Namespace) -> None:
 
 def cmd_grant(args: argparse.Namespace) -> None:
     """Grant a marked worker one approval-tier action (``commit``,
-    ``dependency`` or ``outside-write``).
+    ``dependency``, ``outside-write`` or ``frozen-edit``).
 
     Writes a one-shot approval record the worker's guard consumes on its next
     matching call (see ``worker_policy``). Dependency and outside-write records
@@ -5654,6 +5656,9 @@ def cmd_grant(args: argparse.Namespace) -> None:
     ``wrong-worker``: nothing written; check ``<agent>`` and ``--expect-pane``.
     ``record-unreadable``: nothing written; the worker was launched before
         launch records named its directory, so relaunch it or approve by hand.
+    ``frozen-files``: nothing written; staged changes touch a frozen file or
+        the declaration is malformed. Review frozen paths and retry with
+        ``--frozen-reviewed``; a malformed declaration cannot be reviewed that way.
     """
     try:
         _run_grant(args)
@@ -5677,6 +5682,88 @@ def cmd_grant(args: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         raise failure_contract.DeclaredResult(2) from exc
+
+
+def _committed_frozen_declaration(
+    slug: str, worktree: str
+) -> worker_policy.FrozenFiles:
+    """Read frozen_files from the merge target's committed tree, never the worktree."""
+    root = Path(worktree)
+    if not root.is_dir():
+        raise RefusedError("--class commit needs a real worktree")
+    top = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=root)
+    if top is None or top.returncode != 0 or not top.stdout.strip():
+        raise RefusedError("--class commit --worktree is not a worktree")
+    if os.path.realpath(top.stdout.strip()) != os.path.realpath(root):
+        raise RefusedError("--class commit --worktree is not the worktree root")
+    try:
+        item = resolve_backlog_item(slug)
+    except work_tracker_storage.StoreLoadError as exc:
+        raise RefusedError(f"cannot read backlog item {slug!r}: {exc}") from exc
+    if item is None:
+        raise RefusedError(f"no backlog item {slug!r} for this worker")
+    branch = item.get("integration_branch")
+    if branch is not None and (not isinstance(branch, str) or not branch):
+        raise RefusedError(f"invalid integration_branch on item {slug!r}")
+    ref, problem = worktree_provenance._merge_target(root, branch)
+    pinned = (
+        cli_common.run_git(["rev-parse", "--verify", f"{ref}^{{commit}}"], cwd=root)
+        if ref and not problem
+        else None
+    )
+    if pinned is None or pinned.returncode != 0:
+        raise RefusedError(problem or "cannot pin the merge target commit")
+    oid = pinned.stdout.strip()
+    entry = cli_common.run_git(
+        ["ls-tree", "-z", oid, "--", ".guard-rails.json"], cwd=root
+    )
+    if entry is None or entry.returncode != 0:
+        raise RefusedError("cannot read the committed declaration entry")
+    records = [r for r in entry.stdout.split("\0") if r]
+    if not records:
+        return worker_policy.FrozenFiles(False)
+    if records[0].split(None, 1)[0] not in ("100644", "100755"):
+        return worker_policy.FrozenFiles(True, problem="marker is not a regular file")
+    blob = cli_common.run_git(["show", f"{oid}:.guard-rails.json"], cwd=root)
+    if blob is None or blob.returncode != 0:
+        raise RefusedError("cannot read the committed declaration")
+    try:
+        data = json.loads(blob.stdout)
+    except ValueError:
+        return worker_policy.FrozenFiles(True, problem="malformed .guard-rails.json")
+    if not isinstance(data, dict):
+        return worker_policy.FrozenFiles(True, problem="marker is not a JSON object")
+    return worker_policy.parse_frozen_files(data)
+
+
+def _check_frozen_staged(slug: str, worktree: str, reviewed: bool) -> None:
+    """Refuse a grant whose staged edits touch declared frozen files."""
+    overrides = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
+    if any(os.environ.get(name) for name in overrides):
+        raise RefusedError("Git environment overrides the requested worktree or index")
+    declaration = _committed_frozen_declaration(slug, worktree)
+    if not declaration.declared:
+        return
+    snapshot = cli_common.staged_git_diff(Path(worktree))
+    if snapshot is None:
+        raise RefusedError("cannot read the staged changes")
+    try:
+        entries, additions = cli_common.parse_raw_numstat(snapshot)
+    except ValueError as exc:
+        raise RefusedError(f"malformed staged diff: {exc}") from exc
+    staged = {entry[-1] for entry in entries}
+    if staged != additions.keys():
+        raise RefusedError("staged raw and numstat paths differ")
+    reason = f".guard-rails.json: {declaration.problem}" if declaration.problem else ""
+    frozen = (
+        []
+        if declaration.problem
+        else sorted(p for p in staged if worker_policy.frozen_match(p, declaration))
+    )
+    if frozen and not reviewed:
+        reason = "staged changes touch frozen files: " + ", ".join(frozen)
+    if reason:
+        _answer_outcome(3, OutcomeState.FROZEN_FILES, "needs_manual", "none", reason)
 
 
 def _run_grant(args: argparse.Namespace) -> None:
@@ -5719,6 +5806,10 @@ def _run_grant(args: argparse.Namespace) -> None:
         or worktree == _WORKTREE_FROM_RUN_STATUS
     ):
         raise RefusedError("--class commit requires a real --worktree <path>")
+    if args.approval_class == "commit":
+        _check_frozen_staged(
+            slug, worktree, getattr(args, "frozen_reviewed", False) is True
+        )
     try:
         granted = worker_policy.write_approval(
             slug, args.approval_class, cwd, worktree=worktree
@@ -7918,8 +8009,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=inspect.cleandoc(cmd_grant.__doc__ or ""),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         help="grant a marked worker one approval-tier action (commit, "
-        "dependency or outside-write); exit 3 on wrong-worker or "
-        "record-unreadable",
+        "dependency, outside-write or frozen-edit); exit 3 on wrong-worker, "
+        "record-unreadable or frozen-files",
     )
     grant.add_argument("agent", help="the worker's herdr agent name")
     grant.add_argument(
@@ -7936,6 +8027,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--worktree",
         help="for --class commit, the real path of the worktree the foreman "
         "reviewed; required, and refused if left as the run-status placeholder",
+    )
+    grant.add_argument(
+        "--frozen-reviewed",
+        action="store_true",
+        help="for --class commit, acknowledge staged edits to declared frozen "
+        "files after review; a malformed declaration is still refused",
     )
     grant.set_defaults(func=cmd_grant)
 
