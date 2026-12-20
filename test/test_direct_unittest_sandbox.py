@@ -1014,6 +1014,7 @@ def test_direct_run_scrubs_git_config_env(tmp_path):
         "assert 'GIT_CONFIG_KEY_0' not in os.environ\n"
         "assert 'GIT_CONFIG_VALUE_0' not in os.environ\n"
         "assert 'GIT_CONFIG_PARAMETERS' not in os.environ\n"
+        "assert 'GIT_CONFIG_GLOBAL' not in os.environ\n"
         "print('scrub-ok')\n"
     )
     env = os.environ.copy()
@@ -1021,6 +1022,9 @@ def test_direct_run_scrubs_git_config_env(tmp_path):
     env["GIT_CONFIG_KEY_0"] = "safe.bareRepository"
     env["GIT_CONFIG_VALUE_0"] = "explicit"
     env["GIT_CONFIG_PARAMETERS"] = "'core.hooksPath='"
+    # A foreman worker tab points this at a config that includes the real
+    # ~/.gitconfig, whose hooks path then runs in every sandbox test repo.
+    env["GIT_CONFIG_GLOBAL"] = str(tmp_path / "worker-gitconfig")
     result = subprocess.run(
         [sys.executable, str(driver)],
         env=env,

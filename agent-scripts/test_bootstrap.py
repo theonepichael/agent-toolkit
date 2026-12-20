@@ -500,10 +500,17 @@ def scrub_git_config_env() -> None:
     GIT_CONFIG_VALUE_*, and GIT_CONFIG_PARAMETERS into the environment
     (e.g. safe.bareRepository=explicit, credential.interactive=never,
     core.fsmonitor=). The test sandbox isolates HOME but inherits these,
-    causing git queries on bare repos or submodules to fail.
+    causing git queries on bare repos or submodules to fail. GIT_CONFIG_GLOBAL
+    goes too: a foreman worker tab points it at a config that includes the
+    real ~/.gitconfig, so the sandboxed HOME would not stop the real global
+    hooks path from running in every test repository.
     """
     for key in list(os.environ):
-        if key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS") or key.startswith(
+        if key in (
+            "GIT_CONFIG_COUNT",
+            "GIT_CONFIG_PARAMETERS",
+            "GIT_CONFIG_GLOBAL",
+        ) or key.startswith(
             ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
         ):
             os.environ.pop(key, None)
