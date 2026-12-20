@@ -439,7 +439,9 @@ def test_enforce_worker_approval_write_and_consume_refuse(exclusive_holder, home
     import worker_policy
 
     with pytest.raises(migration_lock.MigrationLockBusy):
-        worker_policy.write_approval("atk-toy", "commit", "/w/root")
+        worker_policy.write_approval(
+            "atk-toy", "commit", "/w/root", worktree="/w/wt"
+        )
     with pytest.raises(migration_lock.MigrationLockBusy):
         worker_policy.consume_approval("atk-toy", "commit", "/w/root")
     assert_all_released()

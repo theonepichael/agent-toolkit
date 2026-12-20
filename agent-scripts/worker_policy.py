@@ -33,10 +33,22 @@ A ``work_tracker.py run`` call is judged by the child command it runs.
 
 An approval is a one-shot record, ``<question-answers>/approvals/<slug>/
 <class>.json``, written by ``herdr_queue_runner.py grant`` and consumed by the
-guard on the next matching call. It names the worker's launch directory and an
-expiry; a record for another launch directory or past its expiry is refused and
-removed. The guard already denies worker writes into the question-answers
-directory and any Bash command naming it, so a worker cannot forge one.
+guard on the next matching call. Dependency and outside-write approvals name
+the worker's launch directory; a commit approval names the real path of the
+worktree the foreman reviewed with ``grant --worktree``. All carry an expiry; a
+record whose binding does not match the call, or that is past its expiry, is
+refused and removed. A commit whose target repository cannot be proved from the
+command text (a variable, substitution or glob in ``cd``/``-C``, an
+environment-selected repository, repeated ``-C``, or the equivalent) is refused
+and removes the record. The guard already denies worker writes into the
+question-answers directory and any Bash command naming it, so a worker cannot
+forge one.
+
+``herdr_queue_runner.py launch`` also writes a durable per-worker record,
+``<question-answers>/launch-records/<agent>.json``, in the same protected
+directory, before delivering the prompt. ``grant`` reads that record instead of
+the best-effort telemetry ledger, so a failed ledger append cannot cost a
+worker its approval; a launch that cannot write the record fails loudly.
 
 Everything here is friction, not a boundary: an interpreter, a script file or
 an indirection gets past any Bash-text match. The credential stripping the
@@ -109,11 +121,14 @@ ASK_FOREMAN = (
 @dataclass(frozen=True)
 class Match:
     """One policy hit: ``tier`` is ``deny`` or ``approval``; ``rule`` names it
-    for the audit trail; for an approval, ``rule`` is the approval class."""
+    for the audit trail; for an approval, ``rule`` is the approval class. For a
+    commit approval, ``target`` is the directory the commit will run in, or
+    ``None`` when the command text does not prove its repository."""
 
     tier: str
     rule: str
     reason: str
+    target: str | None = None
 
 
 def worker_slug(env: dict[str, str] | None = None) -> str | None:
@@ -153,6 +168,7 @@ _GIT_OPTS_WITH_ARG = frozenset(
     }
 )
 _BRANCH_DELETE_RE = re.compile(r"-[A-Za-z]*[dD][A-Za-z]*")
+_UNRESOLVED_RE = re.compile(r"[$`*?\[(]")
 
 
 def shell_tokens(command: str) -> list[str]:
@@ -179,10 +195,12 @@ def _is_separator(tok: str) -> bool:
     return bool(tok) and set(tok) <= _SEPARATOR_CHARS
 
 
-def simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split shell tokens into simple commands' argv lists, dropping redirect
-    targets, leading ``VAR=value`` assignments and plain wrappers (``env``,
-    ``command``, ``nohup``...)."""
+def simple_commands_with_prefix(
+    tokens: list[str],
+) -> list[tuple[list[str], list[str]]]:
+    """As :func:`simple_commands`, but pairs each argv with the leading
+    assignments and wrappers it dropped, so a caller can tell what selected
+    the repository without a second parser over the raw command text."""
     commands: list[list[str]] = []
     current: list[str] = []
     skip_next = False
@@ -201,7 +219,7 @@ def simple_commands(tokens: list[str]) -> list[list[str]]:
         current.append(tok)
     if current:
         commands.append(current)
-    stripped: list[list[str]] = []
+    stripped: list[tuple[list[str], list[str]]] = []
     for argv in commands:
         i = 0
         while i < len(argv) and (
@@ -211,8 +229,27 @@ def simple_commands(tokens: list[str]) -> list[list[str]]:
         ):
             i += 1
         if i < len(argv):
-            stripped.append(argv[i:])
+            stripped.append((argv[:i], argv[i:]))
     return stripped
+
+
+def simple_commands(tokens: list[str]) -> list[list[str]]:
+    """Split shell tokens into simple commands' argv lists, dropping redirect
+    targets, leading ``VAR=value`` assignments and plain wrappers (``env``,
+    ``command``, ``nohup``...)."""
+    return [argv for _prefix, argv in simple_commands_with_prefix(tokens)]
+
+
+_REPO_ENV_RE = re.compile(r"^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR)=")
+
+
+def _prefix_unresolved(prefix: list[str]) -> bool:
+    """Whether a stripped prefix selects a repository outside the cwd."""
+    if any(_REPO_ENV_RE.match(arg) for arg in prefix):
+        return True
+    return "env" in prefix and any(
+        arg in ("-C", "--chdir") or arg.startswith("--chdir=") for arg in prefix
+    )
 
 
 def _script_argv(argv: list[str]) -> list[str]:
@@ -274,17 +311,82 @@ def _approval(rule: str, what: str) -> Match:
     )
 
 
+def _after_cd(argv: list[str], cwd: str) -> tuple[str, bool] | None:
+    """Where a directory-changing command runs, and whether its target was
+    unresolvable from the command text; None when it is not such a command.
+    The outer and nested-shell paths share this one rule."""
+    if argv[0] not in ("cd", "pushd", "popd"):
+        return None
+    if (
+        argv[0] != "cd"
+        or len(argv) < 2
+        or argv[1].startswith("-")
+        or _UNRESOLVED_RE.search(argv[1])
+    ):
+        return cwd, True  # $OLDPWD, $HOME or an option is not provable
+    return os.path.join(cwd, os.path.expanduser(argv[1])), False
+
+
+def directory_before(tokens: list[str], cwd: str) -> tuple[str, bool]:
+    """The directory after the ``cd`` commands in ``tokens``, and whether
+    any of them was unresolvable. Used for a nested shell, which inherits
+    the directory its outer command reached before starting it."""
+    unresolved = any(_REPO_ENV_RE.match(tok) for tok in tokens)
+    for prefix, argv in simple_commands_with_prefix(tokens):
+        unresolved = unresolved or _prefix_unresolved(prefix)
+        after = _after_cd(argv, cwd)
+        if after is not None:
+            cwd, cd_unresolved = after
+            unresolved = unresolved or cd_unresolved
+    return cwd, unresolved
+
+
+def _commit_target(
+    args: list[str],
+    cwd: str,
+    directory: str | None,
+    unresolved: bool,
+    sub: str | None,
+) -> str | None:
+    """The directory a commit runs in, or None when its repository is not
+    provable from the command text. Git applies repeated ``-C`` arguments in
+    order, so the last one alone is not a provable target."""
+    if unresolved or (directory is not None and _UNRESOLVED_RE.search(directory)):
+        return None
+    # Only git's global options select a repository; `-C HEAD` after
+    # `commit` is a message-reuse option, not a directory.
+    args = args[: args.index(sub)] if sub in args else args
+    args = args[: args.index("--")] if "--" in args else args
+    hyphen_c = [a for a in args if a == "-C" or (a.startswith("-C") and len(a) > 2)]
+    if len(hyphen_c) > 1:
+        return None
+    if any(
+        a in ("--git-dir", "--work-tree")
+        or a.startswith(("--git-dir=", "--work-tree="))
+        for a in args
+    ):
+        return None
+    return os.path.join(cwd, directory) if directory else cwd
+
+
 def _classify_git(
     args: list[str],
     cwd: str,
     branch_of: Callable[[str], str | None],
     switched_to_protected: bool,
+    target_unresolved: bool = False,
 ) -> Match | None:
     sub, rest, directory = _git_subcommand(args)
     if sub == "push":
         return _deny("worker-git-push", "git push is blocked in a worker session.")
     if sub == "commit":
-        return _approval("commit", "git commit")
+        hit = _approval("commit", "git commit")
+        return Match(
+            hit.tier,
+            hit.rule,
+            hit.reason,
+            target=_commit_target(args, cwd, directory, target_unresolved, sub),
+        )
     if sub == "branch" and any(
         a == "--delete" or (_BRANCH_DELETE_RE.fullmatch(a) and not a.startswith("--"))
         for a in rest
@@ -369,13 +471,16 @@ def classify_argv(
     cwd: str,
     branch_of: Callable[[str], str | None],
     switched_to_protected: bool = False,
+    target_unresolved: bool = False,
 ) -> Match | None:
     """The policy hit for one simple command's argv, or None."""
     if not argv:
         return None
     head = os.path.basename(argv[0])
     if head == "git":
-        return _classify_git(argv[1:], cwd, branch_of, switched_to_protected)
+        return _classify_git(
+            argv[1:], cwd, branch_of, switched_to_protected, target_unresolved
+        )
     if head == "herdr" and len(argv) > 2:
         if argv[2] in DENIED_HERDR.get(argv[1], frozenset()):
             return _deny(
@@ -394,7 +499,9 @@ def classify_argv(
     if name in TRACKER_SCRIPTS and sub == "run" and "--" in script:
         # `run` executes its child command itself; judge that command instead.
         child = script[script.index("--") + 1 :]
-        return classify_argv(child, cwd, branch_of, switched_to_protected)
+        # The tracker resolves the item's checkout (and honours --cwd) itself;
+        # the child's target is not provable from the command text.
+        return classify_argv(child, cwd, branch_of, switched_to_protected, True)
     if name in TRACKER_SCRIPTS and sub in DENIED_TRACKER_SUBCOMMANDS:
         return _deny(
             "worker-tracker-lifecycle",
@@ -422,15 +529,52 @@ def classify_tokens(
     ``git merge`` a merge into that branch."""
     matches: list[Match] = []
     switched = False
-    for argv in simple_commands(tokens):
-        if argv[0] == "cd" and len(argv) > 1 and argv[1] != "-":
-            cwd = os.path.join(cwd, os.path.expanduser(argv[1]))
+    unresolved = False
+    pending_commit = False
+    subshell = any(tok in ("(", ")") for tok in tokens)
+    for prefix, argv in simple_commands_with_prefix(tokens):
+        prefix_unresolved = _prefix_unresolved(prefix)
+        if prefix_unresolved and "env" in prefix and "git" in argv[1:]:
+            # `env -C DIR git commit`: the wrapper's flag consumed DIR, so the
+            # git program sits later in argv; keep the commit classified.
+            argv = argv[argv.index("git", 1) :]
+        after = _after_cd(argv, cwd)
+        if after is not None:
+            cwd, cd_unresolved = after
+            unresolved = unresolved or cd_unresolved
             continue
+        if pending_commit and "commit" in argv:
+            # A `$(…)` in `-C` split at the parentheses, leaving the commit
+            # later in the fragment (possibly with a path suffix).
+            argv = argv[argv.index("commit") :]
+            hit = _approval("commit", "git commit")
+            matches.append(Match(hit.tier, hit.rule, hit.reason, target=None))
+            pending_commit = False
+            continue
+        if os.path.basename(argv[0]) == "git":
+            sub, _rest, directory = _git_subcommand(argv[1:])
+            if (
+                sub is None
+                and directory is not None
+                and _UNRESOLVED_RE.search(directory)
+            ):
+                pending_commit = True
+                continue
+        # A command-local assignment applies only to this simple command.
+        command_unresolved = unresolved or prefix_unresolved
         if os.path.basename(argv[0]) == "git" and _switches_to_protected(argv[1:]):
             switched = True
-        hit = classify_argv(argv, cwd, branch_of, switched)
+        hit = classify_argv(argv, cwd, branch_of, switched, command_unresolved)
         if hit is not None:
             matches.append(hit)
+    if subshell:
+        # A `cd` inside a subshell does not move the caller's directory.
+        matches = [
+            Match(h.tier, h.rule, h.reason, target=None)
+            if h.tier == "approval" and h.rule == "commit"
+            else h
+            for h in matches
+        ]
     return matches
 
 
@@ -582,21 +726,75 @@ def classify_write(
 # ── approval records ────────────────────────────────────────────────────────
 
 
+def _safe_name(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", name):
+        raise ValueError(f"not a safe name: {name!r}")
+    return name
+
+
 def approvals_dir(slug: str) -> Path:
     """Where ``slug``'s one-shot approvals wait to be consumed."""
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", slug):
-        raise ValueError(f"not a safe slug: {slug!r}")
+    _safe_name(slug)
     return agent_toolkit_paths.path_for("question-answers") / "approvals" / slug
 
 
-def write_approval(
-    slug: str, approval_class: str, root: str, *, now: float | None = None
+def launch_record_path(agent: str) -> Path:
+    """The durable launch record for ``agent``, beside the approvals."""
+    return (
+        agent_toolkit_paths.path_for("question-answers")
+        / "launch-records"
+        / f"{_safe_name(agent)}.json"
+    )
+
+
+def write_launch_record(
+    *, agent: str, pane: str, slug: str, cwd: str
 ) -> dict[str, object]:
-    """Write ``slug``'s one-shot approval for ``approval_class``, bound to the
-    worker's launch directory ``root``; replaces an unused one of the same
-    class. Returns the record."""
+    """Atomically publish the identifiers grant needs; raise on OSError.
+
+    The launch writes this before delivering the prompt, so an unwritable
+    record fails the launch loudly rather than leaving a worker grant cannot
+    serve.
+    """
+    record: dict[str, object] = {
+        "version": 1,
+        "agent": agent,
+        "pane": pane,
+        "slug": slug,
+        "cwd": _real(cwd),
+    }
+    with migration_lock.shared("question-answers"):
+        path = launch_record_path(agent)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cli_common.atomic_write_text(path, json.dumps(record), mode=0o600)
+    return record
+
+
+def read_launch_record(agent: str) -> dict[str, object] | None:
+    """The launch record for ``agent``, or None when it is missing/malformed."""
+    try:
+        record = json.loads(launch_record_path(agent).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and record.get("version") == 1 else None
+
+
+def write_approval(
+    slug: str,
+    approval_class: str,
+    root: str,
+    *,
+    worktree: str | None = None,
+    now: float | None = None,
+) -> dict[str, object]:
+    """Write ``slug``'s one-shot approval for ``approval_class``; replaces an
+    unused one of the same class. Dependency and outside-write approvals bind
+    to the worker's launch directory ``root``; a commit approval binds to the
+    real path of ``worktree`` and refuses one without it. Returns the record."""
     if approval_class not in APPROVAL_CLASSES:
         raise ValueError(f"unknown approval class: {approval_class!r}")
+    if approval_class == "commit" and (not isinstance(worktree, str) or not worktree):
+        raise ValueError("a commit approval requires --worktree")
     issued = time.time() if now is None else now
     record: dict[str, object] = {
         "version": 1,
@@ -606,6 +804,8 @@ def write_approval(
         "issued_at": issued,
         "expires_at": issued + APPROVAL_TTL_S,
     }
+    if approval_class == "commit":
+        record["worktree"] = _real(worktree)
     with migration_lock.shared("question-answers"):
         directory = approvals_dir(slug)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -616,12 +816,19 @@ def write_approval(
 
 
 def consume_approval(
-    slug: str, approval_class: str, root: str | None, *, now: float | None = None
+    slug: str,
+    approval_class: str,
+    root: str | None,
+    *,
+    commit_target: str | None = None,
+    top_level_of: Callable[[str], str | None] | None = None,
+    now: float | None = None,
 ) -> bool:
     """Use ``slug``'s approval for ``approval_class`` if a valid one waits:
     True exactly once per record. The record is claimed by an atomic rename
     first, so two concurrent calls cannot both use it; a stale, malformed or
-    other-launch record is removed and refused."""
+    binding-mismatch record is removed and refused. A commit is bound to the
+    repository top level of ``commit_target``; other classes to ``root``."""
     try:
         path = approvals_dir(slug) / f"{approval_class}.json"
     except ValueError:
@@ -642,12 +849,20 @@ def consume_approval(
         return False
     current = time.time() if now is None else now
     expires = record.get("expires_at")
-    return (
+    if not (
         record.get("version") == 1
         and record.get("slug") == slug
         and record.get("class") == approval_class
-        and root is not None
-        and record.get("root") == _real(root)
         and isinstance(expires, int | float)
         and current < expires
-    )
+    ):
+        return False
+    if approval_class != "commit":
+        return root is not None and record.get("root") == _real(root)
+    worktree = record.get("worktree")
+    if commit_target is None or not isinstance(worktree, str) or not worktree:
+        return False
+    if top_level_of is None:
+        return False  # a commit consumed without a repo lookup is refused
+    top = top_level_of(commit_target)
+    return top is not None and _real(top) == _real(worktree)

@@ -374,13 +374,15 @@ def _run_status_env(tmp_path, monkeypatch):
 
 PI_APPROVAL_ITEM_A = (
     "grant the commit with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
-    "grant item-a --expect-pane p1 --class commit; then approve with: "
+    "grant item-a --expect-pane p1 --class commit "
+    "--worktree WORKTREE_FROM_RUN_STATUS; then approve with: "
     "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer item-a "
     "--expect-pane p1 --index 1"
 )
 COPILOT_APPROVAL_OTHER_ITEM = (
     "grant the commit with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
-    "grant other-item --expect-pane p3 --class commit; then read the open "
+    "grant other-item --expect-pane p3 --class commit "
+    "--worktree WORKTREE_FROM_RUN_STATUS; then read the open "
     "ask_user requestedSchema from events.jsonl; approve with: "
     "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer other-item "
     "--expect-pane p3 --option \"<exact affirmative value or label>\"; the "
@@ -397,7 +399,8 @@ def test_run_status_json_shape_and_absent_semantics(tmp_path, monkeypatch, capsy
     (tmp_path / "repo-a-item-a").mkdir()
     launch_log = tmp_path / "launch.jsonl"
     launch_log.write_text(
-        json.dumps({"pane": "p1", "agent": "item-a", "worker_harness": "pi"}) + "\n"
+        json.dumps({"pane": "p1", "agent": "item-a", "slug": "item-a",
+                    "worker_harness": "pi"}) + "\n"
     )
     monkeypatch.setattr(herdr_queue_runner, "launch_log_file", lambda: launch_log)
     code, out, err = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
@@ -415,7 +418,9 @@ def test_run_status_json_shape_and_absent_semantics(tmp_path, monkeypatch, capsy
         "unmet_blockers": ["ghost"], "sendbacks": 2, "park_reason": None,
         "agent": "item-a", "pane": "p1", "agent_status": "working",
         "worktree": str(tmp_path / "repo-a-item-a"), "uncommitted": True,
-        "commit_approval": PI_APPROVAL_ITEM_A,
+        "commit_approval": PI_APPROVAL_ITEM_A.replace(
+            "WORKTREE_FROM_RUN_STATUS", str(tmp_path / "repo-a-item-a")
+        ),
     }
     assert b["slug"] == "item-b" and b["status"] == "done" and b["acceptance_set"] is False
     assert b["commit_approval"] is None
@@ -451,10 +456,10 @@ def test_run_status_commit_approval_uses_launch_harness(tmp_path, monkeypatch, c
     monkeypatch.setattr(herdr_queue_runner, "herdr", lambda argv: listing)
     launch_log = tmp_path / "launch.jsonl"
     launch_log.write_text("\n".join(json.dumps(x) for x in [
-        {"pane": "p1", "agent": "item-a", "worker_harness": "pi"},
-        {"pane": "p3", "agent": "other-item", "worker_harness": "copilot"},
-        {"pane": "p5", "agent": "unknown-item", "worker_harness": "mystery"},
-        {"pane": "p6", "agent": "not-stale-item", "worker_harness": "pi"},
+        {"pane": "p1", "agent": "item-a", "slug": "item-a", "worker_harness": "pi"},
+        {"pane": "p3", "agent": "other-item", "slug": "other-item", "worker_harness": "copilot"},
+        {"pane": "p5", "agent": "unknown-item", "slug": "unknown-item", "worker_harness": "mystery"},
+        {"pane": "p6", "agent": "not-stale-item", "slug": "stale-item", "worker_harness": "pi"},
     ]) + "\n")
     monkeypatch.setattr(herdr_queue_runner, "launch_log_file", lambda: launch_log)
     foreman_queue.add("run-a", list(items))

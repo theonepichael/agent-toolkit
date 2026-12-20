@@ -94,9 +94,24 @@ class GuardCase(unittest.TestCase):
     def setUp(self) -> None:
         self.env = _Env()
         self.addCleanup(self.env.cleanup)
+
+        def repo_info_at(directory: str) -> guard_rails.RepoInfo | None:
+            real = os.path.realpath(directory)
+            for root in (self.env.root, self.env.other):
+                candidate = os.path.realpath(str(root))
+                if real == candidate or real.startswith(candidate + os.sep):
+                    return guard_rails.RepoInfo(
+                        toplevel=candidate,
+                        common_dir=candidate + "/.git",
+                        is_worktree=False,
+                        is_bare=False,
+                        branch="feature",
+                    )
+            return None
+
         patches = [
             mock.patch.object(guard_rails, "_append_audit_record"),
-            mock.patch.object(guard_rails, "repo_info", return_value=None),
+            mock.patch.object(guard_rails, "repo_info", side_effect=repo_info_at),
             mock.patch.object(guard_rails, "common_dir_of", self.env.common_dir_of),
             mock.patch.object(
                 worker_policy, "_temp_roots", return_value=(str(self.env.scratch),)
@@ -138,8 +153,13 @@ class GuardCase(unittest.TestCase):
             code = guard_rails.run(argv)
         return _decision(harness, out.getvalue(), code)
 
-    def grant(self, approval_class: str) -> None:
-        worker_policy.write_approval(SLUG, approval_class, str(self.env.root))
+    def grant(self, approval_class: str, worktree: str | None = None) -> None:
+        worker_policy.write_approval(
+            SLUG,
+            approval_class,
+            str(self.env.root),
+            worktree=worktree or str(self.env.root),
+        )
 
 
 def _rmtree(path: Path) -> None:
@@ -189,11 +209,13 @@ class CommitApprovalTests(GuardCase):
         # A backslash-newline continues one command rather than starting one.
         self.assertEqual(self.decide("copilot", "bash", "git commit \\\n  -m a"), "allow")
 
-    def test_a_commit_run_through_the_tracker_needs_the_approval(self) -> None:
+    def test_a_commit_run_through_the_tracker_has_no_provable_target(self) -> None:
+        # The tracker resolves the item's own checkout, so the commit's target
+        # cannot be read from the command text; fail closed even with a grant.
         command = "work_tracker.py run atk-x -- git commit -m x"
         self.assertEqual(self.decide("pi", "bash", command), "deny")
         self.grant("commit")
-        self.assertEqual(self.decide("pi", "bash", command), "allow")
+        self.assertEqual(self.decide("pi", "bash", command), "deny")
 
     def test_a_commit_nested_in_bash_c_needs_the_approval(self) -> None:
         self.assertEqual(self.decide("pi", "bash", "bash -c 'git commit -m x'"), "deny")
@@ -212,6 +234,83 @@ class CommitApprovalTests(GuardCase):
         self.grant("commit")
         self.assertEqual(self.decide("copilot", "bash", "rtk git commit -m x"), "allow")
         self.assertEqual(self.decide("copilot", "bash", "rtk git status"), "allow")
+
+    def test_commit_is_bound_to_the_granted_worktree(self) -> None:
+        # Positive control first, then the same commit from another checkout.
+        self.grant("commit", worktree=str(self.env.root))
+        self.assertEqual(
+            self.decide("pi", "bash", f"cd {self.env.root} && git commit -m x"), "allow"
+        )
+        self.grant("commit", worktree=str(self.env.root))
+        self.assertEqual(
+            self.decide("pi", "bash", f"cd {self.env.other} && git commit -m x"),
+            "deny",
+        )
+        # git -C is the other supported way to name a different target.
+        self.grant("commit", worktree=str(self.env.other))
+        self.assertEqual(
+            self.decide("pi", "bash", f"git -C {self.env.other} commit -m x"), "allow"
+        )
+        # A nested shell inherits the directory the outer command reached.
+        self.grant("commit", worktree=str(self.env.root))
+        self.assertEqual(
+            self.decide(
+                "pi", "bash", f"cd {self.env.root} && bash -c 'git commit -m x'"
+            ),
+            "allow",
+        )
+        # `commit -C HEAD` is a message option, not a second directory.
+        self.grant("commit", worktree=str(self.env.root))
+        self.assertEqual(
+            self.decide("pi", "bash", "git -C " + str(self.env.root) + " commit -C HEAD"),
+            "allow",
+        )
+        # A command-local assignment does not bind the next command.
+        self.grant("commit", worktree=str(self.env.root))
+        self.assertEqual(
+            self.decide(
+                "pi", "bash",
+                f"GIT_DIR={self.env.other}/.git git status && git commit -m x",
+            ),
+            "allow",
+        )
+
+    def test_an_empty_toplevel_probe_does_not_spend_the_grant(self) -> None:
+        self.grant("commit", worktree=str(self.env.root))
+        empty = guard_rails.RepoInfo(
+            toplevel="", common_dir="", is_worktree=False, is_bare=False, branch="feature"
+        )
+        with mock.patch.object(guard_rails, "repo_info", return_value=empty):
+            self.assertEqual(self.decide("pi", "bash", "git commit -m x"), "deny")
+
+    def test_unresolved_commit_targets_are_refused_and_consume_the_grant(self) -> None:
+        cases = (
+            "git -C $X commit -m x",
+            "git -C $(pwd) commit -m x",
+            "git -C '*.wt' commit -m x",
+            f"GIT_DIR={self.env.other}/.git git commit -m x",
+            f"env GIT_DIR={self.env.other}/.git git commit -m x",
+            f"git --git-dir={self.env.other}/.git commit -m x",
+            f"cd {self.env.other} && bash -c 'git commit -m x'",
+            f"cd {self.env.other} && bash -lc 'git commit -m x'",
+            f"cd - && git commit -m x",
+            f"cd && git commit -m x",
+            f"env -C {self.env.other} git commit -m x",
+            f"pushd {self.env.other} && git commit -m x",
+            f"cd -P {self.env.other} && git commit -m x",
+            f"true -- && GIT_DIR={self.env.other}/.git git commit -m x",
+            "git -C $X commit -m commit",
+            f"(cd {self.env.other} && git status); git commit -m x",
+            "git -C $(pwd)/src commit -m x",
+            f"GIT_DIR={self.env.other}/.git bash -c 'git commit -m x'",
+        )
+        for command in cases:
+            with self.subTest(command=command):
+                self.grant("commit", worktree=str(self.env.root))
+                self.assertEqual(self.decide("pi", "bash", command), "deny")
+                self.assertFalse(
+                    (worker_policy.approvals_dir(SLUG) / "commit.json").exists()
+                )
 
 
 class HardDenyTests(GuardCase):
@@ -434,23 +533,94 @@ class ApprovalRecordTests(unittest.TestCase):
         approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
         self.addCleanup(lambda: _rmtree(approvals))
 
+    @staticmethod
+    def _top_level(path: str) -> str | None:
+        return "/w/wt" if path.startswith("/w/wt") else None
+
+    def _commit(self, worktree: str = "/w/wt", now: float = 100.0) -> None:
+        worker_policy.write_approval(
+            SLUG, "commit", "/w/root", worktree=worktree, now=now
+        )
+
     def test_consumed_exactly_once(self) -> None:
-        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
-        self.assertTrue(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=101.0))
-        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=102.0))
+        self._commit()
+        self.assertTrue(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt/sub",
+                top_level_of=self._top_level, now=101.0,
+            )
+        )
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt",
+                top_level_of=self._top_level, now=102.0,
+            )
+        )
 
     def test_stale_record_is_refused_and_removed(self) -> None:
-        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        self._commit()
         late = 100.0 + worker_policy.APPROVAL_TTL_S + 1
-        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root", now=late))
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt",
+                top_level_of=self._top_level, now=late,
+            )
+        )
         self.assertFalse((worker_policy.approvals_dir(SLUG) / "commit.json").exists())
 
+    def test_a_commit_for_another_worktree_is_refused_and_removed(self) -> None:
+        self._commit()
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/other",
+                top_level_of=self._top_level, now=101.0,
+            )
+        )
+        self.assertFalse((worker_policy.approvals_dir(SLUG) / "commit.json").exists())
+
+    def test_an_unresolved_target_is_refused_and_removed(self) -> None:
+        self._commit()
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target=None,
+                top_level_of=self._top_level, now=101.0,
+            )
+        )
+        self.assertFalse((worker_policy.approvals_dir(SLUG) / "commit.json").exists())
+
+    def test_a_commit_without_a_repo_lookup_is_refused(self) -> None:
+        self._commit()
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt", now=101.0
+            )
+        )
+        self.assertFalse((worker_policy.approvals_dir(SLUG) / "commit.json").exists())
+
+    def test_a_record_without_a_worktree_is_refused_and_removed(self) -> None:
+        path = worker_policy.approvals_dir(SLUG) / "commit.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps({
+                "version": 1, "slug": SLUG, "class": "commit",
+                "root": "/w/root", "issued_at": 100.0, "expires_at": 200.0,
+            }),
+            encoding="utf-8",
+        )
+        self.assertFalse(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt",
+                top_level_of=self._top_level, now=101.0,
+            )
+        )
+        self.assertFalse(path.exists())
+
     def test_record_for_another_launch_directory_is_refused(self) -> None:
-        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
-        self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/other", now=101.0))
+        worker_policy.write_approval(SLUG, "dependency", "/w/root", now=100.0)
+        self.assertFalse(worker_policy.consume_approval(SLUG, "dependency", "/w/other", now=101.0))
 
     def test_class_and_slug_are_checked(self) -> None:
-        worker_policy.write_approval(SLUG, "commit", "/w/root", now=100.0)
+        self._commit()
         self.assertFalse(worker_policy.consume_approval(SLUG, "dependency", "/w/root", now=101.0))
         self.assertFalse(worker_policy.consume_approval("atk-other", "commit", "/w/root", now=101.0))
         with self.assertRaises(ValueError):
@@ -771,8 +941,14 @@ class GrantTests(unittest.TestCase):
         approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
         self.addCleanup(lambda: _rmtree(approvals))
 
-    def _grant(self, record: dict[str, object] | None, live_pane: str = "w:p1") -> tuple[str, int]:
-        args = mock.Mock(agent="atk-toy-item", expect_pane="w:p1", approval_class="commit")
+    def _grant(
+        self, record: dict[str, object] | None,
+        live_pane: str = "w:p1", worktree: str | None = "/w/wt",
+    ) -> tuple[str, int]:
+        args = mock.Mock(
+            agent="atk-toy-item", expect_pane="w:p1",
+            approval_class="commit", worktree=worktree,
+        )
         out = io.StringIO()
         with (
             mock.patch.object(herdr_queue_runner, "require_herdr_env"),
@@ -782,7 +958,14 @@ class GrantTests(unittest.TestCase):
                 "parse_agent_get",
                 return_value={"status": "working", "pane": live_pane},
             ),
-            mock.patch.object(herdr_queue_runner, "_ledger_record", return_value=record),
+            mock.patch.object(
+                worker_policy, "read_launch_record", return_value=record
+            ),
+            # grant must not fall back to the best-effort telemetry ledger.
+            mock.patch.object(
+                herdr_queue_runner, "_ledger_record",
+                side_effect=AssertionError("grant read the ledger"),
+            ),
             mock.patch.object(sys, "stdout", out),
         ):
             try:
@@ -796,19 +979,69 @@ class GrantTests(unittest.TestCase):
         record = {"agent": "atk-toy-item", "pane": "w:p1", "slug": SLUG, "cwd": "/w/root"}
         out, code = self._grant(record)
         self.assertEqual((code, json.loads(out)["state"]), (0, "granted"))
-        self.assertTrue(worker_policy.consume_approval(SLUG, "commit", "/w/root"))
+        written = json.loads(
+            (worker_policy.approvals_dir(SLUG) / "commit.json").read_text()
+        )
+        self.assertEqual(written["worktree"], os.path.realpath("/w/wt"))
+        self.assertTrue(
+            worker_policy.consume_approval(
+                SLUG, "commit", "/w/root", commit_target="/w/wt",
+                top_level_of=lambda path: "/w/wt",
+            )
+        )
 
     def test_grant_refuses_a_mismatched_or_unusable_record(self) -> None:
         cases = (
-            ({"agent": "atk-toy-item", "slug": SLUG, "cwd": "/w/root"}, "w:p9", "wrong-worker"),
-            ({"agent": "someone-else", "slug": SLUG, "cwd": "/w/root"}, "w:p1", "wrong-worker"),
-            ({"agent": "atk-toy-item", "slug": SLUG}, "w:p1", "record-unreadable"),
+            ({"agent": "atk-toy-item", "pane": "w:p9", "slug": SLUG, "cwd": "/w/root"}, "w:p1", "wrong-worker"),
+            ({"agent": "someone-else", "pane": "w:p1", "slug": SLUG, "cwd": "/w/root"}, "w:p1", "wrong-worker"),
+            ({"agent": "atk-toy-item", "pane": "w:p1", "slug": SLUG}, "w:p1", "record-unreadable"),
+            (None, "w:p1", "record-unreadable"),
         )
         for record, pane, state in cases:
             with self.subTest(state=state, pane=pane):
                 out, code = self._grant(record, live_pane=pane)
                 self.assertEqual((code, json.loads(out)["state"]), (3, state))
-                self.assertFalse(worker_policy.consume_approval(SLUG, "commit", "/w/root"))
+                self.assertFalse(
+                    worker_policy.consume_approval(
+                        SLUG, "commit", "/w/root", commit_target="/w/wt"
+                    )
+                )
+
+    def test_grant_reads_the_record_launch_wrote(self) -> None:
+        records = agent_toolkit_paths.path_for("question-answers") / "launch-records"
+        self.addCleanup(lambda: _rmtree(records))
+        written = worker_policy.write_launch_record(
+            agent="atk-toy-item", pane="w:p1", slug=SLUG, cwd="/w/root"
+        )
+        self.assertEqual(worker_policy.read_launch_record("atk-toy-item"), written)
+        with (
+            mock.patch.object(herdr_queue_runner, "require_herdr_env"),
+            mock.patch.object(herdr_queue_runner, "herdr", return_value={}),
+            mock.patch.object(
+                herdr_queue_runner, "parse_agent_get",
+                return_value={"status": "working", "pane": "w:p1"},
+            ),
+            mock.patch.object(sys, "stdout", io.StringIO()),
+        ):
+            herdr_queue_runner.cmd_grant(
+                mock.Mock(
+                    agent="atk-toy-item", expect_pane="w:p1",
+                    approval_class="commit", worktree="/w/wt",
+                )
+            )
+        self.assertTrue(
+            (worker_policy.approvals_dir(SLUG) / "commit.json").exists()
+        )
+
+    def test_a_commit_grant_requires_a_real_worktree(self) -> None:
+        record = {"agent": "atk-toy-item", "pane": "w:p1", "slug": SLUG, "cwd": "/w/root"}
+        for worktree in (None, "WORKTREE_FROM_RUN_STATUS"):
+            with self.subTest(worktree=worktree):
+                _out, code = self._grant(record, worktree=worktree)
+                self.assertEqual(code, 2)
+                self.assertFalse(
+                    (worker_policy.approvals_dir(SLUG) / "commit.json").exists()
+                )
 
 
 if __name__ == "__main__":

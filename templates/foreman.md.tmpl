@@ -565,7 +565,13 @@ branch, branch and worktree removal, tracker lifecycle commands, driving other
 panes) and allows each `git commit`, dependency install and write outside its
 repository only against a one-shot approval. `commit_approval` therefore
 starts with `herdr_queue_runner.py grant <agent> --expect-pane <pane> --class
-commit`: run it before the answer, or the worker's commit is denied. When a
+commit --worktree <path>`: run it before the answer, or the worker's commit is
+denied. The grant binds that one commit to the named worktree: take `<path>`
+from the item's `worktree` in `run-status`, substitute it for the
+`WORKTREE_FROM_RUN_STATUS` placeholder in the printed command, and never run
+a command that still carries the placeholder. If status names no worktree,
+treat the commit gate as `needs_manual` rather than guessing a path. A commit
+from the main checkout or another worktree is refused. When a
 worker asks to approve a dependency install or an outside write, review the
 exact command first, then grant `--class dependency` or `--class
 outside-write` the same way and answer. Read the `grant` outcome's `state` per

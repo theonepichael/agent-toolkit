@@ -1973,6 +1973,13 @@ def _branch_of(directory: str) -> str | None:
     return info.branch if info is not None else None
 
 
+def _top_level_of(directory: str) -> str | None:
+    info = repo_info(directory)
+    if info is None or not info.toplevel or not os.path.isabs(info.toplevel):
+        return None  # a failed or unrecognisable probe must never match a grant
+    return info.toplevel
+
+
 def _worker_bash_matches(command: str, cwd: str) -> list[worker_policy.Match]:
     """Worker-policy hits in ``command`` and in any ``bash -c`` it nests."""
     tokens = worker_policy.shell_tokens(_strip_heredoc_bodies(command))
@@ -1980,7 +1987,16 @@ def _worker_bash_matches(command: str, cwd: str) -> list[worker_policy.Match]:
     for i in range(len(tokens)):
         nested = _nested_shell_command(tokens, i)
         if nested is not None:
-            matches += _worker_bash_matches(nested, cwd)
+            nested_cwd, unresolved = worker_policy.directory_before(tokens[:i], cwd)
+            hits = _worker_bash_matches(nested, nested_cwd)
+            if unresolved:
+                hits = [
+                    worker_policy.Match(h.tier, h.rule, h.reason, target=None)
+                    if h.tier == "approval" and h.rule == "commit"
+                    else h
+                    for h in hits
+                ]
+            matches += hits
     return matches
 
 
@@ -2074,8 +2090,13 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
             rule="worker-approval-multiple",
         )
     approval_class = approvals[0].rule
+    commit_target = approvals[0].target if approval_class == "commit" else None
     if worker_policy.consume_approval(
-        slug, approval_class, worker_policy.worker_root()
+        slug,
+        approval_class,
+        worker_policy.worker_root(),
+        commit_target=commit_target,
+        top_level_of=_top_level_of,
     ):
         return Verdict("allow", rule=f"worker-approval-used-{approval_class}")
     return Verdict(

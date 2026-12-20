@@ -30,7 +30,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+import agent_toolkit_paths  # noqa: E402
 import herdr_queue_runner
+import worker_policy  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 
@@ -949,6 +951,8 @@ class PromptContractTests(unittest.TestCase):
 class LaunchTests(DelegateTests):
     def setUp(self) -> None:
         start_launch_gate_stubs(self)
+        records = agent_toolkit_paths.path_for("question-answers") / "launch-records"
+        self.addCleanup(lambda: shutil.rmtree(records, ignore_errors=True))
         # No super() call: this class replaces the parent's herdr fake, so it
         # repeats the parent's fixture setup explicitly rather than inheriting it.
         self.reset_agy_fixtures()
@@ -974,6 +978,21 @@ class LaunchTests(DelegateTests):
         )
         self.assertIn(summary["agent"], steps)
         self.assertIn(summary["pane"], steps)
+        self.assertIn("--worktree WORKTREE_FROM_RUN_STATUS", steps)
+
+    def test_grant_help_names_the_worktree_flag(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(
+                sys, "argv", ["herdr_queue_runner.py", "grant", "--help"]
+            ),
+            redirect_stdout(out),
+            redirect_stderr(err),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            herdr_queue_runner.main()
+        self.assertEqual(caught.exception.code, 0, err.getvalue())
+        self.assertIn("--worktree WORKTREE", out.getvalue())
 
     def test_copilot_launch_prints_copilot_commit_approval(self) -> None:
         with mock.patch.object(
@@ -994,6 +1013,17 @@ class LaunchTests(DelegateTests):
         )
         self.assertIn(summary["agent"], steps)
         self.assertIn(summary["pane"], steps)
+        self.assertIn("--worktree /tmp/copilot-item-worktree", steps)
+
+    def test_launch_fails_loudly_when_the_durable_record_cannot_be_written(self) -> None:
+        with mock.patch.object(
+            worker_policy, "write_launch_record", side_effect=OSError("disk full")
+        ):
+            code, _out, err = self.run_main(
+                ["launch", "--slug", "atk-example", "--cwd", "/tmp"]
+            )
+        self.assertNotEqual(code, 0)
+        self.assertIn("durable launch record", err)
 
     def test_launch_rejects_unknown_pi_model_before_tab_creation(self) -> None:
         settings = Path.home() / ".pi" / "agent" / "settings.json"

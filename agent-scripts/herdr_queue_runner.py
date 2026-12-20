@@ -231,6 +231,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -824,8 +825,14 @@ LAUNCH_KINDS = ("pi", "copilot", "agy", "codex")
 # lost output.
 _GRANT_COMMIT = (
     "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py grant {agent} "
-    "--expect-pane {pane} --class commit"
+    "--expect-pane {pane} --class commit --worktree {worktree}"
 )
+_WORKTREE_FROM_RUN_STATUS = "WORKTREE_FROM_RUN_STATUS"
+"""Placeholder the foreman substitutes with the worktree run-status names.
+
+Deliberately free of shell metacharacters: it is not a path, and grant refuses
+it if left unsubstituted.
+"""
 
 COMMIT_APPROVAL_STEPS: dict[str, str] = {
     "pi": (
@@ -5631,14 +5638,17 @@ def cmd_grant(args: argparse.Namespace) -> None:
     ``dependency`` or ``outside-write``).
 
     Writes a one-shot approval record the worker's guard consumes on its next
-    matching call (see ``worker_policy``), bound to the worker's launch
-    directory and expiring after ``worker_policy.APPROVAL_TTL_S`` seconds. Run
-    it before answering the worker's approval question with ``answer`` (or,
+    matching call (see ``worker_policy``). Dependency and outside-write records
+    bind to the worker's launch directory; a ``commit`` record binds to the
+    real path given by ``--worktree`` (required) instead. All expire after
+    ``worker_policy.APPROVAL_TTL_S`` seconds. Worker identity comes from the
+    durable launch record launch wrote, not the best-effort telemetry ledger.
+    Run it before answering the worker's approval question with ``answer`` (or,
     for agy, ``herdr agent prompt``). Exit 0 with ``granted``; 3 with
     ``needs_manual`` and nothing written when the pane is not this agent's
-    (``wrong-worker``) or its launch record has no slug or directory
-    (``record-unreadable``); 2 when herdr refuses. Every nonzero exit here is
-    an answer, not a failure, so ``grant`` prints no failure footer.
+    (``wrong-worker``) or the durable record has no slug or directory
+    (``record-unreadable``); 2 when herdr refuses or ``--class commit`` has no
+    usable ``--worktree``. Every exit-3 answer prints no failure footer.
 
     ``granted``: answer the worker's question so it retries the command once.
     ``wrong-worker``: nothing written; check ``<agent>`` and ``--expect-pane``.
@@ -5683,10 +5693,18 @@ def _run_grant(args: argparse.Namespace) -> None:
             "none",
             f"pane is {info['pane']!r}, expected {pane!r}",
         )
-    record = _ledger_record(pane)
+    record = worker_policy.read_launch_record(agent)
     slug = record.get("slug") if record else None
     cwd = record.get("cwd") if record else None
-    if record is None or record.get("agent") != agent:
+    if not isinstance(slug, str) or not isinstance(cwd, str) or not slug or not cwd:
+        _answer_outcome(
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            "the durable launch record is missing or names no slug or directory",
+        )
+    if record.get("agent") != agent or record.get("pane") != pane:
         _answer_outcome(
             3,
             OutcomeState.WRONG_WORKER,
@@ -5694,16 +5712,17 @@ def _run_grant(args: argparse.Namespace) -> None:
             "none",
             f"no launch record for agent {agent!r} in pane {pane!r}",
         )
-    if not isinstance(slug, str) or not isinstance(cwd, str) or not slug or not cwd:
-        _answer_outcome(
-            3,
-            OutcomeState.RECORD_UNREADABLE,
-            "needs_manual",
-            "none",
-            "the launch record names no slug or directory",
-        )
+    worktree = getattr(args, "worktree", None)
+    if args.approval_class == "commit" and (
+        not isinstance(worktree, str)
+        or not worktree
+        or worktree == _WORKTREE_FROM_RUN_STATUS
+    ):
+        raise RefusedError("--class commit requires a real --worktree <path>")
     try:
-        granted = worker_policy.write_approval(slug, args.approval_class, cwd)
+        granted = worker_policy.write_approval(
+            slug, args.approval_class, cwd, worktree=worktree
+        )
     except (OSError, ValueError) as exc:
         raise RefusedError(f"could not write the approval: {exc}") from exc
     print(
@@ -6294,6 +6313,19 @@ def spawn_in_new_tab(
         # Only reached after a successful `agent start`. A failed `agent
         # prompt` here means the agent DID start -- the tab holds a live
         # agent, closing it would kill it, and it must never be retried.
+        if launch_slug:
+            try:
+                worker_policy.write_launch_record(
+                    agent=name, pane=pane, slug=launch_slug, cwd=cwd
+                )
+            except (OSError, ValueError, migration_lock.MigrationLockBusy) as exc:
+                with contextlib.suppress(RefusedError):
+                    herdr(["tab", "close", tab])
+                raise RefusedError(
+                    f"cannot write the durable launch record for "
+                    f"{launch_slug!r}: {exc}; attempted to close the new tab "
+                    "-- verify it is gone before relaunching"
+                ) from exc
         if kind == "agy":
             # Taken here, in the same attempt as the send: a retried startup
             # must baseline its own fresh tab, never reuse an earlier offset.
@@ -7198,8 +7230,13 @@ def cmd_launch(args: argparse.Namespace) -> None:
         launch_kind="worker",
         reasoning_effort=reasoning_effort,
     )
+    named_worktree = (
+        cwd if kind in ("agy", "codex", "copilot") else _WORKTREE_FROM_RUN_STATUS
+    )
     summary["commit_approval"] = COMMIT_APPROVAL_STEPS[kind].format(
-        agent=summary["agent"], pane=summary["pane"]
+        agent=summary["agent"],
+        pane=summary["pane"],
+        worktree=shlex.quote(named_worktree),
     )
     print(json.dumps(summary))
 
@@ -7441,11 +7478,13 @@ def build_run_status(run: str) -> dict[str, object]:
                     harness = record.get("worker_harness")
                     if (
                         record.get("agent") == agent
+                        and record.get("slug") == slug
                         and isinstance(harness, str)
                         and harness in COMMIT_APPROVAL_STEPS
                     ):
+                        named = worktree or _WORKTREE_FROM_RUN_STATUS
                         commit_approval = COMMIT_APPROVAL_STEPS[harness].format(
-                            agent=agent, pane=pane
+                            agent=agent, pane=pane, worktree=shlex.quote(named)
                         )
         rows.append(
             {
@@ -7892,6 +7931,11 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         choices=worker_policy.APPROVAL_CLASSES,
         help="the approval-tier action to allow once",
+    )
+    grant.add_argument(
+        "--worktree",
+        help="for --class commit, the real path of the worktree the foreman "
+        "reviewed; required, and refused if left as the run-status placeholder",
     )
     grant.set_defaults(func=cmd_grant)
 

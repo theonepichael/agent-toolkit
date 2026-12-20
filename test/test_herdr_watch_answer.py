@@ -1062,6 +1062,10 @@ class PiAnswerChannelTests(unittest.TestCase):
     def test_an_unsafe_call_id_is_refused_before_any_write(self) -> None:
         for call_id in ("../escape", "a/b", ".."):
             with self.subTest(call_id=call_id):
+                parent = herdr_queue_runner.agent_toolkit_paths.path_for(
+                    "question-answers"
+                )
+                before = set(parent.rglob("*.json")) if parent.exists() else set()
                 session = self.session(_message("assistant", _pi_question(call_id)))
                 tool = PiQuestionTool(session, call_id)
                 code, out = self.run_answer(tool, "--index", "1")
@@ -1069,9 +1073,8 @@ class PiAnswerChannelTests(unittest.TestCase):
                     (code, out["state"], out["input_sent"]),
                     (3, "record-unreadable", "none"),
                 )
-                self.assertFalse(tool.directory.parent.exists() and any(
-                    tool.directory.parent.rglob("*.json")
-                ))
+                after = set(parent.rglob("*.json")) if parent.exists() else set()
+                self.assertEqual(after, before)
                 self.assertEqual(tool.inputs(), [])
 
     @pytest.mark.regression("answer-reports-a-vanished-file-as-taken", "AssertionError: Tuples differ: (5, 'channel') != (0, 'submitted')")

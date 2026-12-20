@@ -213,7 +213,7 @@ Single source of truth for toolkit data paths.
 - Public functions:
   - `path_for(domain: str) -> Path` — Resolve ``domain`` using :data:`DEFAULT_RESOLVER`.
   - `toolkit_root(home: Path | None = None) -> Path` — Return ``$AGENT_TOOLKIT_HOME``, or ``<home>/.agent-toolkit``.
-- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_validate.py`, `test/test_worker_policy.py`, `test/test_worktree_footer.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_agent_toolkit_paths.py`, `test/test_gen_interfaces.py`, `test/test_grill.py`, `test/test_grill_footer.py`, `test/test_guard_rails.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_report.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_herdr_queue_runner.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_slug_check.py`, `test/test_ticket_artifacts.py`, `test/test_to_tickets_runner.py`, `test/test_to_tickets_runner_footer.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_validate.py`, `test/test_worker_policy.py`, `test/test_worktree_footer.py`
 
 ### `agent-scripts/agy_workspace_trust.py`
 
@@ -1297,10 +1297,11 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
     - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
-  - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS>` — grant a marked worker one approval-tier action (commit, dependency or outside-write); exit 3 on wrong-worker or record-unreadable
+  - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS> [--worktree <WORKTREE>]` — grant a marked worker one approval-tier action (commit, dependency or outside-write); exit 3 on wrong-worker or record-unreadable
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
     - `--class` — the approval-tier action to allow once (choices computed at runtime; required)
+    - `--worktree` — for --class commit, the real path of the worktree the foreman reviewed; required, and refused if left as the run-status placeholder
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when agy's transcript cannot be read
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -2452,8 +2453,10 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `worker_slug(env: dict[str, str] | None = None) -> str | None` — The worker marker's slug, or None in a session the launcher did not mark.
   - `worker_root(env: dict[str, str] | None = None) -> str | None` — The worker's launch directory from the launcher's env, or None.
   - `shell_tokens(command: str) -> list[str]` — Shell words and control operators, keeping a newline as a command separator (a backslash-newline continues the line, as in the shell).
+  - `simple_commands_with_prefix(tokens: list[str]) -> list[tuple[list[str], list[str]]]` — As :func:`simple_commands`, but pairs each argv with the leading assignments and wrappers it dropped, so a caller can tell what selected the repository without a second parser over the raw command text.
   - `simple_commands(tokens: list[str]) -> list[list[str]]` — Split shell tokens into simple commands' argv lists, dropping redirect targets, leading ``VAR=value`` assignments and plain wrappers (``env``, ``command``, ``nohup``...).
-  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False) -> Match | None` — The policy hit for one simple command's argv, or None.
+  - `directory_before(tokens: list[str], cwd: str) -> tuple[str, bool]` — The directory after the ``cd`` commands in ``tokens``, and whether any of them was unresolvable.
+  - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False) -> Match | None` — The policy hit for one simple command's argv, or None.
   - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None]) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
   - `verifier_dir(backlog: str | None = None) -> Path` — The real verifier token directory under a toolkit work-items root.
   - `is_verifier_token_path(path: str, backlog: str | None = None) -> bool` — Whether ``path`` is the verifier token directory or below it.
@@ -2463,9 +2466,12 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `classify_data_command(command: str) -> Match | None` — A deny for a Bash command naming a protected toolkit data file.
   - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write call; own decisions artifacts are exempt.
   - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
-  - `write_approval(slug: str, approval_class: str, root: str, *, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``, bound to the worker's launch directory ``root``; replaces an unused one of the same class.
-  - `consume_approval(slug: str, approval_class: str, root: str | None, *, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.
-- Tested by: `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
+  - `launch_record_path(agent: str) -> Path` — The durable launch record for ``agent``, beside the approvals.
+  - `write_launch_record(*, agent: str, pane: str, slug: str, cwd: str) -> dict[str, object]` — Atomically publish the identifiers grant needs; raise on OSError.
+  - `read_launch_record(agent: str) -> dict[str, object] | None` — The launch record for ``agent``, or None when it is missing/malformed.
+  - `write_approval(slug: str, approval_class: str, root: str, *, worktree: str | None = None, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``; replaces an unused one of the same class.
+  - `consume_approval(slug: str, approval_class: str, root: str | None, *, commit_target: str | None = None, top_level_of: Callable[[str], str | None] | None = None, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.
+- Tested by: `test/test_herdr_queue_runner.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/worker_run_metrics.py`
 
