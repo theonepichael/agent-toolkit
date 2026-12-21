@@ -895,7 +895,9 @@ _CONTAINMENT_SCRIPT = r"""set -euf
 # -f (noglob): the exposure lists are literal paths — a glob character in a
 # credential path must not expand into unrelated files.
 H="$SB_HOME"
-STAGE="$(mktemp -d)"
+# Stage under /tmp, which is masked last: an inherited TMPDIR outside HOME
+# and /tmp would leave the unredacted staged target visible to the reviewer.
+STAGE="$(mktemp -d /tmp/so-stage.XXXXXX)"
 
 bind_mount() {
     if ! mount --rbind "$1" "$2"; then
@@ -1110,8 +1112,9 @@ fi
 # Content redaction for grounded reviewers. GrepTool checks its permission
 # against the search pattern, not the filename, so a filename deny cannot stop
 # grep printing a .env file or a repo's declared no_egress file. Bind an empty
-# file over every matching regular file in the wrapper-created target views
-# instead; the real repo is untouched. no_egress globs travel as one
+# file over every matching regular file in the workspace view and at the target's
+# real path, even when the wrapper did not bind the target there; the real repo
+# is untouched. no_egress globs travel as one
 # newline-delimited value and are matched with POSIX case against the
 # repo-relative path, so no per-file list can exceed an argument-size limit.
 # This runs before /tmp is blanked because STAGE lives there.
@@ -1146,7 +1149,7 @@ if [ -d "$STAGE/target" ] && { [ -n "${SB_TARGET_HIDE:-}" ] || [ -n "${SB_TARGET
         fi
         [ "$hidden" = 1 ] || continue
         hide_view_file "$H/.so-workspace" "$rel"
-        if [ -n "${SB_BIND_TARGET_REAL:-}" ] && [ -n "${SB_TARGET_DIR:-}" ]; then
+        if [ -n "${SB_TARGET_DIR:-}" ]; then
             hide_view_file "$SB_TARGET_DIR" "$rel"
         fi
     done < "$STAGE/hide-list"

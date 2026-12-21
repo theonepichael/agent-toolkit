@@ -4796,6 +4796,91 @@ class OpencodeHideTargetNamespaceTests(unittest.TestCase):
             f"hidden paths stayed writable: {write_results}",
         )
 
+    @pytest.mark.allow_real_subprocess  # disposable user namespace, no vendor binary
+    @pytest.mark.regression(
+        "grounded-redaction-hides-real-path-outside-home",
+        "AssertionError: 'CANARY_ENV=1' != '' : real env leaked",
+    )
+    def test_grounded_wrapper_hides_at_real_path_outside_or_exposed_home(self) -> None:
+        if llm_backends.shutil.which("unshare") is None:
+            self.skipTest("unshare is not installed")
+        probe = subprocess.run(
+            ["unshare", "-Urm", "--map-root-user", "true"],
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+        if probe.returncode:
+            self.skipTest(f"user/mount namespaces unavailable: {probe.stderr.strip()}")
+        check = (
+            'for v in ws real; do '
+            '  if [ "$v" = ws ]; then d="$HOME/.so-workspace"; else d="$1"; fi; '
+            '  cd "$d" || exit 25; '
+            '  for f in app.py sub/notes.txt .env.local sub/frame.png; do '
+            '    printf "%s/%s:%s\\n" "$v" "$f" "$(cat "$f" 2>&1)"; done; done; '
+            'entries=$(ls -A "$TMPDIR") || exit 26; printf "tmpdir:%s\\n" "$entries"'
+        )
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            root = Path(td)
+            home = root / "home"
+            home.mkdir()
+            tmpdir = root / "tmpdir"
+            tmpdir.mkdir()
+            for placement in ("outside-home", "exposed-home"):
+                with self.subTest(placement=placement):
+                    parent = root if placement == "outside-home" else home / ".pi"
+                    target = parent / "repo"
+                    (target / "sub").mkdir(parents=True)
+                    (target / "app.py").write_text("APP_OK\n")
+                    (target / "sub/notes.txt").write_text("PLAIN_OK\n")
+                    (target / ".env.local").write_text("CANARY_ENV=1\n")
+                    marker = json.dumps({"no_egress": ["sub/*.png"]})
+                    (target / ".guard-rails.json").write_text(marker)
+                    (target / "sub/frame.png").write_text("CANARY_PNG=1\n")
+                    contain = {
+                        "expose": [".pi"] if placement == "exposed-home" else [],
+                        "shadow": {},
+                        "hide_target": {"patterns": [".env*", "*.env", "*.env.*"]},
+                    }
+                    with (
+                        patch.object(
+                            llm_backends.cli_common,
+                            "run_git",
+                            return_value=Mock(returncode=0, stdout=str(target)),
+                        ),
+                        patch.dict(
+                            os.environ,
+                            {"HOME": str(home), "TMPDIR": str(tmpdir)},
+                        ),
+                    ):
+                        cmd = llm_backends._wrap_in_containment(
+                            ["/bin/sh", "-c", check, "sh", str(target)],
+                            contain,
+                            mode="grounded",
+                            target_dir=target,
+                        )
+                        result = subprocess.run(
+                            cmd, capture_output=True, text=True, timeout=60
+                        )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    values = dict(
+                        line.partition(":")[::2] for line in result.stdout.splitlines()
+                    )
+                    for view in ("ws", "real"):
+                        self.assertEqual(values[f"{view}/app.py"], "APP_OK")
+                        self.assertEqual(values[f"{view}/sub/notes.txt"], "PLAIN_OK")
+                        self.assertEqual(
+                            values[f"{view}/.env.local"], "", f"{view} env leaked"
+                        )
+                        self.assertEqual(
+                            values[f"{view}/sub/frame.png"],
+                            "",
+                            f"{view} no_egress leaked",
+                        )
+                    self.assertEqual(values["tmpdir"], "", "TMPDIR staged the target")
+                    env_disk = (target / ".env.local").read_text()
+                    png_disk = (target / "sub/frame.png").read_text()
+                    self.assertEqual(env_disk, "CANARY_ENV=1\n")
+                    self.assertEqual(png_disk, "CANARY_PNG=1\n")
+
 
 class NoEgressContainmentTests(unittest.TestCase):
     def _target(self, root: Path, declaration: object) -> Path:
