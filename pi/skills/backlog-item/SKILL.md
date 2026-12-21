@@ -213,15 +213,35 @@ clause. If step 5 left the gate unset (all steps mechanical, no
 acceptance), skip this step; a critique adds nothing to a rote
 transformation.
 
-**Scope each finding.** A critique finding is in scope only if, left as is, it
-breaks one of the item's acceptance criteria, the change itself, or a rule in
+**One critique round.** Stop the `adversarial-review` loop after round 1:
+scope its findings as below, revise the plan with the adopted ones, and save
+plan and critique notes without asking (they are this step's own files). Run a
+second and last round, finished the same way, only when round 1 replaced the
+plan's approach; an added check is not a new approach. Bind the notes after
+the last round, never while one is still due.
+
+**Tell the reviewer what is settled.** It cannot read a foreman brief. Always
+pass a focus file, with any acceptance clauses, the decisions and exclusions
+the item or brief fixes (a brief's suggested shape stays open) and the size
+target.
+
+**Scope each finding.** When a finding is about something an earlier round
+added, first check the acceptance criteria and any repo rule it serves with
+that addition gone: all still hold, remove it; one fails, keep it, and widen
+it only on the proof below. Any other finding is in scope only if it breaks
+one of the item's acceptance criteria or requirements, or a rule in
 the shared instructions file or the repo's written conventions; revise the plan
-for those. Record every other finding (extra hardening, rare-input
+for it only when you can also show that it happens: a required step the plan
+leaves out, or an input you have seen evidence of (the code line that produces
+it, a real file or log, a count). "Could happen" is not evidence, and a rule
+such as "Decisions fail loudly" says how to treat an input that arrives, not
+that it does. Record every other finding (extra hardening, rare-input
 handling, an adjacent bug) as `deferred: out of scope` in the critique notes
-and offer it as a follow-up backlog item. The plan stays the smallest change
-that meets the item. If a finding would exceed the stated size target or
-increase an existing overage, defer it unless it fixes a concrete failure
-covered by the scope above.
+and offer it as a follow-up backlog item, queued under `--auto`; one that
+could expose data or lose work also goes in the commit-approval request. The
+plan stays the smallest change that meets the item. If a finding would exceed
+the stated size target or increase an existing overage, defer it unless it
+fixes a concrete failure covered by the scope above.
 
 ## 7. Handoff
 **Under `--auto`, skip the question:** implement in this session, now. Only a
