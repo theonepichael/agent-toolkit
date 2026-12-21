@@ -19,12 +19,19 @@ user confirms. An optional prefix from `$ARGUMENTS` scopes the sweep.
    - a done item covering the same ground;
    - `related_files` paths that no longer exist;
    - a dropped tool, harness, or dependency the item relies on.
+   - for a bug symptom tied to a release or commit: in its repo, run the
+     reported symptom there and on current main, each in a detached throwaway
+     worktree at the ref (never a main checkout). Remove both worktrees when done. It
+     reproduces on the release and not on main: cite both runs as the closure
+     evidence. Otherwise, or if a run cannot proceed: unsure or keep, never OBE.
 3. **Classify** each candidate — first read the OBE section of
    `~/.agent-toolkit/docs/work-tracker-lifecycle.md`, which says how OBE differs
    from `done`, out-of-scope, and `remove`: superseded (name the reference),
    moot (name the reason), keep, or unsure. The evidence bar: proposing OBE needs a
    concrete artifact (a commit SHA, an item slug, a missing path, a removed
    dependency). Age alone never clears it; at most it makes an item unsure.
+   For a bug symptom tied to a release or commit, only the step-2
+   reproduction check clears the bar: no other artifact does.
 4. **Map dependents.** `obe` refuses while any open, in-progress, or
    in-review item lists the candidate in `blocked_by`, whatever its prefix.
    `show` those items to find each candidate's dependents, transitively. A
@@ -36,9 +43,11 @@ user confirms. An optional prefix from `$ARGUMENTS` scopes the sweep.
    every edge to unblock (one edge per cycle, and each edge from an
    in-progress or in-review dependent). "I don't want it" is not OBE: offer
    an out-of-scope record instead. Never touch an unconfirmed item or edge.
+   For a bug symptom tied to a release or commit, cite both runs in evidence.
 6. **Apply leaves-first.** `unblock` the confirmed edges, then close the
    confirmed items so none closes while something still depends on it. Per
    item, write the reason to a scratch file and run
    `WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug> --reason-file <path> [--superseded-by <ref>]`.
+   For a bug symptom tied to a release or commit, cite both runs in the reason.
    Slugs only, never display numbers. A blocker whose dependent the user
    kept blocked stays open; say so. `reopen <slug>` undoes a wrong close.
