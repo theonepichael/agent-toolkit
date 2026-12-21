@@ -141,9 +141,12 @@
     "subcommand search: search message transcripts"
   ],
   "ci_status.py": [
-    "arg (top-level) --branch: \u2014 the branch to report on (required)",
+    "arg (top-level) --branch: \u2014 the branch to report on",
+    "arg (top-level) --commit: \u2014 the commit to wait for",
+    "arg (top-level) --poll-s: \u2014 poll interval (default: 15)",
     "arg (top-level) --repo: \u2014 a checkout of the repository (required)",
-    "exit codes: 1, 2",
+    "arg (top-level) --timeout-s: \u2014 wait limit (default: 1200)",
+    "exit codes: 1, 2, 3, 4",
     "failure states: [[\"interrupted\", false], [\"unclassified\", false], [\"unknown\", false], [\"usage\", false]]",
     "module docstring: ci_status.py \u2014 is CI green on a branch, and if not, since when."
   ],

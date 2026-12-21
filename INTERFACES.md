@@ -401,8 +401,11 @@ ci_status.py — is CI green on a branch, and if not, since when.
 - Entrypoint: executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): no `description=` set
   - `--repo` — a checkout of the repository (required)
-  - `--branch` — the branch to report on (required)
-- Explicit exit codes: `1`, `2`
+  - `--branch` — the branch to report on
+  - `--commit` — the commit to wait for
+  - `--timeout-s` — wait limit (default: 1200)
+  - `--poll-s` — poll interval (default: 15)
+- Explicit exit codes: `1`, `2`, `3`, `4`
 - Failure states: `interrupted`, `unclassified`, `unknown`, `usage`
 - Depends on: `cli_common.py`, `failure_contract.py`
 - Exceptions:
@@ -411,6 +414,7 @@ ci_status.py — is CI green on a branch, and if not, since when.
   - `class CiState(StrEnum)` — Why ci_status printed no answer.
 - Public functions:
   - `fetch_runs(repo: str, branch: str) -> list[dict[str, str]]` — The branch's last ``WINDOW`` push runs, newest first.
+  - `wait_for_commit(repo: str, commit: str, timeout_s: float, poll_s: float) -> tuple[int, list[str]]` — ``describe`` for one commit's push runs, once every one has finished.
   - `describe(runs: list[dict[str, str]]) -> tuple[int, list[str]]` — The exit code and one line per workflow for ``runs``, newest first.
 - Tested by: `test/test_ci_status.py`, `test/test_failure_contract.py`
 

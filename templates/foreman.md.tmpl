@@ -833,6 +833,14 @@ send-back still needs the live worker. A leftover tab from this run whose item
 is closed, worktree removed and agent gone is closed without asking too, with
 `herdr tab close <tab_id>`. Without `--handoff`, worker behaviour is unchanged.
 
+**After every landing**, once the push is out, run this in the background and
+let it wake you:
+`python3 {{TOOLKIT_SCRIPTS}}/ci_status.py --repo <main checkout> --commit <landed sha>`
+Exit 0 is green. 1 is red: tell the operator now and land nothing else until
+it is fixed, except the fix itself (step 7 says who may land it). 2 (unknown),
+3 (still running at the timeout) and 4 (no CI for the commit) are reported as
+they are, never as green, and don't hold up the next landing.
+
 **Writing into a worker's worktree.** The worker's claim stops the
 foreman's file-edit tools there, but not its shell: Bash writes are not
 claim-checked (see `guard_rails.py`'s "Accepted gaps"). So it is on you.
@@ -867,7 +875,8 @@ the handoff or end report.
 
 ## 8. Handoff and resume
 
-When a foreman run ends or hands off, first report how its workers performed:
+When a foreman run ends or hands off, collect every outstanding step 6 CI
+result first, then report how its workers performed:
 
 ```bash
 python3 {{TOOLKIT_SCRIPTS}}/worker_run_metrics.py
@@ -977,8 +986,8 @@ landing or park. Done when `picks` is empty or the slots are full.
    --agent <agent> --pane <pane> --coverage <file> --verifier-token-file
    <path> --evidence '<cmd>' ...` (step 6's command: it records the passing
    commands, gate-passes, fast-forwards, pushes, reviews, approves, cleans up
-   and closes the tab). Keep
-   the worktree until approve succeeds.
+   and closes the tab) → step 6's CI wait on the landed commit, in the
+   background. Keep the worktree until approve succeeds.
 5. **Park** with `herdr_queue_runner.py park --run <run> --slug <slug>
    --reason <why>`, leave its worker idle at its gate, keep its slug in
    `--running`, and notify the operator: `python3 {{TOOLKIT_SCRIPTS}}/notify.py
@@ -1003,7 +1012,8 @@ landing or park. Done when `picks` is empty or the slots are full.
    denial or prompt.
 7. **End** when no worker is still working (each has landed or parked) and
    `next` returns no picks, or a stop fired; items left in `deferred` then
-   wait on parked ones. Report the live end state to the operator from `next`
+   wait on parked ones. Collect the outstanding step 6 CI results first.
+   Report the live end state to the operator from `next`
    and `run-status`: landed, parked (`next`'s `parked` map), skipped (`next`'s
    `skipped`), unresolved (`next`'s `unresolved`), deferred, any
    pushed-but-unapproved or locally merged item, and every `CI on` line from

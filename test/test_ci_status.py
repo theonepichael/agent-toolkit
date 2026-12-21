@@ -20,6 +20,7 @@ import ci_status  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 _REMOTE = "https://github.com/someone/fork.git"
+_FULL_SHA = "ab" * 20
 
 
 def _run(conclusion: str, day: int, workflow: str = "quality") -> dict[str, str]:
@@ -33,29 +34,61 @@ def _run(conclusion: str, day: int, workflow: str = "quality") -> dict[str, str]
 
 
 class CiStatusTests(unittest.TestCase):
-    def check(self, gh: object, branch: str = "main") -> tuple[int, str, str]:
-        """Exit code, stdout and stderr for one gh answer: rows, a process, or an error."""
+    def check(
+        self,
+        gh: object,
+        branch: str = "main",
+        *,
+        commit: str | None = None,
+        rev: subprocess.CompletedProcess[str] | None = None,
+        script: list[object] | None = None,
+        timeout: float | None = None,
+        poll: float | None = None,
+    ) -> tuple[int, str, str]:
+        """Exit, stdout, stderr for scripted gh/git answers; sleep drives the clock."""
         self.gh_argv: list[str] = []
+        self.gh_calls = 0
+        answers = list(script) if script is not None else [gh]
 
         def run(argv: list[str], **_: object) -> subprocess.CompletedProcess[str]:
             self.gh_argv = argv
-            if isinstance(gh, BaseException):
-                raise gh
-            if isinstance(gh, subprocess.CompletedProcess):
-                return gh
-            return subprocess.CompletedProcess(argv, 0, json.dumps(gh), "")
+            self.gh_calls += 1
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            if isinstance(answer, BaseException):
+                raise answer
+            if isinstance(answer, subprocess.CompletedProcess):
+                return answer
+            return subprocess.CompletedProcess(argv, 0, json.dumps(answer), "")
 
         remote = subprocess.CompletedProcess([], 0, f"{_REMOTE}\n", "")
+        resolved = rev or subprocess.CompletedProcess([], 0, f"{_FULL_SHA}\n", "")
+
+        def git(args: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return remote if args[0] == "remote" else resolved
+
+        now = [0.0]
+
+        def sleep(seconds: float) -> None:
+            now[0] += seconds
+
         out, err = io.StringIO(), io.StringIO()
         code = 0
         with (
-            mock.patch.object(ci_status.cli_common, "run_git", return_value=remote),
+            mock.patch.object(ci_status.cli_common, "run_git", git),
             mock.patch.object(ci_status.subprocess, "run", run),
+            mock.patch("time.monotonic", lambda: now[0]),
+            mock.patch("time.sleep", sleep),
             redirect_stdout(out),
             redirect_stderr(err),
         ):
+            argv = ["--repo", "."]
+            argv += ["--commit", commit] if commit is not None else ["--branch", branch]
+            if timeout is not None:
+                argv += ["--timeout-s", str(timeout)]
+            if poll is not None:
+                argv += ["--poll-s", str(poll)]
             try:
-                ci_status._cli(["--repo", ".", "--branch", branch])
+                ci_status._cli(argv)
             except SystemExit as exc:
                 code = int(exc.code or 0)
         return code, out.getvalue(), err.getvalue()
@@ -208,6 +241,58 @@ class CiStatusTests(unittest.TestCase):
         self.assertEqual(asked["--repo"], _REMOTE)
         self.assertEqual(asked["--branch"], "main")
         self.assertEqual(asked["--event"], "push")
+
+
+    def test_commit_green_names_the_commit_and_asks_github_for_it(self) -> None:
+        rows = [_run("success", 9) | {"headSha": _FULL_SHA}]
+        code, out, err = self.check(rows, commit="abc1234")
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn(_FULL_SHA[:7], out)
+        flags = dict(zip(self.gh_argv[3::2], self.gh_argv[4::2], strict=True))
+        self.assertEqual((flags["--commit"], flags["--event"]), (_FULL_SHA, "push"))
+
+    def test_commit_red_is_a_declared_answer_with_no_footer(self) -> None:
+        rows = [_run("failure", 9) | {"headSha": _FULL_SHA}]
+        code, out, err = self.check(rows, commit="abc")
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("RED", out)
+
+    def test_unresolvable_sha_is_unknown_without_asking_gh(self) -> None:
+        code, out, err = self.check(
+            [], commit="nope", rev=subprocess.CompletedProcess([], 1, "", ""))
+        self.assertEqual((code, out, self.gh_calls), (2, "", 0))
+        self.assertIn("reason=unknown", err)
+
+    def test_commit_pending_at_timeout_is_a_declared_answer(self) -> None:
+        rows = [_run("", 9) | {"headSha": _FULL_SHA}]
+        code, out, err = self.check(rows, commit="abc", timeout=10, poll=5)
+        self.assertEqual((code, err), (3, ""))
+        self.assertIn("still running", out)
+
+    def test_no_ci_after_grace_is_a_declared_answer(self) -> None:
+        code, out, err = self.check([], commit="abc", timeout=10, poll=5)
+        self.assertEqual((code, err), (4, ""))
+        self.assertIn("no push run", out)
+
+    def test_polling_continues_until_a_pending_run_finishes(self) -> None:
+        pending = [_run("", 9) | {"headSha": _FULL_SHA}]
+        done = [_run("success", 9) | {"headSha": _FULL_SHA}]
+        code, out, err = self.check(None, commit="abc", script=[pending, done])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("green", out)
+
+    def test_one_gh_failure_recovers(self) -> None:
+        rows = [_run("success", 9) | {"headSha": _FULL_SHA}]
+        code, out, err = self.check(
+            None, commit="abc", script=[FileNotFoundError("gh"), rows])
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("green", out)
+
+    def test_three_gh_failures_are_unknown(self) -> None:
+        code, out, err = self.check(
+            None, commit="abc", script=[FileNotFoundError("gh")] * 3)
+        self.assertEqual((code, out, self.gh_calls), (2, "", 3))
+        self.assertIn("reason=unknown", err)
 
 
 if __name__ == "__main__":
