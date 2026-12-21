@@ -5132,6 +5132,7 @@ def _copilot_answer_text(
                 "needs_manual",
                 "none",
                 "answer did not match exactly one schema option",
+                extra={"options": [option.label for option in options]},
             )
         selected = matches[0]
     else:
@@ -5145,6 +5146,7 @@ def _copilot_answer_text(
             "needs_manual",
             "none",
             f"--index {args.index} is out of range for the Copilot schema",
+            extra={"options": [option.label for option in options]},
         )
     answer = selected.label
     if selected.value != selected.label:
@@ -5345,6 +5347,7 @@ def _pi_decision(
                 "needs_manual",
                 "none",
                 f"--option {args.option!r} matched no listed option (or was ambiguous)",
+                extra={"options": labels},
             )
     else:
         if args.index == len(labels) + 1:
@@ -5362,6 +5365,7 @@ def _pi_decision(
                 "needs_manual",
                 "none",
                 f"--index {args.index} is out of range",
+                extra={"options": labels},
             )
         index = args.index - 1
     label = labels[index]
@@ -5680,6 +5684,8 @@ def cmd_answer(args: argparse.Namespace) -> None:
     ``whole-decision-needed``: nothing sent; retry with
         ``answer --other --text "<whole decision>"``.
     ``answer-rejected``: nothing sent; fix the option, index or text and retry.
+        An unmatched ``--option`` or out-of-range ``--index`` also lists the
+        open question's option labels in ``options``.
     ``wrong-worker``: nothing sent; check ``<agent>``, ``--expect-pane`` and
         the worker's harness or launch record name the worker you meant.
     ``record-unreadable``: nothing sent; inspect the worker's session/launch
@@ -8126,7 +8132,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=inspect.cleandoc(cmd_answer.__doc__ or ""),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         help="answer a pi question call or a Copilot ask_user call by option, "
-        "index or --other",
+        "index or --other; an unmatched --option or out-of-range --index lists "
+        "the option labels",
     )
     _add_worker_arguments(answer)
     _add_decision_arguments(answer)

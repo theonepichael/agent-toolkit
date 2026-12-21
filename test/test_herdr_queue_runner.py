@@ -4706,6 +4706,21 @@ class FrozenGrantTests(unittest.TestCase):
         self.assertFalse(self._approval_path().exists())
         self.assertEqual(outcome["approval"], "removed")
 
+    def test_approve_revokes_and_lists_options_when_the_answer_is_rejected(self) -> None:
+        def rejected(args: object) -> None:
+            herdr_queue_runner._pi_decision(
+                args,
+                [("Commit the staged work?", ["Commit now", "Stop here"])],
+            )
+
+        code, outcome, run_answer = self._approve(answer=rejected)
+        self.assertEqual(code, 3)
+        run_answer.assert_called_once()
+        self.assertEqual(outcome["state"], "answer-rejected")
+        self.assertEqual(outcome["options"], ["Commit now", "Stop here"])
+        self.assertEqual(outcome["approval"], "removed")
+        self.assertFalse(self._approval_path().exists())
+
     def test_approve_keeps_the_approval_after_input_went_out(self) -> None:
         oc = herdr_queue_runner.AnswerOutcome(
             5,

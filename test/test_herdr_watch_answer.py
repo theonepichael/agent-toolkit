@@ -940,13 +940,13 @@ class PiAnswerChannelTests(unittest.TestCase):
                 self.assertIsNone(tool.answer_seen)
                 self.assertEqual(tool.inputs(), [])
         selections = {
-            "too short": ("--option", "st"),
-            "unlisted": ("--option", "merge"),
-            "free-text label": ("--option", "Something else (type it)"),
-            "free-text index": ("--index", "3"),
-            "out of range": ("--index", "9"),
+            "too short": (("--option", "st"), ["Yes, commit", "Stop here"]),
+            "unlisted": (("--option", "merge"), ["Yes, commit", "Stop here"]),
+            "free-text label": (("--option", "Something else (type it)"), None),
+            "free-text index": (("--index", "3"), None),
+            "out of range": (("--index", "9"), ["Yes, commit", "Stop here"]),
         }
-        for name, selection in selections.items():
+        for name, (selection, listed) in selections.items():
             with self.subTest(case=name):
                 tool = PiQuestionTool(self.session(), call_id)
                 code, out = self.run_answer(tool, *selection)
@@ -954,7 +954,12 @@ class PiAnswerChannelTests(unittest.TestCase):
                     (code, out["state"], out["input_sent"]),
                     (3, "answer-rejected", "none"),
                 )
+                if listed is None:
+                    self.assertNotIn("options", out)
+                else:
+                    self.assertEqual(out["options"], listed)
                 self.assertIsNone(tool.answer_seen)
+                self.assertEqual(tool.inputs(), [])
                 self.assertFalse(tool.directory.exists())
         for name, status in (("not blocked", "working"),):
             with self.subTest(case=name):
@@ -1824,22 +1829,43 @@ class CopilotAnswerTests(unittest.TestCase):
         self.assertEqual(len(control.prompts()), 1)
 
     def test_unmatched_option_and_out_of_range_index_are_answer_rejected(self) -> None:
-        self._load_events("ask-user-open-choice.jsonl")
-        for selection in (("--option", "no-such-choice"), ("--index", "9")):
-            with self.subTest(selection=selection):
-                fake = CopilotAnswerFakeHerdr(self.events_path)
-                code, out = self._answer(fake, *selection)
-                outcome = json.loads(out)
-                self.assertEqual(
-                    (code, outcome["state"], outcome["input_sent"]),
-                    (3, "answer-rejected", "none"),
-                )
-                self.assertEqual(fake.sent_keys(), [])
+        cases = (
+            ("ask-user-open-choice.jsonl", ["Yes, commit", "No"]),
+            ("ask-user-open-oneof.jsonl", ["Yes, commit", "No"]),
+        )
+        for fixture, labels in cases:
+            self._load_events(fixture)
+            for selection in (("--option", "no-such-choice"), ("--index", "9")):
+                with self.subTest(fixture=fixture, selection=selection):
+                    fake = CopilotAnswerFakeHerdr(self.events_path)
+                    code, out = self._answer(fake, *selection)
+                    outcome = json.loads(out)
+                    self.assertEqual(
+                        (code, outcome["state"], outcome["input_sent"]),
+                        (3, "answer-rejected", "none"),
+                    )
+                    self.assertEqual(outcome["options"], labels)
+                    self.assertEqual(fake.sent_keys(), [])
+                    self.assertEqual(fake.prompts(), [])
         # Positive control: a valid option answers through the same path.
+        self._load_events("ask-user-open-choice.jsonl")
         control = CopilotAnswerFakeHerdr(self.events_path)
         code, out = self._answer(control, "--option", "Yes, commit")
         self.assertEqual((code, json.loads(out)["state"]), (0, "answered"))
         self.assertEqual(len(control.prompts()), 1)
+
+    def test_an_ambiguous_option_is_answer_rejected_with_the_labels(self) -> None:
+        self._load_events("ask-user-ambiguous-oneof.jsonl")
+        fake = CopilotAnswerFakeHerdr(self.events_path)
+        code, out = self._answer(fake, "--option", "Proceed")
+        outcome = json.loads(out)
+        self.assertEqual(
+            (code, outcome["state"], outcome["input_sent"]),
+            (3, "answer-rejected", "none"),
+        )
+        self.assertEqual(outcome["options"], ["Go", "Proceed"])
+        self.assertEqual(fake.sent_keys(), [])
+        self.assertEqual(fake.prompts(), [])
 
     def test_corrupt_copilot_events_log_is_record_unreadable(self) -> None:
         self._load_events("ask-user-open-choice.jsonl")

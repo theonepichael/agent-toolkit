@@ -1312,7 +1312,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--planning-note-usd` — report a one-line planning note for a watched pi worker whose session spend reaches USD with no file written yet (report-only, acked via --ack-cost)
     - `--compact` — print one-line reports without per-agent session paths
     - `--ack-cost` — acknowledge a cost/call/elapsed/planning alert by the 'ack' token its report printed (repeatable; needs the cap or flag that produced it)
-  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>] [--channel-timeout-s <CHANNEL_TIMEOUT_S>]` — answer a pi question call or a Copilot ask_user call by option, index or --other
+  - `answer <agent> --expect-pane <EXPECT_PANE> [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>] [--channel-timeout-s <CHANNEL_TIMEOUT_S>]` — answer a pi question call or a Copilot ask_user call by option, index or --other; an unmatched --option or out-of-range --index lists the option labels
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker is parked in (required)
     - `--option` — match a listed option label; for Copilot, an exact schema label or value
