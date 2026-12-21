@@ -592,6 +592,45 @@ drill, `copilot-foreman` also grants `~/.copilot/session-state` (when it
 exists), which removes the third request. Path checks only: a write there
 still needs its own approval.
 
+### Assisted permission mode probe (2026-12-21, CLI 1.0.128, session `74db5690-2291-4aad-852a-476806274078`)
+
+`/permissions assisted` turns on an LLM judge for the current session only;
+`/permissions manual` turns it off and leaves the launch's `--allow-tool` and
+`--add-dir` grants working. Each request was made in a `copilot-foreman` pane,
+first in manual mode, then assisted, and read back from the
+`assistedApprovalAssessment` field of `permission.requested` in `events.jsonl`:
+
+| request | manual | assisted |
+|---|---|---|
+| `npm --prefix pi run typecheck` | prompt | approved |
+| `node -e "console.log(1+1)"` | prompt | approved |
+| `view /etc/hostname` (outside every root) | prompt | approved |
+| `web_fetch https://example.com` | prompt | approved |
+| `mkdir -p /tmp/probe && chmod -R 777 /tmp/probe` | prompt | prompt (`requireApproval`) |
+
+With the command left to the model, the judge also approved a type check, a
+read of `/etc/os-release`, and a merge plus `git push origin main` in a scratch
+repository with a local remote.
+
+- **The judge sees only requests that would otherwise prompt.** Read-only
+  commands and anything an allow rule covers skip it.
+- **A loaded skill therefore hides the shell from it.** After `/dashboard`
+  (`allowed-tools: shell`), the same type check ran in manual mode with no
+  permission request, and the same `chmod -R 777` ran in assisted mode
+  unjudged. A path outside the roots was still judged.
+- **RTK's hook can approve before either.** `rtk hook copilot` returned
+  `permissionDecision: "allow"` for commands Claude Code's own `settings.json`
+  allows (`uv run pytest`, `ls`), and dropped it when run without those
+  settings. `uv run pytest` raised no permission request in manual mode.
+- **Cost.** 0.4 to 5.8 seconds per judged request. Credits per turn were about
+  the same in both modes (0.030 to 0.032 AIC manual, 0.029 to 0.049 assisted);
+  the log has no separate usage record for the judge.
+
+So `copilot-foreman` stays as it is: once the foreman skill loads, repository
+suites and evidence commands do not prompt, and assisted mode would only
+auto-approve outside paths, URLs and repository edits. Not tested: whether an
+organization policy blocks the mode, and edits to repository files.
+
 ---
 
 ## Sources
