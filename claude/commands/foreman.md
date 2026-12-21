@@ -208,6 +208,11 @@ not valid with pi, agy, or codex.
   never a seam, parser or workaround no contract names: "a worker's open
   question is answered whatever its pane shows", not "teach answer the
   picker frame".
+  Bound each criterion to the case it is for: "when herdr cannot list the
+  workers, the warning gives the reason", not "any state that cannot be read is
+  reported". Keep "any", "never" and "always" for what the contract guarantees
+  and for safety (exposed data, lost work, an action nobody approved);
+  elsewhere they turn every rare race into required work.
   For research items, plan controls before launch and require a labeled
   outcome supported by evidence, including records of each control's
   attempt and its result or blocker. Keep the desired finding and
@@ -483,11 +488,6 @@ same `--run` with the extended member list.
 - **Stopping a watcher**: never use `pkill` to stop a watcher — `pkill` can
   match and kill its own calling shell. Stop the recorded watcher PID directly
   (`kill <pid>`) or use foreground Ctrl-C.
-- **Watching the slug instead of the agent name**: see step 2's note on
-  `launch`'s `agent` field — a watch target that doesn't match a live agent
-  only surfaces if `--strict` is passed (always pass it, per the command
-  above); without it, `watch` just polls an empty intersection for the full
-  `--timeout-s`.
 
 ## 4. Review checklist
 
@@ -535,6 +535,11 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   the actual command output, not the worker's summary.
 - **Negative control present and non-circular** — a check that can only pass
   if the defect is real, not a tautology.
+- **A new check stays quiet** — before the first approval of a new or changed
+  check, hook or warning, run a scratch copy of the staged code on small fake
+  inputs: one it must catch, then ordinary ones it must ignore (an unrelated
+  agent with an unfamiliar status, two names alike once truncated). A false
+  alarm goes back via step 5.
 - **Every new test can fail** — check each one the worker adds or keeps
   against test/AGENTS.md's "A test must be able to fail": it fails on the
   pre-change code (a silence-only or unchanged-file assertion needs a
@@ -644,6 +649,11 @@ Otherwise ask the operator (step 7), or send the change back via step 5.
 
 Apply step 4's **Prescription check** before sending feedback. Record a wrong
 prescription already sent with `--fault foreman`.
+
+For an `over-built` diff, make a smaller patch first: cut the worker's diff
+(staged or committed) down in a scratch copy, run the item's tests there, and
+save the result as `~/.agent-toolkit/data/foreman/<slug>/smaller-<n>.patch`. The
+feedback names that path and the commit or staged state it applies to.
 
 Write the feedback to a file outside any repo
 (`~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md`), then record the send-back
@@ -804,7 +814,9 @@ Before the landing command, run
 `python3 ~/.agent-toolkit/scripts/work_tracker.py contract-touch <slug> --repo <path> --range <merge-base>..HEAD`
 after the rebase (and re-run it against the merge target) so any
 contract-file change in the branch — including earlier commits and anything
-the rebase introduces — is caught. Then run the command, which records the
+the rebase introduces — is caught. Then `cd` to the main checkout and stay
+there for the CI wait below: landing removes the worktree, and a command started
+from a deleted folder may never run. The landing command records the
 evidence commands, gate-passes, fast-forwards, pushes, reviews and approves:
 
 ```bash
