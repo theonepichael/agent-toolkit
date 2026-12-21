@@ -3267,6 +3267,13 @@ named doc, not regenerating this file.
 | `claude/commands/foreman.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 
+### `quota_status.py`
+
+| Doc | Status |
+| --- | --- |
+| `claude/commands/foreman.md` | OK |
+| `copilot/skills/foreman/SKILL.md` | OK |
+
 ### `standup.py`
 
 | Doc | Status |

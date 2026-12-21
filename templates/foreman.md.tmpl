@@ -161,6 +161,11 @@ relaunch, and an omitted flag leaves the previous cap in force. Record queued it
 with `python3 {{TOOLKIT_SCRIPTS}}/herdr_queue_runner.py run-add <run> <slug>...`;
 remove them with `run-remove <run> <slug>...`.
 
+Before each launch, run `python3 {{TOOLKIT_SCRIPTS}}/quota_status.py`. A bucket
+at 100% `percent_used` for the worker's harness, and for agy the pool its model
+draws on, means launching on another harness or model. Neither `"unknown"` nor an
+exit 2 stops a launch; report an exit 2 as format drift.
+
 Omit `--kind` and `--model` so the machine's default worker applies
 (`default_worker_kind` / `default_worker_model` in the backlog config, see
 `docs/backlog-items.md`; `pi` when unset). Pass `--kind pi` when the run's
@@ -321,7 +326,42 @@ while a `blocked` prompt still reports. An ordinary `--ack name=seq`
 acknowledges the pane status only — the error keeps waking you. A later prompt
 clears the error by itself, so an ack is for a worker left standing.
 
-**Quota fallback.** A Copilot worker whose `errors` entry says the premium
+**Quota stops.** A pi or agy worker that ran out of usage is paused, not
+relaunched. A pi worker's session log ends on an assistant message with
+`stopReason: error` and a 402 saying its limit is used up, and pi has exited to
+the shell, so `watch` reports it gone. An agy worker's own last error has the
+status `RESOURCE_EXHAUSTED` (gRPC, or HTTP 429), or without a status names its
+used-up quota. A 503, a timeout or an overload 429 without that status is an
+outage: pi retries those itself, and one that still ended pi gets the restart
+and prompt below at once. Anything unclear is a dead worker. Its wake time is the latest `resets_at` among its
+harness's buckets at 100% (agy: the pool its model draws on), or 30 minutes
+from now when that is null, `"unknown"` or `quota_status.py` exits 2. The
+deadline is 2 hours after the first stop, and a later stop keeps it. Write
+`<agent> paused for quota: wake <UTC>, deadline <UTC>` in the handoff file;
+pane, session file and model stay in `{{TOOLKIT_DATA}}/launch_log.jsonl`. Ack the
+stop (`--ack-gone` for pi, `--ack` for agy), and cap each watch at the time left
+to the earliest wake; with no other worker to watch, run `sleep <seconds>` in
+the background instead. When you regain control at or after a wake time, check
+with `herdr agent get` that its pane still holds that worker (pi: at the shell),
+skip a worker that is working or blocked again, and otherwise:
+
+1. For pi, restart it in its own pane, which keeps the tab's worker
+   environment: `herdr agent start <agent> --kind pi --pane <pane> -- --session
+   <worker_session>`, adding `--model <model>` when it is set, values from the
+   agent's newest `launch_log.jsonl` row. Add the agent back to the watch.
+2. `herdr agent prompt <agent> "Your usage limit has reset: continue where you
+   stopped."` A restarted pi lost its claim when it exited, so start that prompt
+   with step 5's `start` line. Delete the handoff line once the worker is
+   working; a new quota stop gets a new wake time under the same deadline.
+
+An agy worker that other items are blocked on is prompted once, at once, to
+continue on topped-up credits. A wake time past the deadline, or a worker still
+stopped at it, gets step 5's close, reclaim and handover steps, without its
+send-back bookkeeping (an exited pi worker's tab closes with `herdr tab close
+<tab>`, the tab from its launch row), and a launch on a model with quota left (for pi, another
+provider); an unattended run parks the item instead.
+
+**Quota fallback (Copilot).** A Copilot worker whose `errors` entry says the premium
 request quota or allowance is used up (key on its `type` first, its message
 only when there is no type), or a Copilot `launch` refused for the same
 reason, means pi for the rest of the run. "No model endpoints", rate limits,
@@ -938,7 +978,8 @@ facts such as status, commits, panes, worktrees or item lists; read those with
 rewrite its section instead of appending a correction. Required contents:
 - **Operator decisions and caps**: delegated authorities, active spend/call caps,
   the worker kind and model, the third-send-back escalation kind and model,
-  and any quota fallback to pi (step 3).
+  and any quota fallback to pi (step 3), and each `paused for quota` line
+  (step 3's **Quota stops**).
 - **Run and order**: the run name and the planned order of its items; queued
   items not yet launched are recorded with `run-add <run> <slug>...`.
 - **Watch flags**: the cap flags for `watch --run <run>`; caps are remembered
@@ -973,7 +1014,9 @@ still running. If workers need watching, re-arm `watch --run <run>`; the run
 remembers its caps, so pass a cap flag only when the operator has raised that
 cap since the handoff. Re-passing an older flag overwrites the newer value. When
 `watch_lock_held` is true or re-arming reports lock contention, stop for
-operator reconciliation and keep the existing watcher untouched.
+operator reconciliation and keep the existing watcher untouched. Wake any
+worker whose `paused for quota` line in the handoff is due, as step 3's
+**Quota stops** says, and cap each watch at the time left to the next wake.
 
 ## 9. Unattended runs (`/foreman --unattended <run> <repo>`)
 

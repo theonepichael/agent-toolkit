@@ -281,6 +281,12 @@
       "pi": "allow"
     },
     {
+      "command": "python3 ~/.agent-toolkit/scripts/quota_status.py",
+      "claude": "allow",
+      "opencode": "allow",
+      "pi": "allow"
+    },
+    {
       "command": "python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts",
       "claude": "allow",
       "opencode": "allow",

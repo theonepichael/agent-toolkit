@@ -1612,6 +1612,7 @@ _APPROVED_BASH_PATTERNS = frozenset(
         "python3 agent-scripts/decision_registry.py *",
         "python3 ~/.agent-toolkit/scripts/worktree.py *",
         "python3 ~/.agent-toolkit/scripts/ci_status.py *",
+        "python3 ~/.agent-toolkit/scripts/quota_status.py *",
         "python3 ~/.agent-toolkit/scripts/analyze_sessions.py *",
         "python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *",
         "python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *",

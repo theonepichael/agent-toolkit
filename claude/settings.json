@@ -12,6 +12,7 @@
       "Bash(python3 agent-scripts/decision_registry.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/worktree.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/ci_status.py *)",
+      "Bash(python3 ~/.agent-toolkit/scripts/quota_status.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/analyze_sessions.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/worker_run_metrics.py *)",
       "Bash(python3 ~/.agent-toolkit/scripts/toolkit_checkout.py *)",

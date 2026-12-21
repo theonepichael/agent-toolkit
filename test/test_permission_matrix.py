@@ -340,12 +340,12 @@ class RulesForTests(unittest.TestCase):
         counts = {
             t: tuple(len(pm.rules_for(t)[tier]) for tier in Tier) for t in pm.TARGETS
         }
-        self.assertEqual(len(pm.shared_allow()), 101)
-        self.assertEqual(counts["claude"], (82, 9, 4))
-        self.assertEqual(counts["claude-work"], (82, 9, 4))
-        self.assertEqual(counts["opencode"], (81, 9, 4))
-        self.assertEqual(counts["pi"], (89, 9, 4))
-        self.assertEqual(counts["codex"], (81, 9, 4))
+        self.assertEqual(len(pm.shared_allow()), 102)
+        self.assertEqual(counts["claude"], (83, 9, 4))
+        self.assertEqual(counts["claude-work"], (83, 9, 4))
+        self.assertEqual(counts["opencode"], (82, 9, 4))
+        self.assertEqual(counts["pi"], (90, 9, 4))
+        self.assertEqual(counts["codex"], (82, 9, 4))
 
     def test_work_profile_matches_personal(self) -> None:
         self.assertEqual(pm.rules_for("claude"), pm.rules_for("claude-work"))

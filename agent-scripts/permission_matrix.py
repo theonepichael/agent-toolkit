@@ -151,6 +151,7 @@ RULES: tuple[Rule, ...] = (
         "python3 agent-scripts/decision_registry.py *",
         f"python3 {_SCRIPTS}/worktree.py *",
         f"python3 {_SCRIPTS}/ci_status.py *",
+        f"python3 {_SCRIPTS}/quota_status.py *",
         f"python3 {_SCRIPTS}/analyze_sessions.py *",
         f"python3 {_SCRIPTS}/worker_run_metrics.py *",
         f"python3 {_SCRIPTS}/toolkit_checkout.py *",
