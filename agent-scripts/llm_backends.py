@@ -202,6 +202,8 @@ BACKEND_ISOLATION: dict[str, dict[str, object]] = {
         "_base": [
             "opencode",
             "run",
+            # Without it, opencode starts and uses its background service.
+            "--standalone",
             "--auto",
             "--format",
             "json",
@@ -409,7 +411,25 @@ def _cached_containment_preflight(
 # cannot be read still counts, so the check stays fail-closed. The pid comes
 # from the owner field of `ss -p`'s line listing (no structured form exists);
 # an owner field that does not match counts as a daemon.
+#
+# Any plain opencode command starts that service (`opencode serve --service`),
+# so the operator's own opencode use keeps one running. A grounded review still
+# runs beside it: its client passes `--standalone`, and its sandbox blanks $HOME
+# down to opencode's config and auth.json, hiding the service's address file
+# (~/.local/state/opencode) and session database (~/.local/share/opencode).
+# Probed live against opencode 2.6.6: the grounded client opened no connection
+# to the service and only a private database. Text-only exposes ~/.local, so it
+# stays refused. The exemption lapses when XDG_DATA_HOME or XDG_STATE_HOME move
+# those directories outside the blanked $HOME. It assumes the review target is
+# a repository, not $HOME or ~/.local, whose bind would show them again.
+# Widening the grounded sandbox or dropping `--standalone` voids it, which a
+# test pins.
 _DAEMON_BACKENDS: frozenset[str] = frozenset({"opencode"})
+# Modes in which a backend in _DAEMON_BACKENDS is isolated from its daemon. A
+# daemon backend not listed here is refused in every mode.
+_DAEMON_ISOLATED_MODES: dict[str, frozenset[str]] = {
+    "opencode": frozenset({"grounded"})
+}
 _PRIVATE_SERVER_FLAG: str = "--stdio"
 _DAEMON_LISTENING_REASON: str = (
     "a vendor daemon is already listening, which can hold session state "
@@ -459,6 +479,18 @@ def daemon_listening(backend: str) -> bool:
             if argv is None or _PRIVATE_SERVER_FLAG not in argv:
                 return True
     return False
+
+
+def _daemon_blocks(backend: str, mode: str) -> bool:
+    """Whether a listening daemon refuses ``backend`` in ``mode``.
+
+    See the comment above ``_DAEMON_BACKENDS`` for why a listed mode is exempt
+    and when that exemption lapses.
+    """
+    relocated = any(os.environ.get(v) for v in ("XDG_DATA_HOME", "XDG_STATE_HOME"))
+    if mode in _DAEMON_ISOLATED_MODES.get(backend, frozenset()) and not relocated:
+        return False
+    return daemon_listening(backend)
 
 
 def _process_argv(pid: int) -> list[str] | None:
@@ -620,7 +652,7 @@ def build_isolated_command(
             f"{', '.join(uncovered)} — refusing to build an unisolated command"
         )
 
-    if daemon_listening(backend):
+    if _daemon_blocks(backend, mode):
         raise IsolationError(f"{backend}: {_DAEMON_LISTENING_REASON}")
 
     effective = _effective_spec(spec, mode)
@@ -1641,7 +1673,8 @@ def eligibility_report(
     eligible for text-only. When supplied, ``target_dir`` is preflighted as a
     read-only bind source for grounded dispatch. Installed backends that pass
     containment are also checked for an active vendor daemon
-    (:func:`daemon_listening`) and backend-specific credential constraints.
+    (:func:`daemon_listening`), except grounded opencode, which is isolated
+    from it, and for backend-specific credential constraints.
     """
     can_contain = containment_available()
     report: dict[str, dict[str, object]] = {}
@@ -1675,7 +1708,7 @@ def eligibility_report(
                 reason = ""
         else:
             reason = ""
-        if not reason and daemon_listening(name):
+        if not reason and _daemon_blocks(name, mode):
             reason = _DAEMON_LISTENING_REASON
         # codex can be contract-eligible yet unbuildable: the keyring
         # credential store is not preserved by the shadow home (both modes),

@@ -2640,7 +2640,9 @@ def cmd_detect(args: argparse.Namespace) -> None:
     ``text-only`` (default) or ``grounded`` (which also checks the per-mode
     read-reach override, so a backend that re-enables read tools under
     containment reports as unavailable for grounded mode when containment is
-    unavailable, while staying eligible for text-only).
+    unavailable, while staying eligible for text-only). A listening opencode
+    service makes opencode ineligible for text-only, and for grounded too when
+    XDG_DATA_HOME or XDG_STATE_HOME is set.
 
     The legacy boolean shape is preserved under each backend's ``present``
     key so existing callers keep a one-line migration.
@@ -4778,7 +4780,9 @@ _MODEL_LIST_TIMEOUT_SECONDS = 60
 # be reported as unverifiable — never silently presumed good.
 _MODEL_LIST_COMMANDS: dict[str, list[str]] = {
     "agy": ["agy", "models"],
-    "opencode": ["opencode", "models"],
+    # A plain `opencode models` starts opencode's background service, which
+    # then makes text-only opencode reviews refuse.
+    "opencode": ["opencode", "models", "--standalone"],
 }
 
 
@@ -5340,6 +5344,12 @@ def run_panel(
     report = llm_backends.eligibility_report(
         mode=mode, target_dir=target_dir if mode == "grounded" else None
     )
+    if mode == "grounded":
+        # Round 2 runs text-only, so a panelist must be eligible for both modes
+        # (grounded opencode is, text-only opencode is not, beside its service).
+        for backend, entry in llm_backends.eligibility_report(mode="text-only").items():
+            if not entry.get("eligible") and report.get(backend, {}).get("eligible"):
+                report[backend] = entry
     failures: list[str] = []
 
     def _usable(backend: str) -> bool:

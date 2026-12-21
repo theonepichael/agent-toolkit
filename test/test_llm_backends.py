@@ -184,7 +184,8 @@ class AvailableBackendsTests(unittest.TestCase):
         self,
     ) -> None:
         which_pair = lambda b: f"/usr/bin/{b}" if b in ("opencode", "pi") else None
-        for mode in ("text-only", "grounded"):
+        # Grounded opencode is exempt; GroundedOpencodeBesideServiceTests covers it.
+        for mode in ("text-only",):
             with (
                 patch("shutil.which", side_effect=which_pair),
                 patch.object(llm_backends, "containment_available", lambda: True),
@@ -279,6 +280,99 @@ class AvailableBackendsTests(unittest.TestCase):
         self.assertFalse(bind_err["opencode"]["eligible"])
         self.assertIn("bind failed", str(bind_err["opencode"]["reason"]))
         self.assertNotIn("opencode", daemon_calls)
+
+
+class GroundedOpencodeBesideServiceTests(unittest.TestCase):
+    """Grounded opencode runs while opencode's background service listens.
+
+    Its sandbox hides the service's address file and session database, and
+    ``--standalone`` gives it a private server. Text-only exposes ``.local``, so it
+    stays refused (test_20 above).
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for var in ("XDG_DATA_HOME", "XDG_STATE_HOME"):
+            os.environ.pop(var, None)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        binary = self.home / ".opencode" / "bin" / "opencode"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n")
+        binary.chmod(0o755)
+        auth = self.home / ".local" / "share" / "opencode" / "auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text("{}")
+        (self.home / ".local" / "state" / "opencode").mkdir(parents=True)
+        self.target = self.home / "projects" / "repo"
+        self.target.mkdir(parents=True)
+        for patcher in (
+            patch.object(
+                llm_backends.os.path, "expanduser", return_value=str(self.home)
+            ),
+            patch.object(
+                llm_backends.shutil,
+                "which",
+                side_effect=lambda b: str(binary) if b == "opencode" else None,
+            ),
+            patch.object(llm_backends, "daemon_listening", lambda b: True),
+            # containment_available shells out to unshare, which conftest blocks.
+            patch.object(llm_backends, "containment_available", lambda: True),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _build(self, target: Path | None = None) -> list[str]:
+        return llm_backends.build_isolated_command(
+            "opencode", "p", mode="grounded", target_dir=target or self.target
+        )
+
+    def _assert_refused(self, target: Path | None = None) -> None:
+        with self.assertRaises(llm_backends.IsolationError) as cm:
+            self._build(target)
+        self.assertIn("daemon", str(cm.exception))
+
+    def _eligible(self, target: Path | None = None) -> bool:
+        with patch.object(
+            llm_backends,
+            "containment_preflight",
+            lambda backend, mode="text-only", target_dir=None: None,
+        ):
+            report = llm_backends.eligibility_report(
+                mode="grounded", target_dir=target or self.target
+            )
+        return bool(report["opencode"]["eligible"])
+
+    def test_relocated_xdg_dirs_keep_the_refusal(self) -> None:
+        for var in ("XDG_DATA_HOME", "XDG_STATE_HOME"):
+            with self.subTest(var=var), patch.dict(os.environ, {var: "/srv/xdg"}):
+                self._assert_refused()
+                self.assertFalse(self._eligible())
+            with self.subTest(var=var, value=""), patch.dict(os.environ, {var: ""}):
+                self.assertIn("--standalone", self._build())
+
+    def test_grounded_beside_service_is_eligible_and_hides_the_service_state(
+        self,
+    ) -> None:
+        """The exemption holds only while all three of these do."""
+        self.assertTrue(self._eligible())
+        cmd = self._build()
+        self.assertIn("--standalone", cmd)
+        values = {
+            arg.split("=", 1)[0]: arg.split("=", 1)[1].split()
+            for arg in cmd
+            if arg.startswith(("SB_EXPOSE=", "SB_EXPOSE_RO=", "SB_EXPOSE_FILE="))
+        }
+        for name in ("SB_EXPOSE", "SB_EXPOSE_RO"):
+            self.assertFalse(
+                [e for e in values[name] if e == ".local" or e.startswith(".local/")],
+                (name, values[name]),
+            )
+        self.assertEqual(values["SB_EXPOSE_FILE"], [".local/share/opencode/auth.json"])
 
 
 def _ss_line(name: str, pid: int, port: int) -> str:
@@ -1560,7 +1654,8 @@ class RunOpencodeTests(_ContainmentStubbed):
             llm_backends, "_run_command", return_value=(0, stdout, "")
         ) as mock_text:
             llm_backends.run_opencode("prompt", model=None, timeout=60, mode="text-only")
-        self.assertNotIn("--standalone", mock_text.call_args[0][0])
+        # A plain `opencode run` starts opencode's background service.
+        self.assertIn("--standalone", mock_text.call_args[0][0])
         self.assertIsNone(mock_text.call_args.kwargs.get("extra_env"))
 
 

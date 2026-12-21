@@ -4862,7 +4862,7 @@ class DaemonEligibilityFilterTests(unittest.TestCase):
             ),
         ):
             result = adversarial_review.review_plan(
-                self._plan(rotation_history=("pi",))
+                self._plan(rotation_history=("pi",), text_only=True)
             )
         self.assertEqual(result.backend, "pi")
         self.assertEqual(result.response_text, "pi critique")
@@ -4896,7 +4896,9 @@ class DaemonEligibilityFilterTests(unittest.TestCase):
             ),
         ):
             with self.assertRaises(adversarial_review.ReviewError) as cm:
-                adversarial_review.review_plan(self._plan(backend="opencode"))
+                adversarial_review.review_plan(
+                    self._plan(backend="opencode", text_only=True)
+                )
         msg = str(cm.exception)
         self.assertIn("opencode", msg)
         self.assertIn("daemon", msg)
@@ -4930,7 +4932,9 @@ class DaemonEligibilityFilterTests(unittest.TestCase):
             redirect_stderr(err),
         ):
             with self.assertRaises(SystemExit) as cm:
-                adversarial_review.cmd_review(ns(plan="my plan", backend="opencode"))
+                adversarial_review.cmd_review(
+                    ns(plan="my plan", backend="opencode", text_only=True)
+                )
         self.assertEqual(cm.exception.code, 1)
         stderr_text = err.getvalue()
         self.assertIn("opencode", stderr_text)
