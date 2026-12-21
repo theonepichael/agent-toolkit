@@ -2511,7 +2511,7 @@ def _run_recap_regen(
                 )
             else:
                 continue
-        except llm_backends.BackendError:
+        except (llm_backends.BackendError, llm_backends.IsolationError):
             continue
         text = _normalize_recap_text(raw)
         # Re-read the fingerprint post-call rather than reusing the

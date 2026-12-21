@@ -4238,6 +4238,39 @@ class BacklogTestCase(BacklogFixture):
         cache = json.loads(self.recap_cache_file.read_text())
         self.assertEqual(cache["text"], "Old cached text.")
 
+    @pytest.mark.regression(
+        "recap-isolation-refusal-falls-through", "llm_backends.IsolationError: opencode: refused"
+    )
+    def test_recap_isolation_refusal_uses_next_backend(self) -> None:
+        self._write_cache("Old cached text.", age_hours=0, backend="agy")
+        self._seed_recent_journal()
+        refused = MagicMock(side_effect=llm_backends.IsolationError("opencode: refused"))
+        with (
+            patch.object(llm_backends, "available_backends", return_value=["opencode", "pi"]),
+            patch.object(llm_backends, "run_opencode", refused),
+            patch.object(llm_backends, "run_pi", return_value="  **Great**   work.  "),
+        ):
+            backend, text = work_tracker._run_recap_regen()
+        refused.assert_called_once()
+        self.assertEqual((backend, text), ("pi", "Great work."))
+        cache = json.loads(self.recap_cache_file.read_text())
+        self.assertEqual((cache["backend"], cache["text"]), ("pi", "Great work."))
+
+    @pytest.mark.regression(
+        "recap-all-backends-refused-leaves-cache", "llm_backends.IsolationError: opencode: refused"
+    )
+    def test_recap_all_backends_refused_leaves_prior_cache_intact(self) -> None:
+        self._write_cache("Old cached text.", age_hours=0, backend="agy")
+        self._seed_recent_journal()
+        before = self.recap_cache_file.read_bytes()
+        with (
+            patch.object(llm_backends, "available_backends", return_value=["opencode"]),
+            patch.object(llm_backends, "run_opencode", side_effect=llm_backends.IsolationError("opencode: refused")),
+        ):
+            backend, text = work_tracker._run_recap_regen()
+        self.assertEqual((backend, text), ("", ""))
+        self.assertEqual(self.recap_cache_file.read_bytes(), before)
+
     def test_r23c_run_recap_regen_persists_board_fingerprint_snapshot(self):
         self.write_items([make_item("x"), make_item("y", status="in-progress")])
         self._seed_recent_journal()
