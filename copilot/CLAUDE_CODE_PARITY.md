@@ -733,3 +733,15 @@ the former. Which key a live `preToolUse` actually sends, and the guard
 end-to-end against a real worker, stays open: this coverage is established by
 source inspection, the recorded payload corpus and the guard's own tests, not
 by a live hook run.
+
+## End-of-turn (`agentStop`) — live facts (2026-12-21)
+
+Claude Code's `Stop` and Copilot's `agentStop` both receive JSON on stdin and
+accept `{"decision":"block","reason":"..."}` on stdout: the model sees the reason
+and takes one more turn, and the next call carries `stop_hook_active: true`. The
+session id key is `session_id` in Claude Code and `sessionId` in Copilot, and the
+same id appears in the shell as `CLAUDE_CODE_SESSION_ID` / `COPILOT_AGENT_SESSION_ID`.
+With several `agentStop` entries Copilot runs all of them and still honours the
+one that blocks. `copilot/hooks/agent-stop.json` therefore runs the completion
+notifier and the foreman watch check side by side; the older `preToolUse`
+exit-code-only finding above is specific to that hook and does not apply here.

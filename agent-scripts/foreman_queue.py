@@ -19,7 +19,9 @@ shared write no item lists surfaces as a rebase conflict, which parks the item.
 
 The ledger (``<run>-parked.jsonl``) holds park/unpark and membership
 add/remove events; ``members`` is in add order, ``all_members`` unions the
-runs' ledgers, and a ledger line that cannot be read refuses.
+runs' ledgers, and a ledger line that cannot be read refuses. The coordinator
+file (``<run>-coordinator.json``) names the session that last armed or launched
+for the run; the latest write wins.
 """
 
 from __future__ import annotations
@@ -58,6 +60,38 @@ class LedgerError(QueueError):
 def ledger_path(run: str) -> Path:
     """Where ``run``'s park ledger lives."""
     return foreman_dir() / f"{validate_run(run)}-parked.jsonl"
+
+
+def record_coordinator(run: str, session_id: str | None) -> None:
+    """Make ``session_id`` the latest coordinator of ``run``, when known."""
+    if not session_id:
+        return
+    with migration_lock.shared(_LOCK_SITE):
+        cli_common.atomic_write_text(
+            foreman_dir() / f"{validate_run(run)}-coordinator.json",
+            json.dumps({"session_id": session_id}) + "\n",
+            mode=0o600,
+        )
+
+
+def coordinated_runs(session_id: str) -> list[str]:
+    """Runs whose coordinator is ``session_id``; unreadable files never hide a match."""
+    runs: list[str] = []
+    error: str | None = None
+    for path in sorted(foreman_dir().glob("*-coordinator.json")):
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            error = error or f"cannot read {path}: {exc}"
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get("session_id"), str):
+            error = error or f"{path} is not a coordinator record"
+            continue
+        if entry["session_id"] == session_id:
+            runs.append(path.name.removesuffix("-coordinator.json"))
+    if not runs and error is not None:
+        raise LedgerError(error)
+    return runs
 
 
 def _record_event(run: str, slug: str, event: str, reason: str | None) -> None:

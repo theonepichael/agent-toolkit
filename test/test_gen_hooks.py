@@ -131,6 +131,25 @@ class CompileHooksTests(unittest.TestCase):
                 self.assertIn("bash", entry)
                 self.assertIn("timeoutSec", entry)
 
+    def test_stop_hook_adds_watch_check_after_notifier(self) -> None:
+        """Both foreman harnesses add the watch check after the notifier."""
+        outputs = gh.compile_hooks(REPO_ROOT)
+        for rel in ("claude/settings.json", "claude/settings.work.json"):
+            (group,) = json.loads(outputs[REPO_ROOT / rel])["hooks"]["Stop"]
+            commands = [entry["command"] for entry in group["hooks"]]
+            self.assertEqual(len(commands), 2, rel)
+            self.assertIn("notify.py", commands[0], rel)
+            self.assertTrue(commands[1].endswith("/foreman_watch_check.py"), rel)
+        entries = json.loads(outputs[REPO_ROOT / "copilot/hooks/agent-stop.json"])[
+            "hooks"
+        ]["agentStop"]
+        self.assertEqual(len(entries), 2)
+        self.assertIn("notify.py", entries[0]["bash"])
+        self.assertTrue(entries[1]["bash"].endswith("/foreman_watch_check.py"))
+        agy = json.loads(outputs[REPO_ROOT / "agy/hooks.json"])
+        self.assertEqual(len(agy["notify-on-stop"]["Stop"]), 1)
+        self.assertIn("notify.py", agy["notify-on-stop"]["Stop"][0]["command"])
+
     def test_agy_schema_shape(self) -> None:
         """AGY hooks must have named top-level blocks and valid timeout/command."""
         outputs = gh.compile_hooks(REPO_ROOT)

@@ -436,15 +436,25 @@ def launch_log_file() -> Path:
 
 
 def _launch_identity() -> tuple[str | None, str | None]:
-    """The launching session's (harness, id) from env, if known."""
+    """The launching session's (harness, id); Copilot before inherited Claude."""
+    if "COPILOT_AGENT_SESSION_ID" in os.environ:
+        value = os.environ["COPILOT_AGENT_SESSION_ID"]
+        return ("copilot", value) if value else (None, None)
     for env_var, harness in (
+        ("CLAUDE_CODE_SESSION_ID", "claude"),
         ("PI_SESSION_ID", "pi"),
-        ("CLAUDE_SESSION_ID", "claude"),
     ):
         value = os.environ.get(env_var)
         if value:
             return harness, value
     return None, None
+
+
+def _record_coordinator_for_run(run: str) -> None:
+    """Record the coordinator only for harnesses that have a Stop hook."""
+    harness, session = _launch_identity()
+    if harness in ("claude", "copilot"):
+        _foreman_call(lambda: foreman_queue.record_coordinator(run, session))
 
 
 def _append_launch_record(
@@ -3129,6 +3139,8 @@ def _cmd_watch(args: argparse.Namespace) -> None:
     poll = args.poll_s
 
     with _watch_lock(state_path):
+        if args.run:
+            _record_coordinator_for_run(args.run)
         state = _load_watch_state(state_path)
         now = time.time()
         _init_watch_guard_cursor(state)
@@ -6543,10 +6555,14 @@ def spawn_in_new_tab(
     raise AssertionError("unreachable: loop always returns or raises")
 
 
-def herdr(argv: list[str]) -> dict[str, object]:
-    """Run a herdr command and return its parsed JSON result."""
+def herdr(argv: list[str], *, timeout: float | None = None) -> dict[str, object]:
+    """Run a herdr command; ``timeout`` bounds one call for deadline-bound callers."""
     result = subprocess.run(
-        ["herdr", *argv], capture_output=True, text=True, check=False
+        ["herdr", *argv],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=timeout,
     )
     if result.returncode != 0:
         code = _parse_herdr_error_code(result.stderr)
@@ -7377,6 +7393,7 @@ def cmd_launch(args: argparse.Namespace) -> None:
         _clear_foreman_capture(handoff_slug)
     if run is not None:
         _foreman_call(lambda: foreman_queue.add(run, [args.slug]))
+        _record_coordinator_for_run(run)
 
     summary = spawn_in_new_tab(
         cwd=cwd,

@@ -384,6 +384,10 @@ src = "agent-scripts/stale_cache_check.py"
 dest = "~/.agent-toolkit/scripts/stale_cache_check.py"
 
 [[link]]
+src = "agent-scripts/foreman_watch_check.py"
+dest = "~/.agent-toolkit/scripts/foreman_watch_check.py"
+
+[[link]]
 src = "agent-scripts/analyze_sessions.py"
 dest = "~/.agent-toolkit/scripts/analyze_sessions.py"
 

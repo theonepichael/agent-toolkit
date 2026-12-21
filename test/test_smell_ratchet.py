@@ -44,7 +44,8 @@ own names, so they are not hits), or in an allowlisted legacy site. The
 allowlist counts sites per file and fingerprint, so a second exit inside an
 allowlisted function still fails. The hook-protocol scripts
 (``guard_rails.py``, ``statusline.py``, ``sessionstart_checks.py``,
-``stale_cache_check.py``, ``notify.py``) and the ``test_*.py`` helpers are
+``stale_cache_check.py``, ``foreman_watch_check.py``, ``notify.py``) and the
+``test_*.py`` helpers are
 exempt: their exit code is a harness protocol or test machinery, not a
 failure an agent reads.
 
@@ -114,6 +115,7 @@ _EXIT_EXCLUDED_RELS = frozenset(
         "agent-scripts/statusline.py",
         "agent-scripts/sessionstart_checks.py",
         "agent-scripts/stale_cache_check.py",
+        "agent-scripts/foreman_watch_check.py",
         "agent-scripts/notify.py",
     }
 )

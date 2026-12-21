@@ -156,6 +156,10 @@
           {
             "type": "command",
             "command": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'Claude' --title 'Claude Code' --message 'Task completed' --type completed"
+          },
+          {
+            "type": "command",
+            "command": "python3 ~/.agent-toolkit/scripts/foreman_watch_check.py"
           }
         ]
       }

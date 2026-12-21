@@ -129,7 +129,7 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
         + "\n"
     )
 
-    stop = manifest["Stop"]["copilot"]
+    stops = manifest["Stop"]["copilot"]
     outputs[repo_root / "copilot/hooks/agent-stop.json"] = (
         json.dumps(
             {
@@ -137,10 +137,11 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
                 "hooks": {
                     "agentStop": [
                         {
-                            "type": stop["type"],
-                            "bash": stop["bash"],
-                            "timeoutSec": stop["timeoutSec"],
+                            "type": entry["type"],
+                            "bash": entry["bash"],
+                            "timeoutSec": entry["timeoutSec"],
                         }
+                        for entry in stops
                     ]
                 },
             },
@@ -254,10 +255,8 @@ def compile_hooks(repo_root: Path) -> dict[Path, str]:
             hooks_dict["Stop"] = [
                 {
                     "hooks": [
-                        {
-                            "type": stop_claude["type"],
-                            "command": stop_claude["command"],
-                        }
+                        {"type": entry["type"], "command": entry["command"]}
+                        for entry in stop_claude
                     ]
                 }
             ]

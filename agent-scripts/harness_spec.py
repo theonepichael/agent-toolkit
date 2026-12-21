@@ -627,15 +627,28 @@ LIFECYCLE_HOOKS: dict[str, dict[str, object]] = {
         },
     },
     "Stop": {
-        "claude": {
-            "type": "command",
-            "command": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'Claude' --title 'Claude Code' --message 'Task completed' --type completed",
-        },
-        "copilot": {
-            "type": "command",
-            "bash": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'Copilot' --title 'Copilot CLI' --message 'Agent finished' --type completed",
-            "timeoutSec": 10,
-        },
+        "claude": [
+            {
+                "type": "command",
+                "command": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'Claude' --title 'Claude Code' --message 'Task completed' --type completed",
+            },
+            {
+                "type": "command",
+                "command": "python3 ~/.agent-toolkit/scripts/foreman_watch_check.py",
+            },
+        ],
+        "copilot": [
+            {
+                "type": "command",
+                "bash": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'Copilot' --title 'Copilot CLI' --message 'Agent finished' --type completed",
+                "timeoutSec": 10,
+            },
+            {
+                "type": "command",
+                "bash": "python3 ~/.agent-toolkit/scripts/foreman_watch_check.py",
+                "timeoutSec": 10,
+            },
+        ],
         "agy": {
             "block": "notify-on-stop",
             "command": "python3 ~/.agent-toolkit/scripts/notify.py --harness 'AGY' --title 'Antigravity' --message 'Run completed' --type completed >/dev/null 2>&1; echo '{}'",

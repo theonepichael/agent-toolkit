@@ -13,6 +13,7 @@ cleanup and agent-start retry, and prompt-contract exact-match.
 
 import io
 import argparse
+import contextlib
 import json
 import os
 import queue
@@ -310,6 +311,12 @@ def start_launch_gate_stubs(case: unittest.TestCase) -> None:
         patcher = mock.patch.object(herdr_queue_runner, target, side_effect=side_effect)
         patcher.start()
         case.addCleanup(patcher.stop)
+
+
+def clear_launcher_identity() -> None:
+    """Keep inherited Claude/Copilot ids from steering launcher tests."""
+    for key in ("COPILOT_AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID"):
+        os.environ.pop(key, None)
 
 
 def run_launch(fake: Callable[[list[str]], dict[str, object]]) -> int:
@@ -2457,6 +2464,7 @@ class LaunchLogTests(DelegateTests):
         )
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
+        clear_launcher_identity()
         path = herdr_queue_runner.launch_log_file()
         if path.exists():
             path.unlink()
@@ -4750,6 +4758,84 @@ class LaunchBudgetTests(LaunchTests):
         code, out, err = self.run_main(["grant", "--help"])
         self.assertEqual(code, 0, err)
         self.assertIn("frozen-edit,launch}", out)
+
+class CoordinatorRecordingTests(unittest.TestCase):
+    """The launcher identity and the two `--run` coordinator-write seams."""
+
+    def setUp(self) -> None:
+        start_launch_gate_stubs(self)
+        for module, name, value in (
+            (herdr_queue_runner, "herdr", FakeHerdr()),
+            (herdr_queue_runner.time, "sleep", lambda _s: None),
+        ):
+            patcher = mock.patch.object(module, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_launch_identity_precedence(self) -> None:
+        c, d, p = "COPILOT_AGENT_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "PI_SESSION_ID"
+        for env, expected in (
+            ({c: "c", d: "d", p: "p"}, ("copilot", "c")),
+            ({d: "d", p: "p"}, ("claude", "d")),
+            ({p: "p"}, ("pi", "p")),
+            ({c: "", d: "d"}, (None, None)),
+            ({}, (None, None)),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                for key in (c, d, p):
+                    if key not in env:
+                        os.environ.pop(key, None)
+                self.assertEqual(herdr_queue_runner._launch_identity(), expected)
+
+    def test_launch_run_records_only_hook_harnesses(self) -> None:
+        argv = ["herdr_queue_runner.py", "launch", "--slug", "atk-example", "--cwd", "/tmp", "--run", "run-a"]
+        with mock.patch.object(
+            herdr_queue_runner.foreman_queue, "record_coordinator"
+        ) as record:
+            with (
+                mock.patch.dict(os.environ, {"HERDR_ENV": "1", "COPILOT_AGENT_SESSION_ID": "c-42"}),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                herdr_queue_runner.main()
+            record.assert_called_once_with("run-a", "c-42")
+            record.reset_mock()
+            with (
+                mock.patch.dict(os.environ, {"HERDR_ENV": "1", "PI_SESSION_ID": "launcher-42"}),
+                mock.patch.object(sys, "argv", argv),
+                redirect_stdout(io.StringIO()),
+                redirect_stderr(io.StringIO()),
+            ):
+                clear_launcher_identity()
+                herdr_queue_runner.main()
+            record.assert_not_called()
+
+    def test_watch_run_records_only_once_it_holds_the_lock(self) -> None:
+        env = {"HERDR_ENV": "1", "COPILOT_AGENT_SESSION_ID": "c-42"}
+        args = herdr_queue_runner.build_parser().parse_args(
+            ["watch", "--run", "run-a", "--timeout-s", "1", "w"]
+        )
+        locked = herdr_queue_runner.RefusedError("locked")
+        for lock, stop, recorded in (
+            (mock.Mock(side_effect=locked), herdr_queue_runner.RefusedError, []),
+            (contextlib.nullcontext, RuntimeError, [mock.call("run-a", "c-42")]),
+        ):
+            with (
+                self.subTest(recorded=recorded),
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(herdr_queue_runner, "_watch_lock", lock),
+                mock.patch.object(
+                    herdr_queue_runner.foreman_queue, "record_coordinator"
+                ) as record,
+                mock.patch.object(
+                    herdr_queue_runner, "herdr", side_effect=RuntimeError("stop")
+                ),
+            ):
+                with self.assertRaises(stop):
+                    herdr_queue_runner._cmd_watch(args)
+                self.assertEqual(record.mock_calls, recorded)
+
 
 if __name__ == "__main__":
     test_bootstrap.run_unittest_main()

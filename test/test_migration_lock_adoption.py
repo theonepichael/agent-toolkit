@@ -746,6 +746,19 @@ def test_enforce_foreman_authority_and_queue_writes_exit_75(
 
 
 @pytest.mark.allow_real_subprocess  # exclusive holder child
+def test_enforce_foreman_queue_coordinator_write(exclusive_holder, monkeypatch, tmp_path):
+    """The coordinator file is a foreman_queue write like the park ledger."""
+    import foreman_queue
+
+    foreman = tmp_path / "foreman"
+    foreman.mkdir()
+    monkeypatch.setattr(foreman_queue, "foreman_dir", lambda: foreman)
+    with pytest.raises(migration_lock.MigrationLockBusy):
+        foreman_queue.record_coordinator("run-a", "s-1")
+    assert not (foreman / "run-a-coordinator.json").exists()
+
+
+@pytest.mark.allow_real_subprocess  # exclusive holder child
 def test_foreman_land_deletion_takes_the_migration_scope(exclusive_holder, tmp_path):
     """foreman_land deletes its foreman artifacts under the migration scope:
     while the installer's move holds the exclusive lock, the shared scope
