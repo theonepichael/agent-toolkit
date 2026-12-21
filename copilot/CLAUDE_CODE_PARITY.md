@@ -54,11 +54,25 @@ the locally-installed CLI surface, except where noted.
   tools the skill can use without per-call confirmation. Per the docs'
   security warning, `shell`/`bash` should only be pre-approved for fully
   trusted skills — this repo's skills use `allowed-tools: shell`, which is
-  appropriate because all 7 are self-authored and reviewed. This is one
-  field richer than agy (which has no `allowed-tools` equivalent) and
-  matches Claude Code's per-skill tool-grant model in spirit, though
-  Copilot's value vocabulary is coarser (a tool category like `shell`, not
-  a granular list).
+  appropriate because all of them are self-authored and reviewed. This is
+  one field richer than agy (which has no `allowed-tools` equivalent).
+
+  The field also takes `--allow-tool` patterns, alone or as a YAML list
+  (probed 2026-12-21, CLI 1.0.128: scratch skills typed as `/<name>`, a fresh
+  interactive session each, prompts read from `permission.requested`):
+
+  | `allowed-tools` | `python3 -c …` | `node -e …` | `git tag …` | `python3 <script> --help` |
+  |---|---|---|---|---|
+  | absent | prompt | prompt | prompt | prompt |
+  | `shell` | runs | runs | runs | runs |
+  | `shell(python3:*)` | runs | prompt | prompt | runs |
+  | `["shell(python3:*)", "shell(git:*)"]` | runs | prompt | runs | runs |
+  | `shell(python3 <script>:*)` | prompt | prompt | prompt | prompt |
+
+  So a grant can name a command but not one script. A grant outlasts the
+  skill's own turn (§8's assisted-mode probe). In headless `-p` runs no grant
+  took effect, not even `shell`, for a project or a personal skill: use
+  `--allow-tool` there.
 
 - **Skill invocation model: BOTH model-decision-activated AND user-typed.**
   Per the *Adding agent skills* page ("Using agent skills"): "When
