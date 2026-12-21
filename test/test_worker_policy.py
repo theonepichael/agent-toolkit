@@ -328,6 +328,7 @@ class HardDenyTests(GuardCase):
         "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer w --expect-pane p --index 1",
         "herdr_queue_runner.py watch --ack-cost tok",
         "herdr_queue_runner.py grant w --expect-pane p --class commit",
+        "herdr_queue_runner.py approve w --expect-pane p --class commit --option yes",
         "cat ~/.agent-toolkit/data/backlog/verifier/atk-x.token",
         "echo x >> ~/.agent-toolkit/data/launch_log.jsonl",
         "sh -c 'git push'",

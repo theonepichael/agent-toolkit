@@ -836,18 +836,16 @@ Deliberately free of shell metacharacters: it is not a path, and grant refuses
 it if left unsubstituted.
 """
 
+_APPROVE_COMMIT = (
+    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py approve {agent} "
+    "--expect-pane {pane} --class commit --worktree {worktree}"
+)
+
 COMMIT_APPROVAL_STEPS: dict[str, str] = {
-    "pi": (
-        f"grant the commit with: {_GRANT_COMMIT}; then approve with: "
-        "python3 ~/.agent-toolkit/scripts/"
-        "herdr_queue_runner.py answer {agent} "
-        "--expect-pane {pane} --index 1"
-    ),
+    "pi": (f'approve with: {_APPROVE_COMMIT} --option "<exact affirmative label>"'),
     "copilot": (
-        f"grant the commit with: {_GRANT_COMMIT}; then "
-        "read the open ask_user requestedSchema from events.jsonl; approve "
-        "with: python3 ~/.agent-toolkit/scripts/"
-        "herdr_queue_runner.py answer {agent} --expect-pane {pane} "
+        "read the open ask_user requestedSchema from events.jsonl, then "
+        f"approve with: {_APPROVE_COMMIT} "
         '--option "<exact affirmative value or label>"; the picker starts on '
         "No, so select the affirmative choice explicitly, never by cursor or "
         "guessed index"
@@ -1549,6 +1547,21 @@ def _empty_watch_state() -> dict[str, object]:
     return {"agents": {}, "membership": [], "pending_gone": []}
 
 
+# The caps `watch --run` remembers, by argparse attribute, with the type its flag
+# parses to. The step, remind and planning-note flags are not caps.
+WATCH_CAPS: dict[str, type] = {
+    "cost_cap_agent": float,
+    "cost_cap_total": float,
+    "cost_cap_watched": float,
+    "aic_cap_agent": float,
+    "aic_cap_watched": float,
+    "call_cap_agent": int,
+    "call_cap_total": int,
+    "elapsed_cap_agent": float,
+    "elapsed_cap_total": float,
+}
+
+
 def _validate_watch_state(state: object) -> dict[str, object]:
     """Type/key-check a parsed watch state; refuse anything that isn't the real shape."""
     if not isinstance(state, dict):
@@ -1655,6 +1668,17 @@ def _validate_watch_state(state: object) -> dict[str, object]:
     validated.update(guard)
     if "cost_acks" in state:
         validated["cost_acks"] = _validate_cost_acks(state["cost_acks"])
+    if "caps" in state:
+        caps = state["caps"]
+        if not isinstance(caps, dict) or not all(
+            type(value) is WATCH_CAPS.get(name) and math.isfinite(value) and value > 0
+            for name, value in caps.items()
+        ):
+            raise RefusedError(
+                f"corrupt watch state: 'caps' is not a map of known caps: {caps!r}",
+                state=QueueState.STORE_UNREADABLE,
+            )
+        validated["caps"] = caps
     return validated
 
 
@@ -3109,6 +3133,14 @@ def _cmd_watch(args: argparse.Namespace) -> None:
         now = time.time()
         _init_watch_guard_cursor(state)
 
+        if args.run:
+            # Before _apply_cost_acks, which refuses an ack without its cap.
+            for name, value in state.get("caps", {}).items():
+                if getattr(args, name) is None:
+                    setattr(args, name, value)
+        caps = {n: v for n in WATCH_CAPS if (v := getattr(args, n)) is not None}
+        print(f"caps in force: {json.dumps(caps) if caps else 'none'}", file=sys.stderr)
+
         # Acknowledgements are applied before any poll, so a crash after a
         # report but before the foreman acts re-reports the same event.
         for ack in args.ack or []:
@@ -3125,6 +3157,11 @@ def _cmd_watch(args: argparse.Namespace) -> None:
             state["agents"].pop(name, None)
         _apply_cost_acks(args, state)
         _apply_error_acks(args, state)
+        if args.run:
+            # Before the first poll, so a killed watcher keeps them; after the
+            # acks, so a refused re-arm stores nothing.
+            state["caps"] = caps
+            _save_watch_state(state_path, state)
         capped = (
             args.cost_cap_agent is not None
             or args.cost_cap_total is not None
@@ -3362,6 +3399,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
                 "gone": gone,
                 "all": all_records,
             }
+            report["caps"] = caps
             if errors:
                 report["errors"] = errors
             if capped:
@@ -3467,6 +3505,12 @@ def _cmd_watch(args: argparse.Namespace) -> None:
 
 def cmd_watch(args: argparse.Namespace) -> None:
     """Report the first watched agent that needs attention; exit 124 on timeout.
+
+    Caps given to ``watch --run <run>`` are remembered in that run's watch
+    state and reused by a later re-arm that omits them; a cap on the command
+    line replaces the stored one, and a stored value that cannot be read is a
+    refusal. Every report carries a ``caps`` object (``{}`` when none), and the
+    caps in force are printed once to stderr at startup, before any poll.
 
     An agy worker's ``done``/``idle`` is held back while its own conversation
     database still has a queued or running step, and a step waiting on agy's
@@ -4825,6 +4869,8 @@ class AnswerOutcome(Exception):
         result: str,
         input_sent: str,
         reason: str,
+        *,
+        extra: Mapping[str, object] | None = None,
     ) -> None:
         super().__init__(reason)
         self.code = code
@@ -4832,6 +4878,7 @@ class AnswerOutcome(Exception):
         self.result = result
         self.input_sent = input_sent
         self.reason = reason
+        self.extra = dict(extra or {})
 
 
 def _answer_outcome(
@@ -4843,16 +4890,31 @@ def _answer_outcome(
     *,
     extra: Mapping[str, object] | None = None,
 ) -> NoReturn:
-    payload: dict[str, object] = {
-        "state": state,
-        "result": result,
-        "input_sent": input_sent,
-        "reason": reason,
-    }
-    if extra:
-        payload.update(extra)
-    print(json.dumps(payload))
-    raise failure_contract.DeclaredResult(code)
+    raise AnswerOutcome(code, state, result, input_sent, reason, extra=extra)
+
+
+@contextlib.contextmanager
+def _outcome_exits() -> Iterator[None]:
+    """Print a command's one typed outcome or refusal, then exit with its code."""
+    try:
+        yield
+    except AnswerOutcome as oc:
+        payload: dict[str, object] = {
+            "state": oc.state,
+            "result": oc.result,
+            "input_sent": oc.input_sent,
+            "reason": oc.reason,
+        }
+        print(json.dumps(payload | oc.extra))
+        raise failure_contract.DeclaredResult(oc.code) from oc
+    except RefusedError as exc:
+        print(
+            failure_contract.redact_markers(
+                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
+            ),
+            file=sys.stderr,
+        )
+        raise failure_contract.DeclaredResult(2) from exc
 
 
 def _poll_until(
@@ -5623,28 +5685,8 @@ def cmd_answer(args: argparse.Namespace) -> None:
         taken effect, so resending risks double-answering; inspect the pane
         and log before any fallback or resend.
     """
-    try:
+    with _outcome_exits():
         _run_answer(args)
-    except AnswerOutcome as oc:
-        print(
-            json.dumps(
-                {
-                    "state": oc.state,
-                    "result": oc.result,
-                    "input_sent": oc.input_sent,
-                    "reason": oc.reason,
-                }
-            )
-        )
-        raise failure_contract.DeclaredResult(oc.code) from oc
-    except RefusedError as exc:
-        print(
-            failure_contract.redact_markers(
-                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
-            ),
-            file=sys.stderr,
-        )
-        raise failure_contract.DeclaredResult(2) from exc
 
 
 def cmd_grant(args: argparse.Namespace) -> None:
@@ -5674,28 +5716,18 @@ def cmd_grant(args: argparse.Namespace) -> None:
         the declaration is malformed. Review frozen paths and retry with
         ``--frozen-reviewed``; a malformed declaration cannot be reviewed that way.
     """
-    try:
-        _run_grant(args)
-    except AnswerOutcome as oc:
-        print(
-            json.dumps(
-                {
-                    "state": oc.state,
-                    "result": oc.result,
-                    "input_sent": oc.input_sent,
-                    "reason": oc.reason,
-                }
-            )
+    with _outcome_exits():
+        granted = _run_grant(args)
+    print(
+        json.dumps(
+            {
+                "state": OutcomeState.GRANTED,
+                "slug": granted["slug"],
+                "class": granted["class"],
+                "expires_at": granted["expires_at"],
+            }
         )
-        raise failure_contract.DeclaredResult(oc.code) from oc
-    except RefusedError as exc:
-        print(
-            failure_contract.redact_markers(
-                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
-            ),
-            file=sys.stderr,
-        )
-        raise failure_contract.DeclaredResult(2) from exc
+    )
 
 
 def _committed_frozen_declaration(slug: str, worktree: str) -> worker_policy.GlobList:
@@ -5778,7 +5810,7 @@ def _check_frozen_staged(slug: str, worktree: str, reviewed: bool) -> None:
         _answer_outcome(3, OutcomeState.FROZEN_FILES, "needs_manual", "none", reason)
 
 
-def _run_grant(args: argparse.Namespace) -> None:
+def _run_grant(args: argparse.Namespace) -> dict[str, object]:
     require_herdr_env(os.environ)
     agent, pane = args.agent, args.expect_pane
     info = parse_agent_get(herdr(build_agent_get_argv(agent)))
@@ -5828,16 +5860,35 @@ def _run_grant(args: argparse.Namespace) -> None:
         )
     except (OSError, ValueError) as exc:
         raise RefusedError(f"could not write the approval: {exc}") from exc
-    print(
-        json.dumps(
-            {
-                "state": OutcomeState.GRANTED,
-                "slug": slug,
-                "class": args.approval_class,
-                "expires_at": granted["expires_at"],
-            }
-        )
-    )
+    return granted
+
+
+def cmd_approve(args: argparse.Namespace) -> None:
+    """Grant one approval class, then answer the worker's open question.
+
+    Runs ``grant``'s checks and then ``answer``. The caller always names the
+    decision; there is no default. A refused grant sends nothing. An answer
+    that ends with nothing sent (an outcome with ``input_sent`` ``none``, or a
+    refusal) removes the approval again, so no unanswered worker can use it.
+
+    Prints ``answer``'s one JSON outcome with an added ``approval``:
+    ``removed``, or ``kept`` once input went out. A kept approval is usable, so
+    inspect the worker before retrying. A refusal prints to stderr only. States,
+    next steps and exit codes are those of ``grant`` and ``answer``; agy workers
+    take ``grant`` plus ``herdr agent prompt`` instead.
+    """
+    with _outcome_exits():
+        granted = _run_grant(args)
+        kept = False
+        try:
+            _run_answer(args)
+        except AnswerOutcome as oc:
+            kept = oc.input_sent != "none"
+            oc.extra["approval"] = "kept" if kept else "removed"
+            raise
+        finally:
+            if not kept:
+                worker_policy.remove_approval(str(granted["slug"]), args.approval_class)
 
 
 def cmd_handoff(args: argparse.Namespace) -> None:
@@ -5867,16 +5918,8 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     ``wrong-worker``: nothing sent; check ``<agent>``, ``--expect-pane`` and
         the worker's harness or launch record name the worker you meant.
     """
-    try:
+    with _outcome_exits():
         _run_handoff(args)
-    except RefusedError as exc:
-        print(
-            failure_contract.redact_markers(
-                f"[herdr_queue_runner] {exc}", "herdr_queue_runner"
-            ),
-            file=sys.stderr,
-        )
-        raise failure_contract.DeclaredResult(2) from exc
 
 
 def _handoff_line_fields(line: str) -> tuple[str | None, str | None]:
@@ -7791,6 +7834,63 @@ def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
     unpark.set_defaults(func=cmd_unpark)
 
 
+def _add_worker_arguments(parser: argparse.ArgumentParser) -> None:
+    """The worker a grant, answer or approve names."""
+    parser.add_argument("agent", help="the worker's herdr agent name")
+    parser.add_argument(
+        "--expect-pane", required=True, help="the pane this worker is parked in"
+    )
+
+
+def _add_decision_arguments(parser: argparse.ArgumentParser) -> None:
+    """How answer and approve name the decision."""
+    parser.add_argument(
+        "--option",
+        help="match a listed option label; for Copilot, an exact schema label or value",
+    )
+    parser.add_argument("--index", type=int, help="select by 1-based option index")
+    parser.add_argument(
+        "--other", action="store_true", help="select the free-text escape option"
+    )
+    parser.add_argument("--text", help="free-text to send (only with --other)")
+    parser.add_argument(
+        "--settle-s",
+        type=float,
+        default=5.0,
+        help="seconds per wait for a cancellation, the worker's status, or the "
+        "pi tool result once the answer is taken (default 5)",
+    )
+    parser.add_argument(
+        "--channel-timeout-s",
+        type=_positive_finite,
+        default=ANSWER_CHANNEL_TIMEOUT_S,
+        help="seconds to wait for pi's question tool to take the answer before "
+        "falling back to esc-then-prompt (default 10)",
+    )
+
+
+def _add_approval_arguments(parser: argparse.ArgumentParser) -> None:
+    """What grant and approve allow once."""
+    parser.add_argument(
+        "--class",
+        dest="approval_class",
+        required=True,
+        choices=worker_policy.APPROVAL_CLASSES,
+        help="the approval-tier action to allow once",
+    )
+    parser.add_argument(
+        "--worktree",
+        help="for --class commit, the real path of the worktree the foreman "
+        "reviewed; required, and refused if left as the run-status placeholder",
+    )
+    parser.add_argument(
+        "--frozen-reviewed",
+        action="store_true",
+        help="for --class commit, acknowledge staged edits to declared frozen "
+        "files after review; a malformed declaration is still refused",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the CLI parser; usage errors carry ``reason=usage`` via the
     contract parser class."""
@@ -8011,33 +8111,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="answer a pi question call or a Copilot ask_user call by option, "
         "index or --other",
     )
-    answer.add_argument("agent", help="the worker's herdr agent name")
-    answer.add_argument(
-        "--expect-pane", required=True, help="the pane this worker is parked in"
-    )
-    answer.add_argument(
-        "--option",
-        help="match a listed option label; for Copilot, an exact schema label or value",
-    )
-    answer.add_argument("--index", type=int, help="select by 1-based option index")
-    answer.add_argument(
-        "--other", action="store_true", help="select the free-text escape option"
-    )
-    answer.add_argument("--text", help="free-text to send (only with --other)")
-    answer.add_argument(
-        "--settle-s",
-        type=float,
-        default=5.0,
-        help="seconds per wait for a cancellation, the worker's status, or the "
-        "pi tool result once the answer is taken (default 5)",
-    )
-    answer.add_argument(
-        "--channel-timeout-s",
-        type=_positive_finite,
-        default=ANSWER_CHANNEL_TIMEOUT_S,
-        help="seconds to wait for pi's question tool to take the answer before "
-        "falling back to esc-then-prompt (default 10)",
-    )
+    _add_worker_arguments(answer)
+    _add_decision_arguments(answer)
     answer.set_defaults(func=cmd_answer)
 
     grant = sub.add_parser(
@@ -8048,29 +8123,20 @@ def build_parser() -> argparse.ArgumentParser:
         "dependency, outside-write, frozen-edit or launch); exit 3 on "
         "wrong-worker, record-unreadable or frozen-files",
     )
-    grant.add_argument("agent", help="the worker's herdr agent name")
-    grant.add_argument(
-        "--expect-pane", required=True, help="the pane this worker runs in"
-    )
-    grant.add_argument(
-        "--class",
-        dest="approval_class",
-        required=True,
-        choices=worker_policy.APPROVAL_CLASSES,
-        help="the approval-tier action to allow once",
-    )
-    grant.add_argument(
-        "--worktree",
-        help="for --class commit, the real path of the worktree the foreman "
-        "reviewed; required, and refused if left as the run-status placeholder",
-    )
-    grant.add_argument(
-        "--frozen-reviewed",
-        action="store_true",
-        help="for --class commit, acknowledge staged edits to declared frozen "
-        "files after review; a malformed declaration is still refused",
-    )
+    _add_worker_arguments(grant)
+    _add_approval_arguments(grant)
     grant.set_defaults(func=cmd_grant)
+
+    approve = sub.add_parser(
+        "approve",
+        description=inspect.cleandoc(cmd_approve.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="grant a worker an approval class, then answer its open question",
+    )
+    _add_worker_arguments(approve)
+    _add_approval_arguments(approve)
+    _add_decision_arguments(approve)
+    approve.set_defaults(func=cmd_approve)
 
     handoff = sub.add_parser(
         "handoff",
@@ -8140,6 +8206,21 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _check_answer_selectors(
+    parser: argparse.ArgumentParser, args: argparse.Namespace
+) -> None:
+    """The shared exactly-one-decision rule for ``answer`` and ``approve``."""
+    selectors = (
+        int(args.option is not None) + int(args.index is not None) + int(args.other)
+    )
+    if selectors != 1:
+        parser.error("pass exactly one of --option, --index, or --other")
+    if args.other and not args.text:
+        parser.error("--other requires --text")
+    if args.text and not args.other:
+        parser.error("--text is only valid with --other")
+
+
 def _run_main() -> None:
     parser = build_parser()
     args = parser.parse_args()
@@ -8155,16 +8236,8 @@ def _run_main() -> None:
                 f"--handoff is pi, agy or copilot only; {args.kind} does not run "
                 "the FOREMAN-HANDOFF path"
             )
-    if args.command == "answer":
-        selectors = (
-            int(args.option is not None) + int(args.index is not None) + int(args.other)
-        )
-        if selectors != 1:
-            parser.error("pass exactly one of --option, --index, or --other")
-        if args.other and not args.text:
-            parser.error("--other requires --text")
-        if args.text and not args.other:
-            parser.error("--text is only valid with --other")
+    if args.command in ("answer", "approve"):
+        _check_answer_selectors(parser, args)
     try:
         args.func(args)
     except work_tracker_storage.StoreLoadError as exc:

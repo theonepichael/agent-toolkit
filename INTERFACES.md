@@ -1305,10 +1305,22 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
   - `grant <agent> --expect-pane <EXPECT_PANE> --class <CLASS> [--worktree <WORKTREE>] [--frozen-reviewed]` — grant a marked worker one approval-tier action (commit, dependency, outside-write, frozen-edit or launch); exit 3 on wrong-worker, record-unreadable or frozen-files
     - `agent` — the worker's herdr agent name
-    - `--expect-pane` — the pane this worker runs in (required)
+    - `--expect-pane` — the pane this worker is parked in (required)
     - `--class` — the approval-tier action to allow once (choices computed at runtime; required)
     - `--worktree` — for --class commit, the real path of the worktree the foreman reviewed; required, and refused if left as the run-status placeholder
     - `--frozen-reviewed` — for --class commit, acknowledge staged edits to declared frozen files after review; a malformed declaration is still refused
+  - `approve <agent> --expect-pane <EXPECT_PANE> --class <CLASS> [--worktree <WORKTREE>] [--frozen-reviewed] [--option <OPTION>] [--index <INDEX>] [--other] [--text <TEXT>] [--settle-s <SETTLE_S>] [--channel-timeout-s <CHANNEL_TIMEOUT_S>]` — grant a worker an approval class, then answer its open question
+    - `agent` — the worker's herdr agent name
+    - `--expect-pane` — the pane this worker is parked in (required)
+    - `--class` — the approval-tier action to allow once (choices computed at runtime; required)
+    - `--worktree` — for --class commit, the real path of the worktree the foreman reviewed; required, and refused if left as the run-status placeholder
+    - `--frozen-reviewed` — for --class commit, acknowledge staged edits to declared frozen files after review; a malformed declaration is still refused
+    - `--option` — match a listed option label; for Copilot, an exact schema label or value
+    - `--index` — select by 1-based option index
+    - `--other` — select the free-text escape option
+    - `--text` — free-text to send (only with --other)
+    - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
+    - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when agy's transcript cannot be read
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -1407,7 +1419,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
   - `build_run_status(run: str) -> dict[str, object]` — The run's live state as JSON, with each item's ``commit_approval``.
   - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_approve`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
 - Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_policy.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`
@@ -2489,6 +2501,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `write_launch_record(*, agent: str, pane: str, slug: str, cwd: str) -> dict[str, object]` — Atomically publish the identifiers grant needs; raise on OSError.
   - `read_launch_record(agent: str) -> dict[str, object] | None` — The launch record for ``agent``, or None when it is missing/malformed.
   - `write_approval(slug: str, approval_class: str, root: str, *, worktree: str | None = None, now: float | None = None) -> dict[str, object]` — Write ``slug``'s one-shot approval for ``approval_class``; replaces an unused one of the same class.
+  - `remove_approval(slug: str, approval_class: str) -> None` — Remove ``slug``'s unused approval, for a grant whose answer never went out.
   - `consume_approval(slug: str, approval_class: str, root: str | None, *, commit_target: str | None = None, top_level_of: Callable[[str], str | None] | None = None, now: float | None = None) -> bool` — Use ``slug``'s approval for ``approval_class`` if a valid one waits: True exactly once per record.
   - `launch_budget_dir(slug: str) -> Path` — The protected directory holding ``slug``'s budget and counted slots.
   - `write_launch_budget(slug: str, limit: int) -> None` — Publish ``slug``'s cap; existing slot files are never reset.

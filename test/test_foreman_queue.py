@@ -373,21 +373,19 @@ def _run_status_env(tmp_path, monkeypatch):
 
 
 PI_APPROVAL_ITEM_A = (
-    "grant the commit with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
-    "grant item-a --expect-pane p1 --class commit "
-    "--worktree WORKTREE_FROM_RUN_STATUS; then approve with: "
-    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer item-a "
-    "--expect-pane p1 --index 1"
+    "approve with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
+    "approve item-a --expect-pane p1 --class commit "
+    "--worktree WORKTREE_FROM_RUN_STATUS "
+    "--option \"<exact affirmative label>\""
 )
 COPILOT_APPROVAL_OTHER_ITEM = (
-    "grant the commit with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
-    "grant other-item --expect-pane p3 --class commit "
-    "--worktree WORKTREE_FROM_RUN_STATUS; then read the open "
-    "ask_user requestedSchema from events.jsonl; approve with: "
-    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer other-item "
-    "--expect-pane p3 --option \"<exact affirmative value or label>\"; the "
-    "picker starts on No, so select the affirmative choice explicitly, never "
-    "by cursor or guessed index"
+    "read the open ask_user requestedSchema from events.jsonl, then "
+    "approve with: python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py "
+    "approve other-item --expect-pane p3 --class commit "
+    "--worktree WORKTREE_FROM_RUN_STATUS "
+    "--option \"<exact affirmative value or label>\"; the picker starts on "
+    "No, so select the affirmative choice explicitly, never by cursor or "
+    "guessed index"
 )
 
 

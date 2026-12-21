@@ -132,6 +132,74 @@ class WatchTests(unittest.TestCase):
             )
             self.assertEqual(code, 2)
 
+    def test_watch_run_corrupt_stored_cap_is_a_refusal(self) -> None:
+        foreman = Path(tempfile.mkdtemp()) / "foreman"
+        with mock.patch.object(
+            herdr_queue_runner.foreman_authority, "foreman_dir", lambda: foreman
+        ):
+            state = herdr_queue_runner.run_watch_state_path("atk-run")
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(
+                json.dumps(
+                    {
+                        "agents": {},
+                        "membership": [],
+                        "pending_gone": [],
+                        "caps": {"cost_cap_agent": -1.0},
+                    }
+                )
+            )
+            code, _out, _err = self.run_watch(
+                ["watch", "atk-w1", "--run", "atk-run", "--timeout-s", "0"],
+                WatchFakeHerdr([[_agent("atk-w1", "working", 1)]]),
+            )
+            self.assertEqual(code, 2)
+
+    def test_watch_run_refuses_a_wrong_typed_stored_cap(self) -> None:
+        foreman = Path(tempfile.mkdtemp()) / "foreman"
+        with mock.patch.object(
+            herdr_queue_runner.foreman_authority, "foreman_dir", lambda: foreman
+        ):
+            state = herdr_queue_runner.run_watch_state_path("atk-run")
+            state.parent.mkdir(parents=True, exist_ok=True)
+            state.write_text(
+                json.dumps(
+                    {
+                        "agents": {},
+                        "membership": [],
+                        "pending_gone": [],
+                        "caps": {"cost_cap_agent": 4},
+                    }
+                )
+            )
+            code, _out, _err = self.run_watch(
+                ["watch", "atk-w1", "--run", "atk-run", "--timeout-s", "0"],
+                WatchFakeHerdr([[_agent("atk-w1", "working", 1)]]),
+            )
+            self.assertEqual(code, 2)
+
+    def test_watch_run_stores_caps_before_the_first_poll(self) -> None:
+        foreman = Path(tempfile.mkdtemp()) / "foreman"
+
+        def dying(_argv: list[str]) -> dict[str, object]:
+            raise herdr_queue_runner.RefusedError("watcher killed at first poll")
+
+        with mock.patch.object(
+            herdr_queue_runner.foreman_authority, "foreman_dir", lambda: foreman
+        ):
+            state = herdr_queue_runner.run_watch_state_path("atk-run")
+            code, _out, _err = self.run_watch(
+                [
+                    "watch", "atk-w1", "--run", "atk-run",
+                    "--call-cap-agent", "4", "--timeout-s", "0",
+                ],
+                dying,
+            )
+            self.assertEqual(code, 2)
+            self.assertEqual(
+                json.loads(state.read_text())["caps"], {"call_cap_agent": 4}
+            )
+
     def test_acked_agent_is_not_rereported(self) -> None:
         state = Path(tempfile.mkdtemp()) / "watch.json"
         code, out, _ = self.run_watch(
@@ -3508,7 +3576,7 @@ class WatchCostTests(unittest.TestCase):
         return session_id
 
     def run_watch(
-        self, argv: list[str], agents: list[dict[str, object]]
+        self, argv: list[str], agents: list[dict[str, object]], run: str | None = None
     ) -> tuple[int, dict[str, object], str]:
         fake = WatchFakeHerdr([agents])
         with (
@@ -3524,8 +3592,7 @@ class WatchCostTests(unittest.TestCase):
                 "herdr_queue_runner.py",
                 "watch",
                 *argv,
-                "--state",
-                str(self.state),
+                *(["--run", run] if run else ["--state", str(self.state)]),
                 "--timeout-s",
                 "0",
             ]
@@ -3652,6 +3719,29 @@ class WatchCostTests(unittest.TestCase):
         code, out, _ = self.run_watch(["atk-w1", "--cost-cap-agent", "4"], agents)
         self.assertEqual(code, 0)
         self.assertEqual(out["cost"]["alerts"]["agent:atk-w1"]["usd"], 5.5)
+
+    def test_run_rearm_enforces_and_replaces_the_remembered_cap(self) -> None:
+        agents = [_pi_agent("atk-w1", "working", 3, self.session("w1", [4.5]))]
+        state = self.state
+        with mock.patch.object(
+            herdr_queue_runner, "run_watch_state_path", lambda _run: state
+        ):
+            code, out, _ = self.run_watch(
+                ["atk-w1", "--cost-cap-agent", "4"], agents, run="r"
+            )
+            token = out["cost"]["alerts"]["agent:atk-w1"]["ack"]
+            code, out, _ = self.run_watch(["atk-w1"], agents, run="r")
+            self.assertEqual(code, 0)
+            self.assertEqual(out["cost"]["alerts"]["agent:atk-w1"]["ack"], token)
+            self.assertEqual(out["caps"], {"cost_cap_agent": 4.0})
+            code, out, _ = self.run_watch(
+                ["atk-w1", "--ack-cost", token], agents, run="r"
+            )
+            self.assertEqual((code, out["cost"]["alerts"]), (124, {}))
+            code, out, _ = self.run_watch(
+                ["atk-w1", "--cost-cap-agent", "9"], agents, run="r"
+            )
+            self.assertEqual(out["caps"], {"cost_cap_agent": 9.0})
 
     def test_stale_ack_cannot_swallow_later_spend(self) -> None:
         s = self.session("w1", [4.0])

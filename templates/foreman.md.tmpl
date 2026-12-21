@@ -350,7 +350,11 @@ Done when the failure is resolved or the worker is relaunched and acked.
 ### Spend and call caps
 
 When the operator has set a spend or call cap, have the watcher enforce it rather than
-relying on each worker's own status line.
+relying on each worker's own status line. Caps given to `watch --run <run>` are
+remembered for that run: a re-arm needs no cap flags, and the operator's raised
+figure is passed once. A later cap replaces the stored one; a stored value that
+cannot be read is a refusal, never an absent cap. Every report, and a line on
+stderr when the watch starts, names the caps in force (`caps: {}` when none).
 
 - **Pi workers**: Add `--cost-cap-agent <usd>` (each watched pi worker's session cost),
   `--cost-cap-watched <usd>` (the summed pi cost of the watched workers' sessions only —
@@ -448,7 +452,7 @@ watcher:
 `watch` exits on its first report, so nobody is watched until you re-arm
 it. After a report, before you ask the operator, review a gate, land an
 item or start any other long step, re-arm it on every other running
-worker: same `--run` and cap flags, names listed explicitly (no
+worker: the same `--run`, names listed explicitly (no
 `--prefix`), the worker you are handling left out. Skip this when no other
 worker is running.
 
@@ -464,7 +468,7 @@ In an unattended run, step 9's stop on any cost alert still applies.
 ### Adding a worker mid-run
 
 To add a worker to an existing watcher, stop that watcher and re-arm it on the
-same `--run` with the extended member list and the same cap flags.
+same `--run` with the extended member list.
 
 ### Gotchas
 
@@ -584,14 +588,18 @@ A pi, agy or Copilot worker this runner launched carries the worker-policy
 marker. Its guard refuses foreman-only actions (push, merges into the default
 branch, branch and worktree removal, tracker lifecycle commands, driving other
 panes) and allows each `git commit`, dependency install and write outside its
-repository only against a one-shot approval. `commit_approval` therefore
-starts with `herdr_queue_runner.py grant <agent> --expect-pane <pane> --class
-commit --worktree <path>`: run it before the answer, or the worker's commit is
-denied. The grant binds that one commit to the named worktree: take `<path>`
-from the item's `worktree` in `run-status`, substitute it for the
-`WORKTREE_FROM_RUN_STATUS` placeholder in the printed command, and never run
-a command that still carries the placeholder. If status names no worktree,
-treat the commit gate as `needs_manual` rather than guessing a path. A commit
+repository only against a one-shot approval. For pi and Copilot, `commit_approval` gives one `herdr_queue_runner.py
+approve <agent> --expect-pane <pane> --class commit --worktree <path>` command:
+it grants the commit and answers the worker, so run it instead of a
+grant-then-answer pair. Always name the decision yourself — pi with `--index
+<n>` or `--option "<label>"`, Copilot with `--option "<exact affirmative
+value or label>"`; there is no default choice. The grant binds that one commit
+to the named worktree: take `<path>` from the item's `worktree` in
+`run-status`, substitute it for the `WORKTREE_FROM_RUN_STATUS` placeholder in
+the printed command, and never run a command that still carries the
+placeholder. If status names no worktree, treat the commit gate as
+`needs_manual` rather than guessing a path. agy has no picker: keep `grant`
+plus `herdr agent prompt`. A commit
 from the main checkout or another worktree is refused. A merge target that
 declares `frozen_files` in its committed `.guard-rails.json` makes grant
 refuse staged frozen edits with `needs_manual`; review and retry with
@@ -603,7 +611,10 @@ worker asks to approve a dependency install, an outside write, a frozen edit
 or a launch, review the exact command first, then grant `--class dependency`,
 `--class outside-write`, `--class frozen-edit` or `--class launch` the same
 way. Read the `grant` outcome's `state` per
-`grant --help`. Each grant expires unused after 30 minutes. A worker launched
+`grant --help`; for `approve`, read `state` per `answer --help` and its
+`approval`: `removed` means nothing was sent and the approval is gone, `kept`
+means input went out and the approval is still usable, so inspect the pane
+before retrying. Each grant expires unused after 30 minutes. A worker launched
 before the marker existed carries none and is unaffected.
 
 For pi, `answer` hands the decision to the worker's question tool as data: the
@@ -918,8 +929,9 @@ rewrite its section instead of appending a correction. Required contents:
   and any quota fallback to pi (step 3).
 - **Run and order**: the run name and the planned order of its items; queued
   items not yet launched are recorded with `run-add <run> <slug>...`.
-- **Watch flags**: the cap flags for `watch --run <run>`; live worker names are
-  read with `run-status`.
+- **Watch flags**: the cap flags for `watch --run <run>`; caps are remembered
+  per run, so record only the ones you changed. Live worker names are read
+  with `run-status`.
 - **Rules**: the not-for-workers list (backlog items not eligible for worker
   launch) and any standing rules for this run.
 - **Lessons**: what this run taught, including the worker-model recommendation
@@ -945,8 +957,9 @@ operator to reconcile before running checks or acting on workers.
 Read live state with `herdr_queue_runner.py run-status --run <run>` (items,
 agents, panes, worktrees, main/CI and `watch_lock_held`); never trust the
 handoff for it. At a commit gate, read the live item's `commit_approval` from that same row instead of relying on the prior session's launch output. Use the handoff's running-check pointers to account for checks
-still running. If workers need watching, re-arm `watch --run <run>` with the
-handoff's cap flags before rerunning checks or acting on workers. When
+still running. If workers need watching, re-arm `watch --run <run>`; the run
+remembers its caps, so pass a cap flag only when the operator has raised that
+cap since the handoff. Re-passing an older flag overwrites the newer value. When
 `watch_lock_held` is true or re-arming reports lock contention, stop for
 operator reconciliation and keep the existing watcher untouched.
 

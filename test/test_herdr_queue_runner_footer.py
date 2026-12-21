@@ -237,13 +237,14 @@ class DeclaredResultSilenceTestCase(FooterCliTestCase):
         err, out = io.StringIO(), io.StringIO()
         with patch("sys.stderr", err), patch("sys.stdout", out):
             with self.assertRaises(failure_contract.DeclaredResult) as cm:
-                herdr_queue_runner._answer_outcome(
-                    3,
-                    herdr_queue_runner.OutcomeState.NO_LINE,
-                    "needs_manual",
-                    "none",
-                    "no line",
-                )
+                with herdr_queue_runner._outcome_exits():
+                    herdr_queue_runner._answer_outcome(
+                        3,
+                        herdr_queue_runner.OutcomeState.NO_LINE,
+                        "needs_manual",
+                        "none",
+                        "no line",
+                    )
         self.assertEqual(cm.exception.code, 3)
         self.assertIn('"state"', out.getvalue())
         self.assertNotIn("reason=", err.getvalue())

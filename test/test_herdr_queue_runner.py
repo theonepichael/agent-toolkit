@@ -885,6 +885,7 @@ class SmokeTests(DelegateTests):
                 "launch",
                 "watch",
                 "answer",
+                "approve",
                 "grant",
                 "handoff",
                 "close",
@@ -972,7 +973,7 @@ class LaunchTests(DelegateTests):
         self.assertEqual(code, 0)
         summary = json.loads(out)
         steps = summary["commit_approval"]
-        self.assertIn("--index 1", steps)
+        self.assertIn('--option "<exact affirmative label>"', steps)
         self.assertIn(
             "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py", steps
         )
@@ -4638,6 +4639,86 @@ class FrozenGrantTests(unittest.TestCase):
             code, _outcome = self._grant()
         self.assertEqual(code, 2)
         self.assertFalse(self._approval_path().exists())
+
+    def _approve(
+        self, *, pane: str | None = None, answer: object = None, harness: str = "pi"
+    ) -> tuple[int, dict[str, object], mock.Mock]:
+        args = mock.Mock(
+            agent=self.AGENT,
+            expect_pane=pane or self.PANE,
+            approval_class="commit",
+            worktree=str(self.worktree),
+            frozen_reviewed=False,
+            option="yes",
+            index=None,
+            other=False,
+            text=None,
+            settle_s=0.0,
+            channel_timeout_s=0.0,
+        )
+        with (
+            mock.patch.object(
+                herdr_queue_runner, "_worker_harness", return_value=harness
+            ),
+            mock.patch.object(
+                herdr_queue_runner, "_run_answer", side_effect=answer
+            ) as run_answer,
+        ):
+            out = io.StringIO()
+            code = 0
+            try:
+                with redirect_stdout(out):
+                    herdr_queue_runner.cmd_approve(args)
+            except herdr_queue_runner.failure_contract.DeclaredResult as exc:
+                code = exc.code
+        raw = out.getvalue()
+        return (
+            code,
+            json.loads(raw) if raw.strip().startswith("{") else {},
+            run_answer,
+        )
+
+    def test_approve_a_refused_grant_sends_nothing(self) -> None:
+        code, outcome, run_answer = self._approve(pane="w:other")
+        self.assertEqual((code, outcome["state"]), (3, "wrong-worker"))
+        run_answer.assert_not_called()
+        self.assertFalse(self._approval_path().exists())
+
+    def test_approve_revokes_when_the_answer_sent_nothing(self) -> None:
+        oc = herdr_queue_runner.AnswerOutcome(
+            3,
+            herdr_queue_runner.OutcomeState.WORKER_NOT_ASKING,
+            "needs_manual",
+            "none",
+            "not blocked",
+        )
+        code, outcome, run_answer = self._approve(answer=oc)
+        self.assertEqual(code, 3)
+        run_answer.assert_called_once()
+        self.assertFalse(self._approval_path().exists())
+        self.assertEqual(outcome["approval"], "removed")
+
+    def test_approve_keeps_the_approval_after_input_went_out(self) -> None:
+        oc = herdr_queue_runner.AnswerOutcome(
+            5,
+            herdr_queue_runner.OutcomeState.UNCONFIRMED,
+            "needs_manual",
+            "unconfirmed",
+            "not confirmed",
+        )
+        code, outcome, _ = self._approve(answer=oc)
+        self.assertEqual(code, 5)
+        self.assertTrue(self._approval_path().exists())
+        self.assertEqual(outcome["approval"], "kept")
+
+    def test_approve_revokes_when_the_answer_is_refused(self) -> None:
+        code, _, run_answer = self._approve(
+            answer=herdr_queue_runner.RefusedError("herdr refused")
+        )
+        run_answer.assert_called_once()
+        self.assertEqual(code, 2)
+        self.assertFalse(self._approval_path().exists())
+
 
 @mock.patch.dict(os.environ, {"HERDR_ENV": "1"})
 class LaunchBudgetTests(LaunchTests):

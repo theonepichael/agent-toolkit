@@ -112,7 +112,9 @@ DENIED_TRACKER_SUBCOMMANDS = frozenset(
     }
 )
 # watch is the foreman's: even without --ack it saves the run's watch state.
-DENIED_RUNNER_SUBCOMMANDS = frozenset({"answer", "close", "launch", "grant", "watch"})
+DENIED_RUNNER_SUBCOMMANDS = frozenset(
+    {"answer", "approve", "close", "launch", "grant", "watch"}
+)
 TRACKER_SCRIPTS = frozenset(
     {"work_tracker.py", "work_tracker", "dev_status.py", "dev_status"}
 )
@@ -974,6 +976,12 @@ def write_approval(
             directory / f"{approval_class}.json", json.dumps(record), mode=0o600
         )
     return record
+
+
+def remove_approval(slug: str, approval_class: str) -> None:
+    """Remove ``slug``'s unused approval, for a grant whose answer never went out."""
+    with migration_lock.shared("question-answers"):
+        (approvals_dir(slug) / f"{approval_class}.json").unlink(missing_ok=True)
 
 
 def consume_approval(
