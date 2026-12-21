@@ -242,9 +242,16 @@ not valid with pi, agy, or codex.
 
 - **Write the brief** — read the code the item touches, then write
   `~/.agent-toolkit/data/foreman/<slug>-brief.md` before launch (size target,
-  suggested shape; no verifier token path), and prompt after `launch`:
+  suggested shape; no verifier token path). Run step 4's **Prescription
+  check** on every mechanism the brief prescribes, then prompt after `launch`:
   `herdr agent prompt <agent> "Brief: read <path> before your spec and
   follow it"`.
+
+  Base each size number on what comparable landed items added: `git show
+  --numstat --no-renames <commit>` on two or three that touched the same
+  modules, counted as `size-check` counts (every added line outside the test
+  roots is production, generated copies and docs included). Name those commits
+  in the brief.
 
   For separately measured production and test targets, write
   `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` beside the brief. Set
@@ -338,10 +345,10 @@ auth failures and anything ambiguous are ordinary dead workers, so a real
 Copilot bug is never hidden behind a relaunch. For a refused launch, rerun the
 same `launch` with `--kind pi`. For a dead worker, run step 5's
 relaunch sequence with `launch --kind pi` (same `--handoff`, pi's default
-model, no `--cwd`), then send the handover note: what the Copilot worker left
-in the worktree (nothing, partial edits, staged work or a commit) and that
-quota ended it, not a send-back. Re-arm `watch`: `--ack-error` the dead
-turn, `--ack-gone` the closed agent, add the new one, and add the
+model, no `--cwd`), then send the handover note: step 5's `start` line, what
+the Copilot worker left in the worktree (nothing, partial edits, staged work
+or a commit) and that quota ended it, not a send-back. Re-arm `watch`:
+`--ack-error` the dead turn, `--ack-gone` the closed agent, add the new one, and add the
 operator's pi caps next to any `--aic-cap-*` caps, which still cover the
 Copilot workers left running. Record "copilot quota: pi for the
 rest of this run" and the item under the handoff file's operator decisions,
@@ -501,11 +508,14 @@ Before reviewing a gate or any other long step, keep the other workers watched
 Before landing or sending back, check every claim against the repo's written
 contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 
-- **Prescription check** — before prescribing a rule, a line or a deletion in feedback,
-  check it against the real code path and real data (callers, live records) and
-  reproduce its claimed effect; drop one that fails before it is sent. For a
-  skill or doc wording change, search the repo's test paths for the current
-  text, then run the relevant checks against the proposed change.
+- **Prescription check** — before prescribing a rule, a mechanism, a line or a
+  deletion in a brief or in feedback, check it against the real code path and
+  real data (callers, live records) and reproduce its claimed effect; drop one
+  that fails before it is sent. For a mechanism borrowed from existing code,
+  check that the new use has the same concurrency and input sizes: a one-shot
+  claim reused as a counter let concurrent calls reset it. For a skill or doc
+  wording change, search the repo's test paths for the current text, then run
+  the relevant checks against the proposed change.
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
 - **Stale docstrings and comments** — docstrings and comments describing the
@@ -565,7 +575,13 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
-contract and step 4's checklist. For a JSON size budget, require the worker's
+contract and step 4's checklist. Then read the `review-diff` triage table in
+the worker's commit-approval request, **reject** and **open** rows first:
+check each reason against the brief, the acceptance criteria and the cited
+code. A rejected or open finding that breaks the item's core use or a criterion
+goes back via step 5, whatever its reason says ("rare", "over budget"). So does
+a request with neither the table nor a stated reason that review did not run
+(`--reason report-rules`). For a JSON size budget, require the worker's
 size-check report. Rerun
 `python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest> --expect-fingerprint <fingerprint>`
 with the digest saved before launch and the reported staged fingerprint.
@@ -670,11 +686,16 @@ relaunch decision), and confirm `work_tracker.py show <slug>` reports the item
 `open` again (closing the tab ends the worker, and its dead claim is swept)
 before you `launch` the same slug with the escalation `--kind` and
 `--model`. Send the handover
-note at once: the worktree already holds the reviewed work (staged, or
-committed on the branch, which the new worker amends on top of), what review
-accepted, and the one outstanding change. The launch prompt runs first, which
-is safe for staged work because `backlog-item` step 1 resumes at verification
-when the worktree holds implemented, uncommitted changes.
+note at once. Its first line tells the worker to run `work_tracker.py start
+<slug>` from the worktree before anything else: the item is `open` again, and
+`foreman_land.py land` refuses an open item. Then say that the worktree already
+holds the reviewed work (staged, or committed on the branch, which the new
+worker amends on top of), what review accepted, and the one outstanding change.
+The launch prompt runs first, which is safe for staged work because
+`backlog-item` step 1 resumes at verification when the worktree holds
+implemented, uncommitted changes. That same resume can skip `start`, so before
+landing confirm `show <slug>` reports `in-progress`; still `open`? Prompt the
+idle worker to run it.
 
 Send-back depends on the worker's current state:
 
@@ -852,10 +873,18 @@ Ask, never decide alone: public or outward actions, taste gates, spend
 increases, destructive actions, and any auto-mode classifier denial (see
 step 1). Commit and merge/push approvals belong to the operator **unless the
 operator has explicitly delegated them to the foreman for this run**; in that
-delegated mode the foreman owns the review-and-landing approvals itself. A
-foreman run that was not given that delegation must stop and ask. An
-unattended run's delegation is its authority record, never conversation
-(step 9).
+delegated mode the foreman owns the review-and-landing approvals itself. The
+delegation also covers the foreman's own fixes, made in its own worktree, for
+problems found during this run: once one passes step 4's checks, commit, merge
+and push it without asking again. Backlog adds, `obe`, `remove` and out-of-scope
+records stay the operator's. A foreman run that was not given that delegation
+must stop and ask. An unattended run's delegation is its authority record,
+never conversation (step 9), and that record covers backlog items only: leave
+the foreman's own fixes unlanded and list them in the end report.
+
+Ask each question once. While it is open, a watcher wake-up reports only what
+changed; raise the question again when new facts change it, or list it once in
+the handoff or end report.
 
 ## 8. Handoff and resume
 

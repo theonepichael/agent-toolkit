@@ -475,7 +475,9 @@ used for backlog capture.
   commit, in any repo or worktree, without asking first and getting a yes,
   no exceptions for being mid-pipeline or in auto-mode. An operator's explicit foreman
   delegation for a run, or a written authority grant for an unattended run,
-  is that yes for worker commits the foreman has reviewed.
+  is that yes for worker commits the foreman has reviewed. An operator's delegation,
+  unlike a written grant, also covers the foreman's own fixes for problems found
+  during that run.
 - Several sessions can land work against the same checkout's local `main`.
   A `git push origin main` right after your merge that reports "Everything
   up-to-date" usually means another session already pushed it: confirm
