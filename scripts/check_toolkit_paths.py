@@ -52,8 +52,8 @@ from __future__ import annotations
 import argparse
 import ast
 import importlib
+import os
 import re
-import subprocess
 import sys
 import tomllib
 from collections import Counter, defaultdict
@@ -488,13 +488,26 @@ class Reference:
     marked: bool
 
 
+def _ls_files(repo: Path, *pathspecs: str) -> list[str]:
+    """Tracked paths in ``repo``, optionally narrowed by git pathspecs.
+
+    Raises when git fails, so a broken listing never reads as "no files".
+    """
+    proc = _agent_script("cli_common").run_git(
+        ["ls-files", "-z", "--", *pathspecs], cwd=repo, text=False
+    )
+    if proc is None:
+        raise RuntimeError(f"git ls-files in {repo} could not run or timed out")
+    if proc.returncode != 0:
+        detail = os.fsdecode(proc.stderr).strip()
+        raise RuntimeError(
+            f"git ls-files in {repo} failed (exit {proc.returncode}): {detail}"
+        )
+    return [name for name in os.fsdecode(proc.stdout).split("\0") if name]
+
+
 def tracked_files(repo: Path, skip: frozenset[str] = SKIP_FILES) -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files"], cwd=repo, capture_output=True, text=True, check=True
-    ).stdout
-    return [
-        f for f in out.splitlines() if f and f not in skip and "node_modules/" not in f
-    ]
+    return [f for f in _ls_files(repo) if f not in skip and "node_modules/" not in f]
 
 
 def references_in(rel: str, text: str) -> list[Reference]:
@@ -758,7 +771,7 @@ GENERATED_HEADER_RE = re.compile(
 
 
 def _agent_script(name: str) -> ModuleType:
-    """Import a generator module from agent-scripts/ to read its output table."""
+    """Import a module from agent-scripts/, which is not on this script's path."""
     scripts = str(REPO / "agent-scripts")
     if scripts not in sys.path:
         sys.path.insert(0, scripts)
@@ -927,14 +940,7 @@ def review_hidden_outputs(
     """
     table = GENERATORS if table is None else table
     if marked is None:
-        out = subprocess.run(
-            ["git", "ls-files", "--", ":(attr:linguist-generated)"],
-            cwd=repo,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout
-        marked = out.splitlines()
+        marked = _ls_files(repo, ":(attr:linguist-generated)")
     expected = {out for gen in table.values() for out in gen.review_hidden()}
     problems = [
         f"{rel}: marked linguist-generated in .gitattributes, so diff reviews "

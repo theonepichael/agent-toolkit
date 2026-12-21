@@ -1193,6 +1193,14 @@
     {
       "fingerprint": "os.replace in symlink",
       "reason": "Atomic symlink repoint: stages a symlink under a dot-prefixed sibling name and renames it over the dest. The temp object is a link, not file bytes, and rename(2) never descends into a directory symlink \u2014 the shared writer cannot do this."
+    },
+    {
+      "fingerprint": "git-call: git config --global --get \u2026",
+      "reason": "Argv for run_command, the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this read of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
+    },
+    {
+      "fingerprint": "git-call: git config --global \u2026 \u2026",
+      "reason": "Argv for run_command, the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this write of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
     }
   ],
   "test/test_gen_permissions.py": [
@@ -1327,6 +1335,22 @@
     {
       "fingerprint": "os.rename in consume_approval",
       "reason": "Claims a one-shot approval record by renaming it to a per-process name before reading it, so two concurrent guard calls cannot both use it; a claim-by-rename of an existing file, not a content publish the shared writer could express."
+    }
+  ],
+  "uninstall_exec.py": [
+    {
+      "fingerprint": "git-call: git config --global --unset \u2026",
+      "reason": "Argv for deps.run_command (install.run_command, injected), the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this unset of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
+    },
+    {
+      "fingerprint": "git-call: git config --global \u2026 \u2026",
+      "reason": "Argv for deps.run_command (install.run_command, injected), the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this restore of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
+    }
+  ],
+  "herdr_remote/__main__.py": [
+    {
+      "fingerprint": "git-call: git -C \u2026 rev-parse --short HEAD",
+      "reason": "Best-effort version string for /api/health: already bounded (timeout=5) and degrades to \"unknown\" on any failure. The herdr_remote package does not import from agent-scripts/, and one diagnostic call does not justify that dependency."
     }
   ]
 }

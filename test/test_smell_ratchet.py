@@ -20,13 +20,14 @@ splitting prose into fragment asserts as no fix, and one fingerprint freezes
 the whole expression.
 
 It also carries one production-code rule: a git argv literal (a list or tuple
-whose first element is the string ``"git"``) under ``agent-scripts/`` outside
-``cli_common.py``. ``cli_common.run_git`` is the shared bounded runner the
-migrated scripts call, so a *new* place that builds a ``git`` argv needs to be
-looked at: it is either a duplicate of the runner or a git call whose budget
-nothing enforces. Counting literals (rather than the ``subprocess`` call that
-consumes one) is deliberate: it also catches argv built in a variable, a tuple,
-or a ``+`` concatenation.
+whose first element is the string ``"git"``) in any shipped Python file
+(``agent-scripts/``, ``scripts/``, ``herdr_remote/``, ``install.py`` and
+``uninstall_*.py``) except ``cli_common.py``. ``cli_common.run_git`` is the
+shared bounded runner the migrated scripts call, so a *new* place that builds
+a ``git`` argv needs to be looked at: it is either a duplicate of the runner or
+a git call whose budget nothing enforces. Counting literals (rather than the
+``subprocess`` call that consumes one) is deliberate: it also catches argv
+built in a variable, a tuple, or a ``+`` concatenation.
 
 It also carries a second production-code rule: an atomic whole-file publish
 (a literal ``os.replace``/``os.rename``, the same through an import alias, or a
@@ -80,8 +81,16 @@ _SCAN_TARGETS = (
 
 # Production scripts: only the production rules apply (a script legitimately
 # calls time.monotonic or asserts a long message; those rules are for tests).
-_GIT_SCAN_TARGETS = ("agent-scripts/*.py",)
-_GIT_SURFACE_PREFIX = "agent-scripts/"
+_GIT_SCAN_TARGETS = (
+    "agent-scripts/*.py",
+    "scripts/*.py",
+    "herdr_remote/**/*.py",
+    "install.py",
+    "uninstall_*.py",
+)
+# Files under this prefix answer to every production rule; the other git
+# targets answer to the git rule, plus the atomic-write rule where listed.
+_AGENT_SCRIPTS_PREFIX = "agent-scripts/"
 # The runner itself owns the one legitimate `["git", ...]`; the scan_surface
 # dispatch skips the git and atomic-write scans for it (the exit rule still
 # scans it).
@@ -694,6 +703,15 @@ def scan_typescript_file(path: Path) -> Counter[str]:
     return hits
 
 
+def _git_surface() -> set[str]:
+    """Relative paths the git rule covers, from the globs discovery uses."""
+    return {
+        path.relative_to(REPO_ROOT).as_posix()
+        for pattern in _GIT_SCAN_TARGETS
+        for path in REPO_ROOT.glob(pattern)
+    }
+
+
 def collect_targets() -> dict[str, Path]:
     """Map relative path -> Path for every scanned file (self out)."""
     targets: dict[str, Path] = {}
@@ -713,9 +731,10 @@ def scan_surface(targets: dict[str, Path] | None = None) -> dict[str, Counter[st
     """Scan the real surface (or an explicit target map) into rel path -> hits."""
     if targets is None:
         targets = collect_targets()
+    git_surface = _git_surface()
     result: dict[str, Counter[str]] = {}
     for rel, path in sorted(targets.items()):
-        if rel.startswith(_GIT_SURFACE_PREFIX):
+        if rel.startswith(_AGENT_SCRIPTS_PREFIX):
             result[rel] = Counter()
             if rel != _GIT_RUNNER_REL:
                 # cli_common.py is the git runner's (and atomic writer's) home:
@@ -725,8 +744,12 @@ def scan_surface(targets: dict[str, Path] | None = None) -> dict[str, Counter[st
                 result[rel] += scan_atomic_write_file(path)
             if _exit_rule_applies(rel):
                 result[rel] += scan_exit_file(path)
-        elif rel in _ATOMIC_WRITE_ROOT_FILES:
-            result[rel] = scan_atomic_write_file(path)
+        elif rel in git_surface or rel in _ATOMIC_WRITE_ROOT_FILES:
+            result[rel] = Counter()
+            if rel in git_surface:
+                result[rel] += scan_git_file(path)
+            if rel in _ATOMIC_WRITE_ROOT_FILES:
+                result[rel] += scan_atomic_write_file(path)
         elif rel.endswith(".ts"):
             result[rel] = scan_typescript_file(path)
         else:
@@ -1116,6 +1139,51 @@ def test_planted_git_argv_outside_the_runner_is_reported(
     # the git rule's discovery even though it is in the scan surface now.
     assert not any("cli_common.py" in line for line in unlisted), unlisted
     assert not stale
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "scripts/planted.py",
+        "herdr_remote/__main__.py",
+        "herdr_remote/deploy/planted.py",
+        "install.py",
+        "uninstall_planted.py",
+    ],
+)
+def test_planted_git_argv_is_reported_on_every_shipped_surface(
+    rel: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shipped Python outside agent-scripts/ answers to the git rule too."""
+    _plant(
+        rel,
+        "import os\n"
+        "import subprocess\n"
+        "\n"
+        "\n"
+        "def spawn(tmp, path):\n"
+        '    subprocess.run(["git", "status"])\n'
+        "    os.replace(tmp, path)\n",
+        tmp_path,
+    )
+    monkeypatch.setattr(sys.modules[__name__], "REPO_ROOT", tmp_path)
+
+    expected = Counter({"git-call: git status": 1})
+    if rel == "install.py":  # on the atomic-write surface as well
+        expected["os.replace in spawn"] = 1
+    hits = scan_surface()
+    assert hits == {rel: expected}
+    assert len(diff(hits, {})[0]) == len(expected)
+
+
+def test_atomic_write_rule_does_not_depend_on_the_git_surface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping install.py from the git rule must not drop its atomic rule."""
+    planted = _plant("install.py", "import os\nos.replace('a', 'b')\n", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "_GIT_SCAN_TARGETS", ())
+    hits = scan_surface({"install.py": planted})
+    assert hits == {"install.py": Counter({"os.replace in <module>": 1})}
 
 
 def test_atomic_write_shapes_are_detected_in_every_form(tmp_path: Path) -> None:

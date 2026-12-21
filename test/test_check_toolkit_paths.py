@@ -3,6 +3,7 @@
 
 import ast
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -337,6 +338,39 @@ def test_inventory_flags_missing_duplicate_and_unclaimed_outputs(tmp_path):
 @pytest.mark.allow_real_subprocess  # git ls-files reads this checkout's attributes
 def test_real_gitattributes_mark_exactly_the_generated_copies():
     assert c.review_hidden_outputs(c.REPO) == []
+
+
+@pytest.mark.parametrize("listing", [c.tracked_files, c.review_hidden_outputs])
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (None, "could not run or timed out"),
+        (
+            subprocess.CompletedProcess(["git"], 128, b"", b"fatal: broken index\n"),
+            "fatal: broken index",
+        ),
+    ],
+)
+def test_a_failed_git_listing_raises_instead_of_reading_as_empty(
+    listing, result, message, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        c._agent_script("cli_common"), "run_git", lambda *a, **k: result
+    )
+    with pytest.raises(RuntimeError, match=message):
+        listing(tmp_path)
+
+
+def test_tracked_files_keeps_filenames_git_would_quote(tmp_path, monkeypatch):
+    calls = []
+
+    def run_git(args, **kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "caf\u00e9 a\nb.md\0c.md\0".encode())
+
+    monkeypatch.setattr(c._agent_script("cli_common"), "run_git", run_git)
+    assert c.tracked_files(tmp_path) == ["caf\u00e9 a\nb.md", "c.md"]
+    assert "-z" in calls[0]
 
 
 def test_review_hidden_list_keeps_one_copy_per_template(tmp_path):
