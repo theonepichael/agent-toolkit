@@ -125,6 +125,7 @@ def _run_panel(
     choose_roster=False,
     eligible=None,
     author_model=None,
+    text_only=True,
 ) -> tuple[str, list[str], str, list[tuple[str, str]]]:
     """Run run_panel with mocked workers.
 
@@ -222,7 +223,7 @@ def _run_panel(
                 focus_hints=None,
                 transcript_path=transcript,
                 target_dir=Path.cwd(),
-                text_only=True,
+                text_only=text_only,
                 author_model=author_model,
             )
         except adversarial_review.PanelError as exc:
@@ -238,6 +239,36 @@ def _run_panel(
 
 class PanelOrchestrationTests(_PanelTestCase):
     """Round structure, parallel dispatch, anonymisation, failure handling."""
+
+    def test_grounded_panel_seats_only_backends_eligible_for_both_modes(self) -> None:
+        """Round 2 runs text-only, so a backend that is grounded-eligible but
+        text-only-ineligible (opencode beside its background service) is not seated."""
+
+        def report(mode=None, target_dir=None):
+            entries = _eligible_report(mode, target_dir)
+            if mode == "text-only":
+                entries["opencode"] = {
+                    "present": True,
+                    "eligible": False,
+                    "reason": "a vendor daemon is already listening",
+                }
+            return entries
+
+        summary, failures, _, spawned = _run_panel(
+            backends=("opencode", "codex", "pi"),
+            round1={"codex": "c1", "pi": "p1"},
+            round2={
+                "codex": {"synthesis": "**Agreed** x"},
+                "pi": {"cross-examination": "cross p"},
+            },
+            eligible=report,
+            text_only=False,
+        )
+        self.assertIn("Agreed", summary)
+        self.assertNotIn("opencode", {backend for backend, _ in spawned})
+        self.assertTrue(
+            any("opencode" in f and "daemon" in f for f in failures), failures
+        )
 
     def test_two_rounds_with_summary_and_cross_exam(self) -> None:
         summary, failures, _, spawned = _run_panel(
@@ -1961,6 +1992,17 @@ class PreflightModelTests(_PanelTestCase):
         self.assertIn("gemini-3.1-pro-high", at_first_spawn[0])
         self.assertIn("round 1 (position)", at_first_spawn[0])
         self.assertIn("[failed]", text)
+
+    def test_opencode_listing_does_not_start_the_background_service(self) -> None:
+        seen = []
+
+        def run(cmd, **kwargs):
+            seen.append(cmd)
+            return _completed(cmd, stdout="opencode-go/hy4\n")
+
+        catalogue = _real_available_models("opencode", run_command=run)
+        self.assertEqual(seen, [["opencode", "models", "--standalone"]])
+        self.assertEqual(catalogue.entries, frozenset({"opencode-go/hy4"}))
 
     def test_model_listing_parses_each_backend_cli(self) -> None:
         agy_out = (
