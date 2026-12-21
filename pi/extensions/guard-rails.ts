@@ -147,10 +147,9 @@ export function isProtectedPath(filePath: string): boolean {
   return false;
 }
 
-// Question-answers data directory: kept as a local write check because
-// resolving the handed-over path for every rule would change R2/R3/R4
-// handling of Pi relative paths. A deterrent against a worker forging the
-// foreman's answer file, not a security boundary.
+// Question-answers data directory: kept as a local write check so a blocked
+// write skips spawning the shared guard. A deterrent against a worker forging
+// the foreman's answer file, not a security boundary.
 function questionAnswersDir(env: NodeJS.ProcessEnv, home: string): string {
   const root = env.AGENT_TOOLKIT_HOME || path.join(home, ".agent-toolkit");
   return path.resolve(root, "data", "question-answers");
@@ -308,6 +307,27 @@ export function readTarget(filePath: unknown, cwd: string): string {
   return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(cwd, expanded);
 }
 
+/** The path a write/edit tool opens, for the shared guard. An absolute path
+ * is passed through byte-for-byte so its previous behavior is unchanged. A
+ * relative path resolves against the active session cwd; after a cwd change
+ * the cwd extension rewrites it as a plain root-relative path, while before
+ * that pi itself expands a leading tilde. */
+function writeTarget(filePath: string, cwd: string, cwdChanged: boolean): string {
+  if (
+    !filePath ||
+    path.isAbsolute(filePath) ||
+    filePath.startsWith("@") ||
+    filePath.startsWith("file://")
+  ) {
+    return filePath;
+  }
+  const normalized = filePath.replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g, " ");
+  if (!cwdChanged && (normalized === "~" || normalized.startsWith("~/"))) {
+    return path.resolve(normalized === "~" ? homedir() : path.join(homedir(), normalized.slice(2)));
+  }
+  return path.resolve(cwd, normalized);
+}
+
 export default function (pi: ExtensionAPI) {
   // /trust-session broadcasts here (see its comment
   // for why the channel name is a duplicated literal rather than an import).
@@ -436,7 +456,9 @@ export default function (pi: ExtensionAPI) {
         return { block: true, reason: `Path "${filePath}" is protected by guard-rails` };
       }
 
-      const verdict = await sharedGuard(pi, "write", filePath);
+      const cwdChanged = activeCwd !== ctx.cwd;
+      const target = writeTarget(filePath, activeCwd, cwdChanged);
+      const verdict = await sharedGuard(pi, "write", target);
       if (verdict?.decision === "deny") {
         return { block: true, reason: verdict.reason ?? "Blocked by guard-rails" };
       }

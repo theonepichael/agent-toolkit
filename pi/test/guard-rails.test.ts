@@ -311,7 +311,15 @@ describe("write handler delegates to the shared guard", () => {
     const execCalls: { cmd: string; argv: string[] }[] = [];
     let execResponse = { code: 0, stdout: JSON.stringify({ decision: "allow" }), stderr: "" };
     const mockPi = {
-      events: { on: () => () => {}, emit: () => {} },
+      events: {
+        on: (event: string, handler: (...args: any[]) => any) => {
+          const list = listeners.get(event) ?? [];
+          list.push(handler);
+          listeners.set(event, list);
+          return () => {};
+        },
+        emit: () => {},
+      },
       on: (event: string, handler: (...args: any[]) => any) => {
         const list = listeners.get(event) ?? [];
         list.push(handler);
@@ -329,11 +337,95 @@ describe("write handler delegates to the shared guard", () => {
     return {
       handler,
       execCalls,
+      changeCwd: (cwd: string) => listeners.get("cwd-change")?.[0]?.({ cwd }),
       setResponse: (r: { code: number; stdout: string; stderr: string }) => {
         execResponse = r;
       },
     };
   }
+
+  test("resolves a relative write target against the session cwd", async () => {
+    const { handler, execCalls, setResponse } = loadWriteHandler();
+    setResponse({
+      code: 0,
+      stdout: JSON.stringify({ decision: "deny", reason: "main-checkout-write" }),
+      stderr: "",
+    });
+    const event = { toolName: "write", input: { path: "reports/x.py" } };
+    const result = await handler(event, { hasUI: false, cwd: "/repo" });
+    expect(result).toEqual({ block: true, reason: "main-checkout-write" });
+    expect(execCalls.length).toBe(1);
+    const argv = execCalls[0]!.argv;
+    expect(argv[argv.indexOf("--path") + 1]).toBe("/repo/reports/x.py");
+    expect(argv[argv.indexOf("--cwd") + 1]).toBe("/repo/reports");
+  });
+
+  test("normalizes unicode spaces in a relative write path", async () => {
+    const { handler, execCalls } = loadWriteHandler();
+    await handler(
+      { toolName: "write", input: { path: "release\u00a0notes/summary.txt" } },
+      { hasUI: false, cwd: "/projects" },
+    );
+    expect(execCalls[0]!.argv[execCalls[0]!.argv.indexOf("--path") + 1]).toBe(
+      "/projects/release notes/summary.txt",
+    );
+  });
+
+  test("resolves a relative edit target against the changed cwd", async () => {
+    resetGuardEffectiveCwd();
+    try {
+      const { handler, execCalls, changeCwd } = loadWriteHandler();
+      changeCwd("/repo/sub");
+      const event = { toolName: "edit", input: { path: "reports/x.py" } };
+      await handler(event, { hasUI: false, cwd: "/repo" });
+      expect(execCalls.length).toBe(1);
+      const argv = execCalls[0]!.argv;
+      expect(argv[argv.indexOf("--path") + 1]).toBe("/repo/sub/reports/x.py");
+      expect(argv[argv.indexOf("--cwd") + 1]).toBe("/repo/sub/reports");
+      execCalls.length = 0;
+      await handler(
+        { toolName: "write", input: { path: "~/notes.md" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      expect(execCalls[0]!.argv[execCalls[0]!.argv.indexOf("--path") + 1]).toBe(
+        "/repo/sub/~/notes.md",
+      );
+    } finally {
+      resetGuardEffectiveCwd();
+    }
+  });
+
+  test("expands a tilde before any real cwd change", async () => {
+    resetGuardEffectiveCwd();
+    try {
+      const { handler, execCalls, changeCwd } = loadWriteHandler();
+      changeCwd("/repo");
+      await handler(
+        { toolName: "write", input: { path: "~/notes.md" } },
+        { hasUI: false, cwd: "/repo" },
+      );
+      expect(execCalls[0]!.argv[execCalls[0]!.argv.indexOf("--path") + 1]).toBe(
+        join(homedir(), "notes.md"),
+      );
+    } finally {
+      resetGuardEffectiveCwd();
+    }
+  });
+
+  test("preserves an absolute target's exact spelling and an empty path", async () => {
+    const { handler, execCalls } = loadWriteHandler();
+    for (const [path, expected] of [
+      ["/repo/docs/notes.md ", "/repo/docs/notes.md "],
+      ["/repo/docs/../notes.md", "/repo/docs/../notes.md"],
+      ["", ""],
+      ["@/tmp/notes.md", "@/tmp/notes.md"],
+      ["file:///tmp/notes.md", "file:///tmp/notes.md"],
+    ] as const) {
+      execCalls.length = 0;
+      await handler({ toolName: "write", input: { path } }, { hasUI: false, cwd: "/repo" });
+      expect(execCalls[0]!.argv[execCalls[0]!.argv.indexOf("--path") + 1]).toBe(expected);
+    }
+  });
 
   test("blocks a write when the shared guard denies", async () => {
     const { handler, execCalls, setResponse } = loadWriteHandler();
