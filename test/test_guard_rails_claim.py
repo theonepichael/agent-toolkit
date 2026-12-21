@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import guard_rails  # noqa: E402
+import worker_policy  # noqa: E402
 from backlog_claim_lookup import ClaimInfo, LocalClaimLookup  # noqa: E402
 import pytest  # noqa: E402
 
@@ -433,6 +434,135 @@ class TestClaimEnforcementEndToEnd:
         store.parent.mkdir(parents=True, exist_ok=True)
         store.write_text("{not json")
         assert _write(repo_pair["repo"] / "tracked.txt", store).decision == "allow"
+
+
+class TestWorkerStartCheck:
+    def _worker_env(
+        self, monkeypatch: pytest.MonkeyPatch, root: Path, slug: str = "demo-slug"
+    ) -> None:
+        monkeypatch.setenv("AGENT_TOOLKIT_WORKER", slug)
+        monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(root))
+
+    @pytest.mark.regression(
+        "worker-open-item-edit-allowed",
+        "AssertionError: assert 'allow' == 'deny'",
+    )
+    def test_open_item_denies_in_repo_edit_until_started(
+        self, repo_pair, store, monkeypatch, as_own_session
+    ) -> None:
+        wt = repo_pair["wt"]
+        self._worker_env(monkeypatch, wt)
+        _set_store(store, [_item("demo-slug", [], None, status="open")])
+        verdict = _write(wt / "new-file.txt", store)
+        assert verdict.decision == "deny"
+        assert verdict.rule == "worker-item-not-in-progress"
+        assert "demo-slug" in verdict.reason
+        assert "work_tracker.py start demo-slug" in verdict.reason
+
+        _set_store(store, [_item("demo-slug", [], _claim(_OWN_OWNER))])
+        assert _write(wt / "new-file.txt", store).decision == "allow"
+
+    @pytest.mark.regression(
+        "worker-missing-status-allowed",
+        "AssertionError: assert 'allow' == 'deny'",
+    )
+    def test_missing_or_unreadable_status_denies_worker(
+        self, repo_pair, store, monkeypatch
+    ) -> None:
+        wt = repo_pair["wt"]
+        self._worker_env(monkeypatch, wt)
+        assert _write(wt / "new-file.txt", store).decision == "deny"
+
+        _set_store(store, [_item("other-slug", [], None, status="in-progress")])
+        verdict = _write(wt / "new-file.txt", store)
+        assert verdict.decision == "deny"
+        assert verdict.rule == "worker-item-not-in-progress"
+
+        store.write_text("{not json")
+        assert _write(wt / "new-file.txt", store).decision == "deny"
+
+    @pytest.mark.regression(
+        "worker-open-item-scoped-in-repo",
+        "AssertionError: assert 'allow' == 'deny'",
+    )
+    def test_open_item_check_is_scoped_to_in_repo_writes(
+        self, tmp_path, repo_pair, store, monkeypatch
+    ) -> None:
+        wt = repo_pair["wt"]
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(worker_policy, "_temp_roots", lambda: (str(scratch),))
+        self._worker_env(monkeypatch, wt)
+        _set_store(store, [_item("demo-slug", [], None, status="open")])
+        inside = _write(wt / "new-file.txt", store)
+        assert inside.decision == "deny"
+        assert inside.rule == "worker-item-not-in-progress"
+
+        outside_req = guard_rails.Request(
+            tool="write", cwd=str(wt), path=str(tmp_path / "outside" / "notes.md")
+        )
+        outside = guard_rails.evaluate(
+            outside_req, LocalClaimLookup(store_path=store)
+        )
+        assert outside.decision == "deny"
+        assert outside.rule == "worker-approval-needed-outside-write"
+
+    def test_start_check_shares_one_repo_probe_per_directory(
+        self, tmp_path, repo_pair, store, monkeypatch
+    ) -> None:
+        wt = repo_pair["wt"]
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(worker_policy, "_temp_roots", lambda: (str(scratch),))
+        self._worker_env(monkeypatch, wt)
+        _set_store(store, [_item("demo-slug", [], None, status="open")])
+        repo_common = guard_rails.common_dir_of(str(wt))
+        calls: list[str] = []
+
+        def flaky_common_dir_of(directory: str) -> str | None:
+            calls.append(directory)
+            return repo_common if len(calls) <= 2 else None
+
+        monkeypatch.setattr(guard_rails, "common_dir_of", flaky_common_dir_of)
+        verdict = guard_rails._evaluate_worker(
+            guard_rails.Request("write", str(wt), str(wt / "new-file.txt")),
+            "demo-slug",
+            LocalClaimLookup(store_path=store),
+        )
+        assert verdict is not None
+        assert verdict.rule == "worker-item-not-in-progress"
+        assert len(calls) == 1
+
+    def test_multi_path_denial_preserves_approval_for_retry(
+        self, tmp_path, repo_pair, store, monkeypatch, as_own_session
+    ) -> None:
+        wt = repo_pair["wt"]
+        scratch = tmp_path / "scratch"
+        scratch.mkdir()
+        monkeypatch.setattr(worker_policy, "_temp_roots", lambda: (str(scratch),))
+        self._worker_env(monkeypatch, wt)
+        _set_store(store, [_item("demo-slug", [], None, status="open")])
+        outside = tmp_path / "elsewhere" / "notes.md"
+        worker_policy.write_approval("demo-slug", "outside-write", str(wt))
+        approval = worker_policy.approvals_dir("demo-slug") / "outside-write.json"
+        try:
+            req = guard_rails.Request(
+                tool="write",
+                cwd=str(wt),
+                path=str(outside),
+                paths=(str(outside), str(wt / "new-file.txt")),
+            )
+            verdict = guard_rails.evaluate(req, LocalClaimLookup(store_path=store))
+            assert verdict.decision == "deny"
+            assert verdict.rule == "worker-item-not-in-progress"
+            assert approval.exists()
+
+            _set_store(store, [_item("demo-slug", [], _claim(_OWN_OWNER))])
+            retry = guard_rails.evaluate(req, LocalClaimLookup(store_path=store))
+            assert retry.decision == "allow", retry.reason
+            assert not approval.exists()
+        finally:
+            approval.unlink(missing_ok=True)
 
 
 # ── per-worktree provenance marker (atk-guardrail-mutation-authority) ──────

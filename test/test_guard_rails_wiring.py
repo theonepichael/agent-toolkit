@@ -109,6 +109,7 @@ def test_the_guard_script_is_stdlib_only() -> None:
         "collections",
         "contextlib",
         "datetime",
+        "functools",
         "io",
         "json",
         "os",

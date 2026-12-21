@@ -46,6 +46,12 @@ class _FakeLookup:
     def claim_info(self, slug: str) -> None:
         return None
 
+    def get_item(self, slug: str) -> dict | None:
+        for item in self._items:
+            if item.get("id") == slug:
+                return item
+        return None
+
 
 def _fake_lookup(items: list[dict] | None = None) -> _FakeLookup:
     return _FakeLookup(items)
@@ -356,7 +362,10 @@ def _frozen_marker(repo: Path, value: object) -> None:
 def _worker_write(monkeypatch: pytest.MonkeyPatch, repo: Path, target: Path):
     monkeypatch.setenv("AGENT_TOOLKIT_WORKER", FROZEN_SLUG)
     monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(repo))
-    return guard_rails.evaluate(guard_rails.Request("write", str(repo), str(target)), _fake_lookup())
+    items = [{"id": FROZEN_SLUG, "status": "in-progress", "related_files": []}]
+    return guard_rails.evaluate(
+        guard_rails.Request("write", str(repo), str(target)), _fake_lookup(items)
+    )
 
 
 def _clear_approvals() -> None:
@@ -423,7 +432,13 @@ def test_mixed_write_classes_need_separate_approvals(
     frozen, outside = main_checkout / "docs/a.md", Path("/no-repo/outside.md")
     monkeypatch.setenv("AGENT_TOOLKIT_WORKER", FROZEN_SLUG)
     monkeypatch.setenv("AGENT_TOOLKIT_WORKER_ROOT", str(main_checkout))
-    verdict = guard_rails.evaluate(guard_rails.Request("write", str(main_checkout), str(frozen), paths=(str(frozen), str(outside))), _fake_lookup())
+    items = [{"id": FROZEN_SLUG, "status": "in-progress", "related_files": []}]
+    verdict = guard_rails.evaluate(
+        guard_rails.Request(
+            "write", str(main_checkout), str(frozen), paths=(str(frozen), str(outside))
+        ),
+        _fake_lookup(items),
+    )
     assert verdict.decision == "deny"
     assert verdict.rule == "worker-approval-multiple", verdict.reason
 

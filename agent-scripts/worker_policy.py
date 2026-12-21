@@ -871,19 +871,28 @@ def classify_write(
     slug = worker_slug()
     if slug and _own_decisions_artifact(Path(target), slug):
         return None
-    repo = common_dir_of(root)
-    if repo is not None:
-        directory = os.path.dirname(target)
-        while directory and not os.path.isdir(directory):
-            parent = os.path.dirname(directory)
-            if parent == directory:
-                break
-            directory = parent
-        if common_dir_of(directory) == repo:
-            return None
+    if in_worker_repo(target, root, common_dir_of):
+        return None
     return _approval(
         "outside-write", f"A write outside the worker's repository ({path})"
     )
+
+
+def in_worker_repo(
+    path: str, root: str | None, common_dir_of: Callable[[str], str | None]
+) -> bool:
+    """Whether ``path`` lies in the repository of the launch directory
+    ``root``; walks up to the nearest existing directory first."""
+    repo = common_dir_of(root) if root else None
+    if repo is None:
+        return False
+    directory = os.path.dirname(_real(path))
+    while directory and not os.path.isdir(directory):
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return common_dir_of(directory) == repo
 
 
 # ── approval records ────────────────────────────────────────────────────────

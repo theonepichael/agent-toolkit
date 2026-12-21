@@ -92,10 +92,12 @@ the default branch, branch and worktree removal, tracker lifecycle commands,
 driving other panes, toolkit data files) are denied, and approval-tier actions
 (each ``git commit``, a dependency install, a write outside the worker's
 repository) are allowed only by consuming a one-shot approval the foreman
-wrote with ``herdr_queue_runner.py grant``. A worker session skips the fast
-path and fails closed: an error, or no verdict within
-``WORKER_GUARD_DEADLINE_S``, denies the call. Interactive sessions are
-unchanged.
+wrote with ``herdr_queue_runner.py grant``. A write inside the worker's
+repository is denied until the worker's own item is in progress (a missing
+item or unreadable store denies too), naming ``work_tracker.py start`` as the
+fix. A worker session skips the fast path and fails closed: an error, or no
+verdict within ``WORKER_GUARD_DEADLINE_S``, denies the call. Interactive
+sessions are unchanged.
 
 Usage:
     guard_rails.py --harness claude|agy|copilot        read stdin, write that harness's verdict
@@ -582,6 +584,7 @@ import signal
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 
 import agent_toolkit_paths
@@ -2036,7 +2039,7 @@ def evaluate(req: Request, claims: BacklogClaimLookup) -> Verdict:
     slug = worker_policy.worker_slug()
     if slug is None or verdict.decision == "deny":
         return verdict
-    return _evaluate_worker(req, slug) or verdict
+    return _evaluate_worker(req, slug, claims) or verdict
 
 
 def _evaluate_shared(req: Request, claims: BacklogClaimLookup) -> Verdict:
@@ -2148,7 +2151,9 @@ def _worker_read_verdict(req: Request) -> Verdict | None:
     return None
 
 
-def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
+def _evaluate_worker(
+    req: Request, slug: str, claims: BacklogClaimLookup
+) -> Verdict | None:
     """The foreman-worker policy (see ``worker_policy``) for a session the
     launcher marked as a worker: a hard deny, or an approval-tier call that
     is allowed only by consuming one foreman approval. None when the policy
@@ -2160,6 +2165,7 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
     """
     matches: list[worker_policy.Match] = []
     counted, problem = 0, None
+    in_repo = False
     if req.tool == "bash":
         data = worker_policy.classify_data_command(req.command)
         if data is not None:
@@ -2183,23 +2189,36 @@ def _evaluate_worker(req: Request, slug: str) -> Verdict | None:
             return denial
     elif req.tool == "write":
         root = worker_policy.worker_root()
+        cached_common_dir_of = cache(common_dir_of)
         for path in req.paths or (req.path,):
             if not path:
                 continue
             path = os.path.expanduser(path)
             if not os.path.isabs(path) and os.path.isabs(req.cwd):
                 path = os.path.join(req.cwd, path)
-            hit = worker_policy.classify_write(
-                os.path.abspath(path), root, common_dir_of
-            )
+            target = os.path.abspath(path)
+            hit = worker_policy.classify_write(target, root, cached_common_dir_of)
             if hit is not None:
                 matches.append(hit)
-            frozen = _declared_path_hit(os.path.abspath(path), req.cwd)
+            else:
+                in_repo = in_repo or worker_policy.in_worker_repo(
+                    target, root, cached_common_dir_of
+                )
+            frozen = _declared_path_hit(target, req.cwd)
             if frozen is not None:
                 matches.append(frozen)
     for match in matches:
         if match.tier == "deny":
             return Verdict("deny", match.reason, rule=match.rule)
+    item = claims.get_item(slug) if in_repo else None
+    if in_repo and (item is None or item.get("status") != "in-progress"):
+        return Verdict(
+            "deny",
+            f"Your item {slug} is not in progress: run work_tracker.py start "
+            f"{slug} from your worktree (pi: the work_tracker tool's start "
+            "action), then retry. If start fails, report it to the foreman.",
+            rule="worker-item-not-in-progress",
+        )
 
     launch_reason = (
         "A counted launch past its budget needs a one-shot foreman approval. "

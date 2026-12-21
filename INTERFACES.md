@@ -2514,6 +2514,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `counted_match(script: list[str], declaration: CountedCommands) -> bool` — Whether a normalized script argv starts with a declared prefix.
   - `classify_frozen_write(relative_path: str, declaration: GlobList) -> Match | None` — The approval hit for a frozen write; ``relative_path`` is repo-relative.
   - `classify_write(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> Match | None` — The policy hit for a write call; own decisions artifacts are exempt.
+  - `in_worker_repo(path: str, root: str | None, common_dir_of: Callable[[str], str | None]) -> bool` — Whether ``path`` lies in the repository of the launch directory ``root``; walks up to the nearest existing directory first.
   - `approvals_dir(slug: str) -> Path` — Where ``slug``'s one-shot approvals wait to be consumed.
   - `launch_record_path(agent: str) -> Path` — The durable launch record for ``agent``, beside the approvals.
   - `write_launch_record(*, agent: str, pane: str, slug: str, cwd: str) -> dict[str, object]` — Atomically publish the identifiers grant needs; raise on OSError.
@@ -2525,7 +2526,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `write_launch_budget(slug: str, limit: int) -> None` — Publish ``slug``'s cap; existing slot files are never reset.
   - `launch_count(slug: str) -> int` — How many counted launches have taken slots for ``slug``.
   - `claim_launch_slots(slug: str, n: int = 1, *, extra: bool = False) -> bool` — Claim ``n`` launch slots with ``O_CREAT|O_EXCL`` files, so exactly one concurrent caller takes each slot.
-- Tested by: `test/test_guard_rails_provenance.py`, `test/test_herdr_queue_runner.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_provenance.py`, `test/test_herdr_queue_runner.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/worker_run_metrics.py`
 

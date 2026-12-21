@@ -122,6 +122,17 @@ class GuardCase(unittest.TestCase):
             self.addCleanup(p.stop)
         approvals = agent_toolkit_paths.path_for("question-answers") / "approvals"
         self.addCleanup(lambda: _rmtree(approvals))
+        self.store = Path(self.env.root).parent / "store" / "items.json"
+        self.store.parent.mkdir(parents=True)
+        self.store.write_text(
+            json.dumps(
+                {
+                    "items": [
+                        {"id": SLUG, "status": "in-progress", "related_files": []}
+                    ]
+                }
+            )
+        )
 
     extra_env: dict[str, str] = {}
 
@@ -131,6 +142,7 @@ class GuardCase(unittest.TestCase):
             "PATH": os.environ.get("PATH", ""),
             worker_policy.WORKER_ENV: SLUG,
             worker_policy.WORKER_ROOT_ENV: str(self.env.root),
+            "GUARD_RAILS_STORE": str(self.store),
             **self.extra_env,
         }
 
