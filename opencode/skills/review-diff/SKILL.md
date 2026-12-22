@@ -105,6 +105,9 @@ code this diff adds against inputs the item never names, is a reject
 Reject a fix that would exceed a brief's size target or increase an existing
 overage unless it addresses an acceptance criterion or another concrete failure
 within the scope above. Record the failure the extra changes prevent when keeping the fix.
+A probe or test that constructs the input shows the code mishandles it, not that it occurs; absent
+independent evidence it occurs (the code line that produces it, a real file or log, a count), it is not a
+concrete failure in scope: reject a past-size-target fix as out of scope with a backlog offer unless it addresses an acceptance criterion.
 A finding asking a skill-text or docs-only diff to add a test pinning its wording is a **reject** (reason: backlog-item step 8 exempts skill-text/docs-only changes from a test file;
 see `test/AGENTS.md`'s "Assert structure, not prose"); attach no backlog offer.
 Add each item under the reviewer's "Simplifications:" to the table with
