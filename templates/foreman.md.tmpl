@@ -538,9 +538,11 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   real data (callers, live records) and reproduce its claimed effect; drop one
   that fails before it is sent. For a mechanism borrowed from existing code,
   check that the new use has the same concurrency and input sizes: a one-shot
-  claim reused as a counter let concurrent calls reset it. For a skill or doc
-  wording change, search the repo's test paths for the current text, then run
-  the relevant checks against the proposed change.
+  claim reused as a counter let concurrent calls reset it. A mechanism whose
+  need depends on evidence the item has yet to produce stays out of the brief;
+  the brief names the condition instead. For a skill or doc wording change,
+  search the repo's test paths for the current text, then run the relevant
+  checks against the proposed change.
 - **Criteria vs contract** — each gate criterion the worker claims is covered
   by a clause in the written contract, not a weaker self-written one.
 - **Stale docstrings and comments** — docstrings and comments describing the
