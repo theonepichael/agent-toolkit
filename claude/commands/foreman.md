@@ -248,8 +248,10 @@ not valid with pi, agy, or codex.
   roots is production, generated copies and docs included). Name those commits
   in the brief.
 
-  For separately measured production and test targets, write
-  `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` beside the brief. Set
+  When the brief states separate production and test size numbers, always
+  write `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` beside the brief —
+  a prose-only target is only reported against (backlog-item step 9), not
+  measured. Set
   `base` to the full agreed merge-base commit, `production_added` and
   `test_added` to nonnegative added-line limits, and `test_roots` to the repo's
   test directories relative to its root (no trailing slashes). Set
