@@ -796,7 +796,8 @@ that is an escalation to the operator (step 7), never a guess at the commit;
 worker you meant. An unknown or missing `state` (one not listed by `handoff
 --help`), fields missing for that state, or any non-JSON or malformed output
 means inspect and send nothing. Exit 2 is a refusal instead: an AgY
-transcript that cannot be read or has an unrecognised shape, so inspect that
+transcript that cannot be read or has an unrecognised shape, or a pi session
+log with a damaged line, so inspect that
 record rather than trusting the pane. Before landing, still check the
 returned `slug=` and `branch=` against the item you dispatched and the diff
 you reviewed: a prompt or tool-output echo can carry the template's

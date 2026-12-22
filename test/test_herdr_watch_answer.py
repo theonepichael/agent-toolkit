@@ -32,6 +32,7 @@ from uuid import UUID, uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 import herdr_queue_runner  # noqa: E402
+import worker_policy  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
 
@@ -786,24 +787,66 @@ class PiAnswerChannelTests(unittest.TestCase):
         _write_session(path, *(records or (_message("assistant", _pi_question()),)))
         return path
 
-    def run_answer(self, tool: PiQuestionTool, *selection: str) -> tuple[int, dict[str, str]]:
+    def damaged_session(self) -> Path:
+        """A question call, a terminated bad line, then that call's result."""
+        call_id = "question_7_abc"
+        path = self.session(_message("assistant", _pi_question(call_id)))
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("{not json\n")
+            handle.write(
+                json.dumps(
+                    _message(
+                        "toolResult",
+                        _text_block("answered"),
+                        toolCallId=call_id,
+                        toolName="question",
+                        details={"cancelled": False},
+                    )
+                )
+                + "\n"
+            )
+        return path
+
+    def run_cli(
+        self, tool: PiQuestionTool, argv: list[str]
+    ) -> tuple[int, dict[str, object]]:
         with (
             mock.patch.object(herdr_queue_runner, "herdr", tool),
             mock.patch.object(herdr_queue_runner.time, "sleep", tool.sleep),
             mock.patch.object(herdr_queue_runner.time, "monotonic", lambda: tool.now),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
-            sys.argv = [
-                "herdr_queue_runner.py", "answer", "atk-w1", "--expect-pane", "w:p1",
-                *selection, "--settle-s", "1", "--channel-timeout-s", "2",
-            ]
+            sys.argv = ["herdr_queue_runner.py", *argv]
             out = io.StringIO()
             try:
                 with redirect_stdout(out), redirect_stderr(io.StringIO()):
                     herdr_queue_runner.main()
+                code = 0
             except SystemExit as exc:
-                return int(exc.code or 0), json.loads(out.getvalue())
-            return 0, json.loads(out.getvalue())
+                code = int(exc.code or 0)
+            return code, json.loads(out.getvalue())
+
+    def run_answer(
+        self, tool: PiQuestionTool, *selection: str
+    ) -> tuple[int, dict[str, object]]:
+        return self.run_cli(
+            tool,
+            [
+                "answer", "atk-w1", "--expect-pane", "w:p1",
+                *selection, "--settle-s", "1", "--channel-timeout-s", "2",
+            ],
+        )
+
+    def dependency_grant(self) -> Path:
+        worker_policy.write_launch_record(
+            agent="atk-w1", pane="w:p1", slug="atk-w1", cwd=str(self.dir)
+        )
+        approval = worker_policy.approvals_dir("atk-w1") / "dependency.json"
+        self.addCleanup(lambda: approval.unlink(missing_ok=True))
+        self.addCleanup(
+            lambda: worker_policy.launch_record_path("atk-w1").unlink(missing_ok=True)
+        )
+        return approval
 
     def assert_channel_clean(self, tool: PiQuestionTool) -> None:
         self.assertFalse(tool.directory.exists() and any(tool.directory.iterdir()))
@@ -1257,6 +1300,51 @@ class PiAnswerChannelTests(unittest.TestCase):
             (code, out["state"], out["result"], out["input_sent"]),
             (0, "answered", "ok", "channel"),
         )
+
+    @pytest.mark.regression(
+        "answer-refuses-a-damaged-session-log-line",
+        "AssertionError: Tuples differ: (3, 'worker-not-asking', 'needs_manual', 'none') != (3, 'record-unreadable', 'needs_manual', 'none')",
+    )
+    def test_a_damaged_log_line_is_record_unreadable(self) -> None:
+        tool = PiQuestionTool(self.damaged_session(), "question_7_abc")
+        code, out = self.run_answer(tool, "--index", "1")
+        self.assertEqual(
+            (code, out["state"], out["result"], out["input_sent"]),
+            (3, "record-unreadable", "needs_manual", "none"),
+        )
+        self.assertIn("pi session", out["reason"])
+        self.assertEqual(tool.inputs(), [])
+        self.assert_channel_clean(tool)
+        # An unterminated final fragment is a write in progress, still ignored.
+        torn = self.session(_message("assistant", _pi_question()))
+        with torn.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_message("assistant", _text_block("later"))))
+        open_call = herdr_queue_runner._open_pi_question(torn)
+        assert open_call is not None
+        self.assertEqual(open_call.call_id, "question_7_abc")
+
+    @pytest.mark.regression(
+        "approve-refuses-a-damaged-session-log-line",
+        "AssertionError: Tuples differ: (3, 'worker-not-asking', 'none', 'removed') != (3, 'record-unreadable', 'none', 'removed')",
+    )
+    def test_approve_refuses_a_damaged_log_and_removes_the_grant(self) -> None:
+        tool = PiQuestionTool(self.damaged_session(), "question_7_abc")
+        approval = self.dependency_grant()
+        code, out = self.run_cli(
+            tool,
+            [
+                "approve", "atk-w1", "--expect-pane", "w:p1",
+                "--class", "dependency", "--index", "1",
+                "--settle-s", "1", "--channel-timeout-s", "2",
+            ],
+        )
+        self.assertEqual(
+            (code, out["state"], out["input_sent"], out["approval"]),
+            (3, "record-unreadable", "none", "removed"),
+        )
+        self.assertFalse(approval.exists())
+        self.assertEqual(tool.inputs(), [])
+        self.assert_channel_clean(tool)
 
     def test_an_unwithdrawable_answer_file_is_unconfirmed(self) -> None:
         tool = PiQuestionTool(self.session(), "question_7_abc", mode="ignore")
@@ -2476,6 +2564,41 @@ class HandoffSubcommandTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(
             json.loads(out), {"state": "line-found", "line": HANDOFF_LINE, "source": "session"}
+        )
+
+    @pytest.mark.regression(
+        "handoff-refuses-a-damaged-session-log-line",
+        "AssertionError: 0 != 2",
+    )
+    def test_a_damaged_log_line_refuses_but_an_unterminated_tail_is_left_out(self) -> None:
+        damaged = self.session_file(
+            _message("assistant", _text_block(HANDOFF_LINE)), name="damaged.jsonl"
+        )
+        with damaged.open("a", encoding="utf-8") as handle:
+            handle.write("{not json\n")
+            handle.write(json.dumps(_message("assistant", _text_block("later"))) + "\n")
+        fake = HandoffSubcommandFakeHerdr(
+            session=_pi_session(damaged), pane_text=HANDOFF_LINE
+        )
+        code, out, err = self.run_handoff(self._argv(), fake)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("pi session", err)
+        self.assertEqual([c for c in fake.calls if c[0] == "pane"], [])
+        torn = self.session_file(
+            _message("assistant", _text_block(HANDOFF_LINE)), name="torn.jsonl"
+        )
+        newer = _handoff_line(commit="def456")
+        with torn.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(_message("assistant", _text_block(newer))))
+        code, out, err = self.run_handoff(
+            self._argv(),
+            HandoffSubcommandFakeHerdr(session=_pi_session(torn), pane_text=""),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            json.loads(out),
+            {"state": "line-found", "line": HANDOFF_LINE, "source": "session"},
         )
 
     @pytest.mark.regression(

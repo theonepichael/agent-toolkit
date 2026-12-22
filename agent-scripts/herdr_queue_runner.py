@@ -122,11 +122,14 @@ pane whose view is not at its latest output (herdr's "Jump to latest message")
 hides the ``FOREMAN-HANDOFF`` line entirely. The worker's harness is resolved
 once, from live herdr metadata first and the launch ledger second, so a reused
 pane's older row never answers for the launch running in it now; an agy
-transcript that cannot be read or has an unrecognised shape is a refusal
-(exit 2), never a silent pane fallback. ``answer`` never reads the pane: for
-pi it finds the open ``question`` call in the session log and hands the
-decision to the question tool as a file (``<toolkit data>/question-answers/``),
-confirmed by the call's ``toolResult``; a file the tool does not take within
+transcript that cannot be read or has an unrecognised shape, or a pi session
+log with a malformed terminated line, is a refusal (exit 2), never a silent
+pane fallback. ``answer`` never reads the pane: for pi it finds the open
+``question`` call in the session log and hands the decision to the question
+tool as a file (``<toolkit data>/question-answers/``), confirmed by the
+call's ``toolResult``, and a malformed terminated line in that log is a
+``record-unreadable`` refusal with nothing sent. A file the tool does not
+take within
 ``--channel-timeout-s`` is withdrawn and the answer falls back to
 esc-then-prompt. Both resolve the session from the live agent metadata first
 and the launch ledger second, and both treat ``--expect-pane`` as an identity
@@ -4665,24 +4668,29 @@ def _copilot_choice_options(
 
 
 def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
-    """Yield each pi session message body, skipping bad lines and records."""
+    """Yield each pi session message body from its terminated records.
+
+    A terminated line that is blank, non-UTF-8, non-JSON or not an object
+    raises RefusedError instead of deciding from the rest of the log; a
+    trailing fragment without a newline is a write in progress and is left out.
+    Records that parse but are not ``type: "message"`` are skipped.
+    """
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                try:
-                    record = json.loads(stripped)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(record, dict) or record.get("type") != "message":
-                    continue
-                body = record.get("message")
-                if isinstance(body, dict):
-                    yield body
+        data = path.read_bytes()
     except OSError:
         return
+    try:
+        records = _jsonl_records(data, anchor=0, path=path, label="pi session")
+    except (ValueError, RecursionError) as exc:
+        raise RefusedError(
+            f"pi session file {path} has a line that cannot be decoded: {exc}"
+        ) from exc
+    for _, record in records:
+        if record.get("type") != "message":
+            continue
+        body = record.get("message")
+        if isinstance(body, dict):
+            yield body
 
 
 def _last_handoff_line(text: str) -> str | None:
@@ -5520,7 +5528,16 @@ def _answer_pi_question(
             "none",
             "no pi session log for this worker",
         )
-    call = _open_pi_question(session)
+    try:
+        call = _open_pi_question(session)
+    except RefusedError as exc:
+        _answer_outcome(
+            3,
+            OutcomeState.RECORD_UNREADABLE,
+            "needs_manual",
+            "none",
+            f"could not read the pi session log: {exc}",
+        )
     if call is None:
         _answer_outcome(
             3,
@@ -5916,8 +5933,9 @@ def cmd_handoff(args: argparse.Namespace) -> None:
     launch ledger), and only that harness's record is read: pi's session log,
     Copilot's per-session ``events.jsonl``, or agy's conversation transcript.
     The visible pane is the fallback. Exit 0 with the line when its commit is
-    the worktree's HEAD, 2 when the record refuses to be read (agy's transcript
-    is unreadable or unrecognised), 3 with ``needs_manual`` when nothing carries
+    the worktree's HEAD, 2 when the record refuses to be read (an agy
+    transcript is unreadable or unrecognised, or a pi session log has a
+    malformed line), 3 with ``needs_manual`` when nothing carries
     one (``no-line``), the line is stale or unverifiable (``stale-line``), or
     the pane does not match (``wrong-worker``). Every nonzero exit here is an
     answer, not a failure, so ``handoff`` prints no failure footer.
@@ -8169,8 +8187,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="print a worker's last FOREMAN-HANDOFF line from the record of "
         "the harness it ran as (pi session, copilot events.jsonl, agy "
         "transcript), else its pane; exit 3 on no-line, stale-line (commit "
-        "is not the worktree HEAD) or wrong-worker; exit 2 when agy's "
-        "transcript cannot be read",
+        "is not the worktree HEAD) or wrong-worker; exit 2 when the agy "
+        "transcript cannot be read or a pi session log has a malformed line",
     )
     handoff.add_argument("agent", help="the worker's herdr agent name")
     handoff.add_argument(

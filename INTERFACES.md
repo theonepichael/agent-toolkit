@@ -1339,7 +1339,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `--text` — free-text to send (only with --other)
     - `--settle-s` — seconds per wait for a cancellation, the worker's status, or the pi tool result once the answer is taken (default 5) (default: 5.0)
     - `--channel-timeout-s` — seconds to wait for pi's question tool to take the answer before falling back to esc-then-prompt (default 10)
-  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when agy's transcript cannot be read
+  - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when the agy transcript cannot be read or a pi session log has a malformed line
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
   - `close <agent> --expect-pane <EXPECT_PANE> [--force]` — close a finished worker's tab (its item closed: done or obe; the agent idle or done)
@@ -2526,7 +2526,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `write_launch_budget(slug: str, limit: int) -> None` — Publish ``slug``'s cap; existing slot files are never reset.
   - `launch_count(slug: str) -> int` — How many counted launches have taken slots for ``slug``.
   - `claim_launch_slots(slug: str, n: int = 1, *, extra: bool = False) -> bool` — Claim ``n`` launch slots with ``O_CREAT|O_EXCL`` files, so exactly one concurrent caller takes each slot.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_provenance.py`, `test/test_herdr_queue_runner.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
+- Tested by: `test/test_guard_rails_claim.py`, `test/test_guard_rails_provenance.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/worker_run_metrics.py`
 
