@@ -96,6 +96,16 @@ Work that lands on an integration branch rather than the default branch (e.g. `r
 ## 4. Baseline
 Run that repo's test suite (or the most relevant targeted subset) in the fresh worktree before touching anything (the shared instructions file's "Baseline tests before starting code work").
 
+**Skill text or docs only?** When every change the item needs is to skill or
+prompt text or to docs, take the short lane. Before editing, show the current
+text needs the change: step 8's red probe for skill text; for a doc, the wrong
+line or the missing content. No red: change nothing, stop, and report that
+evidence that the item is not needed (a foreman worker ends with that report
+instead of a commit). Red: in step 5 write no spec (the item's next_steps, or
+a foreman brief, is the plan) and do only its gate classification, then go on
+to step 8. Step 1's binding check does not apply to a short-lane item: it has
+no spec.
+
 ## 5. Spec or plan
 Append this request to the context/next_steps you pass to spec as its task
 below. For a bug or regression item, open the spec's Context with two lines
@@ -188,6 +198,8 @@ the cited contract files and ask whether the spec meets or weakens each
 cited clause. If step 5 left the gate unset (all steps mechanical, no
 acceptance), skip this step; a critique adds nothing to a rote
 transformation.
+
+A skill-text-or-docs-only item (step 4's short lane) skips this step.
 
 **One critique round.** Stop the `adversarial-review` loop after round 1:
 scope its findings as below, revise the plan with the adopted ones, and save
@@ -424,9 +436,7 @@ queue.
    run is `--auto`: if spec's own step 3 escalates into `grill-me` for a
    genuinely open design branch, that inner session should also run
    `grill-me --auto` rather than stopping for live Q&A.
-4. **Step 6 (Critique)** — no ask either way, per the updated step 6 rule:
-   runs unconditionally when a gate was set, skipped when the item is
-   all-mechanical.
+4. **Step 6 (Critique)** — no ask either way: step 6's rule decides whether it runs.
 5. **Step 7 (Handoff)** — always resolves to "same session, now," no ask —
    no dispatch to a cheaper session or model.
 6. **Steps 8–9 (Red/green, Verify)** — on failure, retry up to 2 times
