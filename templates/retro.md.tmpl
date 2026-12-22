@@ -32,7 +32,9 @@ look for; none means this session.
 3. **Classify each.** A **mechanical** problem (a fixed pattern a program
    could detect) gets a check: a test, githook, lint rule or guard rail,
    whichever the repo already runs. A **judgement** problem (no program could
-   decide it) gets one line in the narrowest doc loaded where it happened. A
+   decide it) gets one line in the narrowest doc loaded where it happened,
+   but first reproduce the miss against that doc's current text in a fresh
+   session; if the miss does not reproduce, propose no item for it. A
    **repair** (an existing check left unwired, access that was lost) gets
    the repair itself, named exactly.
 4. **Report**, worst first: one row per candidate with its evidence, class,
