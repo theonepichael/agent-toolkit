@@ -10,9 +10,15 @@ five minutes after a call that rebuilt that much at the 5-minute TTL -- it
 prints a ``{"decision": "block"}`` object. Claude Code then keeps the prompt
 in the input box, so the user can ``/compact`` or ``/clear`` first, or press
 Enter to send it anyway: the next prompt for the same cached call is
-allowed. It never blocks on its own failure; an unreadable input or an
-unrecognised transcript shape allows the prompt with a one-line
-``systemMessage``.
+allowed. A queued background-task report -- a prompt whose text starts with
+Claude Code's ``<task-notification>`` tag -- has no input box: Claude Code
+drops a blocked report instead of keeping it, so it is let through too,
+without using that one-block allowance. The tag match is structural (the
+leading tag plus a boundary after its name); if Claude Code changes that
+report format, reports read as typed prompts again. A prompt with no readable
+text allows with the diagnostic below, so a changed input shape shows up. It
+never blocks on its own failure; an unreadable input or an unrecognised
+transcript shape allows the prompt with a one-line ``systemMessage``.
 
 Usage:
     stale_cache_check.py [--quiet | --verbose] < hook-input.json
@@ -54,6 +60,10 @@ DEFAULT_MIN_TOKENS = 200_000
 LONGEST_TTL = timedelta(hours=1)
 SHORT_TTL = timedelta(minutes=5)
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Claude Code's queued background-task report opens with this tag; requiring
+# a boundary after the name keeps a typed "<task-notification-example>" from
+# matching.
+_TASK_REPORT_TAG = re.compile(r"<task-notification(?=[>\s/]|$)")
 
 
 class Unrecognised(Exception):
@@ -212,6 +222,15 @@ def _idle_text(idle: timedelta) -> str:
     return f"{minutes // 60} h {minutes % 60} min"
 
 
+def _is_task_report(prompt: object) -> bool:
+    """Whether the prompt is a queued background-task report (Claude Code's
+    leading ``<task-notification>`` tag). Raises :class:`Unrecognised` for a
+    prompt the check cannot read as text, so a changed shape shows up."""
+    if not isinstance(prompt, str):
+        raise Unrecognised("hook input has no prompt text")
+    return _TASK_REPORT_TAG.match(prompt.lstrip()) is not None
+
+
 def _evaluate(hook_input: object, now: datetime) -> tuple[Snapshot, timedelta] | None:
     """The cold snapshot to warn about, or None. Raises :class:`Unrecognised`
     (or ``OSError``) when the check cannot trust what it read."""
@@ -226,6 +245,8 @@ def _evaluate(hook_input: object, now: datetime) -> tuple[Snapshot, timedelta] |
     min_tokens = _min_tokens()
     snapshot = read_snapshot(Path(transcript))
     if snapshot is None or not is_cold(snapshot, now, min_tokens):
+        return None
+    if _is_task_report(hook_input.get("prompt")):
         return None
     if not claim(_state_dir(), session_id, snapshot.message_id):
         return None

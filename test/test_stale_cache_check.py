@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+from pytest_shim import pytest
 import stale_cache_check  # noqa: E402
 
 NOW = datetime(2026, 12, 14, 20, 0, tzinfo=UTC)
@@ -78,10 +79,7 @@ class StaleCacheCheckTests(unittest.TestCase):
         self, hook_input: object | None = None, now: datetime = NOW
     ) -> dict[str, object] | None:
         if hook_input is None:
-            hook_input = {
-                "session_id": "sess-1",
-                "transcript_path": str(self.transcript),
-            }
+            hook_input = self.typed("a typed prompt")
         out = io.StringIO()
         code = stale_cache_check.main(
             [], stdin=io.StringIO(json.dumps(hook_input)), stdout=out, now=now
@@ -92,6 +90,13 @@ class StaleCacheCheckTests(unittest.TestCase):
             return None
         self.assertEqual(text.count("\n"), 1, text)  # exactly one JSON object
         return json.loads(text)
+
+    def typed(self, prompt: object) -> dict[str, object]:
+        return {
+            "session_id": "sess-1",
+            "transcript_path": str(self.transcript),
+            "prompt": prompt,
+        }
 
     def assert_blocks(self, result: dict[str, object] | None) -> None:
         self.assertIsNotNone(result)
@@ -129,6 +134,37 @@ class StaleCacheCheckTests(unittest.TestCase):
         self.assert_blocks(self.run_hook())
         self.write(assistant(NOW - timedelta(hours=2), msg_id="msg_b", read=300_000))
         self.assert_blocks(self.run_hook())
+
+    @pytest.mark.regression(
+        "stale-cache-task-report-blocked",
+        "AssertionError: {'decision': 'block', 'reason': 'Paused: this "
+        "session has been idle 2 h 0 min, so its prompt cache has expired. "
+        "Sending now resends about 300,000 tokens of context without the cache. "
+        "Run /compact or /clear first, or press Enter to send the prompt "
+        "anyway.'} is not None",
+    )
+    def test_task_report_is_allowed_and_leaves_the_typed_prompt_blocked(
+        self,
+    ) -> None:
+        self.write(assistant(NOW - timedelta(hours=2), read=300_000))
+        report = "<task-notification>\n<task-id>t1</task-id>\n</task-notification>"
+        self.assertIsNone(self.run_hook(self.typed(report)))
+        with_tag_later = self.typed(f"please note: {report}")
+        self.assert_blocks(self.run_hook(with_tag_later))
+        self.assertIsNone(self.run_hook(with_tag_later))
+        self.write(assistant(NOW - timedelta(hours=2), msg_id="msg_b", read=300_000))
+        self.assert_blocks(
+            self.run_hook(self.typed("<task-notification-example>typed"))
+        )
+
+    def test_prompt_text_the_hook_cannot_read_is_allowed_with_a_diagnostic(
+        self,
+    ) -> None:
+        self.write(assistant(NOW - timedelta(hours=2), read=300_000))
+        no_text = {"session_id": "sess-1", "transcript_path": str(self.transcript)}
+        self.assert_diagnostic(self.run_hook(no_text), "prompt")
+        self.assert_diagnostic(self.run_hook(self.typed({"kind": "text"})), "prompt")
+        self.assert_blocks(self.run_hook())  # neither used up the marker
 
     def test_one_hour_write_idle_twelve_minutes_allows(self) -> None:
         self.write(assistant(NOW - timedelta(minutes=12), read=10_000, write_1h=290_000))
