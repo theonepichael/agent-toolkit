@@ -2399,6 +2399,118 @@ def test_mutants_bun_real_partial_load_error_not_caught(tmp_path: Path) -> None:
     assert results == [("mod.ts", False, "test-error")]
 
 
+@pytest.mark.allow_real_subprocess
+def test_mutants_pytest_links_nested_node_modules(tmp_path: Path) -> None:
+    """Guard: nested node_modules for pi and opencode are linked into the copy
+    for the pytest runner so the test reaches its assertions, and teardown
+    leaves the worktree's node_modules intact."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, {
+        ".gitignore": "node_modules/\n",
+        "mod.py": "def value():\n    return 1\n",
+        "opencode/keep.txt": "x\n",
+        "pi/keep.txt": "x\n",
+        "pi/test_dep.py": (
+            "from pathlib import Path\nfrom mod import value\n"
+            "DATA = [Path(p + '/node_modules/dep/marker.txt').read_text()"
+            " for p in ('pi', 'opencode')]\n"
+            "def test_dep_value():\n    assert DATA == ['ok', 'ok']\n"
+            "    assert value() == 1\n"
+        ),
+    })
+    markers = []
+    for package in ("pi", "opencode"):
+        marker = worktree / package / "node_modules" / "dep" / "marker.txt"
+        marker.parent.mkdir(parents=True)
+        marker.write_text("ok", encoding="utf-8")
+        markers.append(marker)
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["pi/test_dep.py"],
+        mutants=[("mod.py", "return 1", "return 2")],
+        python=Path(sys.executable),
+    )
+    assert results == [("mod.py", True, "caught")]
+    assert all(m.read_text(encoding="utf-8") == "ok" for m in markers)
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_bun_links_nested_node_modules_every_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: the bun runner also gets the nested link, on the baseline and
+    on the mutant trial."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, {
+        ".gitignore": "node_modules/\n",
+        "mod.py": "def value():\n    return 1\n",
+        "pi/test_dep.py": "//\n",
+    })
+    marker = worktree / "pi" / "node_modules" / "dep" / "marker.txt"
+    marker.parent.mkdir(parents=True)
+    marker.write_text("ok", encoding="utf-8")
+    seen: list[bool] = []
+
+    def fake_run(
+        executable: Path, copy: Path, tests: list[str], junit: Path
+    ) -> tuple[int, ET.Element | None]:
+        seen.append((copy / "pi" / "node_modules" / "dep" / "marker.txt").is_file())
+        mutated = "return 2" in (copy / "mod.py").read_text(encoding="utf-8")
+        xml = _bun_xml(
+            "pi/test_dep.py", failing="pi/test_dep.py" if mutated else None
+        )
+        return (1 if mutated else 0), ET.fromstring(xml)
+
+    bun = tmp_path / "fake-bun"
+    bun.write_text("#!/bin/sh\n", encoding="utf-8")
+    bun.chmod(0o755)
+    monkeypatch.setattr(foreman_land, "_run_bun", fake_run)
+    results = foreman_land.mutants(
+        worktree=worktree,
+        tests=["pi/test_dep.py"],
+        mutants=[("mod.py", "return 1", "return 2")],
+        runner="bun",
+        bun=bun,
+    )
+    assert results == [("mod.py", True, "caught")]
+    assert seen == [True, True]
+    assert marker.read_text(encoding="utf-8") == "ok"
+
+
+@pytest.mark.allow_real_subprocess
+def test_mutants_nested_link_failure_snapshot_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: a nested link that cannot be made fails SNAPSHOT_FAILED, even
+    after a successful baseline."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _commit_files(worktree, {".gitignore": "node_modules/\n", "pi/keep.txt": "x\n"})
+    (worktree / "pi" / "node_modules").mkdir(parents=True)
+    calls = {"n": 0}
+    real_symlink_to = Path.symlink_to
+
+    def failing_symlink_to(
+        self: Path, target: Path, target_is_directory: bool = False
+    ) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("link refused")
+        real_symlink_to(self, target, target_is_directory=target_is_directory)
+
+    monkeypatch.setattr(Path, "symlink_to", failing_symlink_to)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree,
+            tests=["test_sample.py"],
+            mutants=[("mod.py", "return 1", "return 2")],
+            python=Path(sys.executable),
+        )
+    assert ctx.value.state == foreman_land.MutantState.SNAPSHOT_FAILED
+    assert calls["n"] == 2
+
+
 # ── staged-index mutants (worker pre-commit) ────────────────────────────────
 def _staged_only_repo(tmp_path: Path) -> tuple[Path, Path]:
     """HEAD says 1, the index says 2, and the working file says 3."""

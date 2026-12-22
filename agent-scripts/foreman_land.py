@@ -930,11 +930,17 @@ def mutants(
                 )
         for file, _old, _new in mutants:
             _inside_copy(copy, file, require_file=True)
-        if runner == "bun":
-            dependencies = worktree_path / "node_modules"
-            if dependencies.exists():
+
+        def link_dependencies() -> None:
+            for package in ("", "pi", "opencode"):
+                dependencies = worktree_path / package / "node_modules"
+                if not dependencies.is_dir():
+                    continue
+                destination_parent = copy / package
+                if not destination_parent.is_dir():
+                    continue
                 try:
-                    (tmp / "node_modules").symlink_to(
+                    (destination_parent / "node_modules").symlink_to(
                         dependencies, target_is_directory=True
                     )
                 except OSError:
@@ -942,6 +948,8 @@ def mutants(
                         "could not link node_modules into the throwaway copy",
                         MutantState.SNAPSHOT_FAILED,
                     )
+
+        link_dependencies()
 
         def reset_copy() -> None:
             reset = _git(["reset", "--hard", full_sha], copy)
@@ -985,6 +993,7 @@ def mutants(
             target.write_text(text.replace(old, new, 1), encoding="utf-8")
             junit = tmp / f"mutant-{index}.xml"
             junit.unlink(missing_ok=True)
+            link_dependencies()
             code, root = run_tests(executable, copy, tests, junit)
             if code == -1:
                 reset_copy()
