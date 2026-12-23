@@ -337,7 +337,9 @@ failure's message), not the full stream — "should work" is not verification
 `python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
 on the staged diff before requesting commit approval and again after review or
 `shunt-artifacts` changes the index. Use the digest Foreman provided, not a
-digest recomputed from a changed budget. A failed or missing measurement or
+digest recomputed from a changed budget. The approval request always carries
+the size-check report (its status and staged fingerprint), whatever the status
+(including `within-target`). A failed or missing measurement or
 `prohibited-test-files` result stops the approval request. For
 `needs-justification`, trim the diff and recheck, or include the report,
 its fingerprint, and the acceptance criterion or concrete failure addressed
