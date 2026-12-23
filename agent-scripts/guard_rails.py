@@ -169,6 +169,49 @@ import os
 import re
 import sys
 
+# Hooks run bare `python3`. Below 3.12 this module crashes at import with
+# exit 1, which no harness treats as a deny, so the guard would silently fail
+# open. Deny in each harness's own shape instead. Everything down to this
+# block must stay parseable by old interpreters (test_python_floor_guards).
+if sys.version_info < (3, 12):  # noqa: UP036 -- the point is catching an older bare python3
+    _old_reason = (
+        f"agent-toolkit guard cannot run, so it denies: python3 on PATH is "
+        f"{sys.version_info[0]}.{sys.version_info[1]}, needs 3.12+. "
+        "Make python3 resolve to 3.12+ (e.g. uv python install 3.14 --default), "
+        "then restart the session."
+    )
+    _old_harness = ""
+    if "--harness" in sys.argv[1:-1]:
+        _old_harness = sys.argv[sys.argv.index("--harness") + 1]
+    if _old_harness == "claude":
+        print(
+            json.dumps(
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": _old_reason,
+                    }
+                }
+            )
+        )
+        sys.exit(0)
+    if _old_harness == "copilot":
+        # Copilot honours the exit code only; see render().
+        print(
+            json.dumps(
+                {
+                    "decision": "deny",
+                    "reason": _old_reason,
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": _old_reason,
+                }
+            )
+        )
+        sys.exit(2)
+    print(json.dumps({"decision": "deny", "reason": _old_reason}))
+    sys.exit(0)
+
 WRITE_TOOLS = {
     "write",
     "edit",
