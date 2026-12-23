@@ -1342,6 +1342,9 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `handoff <agent> --expect-pane <EXPECT_PANE>` — print a worker's last FOREMAN-HANDOFF line from the record of the harness it ran as (pi session, copilot events.jsonl, agy transcript), else its pane; exit 3 on no-line, stale-line (commit is not the worktree HEAD) or wrong-worker; exit 2 when the agy transcript cannot be read or a pi session log has a malformed line
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
+  - `gate <agent> --expect-pane <EXPECT_PANE>` — print a worker's open question, its options and the report before it from its session record
+    - `agent` — the worker's herdr agent name
+    - `--expect-pane` — the pane this worker is parked in (required)
   - `close <agent> --expect-pane <EXPECT_PANE> [--force]` — close a finished worker's tab (its item closed: done or obe; the agent idle or done)
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -1371,7 +1374,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `class CopilotAIC` — Copilot AI-Credit spend read from one session event log.
   - `class CopilotTurnError` — One Copilot session's current, unread failure, or a problem reading it.
   - `class CopilotFirstWrite` — One Copilot session's time from session start to its first file write.
-  - `class OutcomeState(StrEnum)` — States a ``herdr_queue_runner`` ``answer``/``handoff`` JSON outcome can carry.
+  - `class OutcomeState(StrEnum)` — States an ``answer``/``handoff``/``gate`` outcome JSON can carry.
   - `class PromptReceiptBaseline` — Pre-prompt log boundary: one file for pi/Copilot, rollout sizes for codex.
 - Public functions:
   - `worker_gh_config_dir() -> Path` — An empty ``GH_CONFIG_DIR`` for worker tabs, so ``gh`` and the ``gh auth git-credential`` push helper find no hosts.
@@ -1437,7 +1440,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
   - `build_run_status(run: str) -> dict[str, object]` — The run's live state as JSON, with each item's ``commit_approval``.
   - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_approve`, `cmd_handoff`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_approve`, `cmd_handoff`, `cmd_gate`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
 - Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_foreman_watch_check.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_policy.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`

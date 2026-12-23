@@ -7366,6 +7366,176 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         self.assertIn("atk-agy", out["refused"])
 
 
+class GateSubcommandTests(unittest.TestCase):
+    """`gate` reads a worker's open question and turn report from its record."""
+
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        path = herdr_queue_runner.launch_log_file()
+        path.unlink(missing_ok=True)
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+
+    def session_file(self, *records: dict[str, object]) -> Path:
+        path = self.dir / "session.jsonl"
+        _write_session(path, *records)
+        return path
+
+    def run_gate(self, fake: Callable) -> tuple[int, str, str]:
+        with (
+            mock.patch.object(herdr_queue_runner, "herdr", fake),
+            mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
+        ):
+            sys.argv = ["herdr_queue_runner.py", "gate", "atk-w1", "--expect-pane", "w:p1"]
+            out, err = io.StringIO(), io.StringIO()
+            try:
+                with redirect_stdout(out), redirect_stderr(err):
+                    herdr_queue_runner.main()
+            except SystemExit as exc:
+                return int(exc.code or 0), out.getvalue(), err.getvalue()
+            return 0, out.getvalue(), err.getvalue()
+
+    def copilot(self, *records: dict[str, object]) -> str:
+        session_id = "11111111-2222-4333-8444-555555555555"
+        events = Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_text("".join(f"{json.dumps(r)}\n" for r in records))
+        self.addCleanup(lambda: events.unlink(missing_ok=True))
+        launch = herdr_queue_runner.launch_log_file()
+        launch.parent.mkdir(parents=True, exist_ok=True)
+        launch.write_text(json.dumps({"pane": "w:p1", "worker_harness": "copilot", "worker_session": session_id}) + "\n")
+        return session_id
+
+    def test_pi_open_question_prints_full_report_of_its_turn(self) -> None:
+        session = self.session_file(
+            _message("user", _text_block("earlier turn")),
+            _message("assistant", _text_block("EARLIER-TURN DECOY")),
+            _message("user", _text_block("start the item")),
+            _message("assistant", _text_block("Triage table:\n| row |")),
+            _message(
+                "assistant",
+                {"type": "thinking", "thinking": "SECRET"},
+                _text_block("Verification: 10 passed"),
+                _pi_question("q_multi", ("Commit the staged work?", ["Yes, commit", "Stop here"]), ("Second?", ["A", "B"])),
+                _text_block("TEXT AFTER QUESTION"),
+            ),
+            _message("user", _text_block("another prompt")),
+        )
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        code, out, err = self.run_gate(fake)
+        expected = {
+            "state": "gate-open", "harness": "pi",
+            "questions": [{"question": "Commit the staged work?", "options": ["Yes, commit", "Stop here"]}, {"question": "Second?", "options": ["A", "B"]}],
+            "report": "Triage table:\n| row |\nVerification: 10 passed",
+        }
+        self.assertEqual((code, json.loads(out)), (0, expected), err)
+        bare = self.session_file(_message("assistant", _text_block("report"), _pi_question()))
+        code, out, err = self.run_gate(HandoffSubcommandFakeHerdr(session=_pi_session(bare)))
+        self.assertEqual((code, json.loads(out)["report"]), (0, "report"), err)
+
+    def test_copilot_open_question_prints_message_options_and_report(self) -> None:
+        session_id = self.copilot(
+            {"type": "user.message", "data": {"content": "earlier"}},
+            {"type": "assistant.message", "data": {"content": "DECOY"}},
+            {"type": "user.message", "data": {"content": "start"}},
+            {"type": "assistant.message", "data": {"content": "Triage table\n| row |"}},
+            {"type": "assistant.message", "data": {"content": ""}},
+            {"type": "assistant.message", "data": {"content": "Verification: 10 passed"}},
+            {
+                "type": "tool.execution_start",
+                "toolCallId": "ask_1",
+                "data": {
+                    "toolName": "ask_user",
+                    "arguments": {
+                        "message": "Approve commit?",
+                        "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string", "enum": ["Yes, commit", "No"]}}},
+                    },
+                },
+            },
+        )
+        fake = HandoffSubcommandFakeHerdr(
+            agent="copilot",
+            session={"kind": "id", "value": session_id, "agent": "copilot"},
+            status="blocked",
+        )
+        code, out, err = self.run_gate(fake)
+        expected = {"state": "gate-open", "harness": "copilot",
+                    "questions": [{"question": "Approve commit?", "options": ["Yes, commit", "No"]}],
+                    "report": "Triage table\n| row |\nVerification: 10 passed"}
+        self.assertEqual((code, json.loads(out)), (0, expected), err)
+        events = Path.home() / ".copilot" / "session-state" / session_id / "events.jsonl"
+        events.write_text(json.dumps({"type": "tool.execution_start", "toolCallId": "ask_2", "data": {"toolName": "ask_user", "arguments": {"message": "Describe it", "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string"}}}}}}) + "\n")
+        code, out, err = self.run_gate(fake)
+        self.assertEqual((code, json.loads(out)["questions"]), (0, [{"question": "Describe it", "options": []}]), err)
+
+    def test_no_question_and_pane_mismatch_are_their_own_states(self) -> None:
+        session = self.session_file(
+            _message("user", _text_block("go")),
+            _message("assistant", _text_block("all done")),
+        )
+        cases = (
+            ("worker-not-asking", HandoffSubcommandFakeHerdr(session=_pi_session(session))),
+            (
+                "wrong-worker",
+                HandoffSubcommandFakeHerdr(pane="w:other", session=_pi_session(session)),
+            ),
+        )
+        for state, fake in cases:
+            with self.subTest(state):
+                code, out, err = self.run_gate(fake)
+                self.assertEqual((code, json.loads(out)["state"]), (3, state), err)
+
+    def test_agy_worker_reports_no_picker_without_pane_or_transcript_read(self) -> None:
+        fake = HandoffSubcommandFakeHerdr(agent="agy", status="blocked")
+        with mock.patch.object(herdr_queue_runner, "_agy_handoff_transcript") as probe:
+            code, out, err = self.run_gate(fake)
+        probe.assert_not_called()
+        payload = json.loads(out)
+        self.assertEqual((code, payload["state"], payload["result"]), (3, "agy-no-picker", "needs_manual"), err)
+        self.assertIn("grant", payload["reason"])
+        self.assertIn("herdr agent prompt", payload["reason"])
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_unreadable_or_unrecognised_records_refuse_exit_2_with_no_stdout(self) -> None:
+        bad = self.session_file(_message("assistant", _text_block("x")))
+        bad.write_text(bad.read_text(encoding="utf-8") + '{"type": "message", }\n', encoding="utf-8")
+        bad_question = self.dir / "bad_question.jsonl"
+        _write_session(bad_question, _message("assistant", _pi_question("q_bad", ("Q", []))))
+        good_pi = self.dir / "good.jsonl"
+        _write_session(good_pi, _message("assistant", _text_block("report"), _pi_question()))
+        copilot_id = self.copilot(
+            {"type": "tool.execution_start", "toolCallId": "ask_1", "data": {"toolName": "ask_user", "arguments": {"message": "Q", "requestedSchema": {"type": "object", "properties": {"answer": {"type": "string", "enum": ["Yes", "No"]}}}}}}
+        )
+        cases = (
+            ("missing pi record", HandoffSubcommandFakeHerdr(agent="pi")),
+            ("malformed pi line", HandoffSubcommandFakeHerdr(session=_pi_session(bad))),
+            ("malformed pi options", HandoffSubcommandFakeHerdr(session=_pi_session(bad_question))),
+            ("unsupported harness", HandoffSubcommandFakeHerdr(agent="codex", status="blocked")),
+            ("copilot without live id", HandoffSubcommandFakeHerdr(agent="copilot", status="blocked")),
+            ("copilot mismatched live id", HandoffSubcommandFakeHerdr(agent="copilot", session={"kind": "id", "value": "99999999-2222-4333-8444-555555555555", "agent": "copilot"}, status="blocked")),
+        )
+        for label, fake in cases:
+            with self.subTest(label):
+                code, out, err = self.run_gate(fake)
+                self.assertEqual((code, out), (2, ""), label)
+                self.assertNotIn("next:", err, label)
+        launch = herdr_queue_runner.launch_log_file()
+        launch.write_text(json.dumps({"pane": "w:p1", "worker_harness": "pi", "worker_session": str(good_pi)}) + "\n")
+        stale = HandoffSubcommandFakeHerdr(session=_pi_session(self.dir / "gone.jsonl"))
+        code, out, err = self.run_gate(stale)
+        self.assertEqual((code, out), (2, ""))
+        with mock.patch.object(Path, "read_bytes", side_effect=OSError("denied")):
+            fake = HandoffSubcommandFakeHerdr(session=_pi_session(good_pi))
+            code, out, err = self.run_gate(fake)
+        self.assertEqual((code, out), (2, ""))
+        self.assertNotIn("next:", err)
+        events = Path.home() / ".copilot" / "session-state" / copilot_id / "events.jsonl"
+        events.write_text(json.dumps({"type": "tool.execution_start", "toolCallId": "ask_bad", "data": {"toolName": "ask_user", "arguments": {"message": "Q", "requestedSchema": []}}}) + "\n")
+        fake = HandoffSubcommandFakeHerdr(agent="copilot", session={"kind": "id", "value": copilot_id, "agent": "copilot"}, status="blocked")
+        code, out, err = self.run_gate(fake)
+        self.assertEqual((code, out, "next:" in err), (2, "", False))
+
+
 class OutcomeStateTests(unittest.TestCase):
     """Every answer/handoff JSON outcome state is declared once and documented."""
 
@@ -7383,6 +7553,7 @@ class OutcomeStateTests(unittest.TestCase):
         "unconfirmed",
     }
     HANDOFF_STATES = {"line-found", "stale-line", "no-line", "wrong-worker"}
+    GATE_STATES = {"gate-open", "worker-not-asking", "wrong-worker", "agy-no-picker"}
 
     @staticmethod
     def _documented_states(doc: str | None) -> set[str]:
@@ -7403,6 +7574,7 @@ class OutcomeStateTests(unittest.TestCase):
         self.assertEqual(
             {state.value for state in herdr_queue_runner.OutcomeState},
             self.ANSWER_STATES
+            | self.GATE_STATES
             | {"line-found", "stale-line", "no-line", "granted", "frozen-files"},
         )
 
@@ -7418,10 +7590,17 @@ class OutcomeStateTests(unittest.TestCase):
             self.HANDOFF_STATES,
         )
 
+    def test_gate_docstring_documents_exactly_the_gate_states(self) -> None:
+        self.assertEqual(
+            self._documented_states(herdr_queue_runner.cmd_gate.__doc__),
+            self.GATE_STATES,
+        )
+
     def test_subcommand_help_renders_the_state_list(self) -> None:
         for subcommand, expected in (
             ("answer", self.ANSWER_STATES),
             ("handoff", self.HANDOFF_STATES),
+            ("gate", self.GATE_STATES),
         ):
             with self.subTest(subcommand=subcommand):
                 sys.argv = ["herdr_queue_runner.py", subcommand, "--help"]

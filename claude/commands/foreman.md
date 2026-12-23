@@ -613,7 +613,7 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
-contract and step 4's checklist. Then read the `review-diff` triage table in
+contract and step 4's checklist. For pi and Copilot, read its approval request with `python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py gate <agent> --expect-pane <pane>` — the open question, its options and the uncut report text before it, from its session record. Then read the `review-diff` triage table in
 the worker's commit-approval request, **reject** and **open** rows first:
 check each reason against the brief, the acceptance criteria and the cited
 code. A rejected or open finding that breaks the item's core use or a criterion

@@ -137,7 +137,7 @@ check, not a lookup. For Copilot, ``answer`` picks the newest open ``ask_user``
 call in ``events.jsonl``, cancels it, waits for completion and an unblocked
 worker, then prompts with the operator's decision.
 
-Both ``answer`` and ``handoff`` print one JSON outcome whose ``state`` comes
+``answer``, ``handoff`` and ``gate`` print one JSON outcome whose ``state`` comes
 from ``OutcomeState`` (success included), and each handler's docstring lists
 its states and their next steps; the subcommand's ``--help`` renders that
 list.
@@ -176,10 +176,10 @@ exits 2 before anything is created.
 Failure contract. A failure ends stderr with exactly one footer
 (``[herdr_queue_runner] next: …`` then ``[herdr_queue_runner] reason=<state>``)
 so the calling agent gets the recovery step. Answer commands print no footer:
-``answer`` and ``handoff`` (every exit) and a denied ``authority check`` (exit 1)
+``answer``, ``handoff`` and ``gate`` (every exit) and a denied ``authority check`` (exit 1)
 are answers, not failures. Exit codes are unchanged: 0 success, 1 a refusal,
-2 usage, a ``watch``/``answer``/``handoff`` refusal, or a ``launch`` config
-error, 3/4/5 ``answer``/``handoff`` outcomes, 75 a migration-lock refusal,
+2 usage, a ``watch``/``answer``/``handoff``/``gate`` refusal, or a ``launch`` config
+error, 3/4/5 ``answer``/``handoff``/``gate`` outcomes, 75 a migration-lock refusal,
 124 a ``watch`` timeout.
 
 Usage:
@@ -206,6 +206,7 @@ Usage:
                              (--option <label> | --index <n> | --other --text <text>)
                              [--settle-s <n>] [--channel-timeout-s <n>]
     herdr_queue_runner.py handoff <agent> --expect-pane <pane>
+    herdr_queue_runner.py gate <agent> --expect-pane <pane>
     herdr_queue_runner.py probe --kind {pi,copilot,agy,codex} [--model <model>]
                             [--cwd <cwd>]
     herdr_queue_runner.py authority grant --run <run> --repo <path>
@@ -3555,10 +3556,10 @@ HANDOFF_LINE_PREFIX = "FOREMAN-HANDOFF slug="
 
 def _readable_file(raw: str) -> Path | None:
     """``raw`` as an existing regular file, or None when it is not one."""
-    if not raw:
+    try:
+        return Path(raw) if Path(raw).is_file() else None
+    except OSError:
         return None
-    path = Path(raw)
-    return path if path.is_file() else None
 
 
 def _ledger_record(pane: str) -> dict[str, object] | None:
@@ -4477,6 +4478,7 @@ class _CopilotAskUserCall:
     call_id: str
     message: str
     requested_schema: dict[str, object]
+    report: str = ""
 
 
 @dataclass(frozen=True)
@@ -4543,6 +4545,7 @@ def _copilot_ask_user_records(
     """
     open_questions: dict[str, _CopilotAskUserCall] = {}
     completions: dict[str, dict[str, object]] = {}
+    report: list[str] = []
     with _open_copilot_events(path) as events:
         for event in events:
             record = event.record
@@ -4552,7 +4555,13 @@ def _copilot_ask_user_records(
             data = record.get("data")
             data = data if isinstance(data, dict) else {}
             event_type = record.get("type")
-            if event_type == "tool.execution_start":
+            if str(event_type).startswith(COPILOT_TURN_BOUNDARY_EVENT):
+                report.clear()
+            elif event_type == "assistant.message":
+                content = data.get("content")
+                if isinstance(content, str) and content:
+                    report.append(content)
+            elif event_type == "tool.execution_start":
                 tool_name = _copilot_event_field(record, data, "toolName")
                 if tool_name != "ask_user":
                     continue
@@ -4567,13 +4576,20 @@ def _copilot_ask_user_records(
                 if not isinstance(message, str) or not isinstance(schema, dict):
                     raise _CopilotEventError("ask_user start has malformed schema")
                 open_questions.pop(call_id, None)
-                open_questions[call_id] = _CopilotAskUserCall(call_id, message, schema)
+                open_questions[call_id] = _CopilotAskUserCall(
+                    call_id, message, schema, "\n".join(report)
+                )
                 completions.pop(call_id, None)
             elif event_type == "tool.execution_complete":
                 call_id = _copilot_tool_call_id(record, data)
-                if call_id is not None:
-                    open_questions.pop(call_id, None)
-                    completions[call_id] = record
+                if call_id is None:
+                    if open_questions:
+                        raise _CopilotEventError(
+                            "ask_user completion has no toolCallId"
+                        )
+                    continue
+                open_questions.pop(call_id, None)
+                completions[call_id] = record
     return open_questions, completions
 
 
@@ -4667,7 +4683,9 @@ def _copilot_choice_options(
     ]
 
 
-def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
+def _iter_session_messages(
+    path: Path, *, strict: bool = False
+) -> Iterator[dict[str, object]]:
     """Yield each pi session message body from its terminated records.
 
     A terminated line that is blank, non-UTF-8, non-JSON or not an object
@@ -4677,8 +4695,10 @@ def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
     """
     try:
         data = path.read_bytes()
-    except OSError:
-        return
+    except OSError as exc:
+        if not strict:
+            return
+        raise RefusedError(f"could not read the pi session log: {exc}") from exc
     try:
         records = _jsonl_records(data, anchor=0, path=path, label="pi session")
     except (ValueError, RecursionError) as exc:
@@ -4689,8 +4709,9 @@ def _iter_session_messages(path: Path) -> Iterator[dict[str, object]]:
         if record.get("type") != "message":
             continue
         body = record.get("message")
-        if isinstance(body, dict):
-            yield body
+        if not isinstance(body, dict):
+            raise RefusedError(f"pi session file {path} has a non-object message")
+        yield body
 
 
 def _last_handoff_line(text: str) -> str | None:
@@ -4734,9 +4755,10 @@ class _PiQuestionCall:
 
     call_id: str
     questions: object  # the call's ``arguments.questions``, validated on use
+    report: str = ""  # assistant text since the last user message, before the call
 
 
-def _open_pi_question(path: Path) -> _PiQuestionCall | None:
+def _open_pi_question(path: Path, *, strict: bool = False) -> _PiQuestionCall | None:
     """The question call the worker's picker shows now, if any.
 
     That is the first unfinished call in the session's last assistant
@@ -4748,10 +4770,24 @@ def _open_pi_question(path: Path) -> _PiQuestionCall | None:
     """
     last_assistant: dict[str, object] | None = None
     answered: set[str] = set()
-    for body in _iter_session_messages(path):
+    prior: list[str] = []
+    texts: list[str] = []
+    for body in _iter_session_messages(path, strict=strict):
         role = body.get("role")
-        if role == "assistant":
+        if role == "user":
+            texts = []
+        elif role == "assistant":
             last_assistant = body
+            prior = list(texts)
+            content = body.get("content")
+            if isinstance(content, list):
+                texts.extend(
+                    block["text"]
+                    for block in content
+                    if isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                )
         elif role == "toolResult":
             call_id = body.get("toolCallId")
             if isinstance(call_id, str):
@@ -4761,20 +4797,25 @@ def _open_pi_question(path: Path) -> _PiQuestionCall | None:
     content = last_assistant.get("content")
     if not isinstance(content, list):
         return None
+    parts = [*prior]
     for block in content:
-        if not (
-            isinstance(block, dict)
-            and block.get("type") == "toolCall"
-            and block.get("id") not in answered
-        ):
+        if isinstance(block, dict) and block.get("type") == "text":
+            if isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            continue
+        if not isinstance(block, dict) or block.get("type") != "toolCall":
+            continue
+        if not isinstance(block.get("id"), str):
+            raise RefusedError("pi toolCall block has a non-string id")
+        if block["id"] in answered:
             continue
         # pi runs one message's calls in order: a question behind an earlier
         # unfinished call (a bash permission prompt, say) is not on screen yet.
-        if block.get("name") != "question" or not isinstance(block.get("id"), str):
+        if block.get("name") != "question":
             return None
         arguments = block.get("arguments")
         questions = arguments.get("questions") if isinstance(arguments, dict) else None
-        return _PiQuestionCall(block["id"], questions)
+        return _PiQuestionCall(block["id"], questions, "\n".join(parts))
     return None
 
 
@@ -4850,7 +4891,7 @@ def validate_answer_text(text: str) -> None:
 
 
 class OutcomeState(StrEnum):
-    """States a ``herdr_queue_runner`` ``answer``/``handoff`` JSON outcome can carry.
+    """States an ``answer``/``handoff``/``gate`` outcome JSON can carry.
 
     One state per different next step for the foreman. ``after-input`` and
     ``unconfirmed`` share the same next action (inspect the pane and session
@@ -4877,6 +4918,8 @@ class OutcomeState(StrEnum):
     NO_LINE = "no-line"
     GRANTED = "granted"
     FROZEN_FILES = "frozen-files"
+    GATE_OPEN = "gate-open"
+    AGY_NO_PICKER = "agy-no-picker"
 
 
 class AnswerOutcome(Exception):
@@ -6042,12 +6085,9 @@ def _emit_handoff_line(line: str, source: str) -> None:
     )
 
 
-def _run_handoff(args: argparse.Namespace) -> None:
-    """Resolve the worker's session, read the handoff line, fall back to the pane."""
-    require_herdr_env(os.environ)
-    agent = args.agent
-    pane = args.expect_pane
-
+def _locate_worker(
+    agent: str, pane: str, for_gate: bool = False
+) -> tuple[str | None, Path | None, Path | None, Path | None]:
     listing = herdr(build_agent_get_argv(agent))
     info = parse_agent_get(listing)
     if info is None:
@@ -6067,27 +6107,37 @@ def _run_handoff(args: argparse.Namespace) -> None:
     record = _ledger_record(pane)
     live_session = (live_agent or {}).get("agent_session")
     harness = _worker_harness(live_agent, record)
-
     session: Path | None = None
     events: Path | None = None
     agy_transcript: Path | None = None
     if harness == "pi":
-        session = _newest_pi_session_file(info, record)
-    elif harness == "copilot":
-        # Copilot keeps its handoff in its own per-session event log, named by
-        # the session id the launch assigned. A copied live session id must
-        # match the launch record exactly, so an older Copilot launch on this
-        # pane cannot answer either.
-        events = _copilot_record_events_file(
-            record,
-            expected_session=_worker_session_id(live_session, harness="copilot"),
+        session = (
+            _readable_file(info["session_path"])
+            if for_gate and info["session_path"]
+            else _newest_pi_session_file(info, record)
         )
-    elif harness == "agy":
+    elif harness == "copilot":
+        expected = _worker_session_id(live_session, harness="copilot")
+        if expected is not None or not for_gate:
+            events = _copilot_record_events_file(record, expected_session=expected)
+    elif harness == "agy" and not for_gate:
         agy_transcript = _agy_handoff_transcript(live_agent, record, agent=agent)
     elif harness is None:
         # A pre-`worker_harness` ledger row: keep the historical order exactly.
-        session = worker_session_file(info, pane)
-        events = _copilot_record_events_file(record)
+        if for_gate:
+            session = _newest_pi_session_file(info, record)
+        else:
+            session = worker_session_file(info, pane)
+            events = _copilot_record_events_file(record)
+    return harness, session, events, agy_transcript
+
+
+def _run_handoff(args: argparse.Namespace) -> None:
+    """Resolve the worker's session, read the handoff line, fall back to the pane."""
+    require_herdr_env(os.environ)
+    agent = args.agent
+    pane = args.expect_pane
+    _, session, events, agy_transcript = _locate_worker(agent, pane)
 
     if session is not None:
         line = _session_handoff_line(session)
@@ -6119,6 +6169,55 @@ def _run_handoff(args: argparse.Namespace) -> None:
         else "no worker session record, and no handoff line in the visible pane"
     )
     _answer_outcome(3, OutcomeState.NO_LINE, "needs_manual", "none", reason)
+
+
+def _gate_outcome(state: OutcomeState, reason: str) -> NoReturn:
+    _answer_outcome(3, state, "needs_manual", "none", reason)
+
+
+def cmd_gate(args: argparse.Namespace) -> None:
+    """Print a worker's open question, its options and the report before it.
+    Reads the pi or Copilot record like ``handoff``, never the pane. Prints JSON with ``state``, ``harness``, ``questions`` and ``report``; exit 0 ``gate-open``, 3 ``needs_manual``, 2 unreadable/unrecognised record. Each state's next step:
+    ``gate-open``: review the question, options and report, then answer.
+    ``worker-not-asking``: no open question; check the worker before retrying.
+    ``wrong-worker``: check ``<agent>``, ``--expect-pane`` and the record.
+    ``agy-no-picker``: read the agy pane, then ``grant`` plus ``herdr agent prompt``.
+    """
+    with _outcome_exits():
+        _run_gate(args)
+
+
+def _run_gate(args: argparse.Namespace) -> None:
+    require_herdr_env(os.environ)
+    harness, session, events, _ = _locate_worker(args.agent, args.expect_pane, True)
+    if harness == "agy":
+        _gate_outcome(OutcomeState.AGY_NO_PICKER, "use grant and herdr agent prompt")
+    if harness in ("pi", None) and session is not None:
+        call = _open_pi_question(session, strict=True)
+        if call is None:
+            _gate_outcome(OutcomeState.WORKER_NOT_ASKING, "no open question call")
+        try:
+            specs = _pi_question_specs(call)
+        except AnswerOutcome as oc:
+            raise RefusedError(oc.reason) from oc
+        harness = "pi"
+        questions = [{"question": q, "options": labels} for q, labels in specs]
+        report = call.report
+    elif harness == "copilot" and events is not None:
+        try:
+            call = _open_copilot_ask_user(events)
+        except (OSError, _CopilotEventError) as exc:
+            raise RefusedError(f"could not read Copilot events.jsonl: {exc}") from exc
+        if call is None:
+            _gate_outcome(OutcomeState.WORKER_NOT_ASKING, "no open ask_user call")
+        options = [o.label for o in _copilot_choice_options(call.requested_schema)]
+        questions = [{"question": call.message, "options": options}]
+        report = call.report
+    else:
+        raise RefusedError(f"no readable {harness or 'worker'} session record")
+    payload = {"state": OutcomeState.GATE_OPEN, "harness": harness}
+    payload |= {"questions": questions, "report": report}
+    print(json.dumps(payload))
 
 
 CLOSABLE_AGENT_STATUSES = frozenset({"idle", "done"})
@@ -7876,7 +7975,7 @@ def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def _add_worker_arguments(parser: argparse.ArgumentParser) -> None:
-    """The worker a grant, answer or approve names."""
+    """The worker a grant, answer, approve or gate names."""
     parser.add_argument("agent", help="the worker's herdr agent name")
     parser.add_argument(
         "--expect-pane", required=True, help="the pane this worker is parked in"
@@ -8195,6 +8294,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--expect-pane", required=True, help="the pane this worker runs in"
     )
     handoff.set_defaults(func=cmd_handoff)
+
+    gate = sub.add_parser(
+        "gate",
+        description=inspect.cleandoc(cmd_gate.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="print a worker's open question, its options and the report before it from its session record",
+    )
+    _add_worker_arguments(gate)
+    gate.set_defaults(func=cmd_gate)
 
     close = sub.add_parser(
         "close",

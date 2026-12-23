@@ -895,6 +895,7 @@ class SmokeTests(DelegateTests):
                 "approve",
                 "grant",
                 "handoff",
+                "gate",
                 "close",
                 "probe",
                 "authority",
