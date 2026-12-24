@@ -268,6 +268,7 @@ describe("guard-rails in an unattended session", () => {
     expect(res.titles).toEqual([]);
     expect(res.finalResult?.block).toBe(true);
     expect(res.finalResult?.reason).toContain("no human is watching");
+    expect(res.finalResult?.reason).toContain("mktemp -d");
   });
 
   test("sudo is refused outright, with no dialog raised", async () => {

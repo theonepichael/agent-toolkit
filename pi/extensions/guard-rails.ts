@@ -361,7 +361,7 @@ export default function (pi: ExtensionAPI) {
           return {
             block: true,
             reason: isUnattended()
-              ? "rm -rf blocked: no human is watching this session to confirm it"
+              ? "rm -rf blocked: no human is watching this session to confirm it. Start in a fresh mktemp -d directory instead of clearing an old one."
               : "rm -rf blocked (no UI for confirmation in headless mode)",
           };
         }

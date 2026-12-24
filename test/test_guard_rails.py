@@ -748,9 +748,13 @@ class BashOverrideTests(unittest.TestCase):
             self.assertEqual(self._on_main(command).decision, "allow", command)
 
     def test_dollar_or_backtick_near_hookspath_denied(self) -> None:
+        """Wording protects the safe route for a false alarm: a read-only
+        query free of shell expansion, never a protected write."""
         verdict = self._on_main('VAL=""; git config core.hooksPath $VAL')
         self.assertEqual(verdict.decision, "deny")
         self.assertEqual(verdict.rule, "hookspath-shell-substitution")
+        self.assertIn("$ or a backtick", verdict.reason)
+        self.assertIn("free of $ and backticks", verdict.reason)
         backtick = self._on_main("git config core.hooksPath `echo x`")
         self.assertEqual(backtick.decision, "deny")
         self.assertEqual(backtick.rule, "hookspath-shell-substitution")
@@ -759,6 +763,22 @@ class BashOverrideTests(unittest.TestCase):
         """The hazard is a hooksPath value the static scan cannot see, not
         every command line that expands a variable."""
         self.assertEqual(self._on_main('echo "$HOME"').decision, "allow")
+
+    def test_rm_rf_refusal_advises_fresh_temp_dir_and_matches_pi(self) -> None:
+        """Wording protects the safe way to clear a scratch folder, and the
+        Python and pi harnesses must give the same advice."""
+        verdict = guard_rails.evaluate_bash_destructive("rm -rf /tmp/x")
+        self.assertEqual((verdict.decision, verdict.rule), ("deny", "rm-rf"))
+        self.assertIn("mktemp -d", verdict.reason)
+        pi_ts = (
+            Path(__file__).resolve().parent.parent / "pi" / "extensions" / "guard-rails.ts"
+        ).read_text()
+        ts_line = next(
+            line
+            for line in pi_ts.splitlines()
+            if '"rm -rf blocked: no human is watching' in line
+        )
+        self.assertEqual(verdict.reason, ts_line.split('"')[1])
 
     def test_git_config_file_direct_write_denied_bare_reference_allowed(self) -> None:
         for command in (

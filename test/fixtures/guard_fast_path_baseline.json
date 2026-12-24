@@ -36,7 +36,7 @@
       }
     ],
     "exit": 0,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it. Start in a fresh mktemp -d directory instead of clearing an old one.\"}\n"
   },
   "agy-run-command-sudo": {
     "audit": [
@@ -459,7 +459,7 @@
       }
     ],
     "exit": 2,
-    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rm -rf blocked: no human is watching this session to confirm it\"}\n"
+    "stdout": "{\"decision\": \"deny\", \"reason\": \"rm -rf blocked: no human is watching this session to confirm it. Start in a fresh mktemp -d directory instead of clearing an old one.\", \"permissionDecision\": \"deny\", \"permissionDecisionReason\": \"rm -rf blocked: no human is watching this session to confirm it. Start in a fresh mktemp -d directory instead of clearing an old one.\"}\n"
   },
   "copilot-bash-ls": {
     "audit": [

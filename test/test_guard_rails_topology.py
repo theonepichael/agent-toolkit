@@ -651,6 +651,45 @@ def test_bash_checkout_nested_shell_uses_tracked_directory(
         assert (verdict.decision, verdict.rule) == ("deny", rule), (command, verdict.rule)
 
 
+def test_live_checkout_refusal_mentions_unreadable_path_only_when_unresolved(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wording protects the next action: only an unreadable target needs the
+    'write it out in full' advice; a resolved target must not get it."""
+    monkeypatch.setenv("GUARD_RAILS_LIVE_REPO", str(main_checkout))
+    unresolved = guard_rails.evaluate_bash_override(
+        "cd $VAR && git checkout release-1", str(main_checkout)
+    )
+    assert (unresolved.decision, unresolved.rule) == ("deny", "live-checkout-off-default")
+    assert "could not read the path" in unresolved.reason
+    assert "write it out in full" in unresolved.reason
+
+    resolved = guard_rails.evaluate_bash_override(
+        f"git -C {main_checkout} checkout release-1", "/tmp"
+    )
+    assert (resolved.decision, resolved.rule) == ("deny", "live-checkout-off-default")
+    assert "could not read the path" not in resolved.reason
+
+    nested_unresolved = guard_rails.evaluate_bash_override(
+        "cd $VAR && bash -c 'git checkout release-1'", str(main_checkout)
+    )
+    assert (nested_unresolved.decision, nested_unresolved.rule) == (
+        "deny",
+        "live-checkout-off-default",
+    )
+    assert "could not read the path" in nested_unresolved.reason
+
+    nested_resolved = guard_rails.evaluate_bash_override(
+        f"cd $VAR && bash -c 'git -C {main_checkout} checkout release-1'",
+        str(main_checkout),
+    )
+    assert (nested_resolved.decision, nested_resolved.rule) == (
+        "deny",
+        "live-checkout-off-default",
+    )
+    assert "could not read the path" not in nested_resolved.reason
+
+
 def _bash_v(command: str, cwd: Path) -> tuple[str, str]:
     v = guard_rails.evaluate_bash_override(command, str(cwd))
     return v.decision, v.rule

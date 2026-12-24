@@ -1894,13 +1894,19 @@ def _walk_git_invocations(
                                 is_denied = True
 
         if is_denied:
-            return (
+            reason = (
                 f"Refusing to switch the live install checkout of {target_info.toplevel} "
                 f"off its default branch ('{target_info.branch}'). Harness scripts are symlinked "
                 f"into this checkout and run live from it. Do this work in a worktree instead: "
                 f"python3 ~/.agent-toolkit/scripts/work_tracker.py worktree <slug> "
                 f"(or work_tracker.py integration-merge to land integration-branch work)."
             )
+            if target_unresolved:
+                reason += (
+                    " The guard could not read the path; write it out in full "
+                    "instead of using a shell variable."
+                )
+            return reason
 
     return None
 
@@ -1977,7 +1983,9 @@ def _evaluate_bash_override(
             "deny",
             "Referencing core.hooksPath through a shell variable or command "
             "substitution is blocked on a protected branch -- this could "
-            "supply an override value a static check can't otherwise see.",
+            "supply an override value a static check can't otherwise see. "
+            "Naming core.hooksPath in a command that also contains $ or a backtick "
+            "is enough to trigger this; keep read-only queries free of $ and backticks.",
             rule="hookspath-shell-substitution",
         )
 
@@ -2060,7 +2068,8 @@ def evaluate_bash_destructive(command: str) -> Verdict:
     if _is_dangerous_rm(command):
         return Verdict(
             "deny",
-            "rm -rf blocked: no human is watching this session to confirm it",
+            "rm -rf blocked: no human is watching this session to confirm it. "
+            "Start in a fresh mktemp -d directory instead of clearing an old one.",
             rule="rm-rf",
         )
     if _AUTHORITY_GRANT_RE.search(command):
