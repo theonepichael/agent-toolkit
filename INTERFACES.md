@@ -2690,6 +2690,7 @@ the workflow's template plus its generator's capability/parameter tables.
 | `/guidance-audit` | template | yes | yes | yes | yes | yes | yes |
 | `/land` | template | yes | yes | yes | yes | yes | yes |
 | `/make-skill` | template | yes | yes | yes | yes | yes | yes |
+| `/make-verify-skill` | template | yes | yes | yes | yes | yes | yes |
 | `/obe-triage` | template | yes | yes | yes | yes | yes | yes |
 | `/recap` | template | yes | yes | yes | yes | yes | yes |
 | `/retro` | template | yes | yes | yes | yes | yes | yes |
@@ -2740,6 +2741,10 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/make_skill.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/make-skill.md` (claude)
+- **`/make-verify-skill`** — Work out how to launch, drive, check and clean up a repo's app, write .agents/skills/verify-app/SKILL.md, and prove it once before handover. Use when the user says 'make a verify skill', 'set up verify-app', or asks for a skill that checks changes in the running app.
+  - Generated from: `templates/make_verify_skill.md.tmpl` by `gen_skills.py`
+  - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
+  - Installed at: `~/.claude/commands/make-verify-skill.md` (claude)
 - **`/obe-triage`** — Find open backlog items overtaken by events (OBE) -- delivered elsewhere or no longer needed -- and close the ones the user confirms. Use when the user asks 'which of these are OBE', 'what's been overtaken by events', or says 'obe triage'.
   - Generated from: `templates/obe_triage.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
@@ -2871,6 +2876,7 @@ are copy-once seeds for exactly that reason.
 | `pi/prompts/guidance-audit.md` | `~/.pi/agent/prompts/guidance-audit.md` (pi) |
 | `pi/prompts/land.md` | `~/.pi/agent/prompts/land.md` (pi) |
 | `pi/prompts/make-skill.md` | `~/.pi/agent/prompts/make-skill.md` (pi) |
+| `pi/prompts/make-verify-skill.md` | `~/.pi/agent/prompts/make-verify-skill.md` (pi) |
 | `pi/prompts/obe-triage.md` | `~/.pi/agent/prompts/obe-triage.md` (pi) |
 | `pi/prompts/recap.md` | `~/.pi/agent/prompts/recap.md` (pi) |
 | `pi/prompts/retro.md` | `~/.pi/agent/prompts/retro.md` (pi) |
@@ -3492,6 +3498,7 @@ new one, `--check` catches it the same as any other stale content.
 | `/guidance-audit` | — |
 | `/land` | `backlog-item`, `dashboard`, `review-diff`, `shunt-artifacts`, `spec` |
 | `/make-skill` | `adversarial-review`, `draft-voice`, `grill-me`, `guidance-audit`, `obe-triage`, `spec`, `standup`, `to-tickets` |
+| `/make-verify-skill` | `land` |
 | `/obe-triage` | — |
 | `/recap` | — |
 | `/retro` | — |
@@ -3501,4 +3508,4 @@ new one, `--check` catches it the same as any other stale content.
 | `/spec` | `adversarial-review`, `backlog-item`, `grill-me` |
 | `/standup` | `dashboard`, `land` |
 | `/to-tickets` | `adversarial-review`, `grill-me`, `spec` |
-| `/toolkit-help` | `adversarial-review`, `backlog-item`, `dashboard`, `foreman`, `grill-me`, `guidance-audit`, `obe-triage`, `retro`, `spec` |
+| `/toolkit-help` | `adversarial-review`, `backlog-item`, `dashboard`, `foreman`, `grill-me`, `guidance-audit`, `make-verify-skill`, `obe-triage`, `retro`, `spec` |

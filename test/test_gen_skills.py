@@ -24,6 +24,7 @@ Three kinds of coverage:
 
 import re
 import sys
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -1656,6 +1657,38 @@ class ToolkitHelpTests(unittest.TestCase):
                     ),
                     f"{path} uses {wrong} before {name}",
                 )
+
+
+class MakeVerifySkillTests(unittest.TestCase):
+    """Generated verify-app skill and verify step stay wired everywhere."""
+
+    def test_copies_carry_verify_app_steps_and_wiring(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        copies = lambda s: (  # noqa: E731
+            f"agy/skills/{s}/SKILL.md", f"claude/commands/{s}.md",
+            f"codex/skills/{s}/SKILL.md", f"copilot/skills/{s}/SKILL.md",
+            f"opencode/command/{s}.md", f"pi/prompts/{s}.md", f"pi/skills/{s}/SKILL.md")
+        paths = (".agents/skills/verify-app/SKILL.md", ".claude/skills/verify-app",
+                 "../../.agents/skills/verify-app")
+        for path in copies("make-verify-skill"):
+            self.assertTrue(path in rendered and "{{" not in rendered[path], path)
+            for target in paths:  # Paths and symlink target are structure; wording is not.
+                self.assertIn(target, rendered[path], path)
+        for path in copies("backlog-item"):
+            step9 = _section(rendered[path], "## 9. Verify", "## 10.")
+            self.assertIn(paths[0], step9, path)  # step 9 names the file the generator writes.
+        for path in copies("toolkit-help"):
+            self.assertIn("make-verify-skill", rendered[path], path)
+        rows = {(r["src"], r["dest"], r.get("harness"))
+                for r in tomllib.loads((REPO_ROOT / "links.toml").read_text(encoding="utf-8"))["link"]}
+        expected = (
+            ("claude", "claude/commands/make-verify-skill.md", "~/.claude/commands/make-verify-skill.md"),
+            ("copilot", "copilot/skills/make-verify-skill/SKILL.md", "~/.copilot/skills/make-verify-skill/SKILL.md"),
+            ("opencode", "opencode/command/make-verify-skill.md", "~/.config/opencode/commands/make-verify-skill.md"),
+            ("agy", "agy/skills/make-verify-skill/SKILL.md", "~/.gemini/antigravity-cli/skills/make-verify-skill/SKILL.md"),
+            ("pi", "pi/prompts/make-verify-skill.md", "~/.pi/agent/prompts/make-verify-skill.md"),
+        )
+        self.assertTrue(all((s, d, h) in rows for h, s, d in expected))
 
 
 class EndToEndTests(unittest.TestCase):

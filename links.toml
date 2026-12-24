@@ -90,6 +90,11 @@ dest = "~/.claude/commands/toolkit-help.md"
 harness = "claude"
 
 [[link]]
+src = "claude/commands/make-verify-skill.md"
+dest = "~/.claude/commands/make-verify-skill.md"
+harness = "claude"
+
+[[link]]
 src = "claude/commands/review-diff.md"
 dest = "~/.claude/commands/review-diff.md"
 harness = "claude"
@@ -559,6 +564,11 @@ dest = "~/.copilot/skills/toolkit-help/SKILL.md"
 harness = "copilot"
 
 [[link]]
+src = "copilot/skills/make-verify-skill/SKILL.md"
+dest = "~/.copilot/skills/make-verify-skill/SKILL.md"
+harness = "copilot"
+
+[[link]]
 src = "copilot/skills/review-diff/SKILL.md"
 dest = "~/.copilot/skills/review-diff/SKILL.md"
 harness = "copilot"
@@ -683,6 +693,11 @@ harness = "opencode"
 [[link]]
 src = "opencode/command/toolkit-help.md"
 dest = "~/.config/opencode/commands/toolkit-help.md"
+harness = "opencode"
+
+[[link]]
+src = "opencode/command/make-verify-skill.md"
+dest = "~/.config/opencode/commands/make-verify-skill.md"
 harness = "opencode"
 
 [[link]]
@@ -823,6 +838,11 @@ dest = "~/.gemini/antigravity-cli/skills/toolkit-help/SKILL.md"
 harness = "agy"
 
 [[link]]
+src = "agy/skills/make-verify-skill/SKILL.md"
+dest = "~/.gemini/antigravity-cli/skills/make-verify-skill/SKILL.md"
+harness = "agy"
+
+[[link]]
 src = "agy/skills/review-diff/SKILL.md"
 dest = "~/.gemini/antigravity-cli/skills/review-diff/SKILL.md"
 harness = "agy"
@@ -942,6 +962,11 @@ harness = "pi"
 [[link]]
 src = "pi/prompts/toolkit-help.md"
 dest = "~/.pi/agent/prompts/toolkit-help.md"
+harness = "pi"
+
+[[link]]
+src = "pi/prompts/make-verify-skill.md"
+dest = "~/.pi/agent/prompts/make-verify-skill.md"
 harness = "pi"
 
 [[link]]

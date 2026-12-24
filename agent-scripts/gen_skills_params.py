@@ -626,6 +626,7 @@ _ARG_HINTS = {
     "retro": "[session or topic]",
     "shunt-artifacts": "[worktree] [--handoff]",
     "toolkit-help": "[question]",
+    "make-verify-skill": "[request]",
 }
 # Where each harness's copy reads its invocation arguments from.
 _ARGS = {
@@ -3582,6 +3583,31 @@ TOOLKIT_HELP_PARAMS: dict[str, dict[str, str]] = {
     )
 }
 
+_MAKE_VERIFY_SKILL_DESCRIPTION = (
+    "Work out how to launch, drive, check and clean up a repo's app, write "
+    ".agents/skills/verify-app/SKILL.md, and prove it once before handover. "
+    "Use when the user says 'make a verify skill', 'set up verify-app', or asks "
+    "for a skill that checks changes in the running app."
+)
+
+MAKE_VERIFY_SKILL_PARAMS: dict[str, dict[str, str]] = {
+    harness: {
+        "FRONTMATTER": _frontmatter(
+            harness, "make-verify-skill", _MAKE_VERIFY_SKILL_DESCRIPTION
+        ),
+        "ARGS": _ARGS[harness],
+    }
+    for harness in (
+        "claude",
+        "copilot",
+        "opencode",
+        "agy",
+        "pi",
+        "pi-prompt",
+        "codex",
+    )
+}
+
 SKILL_PARAMS: dict[str, dict[str, dict[str, str]]] = {
     "dashboard": DASHBOARD_PARAMS,
     "recap": RECAP_PARAMS,
@@ -3600,4 +3626,5 @@ SKILL_PARAMS: dict[str, dict[str, dict[str, str]]] = {
     "retro": RETRO_PARAMS,
     "shunt-artifacts": SHUNT_ARTIFACTS_PARAMS,
     "toolkit-help": TOOLKIT_HELP_PARAMS,
+    "make-verify-skill": MAKE_VERIFY_SKILL_PARAMS,
 }

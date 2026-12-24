@@ -333,6 +333,17 @@ checks. Show each check's result lines from its log (pass/fail counts, any
 failure's message), not the full stream — "should work" is not verification
 (the shared instructions file).
 
+**Run the app.** When the target repo has `.agents/skills/verify-app/SKILL.md`
+and the change touches code the running app uses, refactors included, follow
+that file (read it by path) in this item's worktree: launch, use the feature
+this change affects plus one nearby feature, collect each proof its **Drive and
+evidence** section asks for, and clean up. Passing unit tests do not replace
+this. A wrong or incomplete result is a failure to fix, and any later fix to
+the app means running it again. Put the evidence, and anything that could not
+be tested, in the commit request. Add a new feature to its map, or a changed
+launch to its steps, in the same commit. With no such file, or for a change the
+app never runs (docs, tests), this step stays as written.
+
 **Size target.** For a Foreman brief with a JSON budget, run
 `copilot-work-python foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
 on the staged diff before requesting commit approval and again after review or

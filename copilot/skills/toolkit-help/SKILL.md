@@ -30,6 +30,7 @@ the two starter commands below.
    | --- | --- |
    | See what to do next | `/dashboard` |
    | Work one item end to end | `/backlog-item <slug|N>` |
+   | Set up how to run and check this repo's app | `/make-verify-skill` |
    | Capture an idea for later | ask: "Add a backlog item: <one line>" |
    | Sharpen a vague task | `/spec` |
    | Stress-test a plan | `/grill-me` |

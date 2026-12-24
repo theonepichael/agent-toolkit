@@ -101,6 +101,7 @@ SKILLS = (
     "retro",
     "shunt-artifacts",
     "toolkit-help",
+    "make-verify-skill",
 )
 HARNESSES = harness_spec.ALL_NAMES
 
@@ -140,6 +141,7 @@ SKILL_HARNESSES: dict[str, tuple[str, ...]] = {
     "retro": HARNESSES + ("pi-prompt",),
     "shunt-artifacts": HARNESSES + ("pi-prompt", "opencode-skill"),
     "toolkit-help": HARNESSES + ("pi-prompt",),
+    "make-verify-skill": HARNESSES + ("pi-prompt",),
 }
 
 TEMPLATE_PATHS: dict[str, str] = {
@@ -160,6 +162,7 @@ TEMPLATE_PATHS: dict[str, str] = {
     "retro": "templates/retro.md.tmpl",
     "shunt-artifacts": "templates/shunt_artifacts.md.tmpl",
     "toolkit-help": "templates/toolkit_help.md.tmpl",
+    "make-verify-skill": "templates/make_verify_skill.md.tmpl",
 }
 
 # Per-(skill, harness) template overrides. Pi has two output surfaces per

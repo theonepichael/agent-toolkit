@@ -239,5 +239,6 @@ Released under the [MIT License](LICENSE).
 
 ## Credits
 
-Several skills adapt [Matt Pocock's skills](https://github.com/mattpocock/skills) (MIT). [CREDITS.md](CREDITS.md)
-lists which, with his license.
+Several skills adapt [Matt Pocock's skills](https://github.com/mattpocock/skills) and
+[pstack](https://github.com/cursor/plugins) (both MIT). [CREDITS.md](CREDITS.md)
+lists which, with their licenses.
