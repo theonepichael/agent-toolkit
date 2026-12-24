@@ -200,6 +200,11 @@ If the baseline itself has failures unrelated to the work at hand:
 
 ### Normal verbosity by default
 
+Write in plain language (ISO 24495-1:2023): main point first, short
+sentences, familiar words, easy-to-find structure, technical choices
+explained concretely, and no detail the reader doesn't need. Keep paths,
+commands, numbers and identifiers exact.
+
 Write at info level, not debug level. Once a rule in this file (or one
 established earlier in the session) fires, apply it without re-citing the
 rationale: a bundled merge/push/cleanup offer for a personal project
