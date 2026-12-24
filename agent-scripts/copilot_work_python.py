@@ -88,8 +88,15 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     scripts_dir = SCRIPTS_DIR.resolve()
-    script_path = (scripts_dir / args.script).resolve()
-    if script_path.parent != scripts_dir or not script_path.is_file():
+    try:
+        script_path = (scripts_dir / args.script).resolve()
+    except (OSError, RuntimeError):  # Python 3.12 raises on a symlink loop
+        script_path = None
+    if (
+        script_path is None
+        or script_path.parent != scripts_dir
+        or not script_path.is_file()
+    ):
         parser.error(f"not an executable allowlisted script: {args.script}")
 
     command = [sys.executable, str(script_path), *script_args]
