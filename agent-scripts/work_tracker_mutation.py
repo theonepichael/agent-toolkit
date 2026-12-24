@@ -30,6 +30,7 @@ work — a main checkout's dirt — is deliberately invisible here
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -4232,28 +4233,94 @@ def _append_override_rows(rows: list[dict[str, object]], overrides_path: Path) -
     """Record overrides fail-closed: a short or failed write invalidates them.
 
     Unlike the best-effort ``runs.jsonl`` appender, an unrecorded override is
-    refused — "recorded with a reason" is a precondition of the override.
+    refused — "recorded with a reason" is a precondition of the override; the
+    sidecar is locked across write+fsync and truncated back on failure.
     """
     payload = "".join(json.dumps(row, sort_keys=True) + "\n" for row in rows).encode(
         "utf-8"
     )
     try:
         fd = os.open(overrides_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        try:
-            written = os.write(fd, payload)
-            if written != len(payload):
-                raise ValidationError(
-                    "[slug-check] override record write was short — override refused"
-                )
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-    except ValidationError:
-        raise
     except OSError as e:
         raise ValidationError(
             f"[slug-check] override record unwritable at {overrides_path}: {e}"
         ) from e
+    start: int | None = None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        start = os.fstat(fd).st_size
+        written = os.write(fd, payload)
+        if written == len(payload):
+            os.fsync(fd)
+        else:
+            os.ftruncate(fd, start)
+    except OSError as e:
+        if start is not None:
+            with contextlib.suppress(OSError):
+                os.ftruncate(fd, start)
+        raise ValidationError(
+            f"[slug-check] override record unwritable at {overrides_path}: {e}"
+        ) from e
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    if written != len(payload):
+        raise ValidationError(
+            "[slug-check] override record write was short — override refused"
+        )
+
+
+def _text_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _load_recorded_overrides(
+    overrides_path: Path, repo_toplevel: str, diff_sha256: str
+) -> list[dict[str, object]]:
+    """This repo's recorded override rows, validated fail-closed by line."""
+    try:
+        with open(overrides_path, encoding="utf-8", errors="surrogateescape") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_SH)
+            text = fh.read()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise ValidationError(
+            f"[slug-check] override record unreadable at {overrides_path}: {e}"
+        ) from e
+    if text and not text.endswith("\n"):
+        raise ValidationError(
+            f"[slug-check] override record at {overrides_path} has no trailing newline"
+        )
+    rows: list[dict[str, object]] = []
+    for lineno, raw in enumerate(text.splitlines(), start=1):
+        if not raw.strip():
+            continue
+        where = f"[slug-check] override record at {overrides_path}:{lineno}"
+        try:
+            row = json.loads(raw)
+        except ValueError as e:
+            raise ValidationError(f"{where} is not valid JSON: {e}") from e
+        if not isinstance(row, dict):
+            raise ValidationError(f"{where} is not a JSON object")
+        for key in ("repo", "path", "id", "text_sha256"):
+            if not isinstance(row.get(key), str) or not row[key]:
+                raise ValidationError(f"{where} has no non-empty string {key!r}")
+        if not isinstance(row.get("reason"), str) or not row["reason"].strip():
+            raise ValidationError(f"{where} has no non-blank string 'reason'")
+        line = row.get("line")
+        if isinstance(line, bool) or not isinstance(line, int) or line < 1:
+            raise ValidationError(f"{where} has no positive integer 'line'")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(row["text_sha256"])):
+            raise ValidationError(f"{where} has no valid sha256 'text_sha256'")
+        if "diff_sha256" not in row:
+            continue  # legacy row: not bound to a staged state
+        digest = row["diff_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValidationError(f"{where} has no valid sha256 'diff_sha256'")
+        if row["repo"] == repo_toplevel and digest == diff_sha256:
+            rows.append(row)
+    return rows
 
 
 def slug_check(
@@ -4368,8 +4435,19 @@ def slug_check(
         _match_ids(rows, universe), key=lambda f: (f.path, f.line, f.item_id)
     )
 
-    overridden: list[SlugFinding] = []
-    override_reasons: list[str] = []
+    overrides_path = (
+        paths["data_dir"] / "slug_overrides.jsonl"
+        if paths["data_dir"] is not None
+        else work_tracker_storage.slug_overrides_file()
+    )
+    by_key = {(f.path, f.line, f.item_id): f for f in findings}
+    applied: dict[SlugFinding, str] = {}
+    for row in _load_recorded_overrides(overrides_path, toplevel, diff_sha256):
+        f = by_key.get((str(row["path"]), row["line"], str(row["id"])))
+        if f is not None and _text_sha256(f.text) == row["text_sha256"]:
+            applied[f] = str(row["reason"])
+
+    explicit: dict[tuple[str, int, str], tuple[SlugFinding, str]] = {}
     for spec, reason in overrides or []:
         key = _parse_finding_key(spec)
         if key is None:
@@ -4381,29 +4459,18 @@ def slug_check(
                 f"[slug-check] --allow {spec!r} has an empty reason — "
                 "an override must be recorded with a reason"
             )
-        match = next(
-            (
-                f
-                for f in findings
-                if (f.path, f.line, f.item_id) == key and f not in overridden
-            ),
-            None,
-        )
-        if match is None:
+        match = by_key.get(key)
+        if match is None or key in explicit:
             raise ValidationError(
                 f"[slug-check] --allow {spec!r} matches no un-overridden finding"
             )
-        overridden.append(match)
-        override_reasons.append(reason)
+        explicit[key] = (match, reason)
+        applied[match] = reason
 
-    if overridden:
+    if explicit:
         now = datetime.now(UTC).isoformat()
-        record_rows: list[dict[str, object]] = []
-        reason_by_key = {
-            _parse_finding_key(spec): reason for spec, reason in (overrides or [])
-        }
-        for f in overridden:
-            record_rows.append(
+        _append_override_rows(
+            [
                 {
                     "ts": now,
                     "slug": resolved,
@@ -4411,23 +4478,19 @@ def slug_check(
                     "path": f.path,
                     "line": f.line,
                     "id": f.item_id,
-                    "text_sha256": hashlib.sha256(
-                        f.text.encode("utf-8", "surrogateescape")
-                    ).hexdigest(),
-                    "reason": reason_by_key[(f.path, f.line, f.item_id)],
+                    "diff_sha256": diff_sha256,
+                    "text_sha256": _text_sha256(f.text),
+                    "reason": reason,
                 }
-            )
-        overrides_path = (
-            paths["data_dir"] / "slug_overrides.jsonl"
-            if paths["data_dir"] is not None
-            else work_tracker_storage.slug_overrides_file()
+                for f, reason in explicit.values()
+            ],
+            overrides_path,
         )
-        _append_override_rows(record_rows, overrides_path)
 
     return SlugCheckResult(
         findings=tuple(findings),
-        overridden=tuple(overridden),
-        override_reasons=tuple(override_reasons),
+        overridden=tuple(applied),
+        override_reasons=tuple(applied[f] for f in applied),
         diff_sha256=diff_sha256,
     )
 

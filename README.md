@@ -109,8 +109,10 @@ stay stale — run `./install.sh --profile=work --harness=all` yourself).
 `install.sh` also points git's *global* `core.hooksPath` at the `githooks-global/` directory (personal profile only),
 whose `pre-commit` runs the same no-commit-on-main guard plus a `work_tracker.py slug-check` scan: any staged added
 line containing a backlog-store slug refuses the commit, so a direct `git commit` made outside `land` is still
-checked. The hook never prompts, and fails closed on a missing or unreadable backlog store. Its bypass is git's own
-`git commit --no-verify`, which skips these checks entirely — use it only when you know the commit is clean.
+checked. The hook never prompts, and fails closed on a missing or unreadable backlog store. For a genuine false
+positive, stage the intended content and record a per-finding override with a reason:
+`python3 ~/.agent-toolkit/scripts/work_tracker.py slug-check --repo <repo> --allow <file>:<line>:<id> <reason>`.
+The next run honours that override only for the exact same staged changes and finding (repo, path, line, id and text); re-staging anything means recording it again, and unoverridden findings still refuse. Never use `git commit --no-verify` for a slug-check refusal.
 
 ## Personal instructions
 

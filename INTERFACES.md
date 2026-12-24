@@ -982,7 +982,7 @@ gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`
   - `render_one(skill: str, harness: str, template_text: str, params: dict) -> str` — Render one (skill, harness) pair's complete file.
   - `render_all(repo_root: Path, skill_params: dict[str, dict[str, dict]]) -> dict[str, str]` — Render every (skill, harness) pair, keyed by its repo-relative output path.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
-- Tested by: `test/test_gen_skills.py`, `test/test_generator_failure_cli.py`, `test/test_harness_spec.py`
+- Tested by: `test/test_gen_skills.py`, `test/test_generator_failure_cli.py`, `test/test_harness_spec.py`, `test/test_slug_check_hook.py`
 
 ### `agent-scripts/gen_skills_params.py`
 
@@ -1121,7 +1121,7 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `render(harness: str | None, verdict: Verdict) -> tuple[str, int]` — Shape a verdict into the harness's own reply.
   - `build_parser() -> argparse.ArgumentParser`
   - `run(argv: list[str] | None = None) -> int` — :func:`main`, failing closed in a worker session: an error or the worker deadline denies the call there.
-- Tested by: `test/test_guard_rails.py`, `test/test_guard_rails_agy_bash.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_fast_path.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_migration_lock_adoption.py`, `test/test_worker_policy.py`
+- Tested by: `test/test_guard_rails.py`, `test/test_guard_rails_agy_bash.py`, `test/test_guard_rails_claim.py`, `test/test_guard_rails_copilot_apply_patch.py`, `test/test_guard_rails_copilot_bash.py`, `test/test_guard_rails_fast_path.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_guard_rails_question_answers.py`, `test/test_guard_rails_stale_base.py`, `test/test_guard_rails_topology.py`, `test/test_migration_lock_adoption.py`, `test/test_slug_check_hook.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/guard_rails_report.py`
 

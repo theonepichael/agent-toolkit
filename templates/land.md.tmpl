@@ -24,17 +24,13 @@ blocks approval. Exit 1 prints `<file>:<line>: <id>` findings and the
 commit is refused: fix the diff, or — only for a genuine non-slug string —
 re-run with `--allow <file>:<line>:<id> <reason>` (one per finding; the
 reason is recorded), and surface each override with its reason in the
-approval prompt. Exit 2 (store, git, or parse errors) also blocks
-approval — never treat an error as clean. The check must be the last thing
+approval prompt (exit 0 too, for `overridden:` rows). Exit 2 (store, git, or parse
+errors) also blocks approval — never treat an error as clean. The check must be the last thing
 run before `git commit`: if anything is staged after it, re-run it.
-If a `--allow` override was applied and the subsequent `git commit` is then
-refused by a pre-commit hook that re-runs slug-check without per-finding
-overrides (the `githooks-global` hook), commit with `git commit --no-verify`
-— the override is already recorded by this gate's `--allow` run. `--no-verify`
-also skips the repo's other pre-commit checks (generated-doc staleness, the
-seed guard), so only use it after confirming those are satisfied, and surface
-the override and the bypass in the approval prompt. Do not use `--no-verify`
-when no hook refuses the commit.
+The `githooks-global` pre-commit hook re-runs slug-check and honours recorded
+`--allow` overrides for the same staged changes, so a commit needs no bypass;
+if it still refuses, a finding is unoverridden or staged content changed —
+fix it or `--allow` it again. Never use `--no-verify` after a refusal — guard_rails denies it on protected branches.
 
 The proposed commit is the staged tree: review `git status` and
 `git diff --cached` (`--stat` first when it runs past ~50 lines), not only

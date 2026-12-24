@@ -4298,6 +4298,9 @@ def cmd_slug_check(args: argparse.Namespace) -> None:
     <path>:<line>:<id> <reason>`` overrides exactly one finding present in
     this run's scan (recorded to the ``slug_overrides.jsonl`` sidecar
     fail-closed); there is no blanket bypass and no persistent allowlist.
+    A later run honours a recorded row only for the same staged diff
+    (``diff_sha256``) and the same repo/path/line/id/text; re-staging means
+    recording the override again.
     Exit codes are the gate contract: ``0`` clean or all findings
     overridden, ``1`` un-overridden findings remain (the commit is refused),
     ``2`` any error (store, git, parse, or record failure — never readable

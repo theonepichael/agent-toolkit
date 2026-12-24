@@ -345,6 +345,114 @@ class OverrideTestCase(SlugCheckFixture):
         )
         self.assertEqual(code, 2)
 
+    def test_recorded_override_honoured_on_later_run(self):
+        self.write_items("atk-a1", "atk-b2")
+        self.stage("both.md", "x atk-a1 y atk-b2\n")
+        code, _, _ = self.slug_check(
+            "--allow", "both.md:1:atk-a1", "false positive"
+        )
+        self.assertEqual(code, 1)
+        code, out, _ = self.slug_check()
+        self.assertEqual(code, 1)
+        self.assertIn("overridden: both.md:1:atk-a1", out)
+        self.assertIn('reason="false positive"', out)
+        self.assertIn("both.md:1: atk-b2", out)
+        # A second recorded override makes the whole run exit 0; a later run
+        # without --allow still reports both recorded overrides.
+        code, _, _ = self.slug_check("--allow", "both.md:1:atk-b2", "also")
+        self.assertEqual(code, 0)
+        code, out, _ = self.slug_check()
+        self.assertEqual(code, 0)
+        self.assertIn("overridden: both.md:1:atk-a1", out)
+        self.assertIn("overridden: both.md:1:atk-b2", out)
+        # Refreshing an already-recorded finding updates its reason without
+        # emitting a duplicate override line.
+        code, out, _ = self.slug_check("--allow", "both.md:1:atk-b2", "newer")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("overridden: both.md:1:atk-b2"), 1)
+        self.assertIn('reason="newer"', out)
+
+    def test_recorded_override_stale_when_line_text_changes(self):
+        self.write_items("atk-stale")
+        self.stage("s.md", "mentions atk-stale here\n")
+        code, _, _ = self.slug_check("--allow", "s.md:1:atk-stale", "why")
+        self.assertEqual(code, 0)
+        code, _, _ = self.slug_check()
+        self.assertEqual(code, 0)
+        self.stage("s.md", "changed wording atk-stale here\n")
+        code, out, _ = self.slug_check()
+        self.assertEqual(code, 1)
+        self.assertIn("s.md:1: atk-stale", out)
+
+    def test_recorded_override_bound_to_staged_diff(self):
+        self.write_items("atk-bind")
+        self.stage("bind.md", "mentions atk-bind\n")
+        self.assertEqual(
+            self.slug_check("--allow", "bind.md:1:atk-bind", "why")[0], 0
+        )
+        self.stage("other.txt", "unrelated\n")
+        code, out, _ = self.slug_check()
+        self.assertEqual(code, 1)
+        self.assertIn("bind.md:1: atk-bind", out)
+
+    def test_legacy_override_without_diff_hash_is_ignored(self):
+        self.write_items("atk-legacy")
+        self.stage("l.md", "mentions atk-legacy\n")
+        self.slug_check("--allow", "l.md:1:atk-legacy", "why")
+        row = {
+            k: v for k, v in self.override_rows()[0].items() if k != "diff_sha256"
+        }
+        self.overrides_file.write_text(json.dumps(row) + "\n")
+        code, out, _ = self.slug_check()
+        self.assertEqual(code, 1)
+        self.assertIn("l.md:1: atk-legacy", out)
+
+    def test_malformed_recorded_override_fails_closed_with_line(self):
+        self.write_items("atk-bad")
+        self.stage("b.md", "mentions atk-bad\n")
+        self.overrides_file.write_text(
+            json.dumps(
+                {
+                    "repo": str(self.repo),
+                    "path": "b.md",
+                    "line": 1,
+                    "id": "atk-bad",
+                    "text_sha256": "0" * 64,
+                    "reason": "   ",
+                }
+            )
+            + "\n"
+        )
+        code, _, err = self.slug_check()
+        self.assertEqual(code, 2)
+        self.assertIn(":1", err)
+        self.assertIn("reason", err)
+
+    def test_failed_override_write_leaves_no_recorded_row(self):
+        self.write_items("atk-fs")
+        self.stage("f.md", "mentions atk-fs\n")
+        with patch("os.fsync", side_effect=OSError("disk error")):
+            code, _, _ = self.slug_check("--allow", "f.md:1:atk-fs", "why")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.override_rows(), [])
+        code, _, _ = self.slug_check()
+        self.assertEqual(code, 1)
+
+    def test_recorded_override_scoped_to_repo(self):
+        self.write_items("atk-repo")
+        self.stage("r.md", "mentions atk-repo\n")
+        code, _, _ = self.slug_check("--allow", "r.md:1:atk-repo", "why")
+        self.assertEqual(code, 0)
+        other = Path(self.tmpdir) / "repo2"
+        other.mkdir()
+        for args in (("init", "-q"), ("config", "user.email", "t@t"), ("config", "user.name", "t")):
+            subprocess.run(["git", "-C", str(other), *args], check=True)
+        (other / "r.md").write_text("mentions atk-repo\n")
+        subprocess.run(["git", "-C", str(other), "add", "r.md"], check=True)
+        code, out, _ = self.run_main("slug-check", "--repo", str(other))
+        self.assertEqual(code, 1)
+        self.assertIn("r.md:1: atk-repo", out)
+
 
 @pytest.mark.allow_real_subprocess
 class StoreGuardTestCase(SlugCheckFixture):

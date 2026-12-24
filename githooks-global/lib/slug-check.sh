@@ -3,9 +3,8 @@
 # shelling out to the same work_tracker.py slug-check gate the land skill runs
 # at its commit gate. Fails closed on any nonzero exit: exit 1 (un-overridden
 # findings) and exit 2 (store/git/parse error -- including a missing store)
-# both refuse the commit; only exit 0 (clean) lets it pass. There is no
-# interactive override here (the land gate's --allow flow stays there); the
-# hook-side escape is git's own `git commit --no-verify`.
+# both refuse the commit; only exit 0 (clean or fully overridden) lets it pass.
+# Genuine false positives use `slug-check --allow` (recorded per finding).
 
 refuse_slug_leak() {
     # This lib lives at <repo>/githooks-global/lib/slug-check.sh, so the
@@ -33,7 +32,11 @@ refuse_slug_leak() {
         return 0
     fi
     echo "$output" >&2
-    echo "pre-commit: slug-check refused this commit (see findings above)." >&2
-    echo "pre-commit: bypass only via git commit --no-verify." >&2
+    if [ "$status" -eq 1 ]; then
+        echo "pre-commit: slug-check refused this commit (see findings above)." >&2
+        echo "pre-commit: for a genuine false positive, stage the intended content, then record a per-finding override and commit again (other findings still refuse):" >&2
+        printf "pre-commit:   python3 %q slug-check --repo %q --allow '<path>:<line>:<id>' \"<reason>\"\n" \
+            "$work_tracker" "$commit_repo" >&2
+    fi
     return "$status"
 }
