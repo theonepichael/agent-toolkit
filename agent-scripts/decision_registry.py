@@ -91,8 +91,6 @@ Requires Python 3.12+.
 """
 
 import json
-import os
-import stat
 import sys
 from collections import Counter
 from contextlib import ExitStack
@@ -122,16 +120,6 @@ REGISTRY_DIRNAME = "decision_registry"
 LEGACY_DIRNAME = "vitals"
 
 
-def _entry_kind(path: Path) -> str:
-    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
-    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
-    try:
-        mode = os.lstat(path).st_mode
-    except FileNotFoundError:
-        return "absent"
-    return "dir" if stat.S_ISDIR(mode) else "other"
-
-
 def _registry_dir_or_exit(data_dir: Path) -> Path:
     """The registry directory under ``data_dir``, or raise FailureExit if unusable.
 
@@ -144,8 +132,8 @@ def _registry_dir_or_exit(data_dir: Path) -> Path:
     new = data_dir / REGISTRY_DIRNAME
     old = data_dir / LEGACY_DIRNAME
     try:
-        new_kind = _entry_kind(new)
-        old_kind = _entry_kind(old)
+        new_kind = cli_common.entry_kind(new)
+        old_kind = cli_common.entry_kind(old)
     except OSError as exc:
         _fail(f"could not inspect {data_dir}: {exc}", RegistryState.REGISTRY_PATH)
     problem: str | None = None

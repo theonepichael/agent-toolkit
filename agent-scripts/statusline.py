@@ -263,7 +263,7 @@ def _sidecar_payload(payload: object, now: float) -> dict[str, float] | None:
     return {"used_percentage": pct, "resets_at": resets_at, "saved_at": now}
 
 
-def _sidecar_path() -> Path:
+def claude_sidecar_path() -> Path:
     """The claude quota sidecar path: ``$XDG_CACHE_HOME`` or ``~/.cache``."""
     cache = os.environ.get("XDG_CACHE_HOME")
     base = (
@@ -277,7 +277,7 @@ def _write_sidecar(record: dict[str, float]) -> None:
     output or exit code. A cache, not durable state: a torn or malformed
     read degrades to ``"unknown"`` in quota_status, so no fsync is needed."""
     try:
-        path = _sidecar_path()
+        path = claude_sidecar_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(record), encoding="utf-8")
     except Exception:  # noqa: BLE001 — a cache write must never fail the line

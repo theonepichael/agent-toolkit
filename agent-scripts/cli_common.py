@@ -17,6 +17,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -270,40 +271,6 @@ def load_pi_model_catalogue(
             code="model_catalogue_unrecognised",
         )
     return ModelCatalogue(entries=frozenset(entries), thinking_levels=thinking_levels)
-
-
-def resolve_pi_provider(*, home: Path | None = None) -> str:
-    """Resolve pi's launch provider from its settings, fail loudly on drift."""
-    path = (home or Path.home()) / ".pi" / "agent" / "settings.json"
-    try:
-        settings = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ModelCatalogueError(
-            f"pi settings are missing: {path}",
-            code="model_catalogue_missing",
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise ModelCatalogueError(
-            f"pi settings are invalid JSON: {path}: {exc}",
-            code="model_catalogue_unrecognised",
-        ) from exc
-    except OSError as exc:
-        raise ModelCatalogueError(
-            f"could not read pi settings {path}: {exc}",
-            code="model_catalogue_unreadable",
-        ) from exc
-    if not isinstance(settings, dict):
-        raise ModelCatalogueError(
-            f"pi settings have unrecognised shape: {path}",
-            code="model_catalogue_unrecognised",
-        )
-    provider = settings.get("defaultProvider")
-    if not isinstance(provider, str) or not provider.strip():
-        raise ModelCatalogueError(
-            f"pi settings have no defaultProvider: {path}",
-            code="model_catalogue_unrecognised",
-        )
-    return provider.strip()
 
 
 _COPILOT_ACP_INITIALIZE_ID = 1
@@ -1437,6 +1404,31 @@ def parse_raw_numstat(
         else:
             raise ValueError(f"invalid numstat counts for {path!r}")
     return entries, additions
+
+
+def entry_kind(path: Path) -> str:
+    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
+    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return "absent"
+    return "dir" if stat.S_ISDIR(mode) else "other"
+
+
+def find_powershell() -> str | None:
+    """Locate powershell.exe or pwsh.exe on PATH or the WSL mounts, else None."""
+    candidates = [
+        shutil.which("powershell.exe"),
+        shutil.which("pwsh.exe"),
+        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
+        "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
+    ]
+    for candidate in candidates:
+        if candidate and os.path.exists(candidate):
+            return candidate
+    return None
 
 
 def state_dir() -> Path:

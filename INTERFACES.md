@@ -442,7 +442,6 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `parse_agy_model_catalogue(output: str) -> ModelCatalogue` — Parse agy's ``id<TAB>Display Name`` model listing.
   - `load_agy_model_catalogue(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout: int = 60) -> ModelCatalogue` — Read agy's model catalogue, raising instead of silently passing.
   - `load_pi_model_catalogue(*, home: Path | None = None, provider: str | None = None) -> ModelCatalogue` — Read pi's structured models-store.json for one or all providers.
-  - `resolve_pi_provider(*, home: Path | None = None) -> str` — Resolve pi's launch provider from its settings, fail loudly on drift.
   - `load_copilot_model_catalogue(*, run_acp: Callable[[float], object] | None = None, timeout: int = 60) -> ModelCatalogue` — Read Copilot's session model list over its ACP server, failing loudly.
   - `parse_copilot_acp_models(result: object) -> ModelCatalogue` — Extract Copilot's model list from a validated ``session/new`` result.
   - `copilot_acp_requests(workdir: str) -> list[dict[str, object]]` — The two ACP requests the model list needs, in order.
@@ -468,6 +467,8 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `run_git(args: Sequence[str], *, cwd: Path | str | None = None, timeout: float = GIT_DEFAULT_TIMEOUT_SECONDS, text: bool = True, env: Mapping[str, str] | None = None) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes] | None` — Run ``git <args>`` under a timeout and return the finished process.
   - `staged_git_diff(cwd: Path | str, *, base: str | None = None) -> bytes | None` — Read one combined raw and numstat snapshot of the staged index.
   - `parse_raw_numstat(output: bytes) -> tuple[list[tuple[str, str, str, str, str, str]], dict[str, int | None]]` — Read Git's NUL-delimited raw records and additions (None for binary).
+  - `entry_kind(path: Path) -> str` — ``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one ``lstat``, so a symlink, dangling or not, is ``"other"``.
+  - `find_powershell() -> str | None` — Locate powershell.exe or pwsh.exe on PATH or the WSL mounts, else None.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
@@ -1416,7 +1417,6 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]` — Tabs out of a `herdr tab list` envelope; [] on anything unexpected.
   - `live_tab_ids_with_label(label: str) -> list[str]` — Ids of every live tab carrying exactly ``label``.
   - `parse_agent_names(listing: dict[str, object]) -> list[str]` — Agent names out of a `herdr agent list` envelope; [] on anything unexpected.
-  - `parse_agent_status(listing: dict[str, object], name: str) -> str | None` — Agent status for ``name`` out of a `herdr agent list` envelope; None if absent.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
   - `agy_brain_dir() -> Path` — Where the Antigravity CLI keeps one directory per conversation.
   - `run_watch_state_path(run: str) -> Path` — The one fixed watch-state file for ``run``.
@@ -1689,10 +1689,10 @@ outlook_calendar.py — CLI tool and agent interface for Windows Outlook Calenda
   - `get --id <ID> [--json]` — Get appointment details by EntryID
     - `--id` — Outlook EntryID (required)
     - `--json` — Output JSON
+- Depends on: `cli_common.py`
 - Exceptions:
   - `class OutlookCalendarError(Exception)` — Raised when Outlook Calendar COM automation or PowerShell execution fails.
 - Public functions:
-  - `find_powershell() -> str` — Locate powershell.exe or pwsh.exe on the system.
   - `run_powershell_script(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> str` — Execute a PowerShell script block and return its raw stdout string.
   - `run_powershell_json(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> dict[str, object]` — Execute a PowerShell script and parse the returned JSON payload.
   - `get_calendar_events_range(start_date: date | None = None, end_date: date | None = None, limit: int = 50, runner: Callable[[str], str] | None = None) -> list[dict[str, object]]` — Query Outlook calendar appointments within a bounded date range.
@@ -1727,10 +1727,10 @@ outlook_email.py — CLI tool and agent interface for Windows Outlook via PowerS
     - `--since` — Filter since date (YYYY-MM-DD)
     - `--limit` — Max results (default: 30)
     - `--json` — Output JSON
+- Depends on: `cli_common.py`
 - Exceptions:
   - `class OutlookError(Exception)` — Raised when Outlook COM automation or PowerShell execution fails.
 - Public functions:
-  - `find_powershell() -> str` — Locate powershell.exe or pwsh.exe on the system.
   - `run_powershell_script(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> str` — Execute a PowerShell script block and return its raw stdout string.
   - `run_powershell_json(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> dict[str, object]` — Execute a PowerShell script and parse the returned JSON payload.
   - `search_emails(query: str | None = None, sender: str | None = None, since: date | None = None, folder: int = 6, limit: int = 20, runner: Callable[[str], str] | None = None) -> list[dict[str, object]]` — Search Outlook emails in the specified folder matching criteria.
@@ -1766,10 +1766,9 @@ quota_status.py — report every harness's account quota as one JSON shape.
 - Installed at: `~/.agent-toolkit/scripts/quota_status.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI (`argparse`): Report every harness's account quota as one JSON shape.
-- Environment: `XDG_CACHE_HOME`
 - Explicit exit codes: `2`
 - Failure states: `agy-format-changed`, `codex-format-changed`, `interrupted`, `unclassified`, `usage`
-- Depends on: `cli_common.py`, `failure_contract.py`
+- Depends on: `cli_common.py`, `failure_contract.py`, `statusline.py`
 - Exceptions:
   - `class QuotaFormatError(Exception)` — A vendor quota source answered with a shape the adapter cannot map.
 - Public classes:
@@ -2027,6 +2026,8 @@ Claude Code status line: render the model name and a color-coded context window 
 - CLI: none (library module).
 - Environment: `AGENT_TOOLKIT_STATUSLINE_NOW`, `XDG_CACHE_HOME`
 - Explicit exit codes: `0`
+- Public functions:
+  - `claude_sidecar_path() -> Path` — The claude quota sidecar path: ``$XDG_CACHE_HOME`` or ``~/.cache``.
 - Tested by: `test/test_statusline.py`
 
 ### `agent-scripts/ticket_artifacts.py`

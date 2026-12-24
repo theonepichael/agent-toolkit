@@ -61,6 +61,7 @@ from typing import NoReturn
 
 import cli_common
 import failure_contract
+import statusline
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
@@ -573,14 +574,6 @@ def codex_account_at_limit(
 # ── claude adapter (statusline sidecar) ─────────────────────────────────
 
 
-def _claude_sidecar_path() -> Path:
-    cache = os.environ.get("XDG_CACHE_HOME")
-    base = (
-        Path(cache) if cache and Path(cache).is_absolute() else Path.home() / ".cache"
-    )
-    return base / "agent-toolkit" / "claude-rate-limit.json"
-
-
 def _read_claude(
     *,
     now: float | None = None,
@@ -589,7 +582,7 @@ def _read_claude(
     """Return claude's quota bucket from the sidecar, None (unknown) when
     absent, unreadable, malformed, or stale."""
     current = now if now is not None else time.time()
-    sidecar = path or _claude_sidecar_path()
+    sidecar = path or statusline.claude_sidecar_path()
     try:
         text = sidecar.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError, ValueError):

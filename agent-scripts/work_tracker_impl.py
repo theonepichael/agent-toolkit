@@ -2079,14 +2079,6 @@ def _recap_cache_age_seconds(cache: dict[str, object]) -> float | None:
     return (datetime.now(UTC) - ts).total_seconds()
 
 
-def _format_age(seconds: float) -> str:
-    """Render an age in seconds as a short marker: ``"45m"`` or ``"3h"``."""
-    hours = seconds / 3600
-    if hours < 1:
-        return f"{max(1, int(seconds / 60))}m"
-    return f"{int(hours)}h"
-
-
 @contextmanager
 def _regen_lock(*, blocking: bool) -> Iterator[bool]:
     """Hold :func:`work_tracker_storage.recap_regen_lock_file`, yielding whether it was acquired.
@@ -2206,7 +2198,7 @@ def _recap_section_lines(color: bool, current_fingerprint: str) -> list[str] | N
     if age <= RECAP_TTL_SECONDS:
         marker = ""
     elif age <= RECAP_STALE_MAX_HOURS * 3600:
-        marker = f" (recap from {_format_age(age)} ago)"
+        marker = f" (recap from {work_tracker_formatting.format_age(age)} ago)"
     else:
         return None
 

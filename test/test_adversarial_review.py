@@ -8901,7 +8901,7 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         cases: list[tuple[str, object, dict[str, object]]] = [
             ("empty-diff", patch.object(ar.cli_common, "run_git", return_value=empty), diff),
             ("git-failed", patch.object(ar.cli_common, "run_git", return_value=None), diff),
-            ("run-state", patch.object(ar, "_entry_kind", return_value="other"), {}),
+            ("run-state", patch.object(ar.cli_common, "entry_kind", return_value="other"), {}),
             (
                 "round-cap",
                 patch.object(ar, "would_exceed_cap", return_value=True),

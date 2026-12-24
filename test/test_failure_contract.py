@@ -96,6 +96,15 @@ class RunCommandTests(unittest.TestCase):
                 return exc.code, err.getvalue().splitlines()
         return None, err.getvalue().splitlines()
 
+    def test_only_exit_codes_above_128_count_as_interrupted(self) -> None:
+        # git exits 128 on a fatal error; 128+N is death by signal N.
+        shared = failure_contract.SharedState
+        for code, state in ((128, shared.UNCLASSIFIED), (129, shared.INTERRUPTED)):
+            with self.subTest(code=code):
+                exit_code, lines = self._run(lambda code=code: sys.exit(code))
+                self.assertEqual(exit_code, code)
+                self.assertEqual(lines[-1], f"[advr] reason={state}")
+
     def test_clean_return_prints_nothing(self) -> None:
         called: list[bool] = []
         code, lines = self._run(lambda: called.append(True))

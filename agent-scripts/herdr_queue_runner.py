@@ -1124,19 +1124,6 @@ def parse_agent_names(listing: dict[str, object]) -> list[str]:
     ]
 
 
-def parse_agent_status(listing: dict[str, object], name: str) -> str | None:
-    """Agent status for ``name`` out of a `herdr agent list` envelope; None if absent."""
-    result = listing.get("result") if isinstance(listing, dict) else None
-    agents = result.get("agents") if isinstance(result, dict) else None
-    if not isinstance(agents, list):
-        return None
-    for a in agents:
-        if isinstance(a, dict) and a.get("name") == name:
-            status = a.get("agent_status")
-            return status if isinstance(status, str) else None
-    return None
-
-
 # ── foreman `watch` ─────────────────────────────────────────────────────────
 
 WATCH_ATTENTION_STATUSES = ("blocked", "done", "idle")

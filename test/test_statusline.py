@@ -568,7 +568,7 @@ class SidecarWriteTestCase(unittest.TestCase):
     def test_write_sidecar_writes_the_record(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             path = Path(td) / "nested" / "sidecar.json"
-            with patch.object(statusline, "_sidecar_path", return_value=path):
+            with patch.object(statusline, "claude_sidecar_path", return_value=path):
                 statusline._write_sidecar(
                     {"used_percentage": 42.0, "resets_at": 1.0, "saved_at": 1.0}
                 )

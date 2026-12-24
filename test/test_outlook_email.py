@@ -35,9 +35,11 @@ class TestOutlookEmailCLI(unittest.TestCase):
         with (
             patch("shutil.which", return_value=None),
             patch("os.path.exists", return_value=False),
+            patch.object(outlook_email.subprocess, "run") as run,
         ):
             with self.assertRaises(outlook_email.OutlookError):
-                outlook_email.find_powershell()
+                outlook_email.run_powershell_script("exit 0")
+        run.assert_not_called()
 
     def test_search_emails_parses_json(self) -> None:
         mock_output = {

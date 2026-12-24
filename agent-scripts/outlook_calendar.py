@@ -10,12 +10,12 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import os
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
+
+import cli_common
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
@@ -23,23 +23,6 @@ TOOLKIT_DATA = "none"
 
 class OutlookCalendarError(Exception):
     """Raised when Outlook Calendar COM automation or PowerShell execution fails."""
-
-
-def find_powershell() -> str:
-    """Locate powershell.exe or pwsh.exe on the system."""
-    candidates = [
-        shutil.which("powershell.exe"),
-        shutil.which("pwsh.exe"),
-        "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-        "/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe",
-        "/mnt/c/Program Files/PowerShell/7/pwsh.exe",
-    ]
-    for candidate in candidates:
-        if candidate and os.path.exists(candidate):
-            return candidate
-    raise OutlookCalendarError(
-        "powershell.exe not found on PATH or standard WSL mount paths"
-    )
 
 
 def _b64(text: str) -> str:
@@ -56,7 +39,11 @@ def run_powershell_script(
     if runner is not None:
         return runner(script)
 
-    ps_bin = find_powershell()
+    ps_bin = cli_common.find_powershell()
+    if ps_bin is None:
+        raise OutlookCalendarError(
+            "powershell.exe not found on PATH or standard WSL mount paths"
+        )
     cmd = [
         ps_bin,
         "-NoProfile",

@@ -1820,16 +1820,6 @@ _ROUND_CAP_MESSAGE = (
 )
 
 
-def _entry_kind(path: Path) -> str:
-    """``"absent"``, ``"dir"`` (a real directory) or ``"other"``, from one
-    ``lstat``, so a symlink, dangling or not, is ``"other"``."""
-    try:
-        mode = os.lstat(path).st_mode
-    except FileNotFoundError:
-        return "absent"
-    return "dir" if stat.S_ISDIR(mode) else "other"
-
-
 def _runs_dir() -> Path:
     """The per-run critique-counter directory, under the shared data dir.
 
@@ -1851,8 +1841,8 @@ def _runs_dir() -> Path:
     new = data_dir / _RUNS_DIR_NAME
     old = data_dir / _LEGACY_RUNS_DIR_NAME
     try:
-        new_kind = _entry_kind(new)
-        old_kind = _entry_kind(old)
+        new_kind = cli_common.entry_kind(new)
+        old_kind = cli_common.entry_kind(old)
     except OSError as exc:
         die(f"could not inspect {data_dir}: {exc}", outcome=ReviewOutcome.RUN_STATE)
     if old_kind == "absent":
