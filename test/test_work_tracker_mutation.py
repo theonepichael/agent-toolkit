@@ -422,6 +422,9 @@ class MutationCliCharacterizationTestCase(MutationFixture):
         self._assert_compact(
             line, "approve", "item-one", "done", rev, detail="Summary of item-one"
         )
+        self.assertEqual(
+            [event["cmd"] for event in self.journal_lines()], ["review", "approve"]
+        )
 
         # hash drift refusal: mutate content after review, approve must refuse
         self.write_items([make_item("item-two", status="in-progress")])
