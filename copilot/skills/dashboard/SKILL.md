@@ -19,7 +19,7 @@ Otherwise, run:
 WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render
 ```
 
-Display stdout is already presented to the user by the tool runner — do not copy the ASCII dashboard into the assistant response, do not narrate, do not reformat. `WORK_TRACKER_AGENT=1` suppresses the agent-only `item-map:` line at the source, so stdout is just the dashboard; there's nothing to filter.
+Display stdout verbatim — do not narrate, do not reformat. `WORK_TRACKER_AGENT=1` suppresses the agent-only `item-map:` line at the source, so stdout is just the dashboard; there's nothing to filter.
 
 If a natural-language reference ("mark 3 done", "work on 2") needs resolving into a slug, that needs the item-map — run a *separate* `render` **without** `WORK_TRACKER_AGENT` for that (the shared instructions file's Backlog section already requires this fresh, non-quiet render immediately before any numeric `--if-rev` mutation, to guard against staleness). That call's output is for your own resolution use only — never quote it to the user, same as before this env var existed.
 

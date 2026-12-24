@@ -86,7 +86,9 @@ name: dashboard
 description: "surfaces backlog and pending items as a dashboard. use when the user says 'dashboard', 'what's pending', 'show backlog', 'where we at', 'what am i working on', 'open items', or any variant of checking current work status. Renamed from /status to avoid colliding with Claude Code's built-in /status. (session start is covered by a sessionStart hook — do not run this again unprompted.)"
 allowed-tools: shell
 ---""",
-        "DASHBOARD_RENDER_DISPLAY": _DASHBOARD_RENDER_DISPLAY_QUIET,
+        # Copilot folds a tool call's output into one line (seen on 1.0.128), so
+        # the reply has to carry the dashboard.
+        "DASHBOARD_RENDER_DISPLAY": _DASHBOARD_RENDER_DISPLAY_VERBATIM,
     },
     "opencode": {
         "FRONTMATTER": """\
