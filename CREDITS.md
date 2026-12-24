@@ -52,6 +52,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## unclebob/mutator
+
+- `foreman_land.py mutants --generate` — the idea of generating mutants from the staged changed lines comes from [unclebob/mutator](https://github.com/unclebob/mutator). No code was copied.
+
 ## pstack's verification skill
 
 - `make-verify-skill` — from pstack's `create-verification-skill`

@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -803,6 +804,169 @@ def test_mutants_cli_dirty_worktree_footer(
     ]
     assert footer == expected_footer
     assert lines[-2:] == expected_footer
+
+
+def _flips(source: str, lines: set[int]) -> list[tuple[int, str, str]]:
+    """``(line, old, new)`` per generated mutant, checking each still compiles."""
+    data = source.encode()
+    found = []
+    for m in foreman_land.generate_mutants(source, lines):
+        compile(data[: m.start] + m.new.encode() + data[m.end :], "mutant", "exec")
+        found.append((m.line, data[m.start : m.end].decode(), m.new))
+    return found
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("a == b", "a != b"),
+        ("a < b", "a <= b"),
+        ("a > b", "a >= b"),
+        ("a is b", "a is not b"),
+        ("a in b", "a not in b"),
+        ("a and b", "a or b"),
+        ("True", "False"),
+        ("0", "1"),
+    ],
+)
+def test_generated_mutants_flip_each_operator_both_ways(old: str, new: str) -> None:
+    assert _flips(f"x = {old}\n", {1}) == [(1, old, new)]
+    assert _flips(f"x = {new}\n", {1}) == [(1, new, old)]
+
+
+def test_generated_mutants_come_only_from_code_on_the_given_lines() -> None:
+    source = (
+        '"""doc: a == b and True"""\n'
+        "# comment: 0 or False\n"
+        "\u00e9 = 'True == 0'; x = a < b < c  # and True\n"
+        "for q in w: n = 2\n"
+        "y = a not \\\n  in b\n"
+        "z = True\n"
+    )
+    assert _flips(source, {1, 2, 3, 4, 5, 6}) == [
+        (3, "a < b < c", "a <= b < c"),
+        (3, "a < b < c", "a < b <= c"),
+        (5, "a not \\\n  in b", "a in b"),
+    ]
+    assert _flips("x = a and b and c\n", {1}) == [
+        (1, "a and b and c", "a or (b and c)"),
+        (1, "a and b and c", "a and b or c"),
+    ]
+    assert _flips("x = (a\n    < b)\n", {2}) == [(1, "a\n    < b", "a <= b")]
+
+
+def _generate(worktree: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    argv = ["mutants", "--generate", "--worktree", str(worktree)]
+    argv += ["--tests", "test_sample.py", "--runner", "pytest"]
+    monkeypatch.setattr(sys, "argv", ["foreman_land.py", *argv])
+    foreman_land.main()
+
+
+def _stage_generated(worktree: Path) -> None:
+    """Stage three flips over two source files and one in a test file."""
+    python = worktree / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
+    for name, text in {
+        "mod.py": "def value():\n    return 1\n\nUNTESTED = 1 > 2\n",
+        "other.py": "FLAG = True\n",
+        "test_other.py": "FLAG = True\n",
+    }.items():
+        (worktree / name).write_text(text)
+    subprocess.run(["git", "-C", str(worktree), "add", "*.py"], check=True)
+    (worktree / "mod.py").write_text("unstaged = True\n")
+
+
+@pytest.mark.allow_real_subprocess  # git and pytest in a temp repo only
+def test_generate_reports_survivors_and_exits_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    subprocess.run(["git", "-C", str(worktree), "rm", "-q", "--cached", "mod.py"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-qm", "drop"], check=True)
+    _stage_generated(worktree)
+    monkeypatch.setattr(foreman_land, "_GENERATED_LIMIT", 3)
+    _generate(worktree, monkeypatch)
+    *survivors, total = capsys.readouterr().out.splitlines()
+    assert [line.split(": ", 1)[1] for line in survivors] == [
+        "other.py:1: True -> False",
+        "mod.py:4: 1 > 2 -> 1 >= 2",
+    ]
+    assert re.findall(r"\d+", total) == ["3", "1", "1"]
+    parser = foreman_land.build_parser()
+    base = ["mutants", "--worktree", "w", "--tests", "t.py"]
+    assert parser.parse_args([*base, "--generate"]).generate is True
+    for extra in ([], ["--generate", "--mutant", "a", "b", "c"]):
+        with pytest.raises(SystemExit):
+            parser.parse_args([*base, *extra])
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+@pytest.mark.parametrize(("finished", "ran"), [(0, 0), (2, 1)])
+def test_generate_stops_at_the_time_limit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    finished: int,
+    ran: int,
+) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _stage_generated(worktree)
+    passed = ET.fromstring("<testsuite><testcase/></testsuite>")
+    limits: list[float] = []
+
+    def fake_run_pytest(python, copy, tests, junit, timeout):
+        limits.append(timeout)
+        clock[0] += 50
+        return (0, passed) if len(limits) <= finished else (-1, None)
+
+    clock = [0.0]
+    monkeypatch.setattr(foreman_land.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(foreman_land, "_run_pytest", fake_run_pytest)
+    _generate(worktree, monkeypatch)
+    total = capsys.readouterr().out.splitlines()[-1]
+    assert re.findall(r"\d+", total) == [str(ran), "0", str(3 - ran)]
+    assert limits == [120 - 50 * index for index in range(len(limits))]
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+def test_staged_mutants_exclude_selected_test_and_skip_unhunked(
+    tmp_path: Path,
+) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _stage_generated(worktree)
+    (worktree / "checks.py").write_text("CHECK = 1 == 2\n")
+    subprocess.run(["git", "-C", str(worktree), "add", "checks.py"], check=True)
+    found = foreman_land._staged_mutants(worktree, ["./checks.py"])
+    assert {name for name, _source, _mutant in found} == {"mod.py", "other.py"}
+    _commit_files(worktree, {"bad.py": "def broken(:\n"})
+    (worktree / "bad.py").chmod(0o755)
+    subprocess.run(["git", "-C", str(worktree), "add", "bad.py"], check=True)
+    assert foreman_land._staged_mutants(worktree, []) == []
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+def test_generate_with_no_candidates_exits_zero_without_runner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _generate(worktree, monkeypatch)
+    assert "0 run, 0 caught, 0 skipped" in capsys.readouterr().out
+
+
+def test_run_pytest_signal_return_is_error_not_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        foreman_land.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args, -1, "", ""),
+    )
+    code, root = foreman_land._run_pytest(
+        tmp_path / "python", tmp_path, ["t.py"], tmp_path / "j.xml", 5.0
+    )
+    assert (code, root) == (129, None)
 
 
 # ── guard tests ──────────────────────────────────────────────────────────────
@@ -1916,7 +2080,7 @@ def test_mutants_checkout_failure_stops(
             return subprocess.CompletedProcess(list(argv), 1, "", "checkout failed")
         return real_git(argv, cwd)
 
-    def forbidden(python, copy, tests, junit):
+    def forbidden(python, copy, tests, junit, timeout):
         raise AssertionError("baseline ran after a failed checkout")
 
     monkeypatch.setattr(foreman_land, "_git", fake_git)
@@ -2028,10 +2192,10 @@ def test_mutants_run_pytest_failures(
     real_run_pytest = foreman_land._run_pytest
     calls = {"n": 0}
 
-    def fake_run_pytest(python, copy, tests, junit):
+    def fake_run_pytest(python, copy, tests, junit, timeout):
         calls["n"] += 1
         if calls["n"] == 1:
-            return real_run_pytest(python, copy, tests, junit)
+            return real_run_pytest(python, copy, tests, junit, timeout)
         return mutant_result
 
     monkeypatch.setattr(foreman_land, "_run_pytest", fake_run_pytest)
@@ -2113,7 +2277,7 @@ def test_mutants_validates_all_paths_before_baseline(
     (drop the pre-baseline call) reaches the baseline hook."""
     _repo, worktree, _sha = _mutants_repo(tmp_path)
 
-    def forbidden(python, copy, tests, junit):
+    def forbidden(python, copy, tests, junit, timeout):
         raise AssertionError("baseline ran before mutant paths were validated")
 
     monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
@@ -2177,7 +2341,7 @@ def test_mutants_test_path_containment_before_baseline(
     Mutant (drop the tests loop) reaches the baseline hook."""
     _repo, worktree, _sha = _mutants_repo(tmp_path)
 
-    def forbidden(python, copy, tests, junit):
+    def forbidden(python, copy, tests, junit, timeout):
         raise AssertionError("baseline ran after an escaping --tests path")
 
     monkeypatch.setattr(foreman_land, "_run_pytest", forbidden)
@@ -2455,7 +2619,7 @@ def test_mutants_bun_links_nested_node_modules_every_trial(
     seen: list[bool] = []
 
     def fake_run(
-        executable: Path, copy: Path, tests: list[str], junit: Path
+        executable: Path, copy: Path, tests: list[str], junit: Path, timeout: float
     ) -> tuple[int, ET.Element | None]:
         seen.append((copy / "pi" / "node_modules" / "dep" / "marker.txt").is_file())
         mutated = "return 2" in (copy / "mod.py").read_text(encoding="utf-8")

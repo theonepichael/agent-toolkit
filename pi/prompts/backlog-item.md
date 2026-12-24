@@ -355,6 +355,11 @@ mutation, test and result into the commit-approval request. Rerun if review
 fixes or `shunt-artifacts` changes the staged index; the foreman still picks
 its own mutant at landing.
 
+Then run one generated pass: `python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --generate
+--worktree <worktree> --tests <file>`, with the same tests. It covers Python only
+and never fails on a survivor. Put its output in the commit-approval request as
+information, not as work to finish.
+
 ## 10. Review
 Load `/skill:review-diff` with this item's worktree path and its spec (the
 `-spec.md` path in `related_files`, when there is one) — every item that

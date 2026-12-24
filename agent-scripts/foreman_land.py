@@ -8,13 +8,17 @@ Usage:
     foreman_land.py mutants --worktree <path> --tests <file> \
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
         [--runner {pytest,bun}] [--staged]
+    foreman_land.py mutants --worktree <path> --tests <file> --generate
     foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
     foreman_land.py checks --worktree <path>
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
 worktree's repository; --staged snapshots the staged index instead of refusing
-a dirty worktree (it still needs committer identity); --quiet/-q, --verbose/-v.
+a dirty worktree (it still needs committer identity); --generate replaces
+--mutant: it flips comparisons, and/or, True/False and 0/1 on the lines the
+staged diff adds to Python files, at most 20 mutants in 120 seconds, and only
+reports what survived; --quiet/-q, --verbose/-v.
 ``size-check`` reads a JSON budget with ``base`` (full commit SHA),
 ``production_added`` and ``test_added`` (nonnegative limits), ``test_roots``
 (repository-relative directories), and optional ``no_new_test_files`` (boolean).
@@ -32,7 +36,8 @@ Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
 unreferenced objects in the worktree's repository, with no ref or index write.
-Exit codes: 0 success; 1 a surviving mutant (``mutants``, no footer); 2 a
+Exit codes: 0 success, or any finished ``--generate`` run; 1 a surviving
+``--mutant`` (no footer); 2 a
 classified failure with a failure-contract footer on stderr; 75 a
 migration-lock refusal — during evidence recording the refused write may
 follow the evidence command's execution, so an exit-75 evidence outcome
@@ -44,6 +49,7 @@ Requires Python 3.12+.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import json
@@ -59,6 +65,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from itertools import zip_longest
 from pathlib import Path
 from typing import NoReturn
 
@@ -80,6 +87,8 @@ TOOLKIT_DATA = "writer"
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _GIT_TIMEOUT = 30
 _MUTANT_TIMEOUT = 600.0
+_GENERATED_LIMIT = 20
+_GENERATED_SECONDS = 120.0
 _CHECK_TIMEOUT = 1800.0
 _CHECK_TAIL_LINES = 40
 _CHECKING_ENV = "FOREMAN_LAND_CHECKING"
@@ -890,7 +899,7 @@ def _read_junit(junit: Path) -> ET.Element | None:
 
 
 def _run_pytest(
-    python: Path, copy: Path, tests: list[str], junit: Path
+    python: Path, copy: Path, tests: list[str], junit: Path, timeout: float
 ) -> tuple[int, ET.Element | None]:
     try:
         proc = subprocess.run(
@@ -898,7 +907,7 @@ def _run_pytest(
             cwd=copy,
             capture_output=True,
             text=True,
-            timeout=_MUTANT_TIMEOUT,
+            timeout=timeout,
             env={
                 **os.environ,
                 "PYTHONDONTWRITEBYTECODE": "1",
@@ -907,11 +916,11 @@ def _run_pytest(
         )
     except subprocess.TimeoutExpired:
         return -1, None
-    return proc.returncode, _read_junit(junit)
+    return _exit_code(proc.returncode), _read_junit(junit)
 
 
 def _run_bun(
-    bun: Path, copy: Path, tests: list[str], junit: Path
+    bun: Path, copy: Path, tests: list[str], junit: Path, timeout: float
 ) -> tuple[int, ET.Element | None]:
     args = [test if test.startswith("./") else f"./{test}" for test in tests]
     try:
@@ -925,13 +934,13 @@ def _run_bun(
             ],
             cwd=copy,
             capture_output=True,
-            timeout=_MUTANT_TIMEOUT,
+            timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return -1, None
     except OSError as exc:
         _fail(f"bun could not be launched: {exc}", MutantState.RUNNER_MISSING)
-    return proc.returncode, _read_junit(junit)
+    return _exit_code(proc.returncode), _read_junit(junit)
 
 
 def _bun_reports_tests(root: ET.Element, tests: list[str]) -> bool:
@@ -972,6 +981,123 @@ def _staged_snapshot(worktree: Path) -> str:
     return _snapshot_oid(commit, "commit-tree")
 
 
+_FLIPS: dict[type[ast.AST], type[ast.AST]] = {
+    ast.Eq: ast.NotEq,
+    ast.Lt: ast.LtE,
+    ast.Gt: ast.GtE,
+    ast.Is: ast.IsNot,
+    ast.In: ast.NotIn,
+    ast.And: ast.Or,
+}
+_FLIPS |= {new: old for old, new in _FLIPS.items()}
+
+
+def _exit_code(code: int) -> int:
+    return 128 - code if code < 0 else code
+
+
+def _flipped(node: ast.AST) -> list[ast.AST]:
+    """Copies of ``node``, each with one operator or constant flipped."""
+    if isinstance(node, ast.BoolOp):
+        op = type(node.op)
+        inverse = _FLIPS[op]
+        values = node.values
+        return [
+            ast.BoolOp(
+                inverse(),
+                [
+                    ast.BoolOp(op(), values[: index + 1]) if index else values[0],
+                    ast.BoolOp(op(), values[index + 1 :])
+                    if index + 2 < len(values)
+                    else values[-1],
+                ],
+            )
+            for index in range(len(values) - 1)
+        ]
+    if isinstance(node, ast.Constant) and isinstance(node.value, bool):
+        return [ast.Constant(not node.value)]
+    if isinstance(node, ast.Constant) and type(node.value) is int and node.value < 2:
+        return [ast.Constant(1 - node.value)]
+    flips: list[ast.AST] = []
+    if isinstance(node, ast.Compare):
+        for index, op in enumerate(node.ops):
+            ops = [*node.ops]
+            ops[index] = _FLIPS[type(op)]()
+            flips.append(ast.Compare(node.left, ops, node.comparators))
+    return flips
+
+
+@dataclass(frozen=True)
+class GeneratedMutant:
+    """One flip, as the bytes ``start:end`` of a file and what replaces them."""
+
+    line: int
+    start: int
+    end: int
+    new: str
+
+
+def generate_mutants(source: str, lines: set[int]) -> list[GeneratedMutant]:
+    """Every flip in ``source`` that starts on one of ``lines``, in file order."""
+    starts = [0]  # by line number; ast counts columns in UTF-8 bytes
+    for text in source.encode().split(b"\n"):
+        starts.append(starts[-1] + len(text) + 1)
+    found = [
+        GeneratedMutant(
+            node.lineno,
+            starts[node.lineno - 1] + node.col_offset,
+            starts[node.end_lineno - 1] + node.end_col_offset,
+            ast.unparse(flip),
+        )
+        for node in ast.walk(ast.parse(source))
+        if getattr(node, "lineno", None) in lines
+        or getattr(node, "end_lineno", None) in lines
+        for flip in _flipped(node)
+    ]
+    return sorted(found, key=lambda mutant: mutant.start)
+
+
+def _staged_mutants(
+    worktree: Path, tests: list[str]
+) -> list[tuple[str, str, GeneratedMutant]]:
+    """``(file, staged text, mutant)`` for the staged diff, one file at a time in turn.
+
+    Test files are left out: a changed test says nothing about the source.
+    """
+
+    def git(*argv: str) -> str:
+        return _snapshot_oid(_git(argv, worktree), "could not read the staged diff")
+
+    names = git("diff", "--cached", "--name-only", "-z", "--diff-filter=d", "*.py")
+    test_paths = {Path(test).as_posix() for test in tests}
+    per_file: list[list[tuple[str, str, GeneratedMutant]]] = []
+    for name in filter(None, names.split("\0")):
+        if name in test_paths or Path(name).name.startswith("test_"):
+            continue
+        hunks = re.findall(
+            r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@",
+            git(
+                "diff",
+                "--cached",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "-U0",
+                "--",
+                name,
+            ),
+            re.MULTILINE,
+        )
+        lines = {
+            int(at) + step for at, count in hunks for step in range(int(count or 1))
+        }
+        if not lines:
+            continue
+        source = git("show", f":{name}")
+        per_file.append([(name, source, m) for m in generate_mutants(source, lines)])
+    return [m for turn in zip_longest(*per_file) for m in turn if m is not None]
+
+
 def mutants(
     *,
     worktree: Path,
@@ -981,8 +1107,16 @@ def mutants(
     runner: str | None = None,
     bun: Path | None = None,
     staged: bool = False,
+    deadline: float | None = None,
 ) -> list[tuple[str, bool, str]]:
-    """Run a mutation check; returns [(file, caught, reason), ...]."""
+    """Run a mutation check; returns [(file, caught, reason), ...].
+
+    With a ``deadline`` (``time.monotonic``), returns what finished before it.
+    """
+
+    def time_left() -> float:
+        return _MUTANT_TIMEOUT if deadline is None else deadline - time.monotonic()
+
     worktree_path = worktree.resolve()
     if not staged and not _worktree_clean(worktree_path):
         _fail("worktree is not clean", LandState.WORKTREE_DIRTY)
@@ -1085,7 +1219,13 @@ def mutants(
                     MutantState.SNAPSHOT_FAILED,
                 )
 
-        code, root = run_tests(executable, copy, tests, tmp / "baseline.xml")
+        baseline_xml = tmp / "baseline.xml"
+        baseline_left = time_left()
+        if baseline_left <= 0:
+            return []
+        code, root = run_tests(executable, copy, tests, baseline_xml, baseline_left)
+        if code == -1 and deadline is not None and baseline_left < _MUTANT_TIMEOUT:
+            return []
         counts = _junit_counts(root)
         if runner == "bun" and root is not None and not _bun_reports_tests(root, tests):
             _fail(
@@ -1098,6 +1238,8 @@ def mutants(
 
         results: list[tuple[str, bool, str]] = []
         for index, (file, old, new) in enumerate(mutants):
+            if deadline is not None and time_left() <= 0:
+                break
             if old == new:
                 results.append((file, False, "missing-target"))
                 continue
@@ -1114,8 +1256,13 @@ def mutants(
             junit = tmp / f"mutant-{index}.xml"
             junit.unlink(missing_ok=True)
             link_dependencies()
-            code, root = run_tests(executable, copy, tests, junit)
+            trial_left = time_left()
+            if trial_left <= 0:
+                break
+            code, root = run_tests(executable, copy, tests, junit, trial_left)
             if code == -1:
+                if deadline is not None and trial_left < _MUTANT_TIMEOUT:
+                    break
                 reset_copy()
                 _fail("a mutant run timed out", MutantState.MUTANT_TIMEOUT)
             if root is None:
@@ -1171,7 +1318,45 @@ def cmd_checks(args: argparse.Namespace) -> None:
     _run_landing_checks(Path(args.worktree))
 
 
+def _report_generated(args: argparse.Namespace) -> None:
+    """Run generated mutants and report survivors; never fails on one."""
+    deadline = time.monotonic() + _GENERATED_SECONDS
+    found = _staged_mutants(Path(args.worktree), args.tests)
+    if not found:
+        print("generated: 0 run, 0 caught, 0 skipped")
+        return
+    chosen = found[:_GENERATED_LIMIT]
+    changes: list[str] = []
+    triples: list[tuple[str, str, str]] = []
+    for name, source, mutant in chosen:
+        data = source.encode()
+        old = data[mutant.start : mutant.end].decode()
+        changed = data[: mutant.start] + mutant.new.encode() + data[mutant.end :]
+        change = f"{name}:{mutant.line}: {old} -> {mutant.new}"
+        changes.append(change.replace("\n", "\\n").replace("\r", "\\r"))
+        triples.append((name, source, changed.decode()))
+    results = mutants(
+        worktree=Path(args.worktree),
+        tests=args.tests,
+        mutants=triples,
+        runner=args.runner,
+        staged=True,
+        deadline=deadline,
+    )
+    for change, (_file, caught, reason) in zip(changes, results, strict=False):
+        if not caught:
+            print(f"not caught:{reason}: {change}")
+    caught_count = sum(caught for _file, caught, _reason in results)
+    print(
+        f"generated: {len(results)} run, {caught_count} caught, "
+        f"{len(found) - len(results)} skipped"
+    )
+
+
 def cmd_mutants(args: argparse.Namespace) -> None:
+    if getattr(args, "generate", False):
+        _report_generated(args)
+        return
     triples: list[tuple[str, str, str]] = [
         (t[0], t[1], t[2]) for t in (args.mutant or [])
     ]
@@ -1362,12 +1547,14 @@ def build_parser() -> argparse.ArgumentParser:
     mutants_parser.add_argument(
         "--tests", action="append", required=True, metavar="<file>"
     )
-    mutants_parser.add_argument(
-        "--mutant",
-        action="append",
-        required=True,
-        metavar=("FILE", "OLD", "NEW"),
-        nargs=3,
+    source_group = mutants_parser.add_mutually_exclusive_group(required=True)
+    source_group.add_argument(
+        "--mutant", action="append", metavar=("FILE", "OLD", "NEW"), nargs=3
+    )
+    source_group.add_argument(
+        "--generate",
+        action="store_true",
+        help="report-only: mutate the Python lines the staged diff adds (implies --staged)",
     )
     mutants_parser.add_argument(
         "--runner",

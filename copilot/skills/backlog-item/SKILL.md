@@ -368,6 +368,11 @@ mutation, test and result into the commit-approval request. Rerun if review
 fixes or `shunt-artifacts` changes the staged index; the foreman still picks
 its own mutant at landing.
 
+Then run one generated pass: `python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --generate
+--worktree <worktree> --tests <file>`, with the same tests. It covers Python only
+and never fails on a survivor. Put its output in the commit-approval request as
+information, not as work to finish.
+
 ## 10. Review
 Delegate to the `review-diff` skill (its `skill` tool) with this item's worktree path and its spec (the `-spec.md` path in `related_files`, when there is one) — every item that changes code, scripts or skill text, no ask, `--auto` included; a plain-docs change skips it and the commit gate says "review-diff did not run (doc-only)". It reviews step 9's staged tree with a non-Claude reviewer (same-model subagent fallback), triages each finding fix or reject-with-reason, applies simplifications in round 1, fixes and re-verifies, max 2 rounds. Keep the report it prints (reviewer, spec and rounds lines, triage table): step 11's commit gate shows it. Don't commit here.
 

@@ -626,10 +626,10 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
     - `--coverage` (required)
     - `--verifier-token-file` (required)
     - `--worktree` — item worktree; land against its repository, not the caller's
-  - `mutants --worktree <path> --tests <file> --mutant <MUTANT> [--runner {pytest,bun}] [--staged]` — run a mutation check
+  - `mutants --worktree <path> --tests <file> [--mutant <MUTANT>] [--generate] [--runner {pytest,bun}] [--staged]` — run a mutation check
     - `--worktree` (required)
     - `--tests` (required)
-    - `--mutant` (required)
+    - `--generate` — report-only: mutate the Python lines the staged diff adds (implies --staged)
     - `--runner` — test runner (default: bun lockfile present and no .venv/bin/python, else pytest) (choices: pytest, bun)
     - `--staged` — test the staged index instead of refusing a dirty worktree
   - `size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]` — measure staged additions against the brief
@@ -650,11 +650,13 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
   - `class SizeState(StrEnum)`
   - `class ChecksState(StrEnum)` — Failure states for ``checks``'s script-level boundary.
   - `class ToolPaths` — Executable paths ``land`` shells out to, injectable for tests.
+  - `class GeneratedMutant` — One flip, as the bytes ``start:end`` of a file and what replaces them.
 - Public functions:
   - `default_tool_paths() -> ToolPaths`
   - `foreman_dir() -> Path`
   - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None, quiet: bool = False) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
-  - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
+  - `generate_mutants(source: str, lines: set[int]) -> list[GeneratedMutant]` — Every flip in ``source`` that starts on one of ``lines``, in file order.
+  - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False, deadline: float | None = None) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
 - Subcommand handlers: `cmd_land`, `cmd_checks`, `cmd_mutants`, `cmd_size_check`
 - Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`
