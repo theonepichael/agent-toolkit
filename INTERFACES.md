@@ -1411,7 +1411,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `is_inside_git_repo(path: Path) -> bool` — Check whether a path is inside any git repository.
   - `require_herdr_env(env: dict[str, str] | os._Environ[str]) -> None` — Refuse unless this process is inside a herdr-managed pane.
   - `resolve_launch_target(args: argparse.Namespace) -> None` — Fill ``args.kind`` and ``args.model`` from the per-machine defaults.
-  - `check_launchable(*, slug: str) -> None` — Refuse a launch for an item no worker may take, or no item at all.
+  - `check_launchable(*, slug: str) -> None` — Refuse an item no worker may take, a brief with no size-budget file, or no item at all.
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
   - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None, worker_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.

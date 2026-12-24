@@ -631,14 +631,45 @@ class LaunchGateTests(unittest.TestCase):
             patcher = mock.patch.object(work_tracker_impl, target, **kwargs)
             patcher.start()
             self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(
+            herdr_queue_runner.foreman_authority, "foreman_dir", return_value=self.tmp
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
-    def _launchable(self, item: dict[str, object] | None) -> None:
+    def _launchable(self, item: dict[str, object] | None, slug: str = "any-name") -> None:
         with mock.patch.object(herdr_queue_runner, "resolve_backlog_item", return_value=item):
-            herdr_queue_runner.check_launchable(slug="any-name")
+            herdr_queue_runner.check_launchable(slug=slug)
 
     @staticmethod
     def _item(*paths: str) -> dict[str, object]:
         return {"id": "any-name", "related_files": [{"path": p} for p in paths]}
+
+    def test_brief_without_budget_refuses_naming_resolved_id_file(self) -> None:
+        item = self._item("/r/agent-toolkit/x.py")
+        (self.tmp / "any-name-brief.md").write_text("brief\n")
+        with self.assertRaises(herdr_queue_runner.RefusedError) as ctx:
+            self._launchable(item, slug="1")
+        self.assertIn("any-name-size-budget.json", str(ctx.exception))
+        self.assertEqual(ctx.exception.state, herdr_queue_runner.QueueState.PRECONDITION)
+
+    def test_brief_with_budget_is_launchable(self) -> None:
+        item = self._item("/r/agent-toolkit/x.py")
+        brief = self.tmp / "any-name-brief.md"
+        budget = self.tmp / "any-name-size-budget.json"
+        brief.write_text("brief\n")
+        budget.write_text("{}\n")
+        self._launchable(item, slug="1")
+        budget.unlink()
+        with self.assertRaises(herdr_queue_runner.RefusedError):
+            self._launchable(item, slug="1")
+
+    def test_no_brief_is_launchable(self) -> None:
+        item = self._item("/r/agent-toolkit/x.py")
+        self._launchable(item)
+        (self.tmp / "any-name-brief.md").write_text("brief\n")
+        with self.assertRaises(herdr_queue_runner.RefusedError):
+            self._launchable(item)
 
     def test_an_item_in_a_listed_repo_is_refused_whatever_its_slug(self) -> None:
         with self.assertRaisesRegex(herdr_queue_runner.RefusedError, "worker_unsafe_repos"):

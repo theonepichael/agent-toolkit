@@ -937,11 +937,23 @@ def _require_worker_safe(item: Mapping[str, object], slug: str) -> None:
 
 
 def check_launchable(*, slug: str) -> None:
-    """Refuse a launch for an item no worker may take, or no item at all."""
+    """Refuse an item no worker may take, a brief with no size-budget file,
+    or no item at all."""
     item = resolve_backlog_item(slug)
     if item is None:
         raise RefusedError(f"no backlog item matches {slug!r}")
     _require_worker_safe(item, slug)
+    item_id = str(item["id"])
+    foreman_dir = foreman_authority.foreman_dir()
+    brief = foreman_dir / f"{item_id}-brief.md"
+    budget = foreman_dir / f"{item_id}-size-budget.json"
+    if brief.is_file() and not budget.is_file():
+        raise RefusedError(
+            f"'{item_id}' has a foreman brief ({brief}) but no size-budget "
+            f"file ({budget}); write the budget file beside the brief, then "
+            "rerun launch",
+            state=QueueState.PRECONDITION,
+        )
 
 
 def canonical_prefix(prefix: str) -> str:

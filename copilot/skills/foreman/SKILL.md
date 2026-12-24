@@ -251,8 +251,10 @@ not valid with pi, agy, or codex.
   item's acceptance criteria before launch.
 
 - **Write the brief** — read the code the item touches, then write
-  `~/.agent-toolkit/data/foreman/<slug>-brief.md` before launch (size target,
-  suggested shape; no verifier token path). Run step 4's **Prescription
+  `~/.agent-toolkit/data/foreman/<slug>-brief.md` and
+  `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` before launch (size target,
+  suggested shape; no verifier token path). Every brief gets a budget file;
+  `launch` refuses a brief without one. Run step 4's **Prescription
   check** on every mechanism the brief prescribes, then prompt after `launch`:
   `herdr agent prompt <agent> "Brief: read <path> before your spec and
   follow it"`.
@@ -263,11 +265,7 @@ not valid with pi, agy, or codex.
   roots is production, generated copies and docs included). Name those commits
   in the brief.
 
-  When the brief states separate production and test size numbers, always
-  write `~/.agent-toolkit/data/foreman/<slug>-size-budget.json` beside the brief —
-  a prose-only target is only reported against (backlog-item step 9), not
-  measured. Set
-  `base` to the full agreed merge-base commit, `production_added` and
+  Set `base` to the full agreed merge-base commit, `production_added` and
   `test_added` to nonnegative added-line limits, and `test_roots` to the repo's
   test directories relative to its root (no trailing slashes). Set
   `no_new_test_files: true` when the brief prohibits new test files.
