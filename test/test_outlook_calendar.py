@@ -3,6 +3,7 @@
 from datetime import date
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -11,7 +12,9 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
 
+import cli_common  # noqa: E402
 import outlook_calendar  # noqa: E402
+import outlook_email  # noqa: E402
 from standup_adapters import (  # noqa: E402
     CalEvent,
     CalendarAdapter,
@@ -27,6 +30,30 @@ class TestOutlookCalendarCLI(unittest.TestCase):
 
     def test_b64_encoding(self) -> None:
         self.assertEqual(outlook_calendar._b64("meeting"), "bWVldGluZw==")
+
+    def test_error_class_and_wording_follow_calling_module(self) -> None:
+        cal = outlook_calendar.OutlookCalendarError
+        with self.assertRaises(cal):
+            outlook_email.run_powershell_json(
+                "x", runner=lambda _: "not json", error_cls=cal
+            )
+        with self.assertRaises(cal) as payload:
+            outlook_calendar.run_powershell_json(
+                "x", runner=lambda _: '{"status": "error"}'
+            )
+        self.assertIn("Outlook Calendar", str(payload.exception))
+        with patch.object(cli_common, "find_powershell", return_value="/pwsh"), patch.object(
+            outlook_email.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("pwsh", 20),
+        ):
+            for call in (
+                outlook_calendar.run_powershell_script,
+                outlook_calendar.run_powershell_json,
+            ):
+                with self.assertRaises(cal) as timeout:
+                    call("x")
+                self.assertIn("Outlook calendar", str(timeout.exception))
 
     def test_get_calendar_events_range(self) -> None:
         mock_output = {

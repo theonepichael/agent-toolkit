@@ -25,6 +25,7 @@ from pytest_shim import pytest
 import work_tracker  # noqa: E402
 import work_tracker_storage  # noqa: E402
 import test_layouts  # noqa: E402
+import cli_common  # noqa: E402
 
 
 def make_item(slug, summary=None):
@@ -259,6 +260,34 @@ class JournalCrashSafetyTestCase(unittest.TestCase):
             self.assertTrue(ok)
             self.assertEqual(len(called_dirs), 1)
             self.assertTrue(called_dirs[0] == jf.parent)
+
+    def test_shared_fsync_dir_raises_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            cli_common.os, "fsync", side_effect=OSError("disk failure")
+        ), self.assertRaises(OSError):
+            cli_common.fsync_dir(Path(tmp))
+
+    def test_store_loaders_name_the_corrupt_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.json"
+            bad.write_text("{bad")
+            with self.assertRaises(work_tracker_storage.StoreLoadError) as probe:
+                work_tracker_storage._load_store(bad, lambda: bad, "probe", 1)
+            self.assertIn(f"probe file corrupted at {bad}", str(probe.exception))
+            wrong = Path(tmp) / "wrong.json"
+            wrong.write_text('{"schema_version": 99, "items": []}')
+            loaders = (
+                (work_tracker_storage.load_items, "backlog", 2),
+                (work_tracker_storage.load_archive, "archive", 2),
+                (work_tracker_storage.load_pending, "pending-items", 1),
+            )
+            for loader, label, version in loaders:
+                with self.assertRaises(work_tracker_storage.StoreLoadError) as exc:
+                    loader(bad)
+                self.assertIn(f"{label} file corrupted at {bad}", str(exc.exception))
+                with self.assertRaises(work_tracker_storage.StoreLoadError) as exc:
+                    loader(wrong)
+                self.assertIn(f"is not schema_version {version}", str(exc.exception))
 
 
 if __name__ == "__main__":

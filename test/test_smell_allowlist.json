@@ -1209,10 +1209,6 @@
       "reason": "Argv for run_command, the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this write of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
     },
     {
-      "fingerprint": "identical-body: install.py:_fsync_dir == uninstall_state.py:_fsync_dir",
-      "reason": "One frozen duplicate of uninstall_state.py's fsync helper: install.py already imports sibling agent-scripts, so this is not a standalone constraint; deduplicating into cli_common is deferred."
-    },
-    {
       "fingerprint": "test-only: _check_applicable_links",
       "reason": "Test-only install adapter asserted by test/test_link_inspect.py and its InstallAliasTests alias list."
     },
@@ -1363,10 +1359,6 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
-    },
-    {
-      "fingerprint": "identical-body: agent-scripts/settings_seed_drift_check.py:_vscode_wsl_user_dir == install.py:_vscode_wsl_user_dir",
-      "reason": "One frozen pair: the drift-check hook keeps its own WSL VS Code user-dir finder and install.py carries the same helper. install.py already imports sibling agent-scripts (not standalone in the no-import sense); deduplicating is deferred."
     }
   ],
   "agent-scripts/setup_check.py": [

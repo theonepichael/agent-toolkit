@@ -1111,6 +1111,15 @@ def atomic_write_text(
     )
 
 
+def fsync_dir(directory: Path) -> None:
+    """fsync a directory, propagating failure (unlike ``atomic_write_bytes``)."""
+    dir_fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
+
+
 # Named, high-confidence, structural secret patterns only. Deliberately no
 # generic length/entropy-based catch-all: a blunt "any 20+ char
 # alnum/base64-looking run" would mask git SHAs, UUIDs, branch names and

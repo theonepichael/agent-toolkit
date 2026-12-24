@@ -35,6 +35,8 @@ def run_powershell_script(
     script: str,
     timeout: float = 20.0,
     runner: Callable[[str], str] | None = None,
+    error_cls: type[Exception] = OutlookError,
+    label: str = "Outlook",
 ) -> str:
     """Execute a PowerShell script block and return its raw stdout string."""
     if runner is not None:
@@ -42,9 +44,7 @@ def run_powershell_script(
 
     ps_bin = cli_common.find_powershell()
     if ps_bin is None:
-        raise OutlookError(
-            "powershell.exe not found on PATH or standard WSL mount paths"
-        )
+        raise error_cls("powershell.exe not found on PATH or standard WSL mount paths")
     cmd = [
         ps_bin,
         "-NoProfile",
@@ -69,15 +69,15 @@ def run_powershell_script(
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        raise OutlookError(
-            f"PowerShell Outlook automation timed out after {timeout}s"
+        raise error_cls(
+            f"PowerShell {label} automation timed out after {timeout}s"
         ) from exc
     except Exception as exc:
-        raise OutlookError(f"Failed to execute PowerShell process: {exc}") from exc
+        raise error_cls(f"Failed to execute PowerShell process: {exc}") from exc
 
     if proc.returncode != 0:
         err_msg = proc.stderr.strip() or f"exit code {proc.returncode}"
-        raise OutlookError(f"PowerShell error: {err_msg}")
+        raise error_cls(f"PowerShell error: {err_msg}")
 
     return proc.stdout.strip()
 
@@ -86,20 +86,22 @@ def run_powershell_json(
     script: str,
     timeout: float = 20.0,
     runner: Callable[[str], str] | None = None,
+    error_cls: type[Exception] = OutlookError,
+    label: str = "Outlook",
 ) -> dict[str, object]:
     """Execute a PowerShell script and parse the returned JSON payload."""
-    raw = run_powershell_script(script, timeout=timeout, runner=runner)
+    raw = run_powershell_script(script, timeout, runner, error_cls, label)
     if not raw:
         return {}
     try:
         data = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise OutlookError(
-            f"Invalid JSON returned from PowerShell: {raw[:200]}"
-        ) from exc
+        raise error_cls(f"Invalid JSON returned from PowerShell: {raw[:200]}") from exc
     else:
         if isinstance(data, dict) and data.get("status") == "error":
-            raise OutlookError(str(data.get("message", "Unknown Outlook COM error")))
+            raise error_cls(
+                str(data.get("message", f"Unknown {label.title()} COM error"))
+            )
         if isinstance(data, dict):
             return data
         return {"data": data}

@@ -246,12 +246,7 @@ def _read_machine_id(path: Path) -> str | None:
     return text
 
 
-def _fsync_dir(directory: Path) -> None:
-    dir_fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(dir_fd)
-    finally:
-        os.close(dir_fd)
+_fsync_dir = cli_common.fsync_dir
 
 
 @contextmanager
@@ -471,21 +466,29 @@ _backup_before_bulk_delete = backup_before_bulk_delete
 # ── item & pending persistence ──────────────────────────────────────────────
 
 
-def load_items(path: Path | None = None) -> list[BacklogItem]:
-    """Load all backlog items from ``path`` (defaults to :func:`items_file`)."""
-    target = path or _items_file()
+def _load_store(
+    path: Path | None, default: Callable[[], Path], label: str, version: int
+) -> list[BacklogItem]:
+    target = path or default()
     if not target.exists():
         return []
     try:
         data = json.loads(target.read_text())
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        raise StoreLoadError(f"backlog file corrupted at {target} ({e})") from e
-    if not isinstance(data, dict) or data.get("schema_version") != 2:
-        raise StoreLoadError(f"backlog file at {target} is not schema_version 2")
+        raise StoreLoadError(f"{label} file corrupted at {target} ({e})") from e
+    if not isinstance(data, dict) or data.get("schema_version") != version:
+        raise StoreLoadError(
+            f"{label} file at {target} is not schema_version {version}"
+        )
     items = data.get("items")
     if not isinstance(items, list):
-        raise StoreLoadError(f"backlog file at {target} has no items list")
+        raise StoreLoadError(f"{label} file at {target} has no items list")
     return cast(list[BacklogItem], items)
+
+
+def load_items(path: Path | None = None) -> list[BacklogItem]:
+    """Load all backlog items from ``path`` (defaults to :func:`items_file`)."""
+    return _load_store(path, _items_file, "backlog", 2)
 
 
 def save_items(items: list[BacklogItem], path: Path | None = None) -> None:
@@ -497,19 +500,7 @@ def save_items(items: list[BacklogItem], path: Path | None = None) -> None:
 
 def load_archive(path: Path | None = None) -> list[BacklogItem]:
     """Load all archived backlog items from ``path`` (defaults to :func:`archive_file`)."""
-    target = path or _archive_file()
-    if not target.exists():
-        return []
-    try:
-        data = json.loads(target.read_text())
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        raise StoreLoadError(f"archive file corrupted at {target} ({e})") from e
-    if not isinstance(data, dict) or data.get("schema_version") != 2:
-        raise StoreLoadError(f"archive file at {target} is not schema_version 2")
-    items = data.get("items")
-    if not isinstance(items, list):
-        raise StoreLoadError(f"archive file at {target} has no items list")
-    return cast(list[BacklogItem], items)
+    return _load_store(path, _archive_file, "archive", 2)
 
 
 def save_archive(items: list[BacklogItem], path: Path | None = None) -> None:
@@ -543,19 +534,7 @@ def load_all_items(
 
 def load_pending(path: Path | None = None) -> list[PendingItem]:
     """Load all pending items from ``path`` (defaults to :func:`pending_file`)."""
-    target = path or _pending_file()
-    if not target.exists():
-        return []
-    try:
-        data = json.loads(target.read_text())
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
-        raise StoreLoadError(f"pending-items file corrupted at {target} ({e})") from e
-    if not isinstance(data, dict) or data.get("schema_version") != 1:
-        raise StoreLoadError(f"pending-items file at {target} is not schema_version 1")
-    items = data.get("items")
-    if not isinstance(items, list):
-        raise StoreLoadError(f"pending-items file at {target} has no items list")
-    return cast(list[PendingItem], items)
+    return cast(list[PendingItem], _load_store(path, _pending_file, "pending-items", 1))
 
 
 def save_pending(pending_items: list[PendingItem], path: Path | None = None) -> None:

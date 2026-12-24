@@ -33,6 +33,7 @@ from typing import TextIO
 sys.path.insert(0, str(Path(__file__).resolve().parent / "agent-scripts"))
 
 import cli_common  # noqa: E402 — sibling dir inserted above
+import link_inspect  # noqa: E402 — sibling dir inserted above
 
 STATE_PRESENT = "present"
 STATE_ABSENT = "absent"
@@ -1120,12 +1121,7 @@ def uninstall_ledger_path(state_dir: Path) -> Path:
     return state_dir / "uninstall.jsonl"
 
 
-def _fsync_dir(directory: Path) -> None:
-    fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+_fsync_dir = cli_common.fsync_dir
 
 
 @dataclass
@@ -1141,20 +1137,7 @@ class UninstallLedger:
     path: Path
 
     def entries(self) -> list[dict[str, object]]:
-        if not self.path.is_file():
-            return []
-        out: list[dict[str, object]] = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                out.append(parsed)
-        return out
+        return link_inspect.read_manifest_entries(self.path)
 
     def completed_keys(self) -> set[str]:
         """Every ownership key already recorded complete, regardless of outcome.

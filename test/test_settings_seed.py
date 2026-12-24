@@ -28,11 +28,13 @@ Covers four layers:
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))  # noqa: E402
 import test_bootstrap  # noqa: E402
@@ -473,6 +475,14 @@ class DriftHelperTests(unittest.TestCase):
         seed.write_text("[]")
         live.write_text('[{"key": "ctrl+s"}]')
         self.assertIn("1 bindings live vs 0", ss.describe_vscode_drift(seed, live))
+
+    def test_vscode_wsl_user_dir_from_code_shim(self) -> None:
+        root = "/mnt/c/Users/alice/AppData/Local/Programs/Microsoft VS Code/bin"
+        expected = Path("/mnt/c/Users/alice/AppData/Roaming/Code/User")
+        with patch.dict(os.environ, {"PATH": ""}), patch("shutil.which", return_value=f"{root}/code"):
+            self.assertEqual(ss._vscode_wsl_user_dir(), expected)
+        with patch.dict(os.environ, {"PATH": root}), patch.object(Path, "is_file", return_value=True):
+            self.assertEqual(ss._vscode_wsl_user_dir(), expected)
 
     def test_missing_files_are_silent(self) -> None:
         self.assertEqual(

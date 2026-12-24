@@ -5,9 +5,8 @@ Extracted from install.py (the ``── copy-once seeds and drift detection ─�
 region) so the settings subsystem lives in one stdlib-only module instead of
 inside the 5000-line installer. install.py keeps the orchestration: the four
 harness entrypoints (``seed_claude_settings``, ``seed_pi_settings``,
-``seed_opencode_config``, ``seed_vscode_settings``), the WSL/Windows platform
-probes, and the summary consumption. This module holds everything those
-entrypoints delegate to, moved verbatim.
+``seed_opencode_config``, ``seed_vscode_settings``), and summary consumption.
+This module holds what they delegate to, including the WSL/Windows VS Code probe.
 
 Installer-context contract
 --------------------------
@@ -39,6 +38,7 @@ machinery goes through the sibling ``cli_common`` (``qprint``, the canonical
 
 import copy
 import json
+import os
 import shutil
 import stat
 from collections.abc import Callable
@@ -509,6 +509,33 @@ def describe_opencode_drift(seed: Path, live: Path) -> str:
     return _describe_opencode_text(
         seed.read_text(encoding="utf-8"), live.read_text(encoding="utf-8")
     )
+
+
+def _vscode_wsl_user_dir() -> Path | None:
+    """Windows-side VS Code User dir under WSL, or None if no ``code`` on PATH.
+
+    Under WSL, VS Code normally runs from the Windows GUI, so the real user
+    settings live in the Windows profile. That profile is derived from the
+    path of the ``code`` shim on PATH rather than a hardcoded username.
+    """
+    code_bin: str | None = None
+    # Check likely /mnt/ dirs first: a full PATH walk is slow under WSL.
+    for d in os.environ.get("PATH", "").split(":"):
+        if "/mnt/" in d and ("VS Code" in d or "Code" in d):
+            cand = Path(d) / "code"
+            if cand.is_file():
+                code_bin = str(cand)
+                break
+    code_bin = code_bin or shutil.which("code")
+    if not code_bin:
+        return None
+    parts = Path(code_bin).parts
+    if "AppData" not in parts or not code_bin.startswith("/mnt/"):
+        return None
+    win_user_dir = Path(*parts[: parts.index("AppData")])
+    if "Users" not in parts:
+        return None
+    return win_user_dir / "AppData" / "Roaming" / "Code" / "User"
 
 
 def describe_vscode_drift(seed: Path, live: Path) -> str:

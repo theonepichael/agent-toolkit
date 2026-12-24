@@ -458,6 +458,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `append_jsonl(path: Path, record: dict[str, object], *, on_error: OnError = 'log', mode: int = 438, max_bytes: int | None = None) -> None` — Append one JSON record to ``path`` as a single JSONL line, opt-in failure reporting.
   - `atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``data``.
   - `atomic_write_text(path: Path, text: str, *, mode: int | None = None, follow_symlinks: bool = True) -> None` — Atomically replace ``path``'s whole content with ``text``.
+  - `fsync_dir(directory: Path) -> None` — fsync a directory, propagating failure (unlike ``atomic_write_bytes``).
   - `redact_secrets(text: str, *, max_length: int = 200) -> str` — Mask secret-shaped substrings, then truncate to max_length.
   - `redacted_excerpt(text: str, *, max_chars: int = DEFAULT_EXCERPT_MAX_CHARS, head_chars: int = _EXCERPT_HEAD_CHARS) -> str` — Mask secrets, then bound ``text`` to ``max_chars`` keeping both ends.
   - `extract_version(first_line: str) -> str` — Extract a ``X.Y.Z`` version string from the first line of ``--version`` output.
@@ -470,7 +471,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_setup_check.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_outlook_calendar.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_setup_check.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_work_tracker_storage.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/copilot_author_model.py`
 
@@ -1692,7 +1693,7 @@ outlook_calendar.py — CLI tool and agent interface for Windows Outlook Calenda
   - `get --id <ID> [--json]` — Get appointment details by EntryID
     - `--id` — Outlook EntryID (required)
     - `--json` — Output JSON
-- Depends on: `cli_common.py`
+- Depends on: `outlook_email.py`
 - Exceptions:
   - `class OutlookCalendarError(Exception)` — Raised when Outlook Calendar COM automation or PowerShell execution fails.
 - Public functions:
@@ -1734,13 +1735,13 @@ outlook_email.py — CLI tool and agent interface for Windows Outlook via PowerS
 - Exceptions:
   - `class OutlookError(Exception)` — Raised when Outlook COM automation or PowerShell execution fails.
 - Public functions:
-  - `run_powershell_script(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> str` — Execute a PowerShell script block and return its raw stdout string.
-  - `run_powershell_json(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None) -> dict[str, object]` — Execute a PowerShell script and parse the returned JSON payload.
+  - `run_powershell_script(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None, error_cls: type[Exception] = OutlookError, label: str = 'Outlook') -> str` — Execute a PowerShell script block and return its raw stdout string.
+  - `run_powershell_json(script: str, timeout: float = 20.0, runner: Callable[[str], str] | None = None, error_cls: type[Exception] = OutlookError, label: str = 'Outlook') -> dict[str, object]` — Execute a PowerShell script and parse the returned JSON payload.
   - `search_emails(query: str | None = None, sender: str | None = None, since: date | None = None, folder: int = 6, limit: int = 20, runner: Callable[[str], str] | None = None) -> list[dict[str, object]]` — Search Outlook emails in the specified folder matching criteria.
   - `create_draft(to: str, subject: str, body: str, cc: str | None = None, display: bool = True, runner: Callable[[str], str] | None = None) -> dict[str, object]` — Create a draft email in Outlook and optionally display inspector modal.
   - `get_email(entry_id: str, runner: Callable[[str], str] | None = None) -> dict[str, object]` — Retrieve detailed email content by EntryID.
   - `get_recent_correspondence(since: date | None = None, limit: int = 50, runner: Callable[[str], str] | None = None) -> list[dict[str, object]]` — Retrieve recent emails received in Inbox.
-- Tested by: `test/test_outlook_email.py`
+- Tested by: `test/test_outlook_calendar.py`, `test/test_outlook_email.py`
 
 ### `agent-scripts/permission_matrix.py`
 
@@ -1848,6 +1849,7 @@ Copy-once settings seeding, adoption, reseed, and drift detection.
 - Installed at: `~/.agent-toolkit/scripts/settings_seed.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
+- Environment: `PATH`
 - Depends on: `cli_common.py`
 - Public classes:
   - `class CommandOutcome(Protocol)` — Duck-type of install.CommandResult, what an injected run_command returns.
@@ -1881,7 +1883,6 @@ SessionStart hook + CLI: detect (and optionally fix) drift between the live ``~/
   - `fix`
   - `sync-to-seed [--repo-root <REPO_ROOT>]`
   - `push-vscode [--repo-root <REPO_ROOT>] [--yes]`
-- Environment: `PATH`
 - Filesystem constants:
   - `HOME = Path.home()`
   - `REPO_ROOT = Path(__file__).resolve().parents[1]`
@@ -2947,7 +2948,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `--report-uninstalled`
   - `--no-report-uninstalled`
   - `-h/--help`
-- Environment: `LOGNAME`, `PATH`, `USER`
+- Environment: `LOGNAME`, `USER`
 - Filesystem constants:
   - `GLOBAL_GIT_HOOKS_PATH_KEY = 'core.hooksPath'`
 - Explicit exit codes: `0`, `2`

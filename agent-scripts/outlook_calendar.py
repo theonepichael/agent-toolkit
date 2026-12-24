@@ -10,12 +10,12 @@ from __future__ import annotations
 import argparse
 import base64
 import json
-import subprocess
 import sys
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 
-import cli_common
+from outlook_email import run_powershell_json as _ps_json
+from outlook_email import run_powershell_script as _ps_script
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
@@ -36,51 +36,7 @@ def run_powershell_script(
     runner: Callable[[str], str] | None = None,
 ) -> str:
     """Execute a PowerShell script block and return its raw stdout string."""
-    if runner is not None:
-        return runner(script)
-
-    ps_bin = cli_common.find_powershell()
-    if ps_bin is None:
-        raise OutlookCalendarError(
-            "powershell.exe not found on PATH or standard WSL mount paths"
-        )
-    cmd = [
-        ps_bin,
-        "-NoProfile",
-        "-NonInteractive",
-        "-InputFormat",
-        "None",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-Command",
-        script,
-    ]
-
-    try:
-        proc = subprocess.run(
-            cmd,
-            input="",
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise OutlookCalendarError(
-            f"PowerShell Outlook calendar automation timed out after {timeout}s"
-        ) from exc
-    except Exception as exc:
-        raise OutlookCalendarError(
-            f"Failed to execute PowerShell process: {exc}"
-        ) from exc
-
-    if proc.returncode != 0:
-        err_msg = proc.stderr.strip() or f"exit code {proc.returncode}"
-        raise OutlookCalendarError(f"PowerShell error: {err_msg}")
-
-    return proc.stdout.strip()
+    return _ps_script(script, timeout, runner, OutlookCalendarError, "Outlook calendar")
 
 
 def run_powershell_json(
@@ -89,23 +45,7 @@ def run_powershell_json(
     runner: Callable[[str], str] | None = None,
 ) -> dict[str, object]:
     """Execute a PowerShell script and parse the returned JSON payload."""
-    raw = run_powershell_script(script, timeout=timeout, runner=runner)
-    if not raw:
-        return {}
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise OutlookCalendarError(
-            f"Invalid JSON returned from PowerShell: {raw[:200]}"
-        ) from exc
-    else:
-        if isinstance(data, dict) and data.get("status") == "error":
-            raise OutlookCalendarError(
-                str(data.get("message", "Unknown Outlook Calendar COM error"))
-            )
-        if isinstance(data, dict):
-            return data
-        return {"data": data}
+    return _ps_json(script, timeout, runner, OutlookCalendarError, "Outlook calendar")
 
 
 def get_calendar_events_range(

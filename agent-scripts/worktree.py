@@ -488,9 +488,9 @@ def bootstrap_worktree(
     return (last_cmd is not None), last_cmd, diagnostics
 
 
-def _git_common_dir(target_dir: Path) -> Path | None:
-    """Resolve git common dir for target_dir as an absolute Path."""
-    res = cli_common.run_git(["rev-parse", "--git-common-dir"], cwd=target_dir)
+def _git_path(target_dir: Path, flag: str) -> Path | None:
+    """Resolve a git rev-parse path for target_dir as an absolute Path."""
+    res = cli_common.run_git(["rev-parse", flag], cwd=target_dir)
     if res is None or res.returncode != 0:
         return None
     raw = res.stdout.strip()
@@ -502,32 +502,9 @@ def _git_common_dir(target_dir: Path) -> Path | None:
     return p.resolve()
 
 
-def _git_dir(target_dir: Path) -> Path | None:
-    """Resolve git dir for target_dir as an absolute Path."""
-    res = cli_common.run_git(["rev-parse", "--git-dir"], cwd=target_dir)
-    if res is None or res.returncode != 0:
-        return None
-    raw = res.stdout.strip()
-    if not raw:
-        return None
-    p = Path(raw)
-    if not p.is_absolute():
-        p = target_dir / p
-    return p.resolve()
-
-
-def _show_toplevel(target_dir: Path) -> Path | None:
-    """Resolve git's --show-toplevel for target_dir as an absolute Path."""
-    res = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=target_dir)
-    if res is None or res.returncode != 0:
-        return None
-    raw = res.stdout.strip()
-    if not raw:
-        return None
-    p = Path(raw)
-    if not p.is_absolute():
-        p = target_dir / p
-    return p.resolve()
+_git_common_dir = partial(_git_path, flag="--git-common-dir")
+_git_dir = partial(_git_path, flag="--git-dir")
+_show_toplevel = partial(_git_path, flag="--show-toplevel")
 
 
 def _resolve_commit(repo: Path, ref: str) -> str | None:

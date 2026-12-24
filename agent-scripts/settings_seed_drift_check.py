@@ -269,6 +269,7 @@ from pathlib import Path
 
 import cli_common
 from settings_seed import (
+    _vscode_wsl_user_dir,
     describe_agy_hooks_drift,
     describe_vscode_drift,
     json_key_drift,
@@ -345,42 +346,6 @@ class DriftCheckError(Exception):
 # silent-None model, which would disconnect the smoke detector from its
 # battery) and settings_drift/opencode_drift's cosmetic-denylist filtering
 # and message wording — this module's own policy, not duplication.
-
-
-def _vscode_wsl_user_dir() -> Path | None:
-    """Locate the Windows-side VS Code user directory from WSL.
-
-    Under WSL, VS Code is normally driven from the Windows GUI via the
-    Remote-WSL extension, so the real user settings.json lives in the
-    Windows user profile, not the WSL filesystem. The profile directory is
-    derived from the Windows-side ``code`` shim's own path (inherited onto
-    PATH via WSL interop) rather than hardcoding a username.
-
-    Returns:
-        The ``.../AppData/Roaming/Code/User`` directory, or None if no
-        Windows-side ``code`` CLI is on PATH.
-    """
-    # Fast path: check PATH directories containing '/mnt/' and 'Code' first
-    # to avoid slow full-PATH traversal across dozens of Windows dirs under WSL.
-    path_env = os.environ.get("PATH", "")
-    code_bin: str | None = None
-    for d in path_env.split(":"):
-        if "/mnt/" in d and ("VS Code" in d or "Code" in d):
-            cand = Path(d) / "code"
-            if cand.is_file():
-                code_bin = str(cand)
-                break
-    if not code_bin:
-        code_bin = shutil.which("code")
-    if not code_bin:
-        return None
-    parts = Path(code_bin).parts
-    if "AppData" not in parts or not code_bin.startswith("/mnt/"):
-        return None
-    win_user_dir = Path(*parts[: parts.index("AppData")])
-    if "Users" not in parts:
-        return None
-    return win_user_dir / "AppData" / "Roaming" / "Code" / "User"
 
 
 # ── JSON loading: loud-fail on parse failure, silent on missing file ────────

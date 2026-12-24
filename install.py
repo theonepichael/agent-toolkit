@@ -91,6 +91,7 @@ opencode_bypass_drift = settings_seed.opencode_bypass_drift
 describe_settings_drift = settings_seed.describe_settings_drift
 describe_opencode_drift = settings_seed.describe_opencode_drift
 describe_vscode_drift = settings_seed.describe_vscode_drift
+_vscode_wsl_user_dir = settings_seed._vscode_wsl_user_dir
 seed_file = settings_seed.seed_file
 
 # VALID_HARNESSES/VALID_PROFILES re-export from link_inspect rather than a
@@ -377,20 +378,7 @@ class Manifest:
         ``--reseed``'s ``has_backup`` lookup, hit this on a fresh machine
         and have no external existence guard of their own.
         """
-        if not self.path.is_file():
-            return []
-        entries: list[dict[str, object]] = []
-        for line in self.path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                parsed = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(parsed, dict):
-                entries.append(parsed)
-        return entries
+        return read_manifest_entries(self.path)
 
     def remove_symlink_entries(self, dests: set[Path]) -> None:
         """Drop every recorded ``symlink-created`` entry for the given destinations.
@@ -459,13 +447,7 @@ class Manifest:
                 _fsync_dir(self.path.parent)
 
 
-def _fsync_dir(directory: Path) -> None:
-    """fsync a directory so a newly created entry within it is durable."""
-    fd = os.open(str(directory), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+_fsync_dir = cli_common.fsync_dir
 
 
 # ── options and run context ───────────────────────────────────────────────────
@@ -1152,42 +1134,6 @@ def symlink(ctx: Context, src: Path, dest: Path) -> bool:
         ctx.manifest.record_symlink(dest, src)
     cli_common.qprint(PALETTE.ok(f"  linked {dest}"), quiet=ctx.opts.quiet)
     return True
-
-
-def _vscode_wsl_user_dir() -> Path | None:
-    """Locate the Windows-side VS Code user directory from WSL.
-
-    Under WSL, VS Code is normally driven from the Windows GUI via the
-    Remote-WSL extension, so the real user settings.json lives in the
-    Windows user profile, not the WSL filesystem. The profile directory is
-    derived from the Windows-side ``code`` shim's own path (inherited onto
-    PATH via WSL interop) rather than hardcoding a username.
-
-    Returns:
-        The ``.../AppData/Roaming/Code/User`` directory, or None if no
-        Windows-side ``code`` CLI is on PATH.
-    """
-    # Fast path: check PATH directories containing '/mnt/' and 'Code' first
-    # to avoid slow full-PATH traversal across dozens of Windows dirs under WSL.
-    path_env = os.environ.get("PATH", "")
-    code_bin: str | None = None
-    for d in path_env.split(":"):
-        if "/mnt/" in d and ("VS Code" in d or "Code" in d):
-            cand = Path(d) / "code"
-            if cand.is_file():
-                code_bin = str(cand)
-                break
-    if not code_bin:
-        code_bin = shutil.which("code")
-    if not code_bin:
-        return None
-    parts = Path(code_bin).parts
-    if "AppData" not in parts or not code_bin.startswith("/mnt/"):
-        return None
-    win_user_dir = Path(*parts[: parts.index("AppData")])
-    if "Users" not in parts:
-        return None
-    return win_user_dir / "AppData" / "Roaming" / "Code" / "User"
 
 
 def install_symlinks(
