@@ -42,7 +42,7 @@ System tools:
 Clone the repository and run the provisioner:
 
 ```bash
-git clone git@github.com:theonepichael/agent-toolkit.git ~/Workspace/agent-toolkit/agent-toolkit
+git clone https://github.com/theonepichael/agent-toolkit.git ~/Workspace/agent-toolkit/agent-toolkit
 cd ~/Workspace/agent-toolkit/agent-toolkit
 ./install.sh --harness=claude
 ```
@@ -96,6 +96,9 @@ what to type first. Add `--models` to also call each review model once, which us
 If you already had a `~/.claude/settings.json` (or `~/.gemini/config/hooks.json`), the installer keeps your keys and adds the toolkit's hooks when the file has none; if it already has some of the toolkit's hooks but the write guard is missing, the file is left alone and this check reports it.
 
 ## Git hooks
+
+**Only using the toolkit? Skip this section:** the installer has already set up what you need. The step below is for
+changing the toolkit itself. Run it in your own terminal, because an agent with the toolkit installed is refused.
 
 The repo ships `githooks/pre-commit` (no-commit-on-main, a slug-check scan, a seed SessionStart-subset guard, and the
 generated-doc checks), but git reads the hook path from config, so wire it once per clone (worktrees inherit it):
