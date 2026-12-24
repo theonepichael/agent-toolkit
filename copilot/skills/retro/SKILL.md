@@ -36,18 +36,22 @@ look for; none means this session.
      calls one script could make.
    - **Information access**: something the agent needed and could not reach
      (logs, a service, a doc).
-3. **Classify each.** A **mechanical** problem (a fixed pattern a program
-   could detect) gets a check: a test, githook, lint rule or guard rail,
-   whichever the repo already runs. A **judgement** problem (no program could
-   decide it) gets one line in the narrowest doc loaded where it happened,
-   but first reproduce the miss against that doc's current text in a fresh
-   session; if the miss does not reproduce, propose no item for it. A
-   **repair** (an existing check left unwired, access that was lost) gets
-   the repair itself, named exactly.
-4. **Report**, worst first: one row per candidate with its evidence, class,
-   and proposed change with the target file. An empty report is a valid
-   result; say so plainly.
-5. **Offer** each candidate as a backlog item, per the shared instructions file's
+3. **Classify each.** A **mechanical** problem (a fixed pattern a program could
+   detect) gets the first fix that would work: a design change that makes the
+   mistake impossible, a type or lint rule, a test (or githook or guard rail),
+   and last a doc line (reproduce the miss first). Say why you passed over an
+   earlier one. Name the real past mistake a new check must catch; the item's
+   next steps include showing that it does. Offer a new check only for a kind
+   of mistake seen at least twice, in this session or earlier; report one seen
+   once as seen once. A **judgement** problem (no program could decide it) gets
+   one line in the narrowest doc loaded where it happened, but first reproduce
+   the miss against that doc's current text in a fresh session; if it does not
+   reproduce, propose no item. A **repair** (a check left unwired, access that
+   was lost) gets the repair itself, named exactly.
+4. **Report**, worst first, one row per candidate: evidence, class, proposed
+   change and file (or none), any fix passed over and why, and the past mistake
+   a new check must catch. An empty report is valid; say so plainly.
+5. **Offer** each eligible candidate as a backlog item, per the shared instructions file's
    proactive-capture protocol: draft it, offer it in one line, add it on
    confirmation. The fix itself is that item's work, done in its own
    worktree.
