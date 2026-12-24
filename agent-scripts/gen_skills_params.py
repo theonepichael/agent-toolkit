@@ -625,6 +625,7 @@ _ARG_HINTS = {
     "obe-triage": "[prefix]",
     "retro": "[session or topic]",
     "shunt-artifacts": "[worktree] [--handoff]",
+    "toolkit-help": "[question]",
 }
 # Where each harness's copy reads its invocation arguments from.
 _ARGS = {
@@ -3550,6 +3551,37 @@ SHUNT_ARTIFACTS_PARAMS: dict[str, dict[str, str]] = {
     )
 }
 
+_TOOLKIT_HELP_DESCRIPTION = (
+    "Answer how-do-I questions about using agent-toolkit: name the toolkit "
+    "command, check setup or item state read-only when the answer depends on "
+    "it, and hand over a prompt to paste. Use when the user asks 'how do I' "
+    "about the toolkit, 'which command', 'which skill for X', 'what do I do "
+    "now', 'toolkit help', or how the toolkit's skills connect; not for "
+    "ordinary coding how-to questions."
+)
+
+TOOLKIT_HELP_PARAMS: dict[str, dict[str, str]] = {
+    harness: {
+        "FRONTMATTER": _frontmatter(harness, "toolkit-help", _TOOLKIT_HELP_DESCRIPTION),
+        "ARGS": _ARGS[harness],
+        "PREFIX": "$" if harness == "codex" else "/",
+        "FOREMAN_ROW": (
+            "   | Hand work to unattended workers | /foreman |\n"
+            if harness in ("claude", "copilot")
+            else ""
+        ),
+    }
+    for harness in (
+        "claude",
+        "copilot",
+        "opencode",
+        "agy",
+        "pi",
+        "pi-prompt",
+        "codex",
+    )
+}
+
 SKILL_PARAMS: dict[str, dict[str, dict[str, str]]] = {
     "dashboard": DASHBOARD_PARAMS,
     "recap": RECAP_PARAMS,
@@ -3567,4 +3599,5 @@ SKILL_PARAMS: dict[str, dict[str, dict[str, str]]] = {
     "obe-triage": OBE_TRIAGE_PARAMS,
     "retro": RETRO_PARAMS,
     "shunt-artifacts": SHUNT_ARTIFACTS_PARAMS,
+    "toolkit-help": TOOLKIT_HELP_PARAMS,
 }

@@ -60,11 +60,6 @@ dest = "~/.claude/commands/to-tickets.md"
 harness = "claude"
 
 [[link]]
-src = "claude/commands/skill-map.md"
-dest = "~/.claude/commands/skill-map.md"
-harness = "claude"
-
-[[link]]
 src = "claude/commands/skill-drift-audit.md"
 dest = "~/.claude/commands/skill-drift-audit.md"
 harness = "claude"
@@ -87,6 +82,11 @@ harness = "claude"
 [[link]]
 src = "claude/commands/guidance-audit.md"
 dest = "~/.claude/commands/guidance-audit.md"
+harness = "claude"
+
+[[link]]
+src = "claude/commands/toolkit-help.md"
+dest = "~/.claude/commands/toolkit-help.md"
 harness = "claude"
 
 [[link]]
@@ -550,6 +550,11 @@ dest = "~/.copilot/skills/guidance-audit/SKILL.md"
 harness = "copilot"
 
 [[link]]
+src = "copilot/skills/toolkit-help/SKILL.md"
+dest = "~/.copilot/skills/toolkit-help/SKILL.md"
+harness = "copilot"
+
+[[link]]
 src = "copilot/skills/review-diff/SKILL.md"
 dest = "~/.copilot/skills/review-diff/SKILL.md"
 harness = "copilot"
@@ -669,6 +674,11 @@ harness = "opencode"
 [[link]]
 src = "opencode/command/guidance-audit.md"
 dest = "~/.config/opencode/commands/guidance-audit.md"
+harness = "opencode"
+
+[[link]]
+src = "opencode/command/toolkit-help.md"
+dest = "~/.config/opencode/commands/toolkit-help.md"
 harness = "opencode"
 
 [[link]]
@@ -804,6 +814,11 @@ dest = "~/.gemini/antigravity-cli/skills/guidance-audit/SKILL.md"
 harness = "agy"
 
 [[link]]
+src = "agy/skills/toolkit-help/SKILL.md"
+dest = "~/.gemini/antigravity-cli/skills/toolkit-help/SKILL.md"
+harness = "agy"
+
+[[link]]
 src = "agy/skills/review-diff/SKILL.md"
 dest = "~/.gemini/antigravity-cli/skills/review-diff/SKILL.md"
 harness = "agy"
@@ -918,6 +933,11 @@ harness = "pi"
 [[link]]
 src = "pi/prompts/guidance-audit.md"
 dest = "~/.pi/agent/prompts/guidance-audit.md"
+harness = "pi"
+
+[[link]]
+src = "pi/prompts/toolkit-help.md"
+dest = "~/.pi/agent/prompts/toolkit-help.md"
 harness = "pi"
 
 [[link]]

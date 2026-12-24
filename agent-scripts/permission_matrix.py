@@ -326,6 +326,10 @@ PROMPT_ON_PURPOSE: dict[str, str] = {
         "land merges, pushes, deletes foreman files and executes arbitrary "
         "--evidence shell commands; it keeps a prompt."
     ),
+    "setup_check.py": (
+        "Runs guard checks in temporary git repositories and --models makes "
+        "real model calls that spend quota."
+    ),
 }
 
 

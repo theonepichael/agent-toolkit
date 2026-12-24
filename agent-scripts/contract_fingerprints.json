@@ -485,6 +485,14 @@
     "failure states: [[\"agy-format-changed\", false], [\"codex-format-changed\", false], [\"interrupted\", false], [\"unclassified\", false], [\"usage\", false]]",
     "module docstring: quota_status.py \u2014 report every harness's account quota as one JSON shape."
   ],
+  "setup_check.py": [
+    "arg (top-level) --models: \u2014 also call each review model once (uses your model quota)",
+    "arg (top-level) --quiet/-q: ",
+    "arg (top-level) --verbose/-v: ",
+    "exit codes: 1, 2",
+    "failure states: [[\"interrupted\", false], [\"unclassified\", false], [\"usage\", false]]",
+    "module docstring: Check that this machine's agent-toolkit install works, then say what to type first."
+  ],
   "standup.py": [
     "arg (top-level) --quiet/-q: ",
     "arg (top-level) --verbose/-v: ",

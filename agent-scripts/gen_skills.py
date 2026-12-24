@@ -99,6 +99,7 @@ SKILLS = (
     "obe-triage",
     "retro",
     "shunt-artifacts",
+    "toolkit-help",
 )
 HARNESSES = harness_spec.ALL_NAMES
 
@@ -137,6 +138,7 @@ SKILL_HARNESSES: dict[str, tuple[str, ...]] = {
     "obe-triage": HARNESSES + ("pi-prompt",),
     "retro": HARNESSES + ("pi-prompt",),
     "shunt-artifacts": HARNESSES + ("pi-prompt", "opencode-skill"),
+    "toolkit-help": HARNESSES + ("pi-prompt",),
 }
 
 TEMPLATE_PATHS: dict[str, str] = {
@@ -156,6 +158,7 @@ TEMPLATE_PATHS: dict[str, str] = {
     "obe-triage": "templates/obe_triage.md.tmpl",
     "retro": "templates/retro.md.tmpl",
     "shunt-artifacts": "templates/shunt_artifacts.md.tmpl",
+    "toolkit-help": "templates/toolkit_help.md.tmpl",
 }
 
 # Per-(skill, harness) template overrides. Pi has two output surfaces per

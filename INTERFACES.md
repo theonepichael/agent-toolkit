@@ -834,7 +834,7 @@ gen_interfaces.py — regenerate INTERFACES.md mechanically from the sources.
   - `render_shared_helpers_pointer(modules: Sequence[ModuleInterface]) -> str | None` — Render the one-line pointer to the shared-helpers module, if it is here.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
 - Subcommand handlers: `cmd_function_name`
-- Tested by: `test/test_gen_interfaces.py`, `test/test_harness_spec.py`, `test/test_permission_matrix.py`, `test/test_work_tracker_tool_action_coverage.py`
+- Tested by: `test/test_gen_interfaces.py`, `test/test_gen_skills.py`, `test/test_harness_spec.py`, `test/test_permission_matrix.py`, `test/test_work_tracker_tool_action_coverage.py`
 
 ### `agent-scripts/gen_keybinds.py`
 
@@ -2678,10 +2678,10 @@ the workflow's template plus its generator's capability/parameter tables.
 | `/review-diff` | template | yes | yes | yes | yes | yes | yes |
 | `/shunt-artifacts` | template | yes | yes | yes | yes | yes | yes |
 | `/skill-drift-audit` | hand-authored | yes | — | — | — | — | — |
-| `/skill-map` | hand-authored | yes | — | — | — | — | — |
 | `/spec` | template | yes | yes | yes | yes | yes | yes |
 | `/standup` | template | yes | yes | yes | yes | yes | yes |
 | `/to-tickets` | template | yes | yes | yes | yes | yes | yes |
+| `/toolkit-help` | template | yes | yes | yes | yes | yes | yes |
 
 - **`/adversarial-review`** — Send a plan to a non-Claude model for adversarial critique, then iterate — revise, re-send, repeat — until the critique stops surfacing anything new or a round cap is hit. Use when the user wants a second opinion, an outside critique, or to stress-test a plan against a different model.
   - Generated from: `templates/adversarial_review.md.tmpl` by `gen_adversarial_review.py`
@@ -2745,9 +2745,6 @@ the workflow's template plus its generator's capability/parameter tables.
 - **`/skill-drift-audit`** — Audit agent-toolkit's skill docs against the current behavior of the scripts they invoke — stale wording the scripts now contradict, and new script functionality the skills don't use yet — for everything changed since the last audit. Use when the user says 'audit the skills', 'skill drift', 'are the skills stale', 'check the skills against the scripts', or asks after a batch of script changes whether any skills need updating.
   - Source: `claude/commands/skill-drift-audit.md` (hand-authored)
   - Installed at: `~/.claude/commands/skill-drift-audit.md` (claude)
-- **`/skill-map`** — Shows how this repo's skills connect and flags any skill mentioned by another that no longer exists. Use when the user says "skill map", "show the skill map", "which skill for X", or asks how the skills chain together.
-  - Source: `claude/commands/skill-map.md` (hand-authored)
-  - Installed at: `~/.claude/commands/skill-map.md` (claude)
 - **`/spec`** — Turn a vague coding task into a structured specification (objective, context, inputs, output format, constraints, evaluation criteria, edge cases, verification steps) before generation begins. Use when the user wants to formalize a task, write a spec, or invokes /spec.
   - Generated from: `templates/spec.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
@@ -2760,6 +2757,10 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/to_tickets.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/to-tickets.md` (claude)
+- **`/toolkit-help`** — Answer how-do-I questions about using agent-toolkit: name the toolkit command, check setup or item state read-only when the answer depends on it, and hand over a prompt to paste. Use when the user asks 'how do I' about the toolkit, 'which command', 'which skill for X', 'what do I do now', 'toolkit help', or how the toolkit's skills connect; not for ordinary coding how-to questions.
+  - Generated from: `templates/toolkit_help.md.tmpl` by `gen_skills.py`
+  - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
+  - Installed at: `~/.claude/commands/toolkit-help.md` (claude)
 
 ---
 
@@ -2860,6 +2861,7 @@ are copy-once seeds for exactly that reason.
 | `pi/prompts/spec.md` | `~/.pi/agent/prompts/spec.md` (pi) |
 | `pi/prompts/standup.md` | `~/.pi/agent/prompts/standup.md` (pi) |
 | `pi/prompts/to-tickets.md` | `~/.pi/agent/prompts/to-tickets.md` (pi) |
+| `pi/prompts/toolkit-help.md` | `~/.pi/agent/prompts/toolkit-help.md` (pi) |
 | `pi/settings.json` | not symlinked by `links.toml` |
 | `pi/test/adversarial-review-tool.test.ts` | not symlinked by `links.toml` |
 | `pi/test/compaction-backlog-sync.test.ts` | not symlinked by `links.toml` |
@@ -3223,7 +3225,6 @@ named doc, not regenerating this file.
 | Doc | Status |
 | --- | --- |
 | `claude/commands/skill-drift-audit.md` | OK |
-| `claude/commands/skill-map.md` | OK |
 
 ### `gen_skills.py`
 
@@ -3311,6 +3312,17 @@ named doc, not regenerating this file.
 | `claude/commands/foreman.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
 
+### `setup_check.py`
+
+| Doc | Status |
+| --- | --- |
+| `agy/skills/toolkit-help/SKILL.md` | OK |
+| `claude/commands/toolkit-help.md` | OK |
+| `codex/skills/toolkit-help/SKILL.md` | OK |
+| `copilot/skills/toolkit-help/SKILL.md` | OK |
+| `opencode/command/toolkit-help.md` | OK |
+| `pi/skills/toolkit-help/SKILL.md` | OK |
+
 ### `standup.py`
 
 | Doc | Status |
@@ -3360,6 +3372,7 @@ named doc, not regenerating this file.
 | `agy/skills/spec/SKILL.md` | OK |
 | `agy/skills/standup/SKILL.md` | OK |
 | `agy/skills/to-tickets/SKILL.md` | OK |
+| `agy/skills/toolkit-help/SKILL.md` | OK |
 | `claude/commands/adversarial-review.md` | OK |
 | `claude/commands/backlog-item.md` | OK |
 | `claude/commands/dashboard.md` | OK |
@@ -3372,6 +3385,7 @@ named doc, not regenerating this file.
 | `claude/commands/spec.md` | OK |
 | `claude/commands/standup.md` | OK |
 | `claude/commands/to-tickets.md` | OK |
+| `claude/commands/toolkit-help.md` | OK |
 | `codex/skills/adversarial-review/SKILL.md` | OK |
 | `codex/skills/backlog-item/SKILL.md` | OK |
 | `codex/skills/dashboard/SKILL.md` | OK |
@@ -3383,6 +3397,7 @@ named doc, not regenerating this file.
 | `codex/skills/spec/SKILL.md` | OK |
 | `codex/skills/standup/SKILL.md` | OK |
 | `codex/skills/to-tickets/SKILL.md` | OK |
+| `codex/skills/toolkit-help/SKILL.md` | OK |
 | `copilot/skills/adversarial-review/SKILL.md` | OK |
 | `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/dashboard/SKILL.md` | OK |
@@ -3395,6 +3410,7 @@ named doc, not regenerating this file.
 | `copilot/skills/spec/SKILL.md` | OK |
 | `copilot/skills/standup/SKILL.md` | OK |
 | `copilot/skills/to-tickets/SKILL.md` | OK |
+| `copilot/skills/toolkit-help/SKILL.md` | OK |
 | `opencode/command/adversarial-review.md` | OK |
 | `opencode/command/backlog-item.md` | OK |
 | `opencode/command/dashboard.md` | OK |
@@ -3406,6 +3422,7 @@ named doc, not regenerating this file.
 | `opencode/command/spec.md` | OK |
 | `opencode/command/standup.md` | OK |
 | `opencode/command/to-tickets.md` | OK |
+| `opencode/command/toolkit-help.md` | OK |
 | `opencode/skills/adversarial-review/SKILL.md` | OK |
 | `opencode/skills/grill-me/SKILL.md` | OK |
 | `opencode/skills/land/SKILL.md` | OK |
@@ -3419,6 +3436,7 @@ named doc, not regenerating this file.
 | `pi/skills/recap/SKILL.md` | OK |
 | `pi/skills/shunt-artifacts/SKILL.md` | OK |
 | `pi/skills/standup/SKILL.md` | OK |
+| `pi/skills/toolkit-help/SKILL.md` | OK |
 
 ### `worker_run_metrics.py`
 
@@ -3462,7 +3480,7 @@ new one, `--check` catches it the same as any other stale content.
 | `/review-diff` | `backlog-item`, `land`, `spec` |
 | `/shunt-artifacts` | `foreman`, `land`, `review-diff` |
 | `/skill-drift-audit` | `land` |
-| `/skill-map` | — |
 | `/spec` | `adversarial-review`, `backlog-item`, `grill-me` |
 | `/standup` | `dashboard`, `land` |
 | `/to-tickets` | `adversarial-review`, `grill-me`, `spec` |
+| `/toolkit-help` | `adversarial-review`, `backlog-item`, `dashboard`, `foreman`, `grill-me`, `guidance-audit`, `obe-triage`, `retro`, `spec` |

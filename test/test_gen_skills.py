@@ -29,6 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+import gen_interfaces as gi
 import gen_skills as gs
 import gen_skills_params
 from gen_skills_params import SKILL_PARAMS
@@ -1595,6 +1596,64 @@ class ForemanCopilotSessionPreflightTests(unittest.TestCase):
                 else:
                     self.assertNotIn("AGENT_TOOLKIT_COPILOT_FOREMAN", entry, path)
                     self.assertNotIn("copilot-foreman", resume, path)
+
+
+class ToolkitHelpTests(unittest.TestCase):
+    """Every /toolkit-help copy names only skills its harness actually ships."""
+
+    def _available(self) -> dict[str, set[str]]:
+        paths = list(gi.discover_doc_paths(REPO_ROOT))
+        paths += sorted((REPO_ROOT / "pi/prompts").glob("*.md"))
+        available: dict[str, set[str]] = {
+            h: set() for h in (*gs.HARNESSES, "pi-prompt")
+        }
+        for path in paths:
+            name = path.parent.name if path.name == "SKILL.md" else path.stem
+            harness = path.relative_to(REPO_ROOT).parts[0]
+            available[harness].add(name)
+            if harness == "pi":
+                available["pi-prompt"].add(name)
+        return available
+
+    def test_rendered_copies_name_only_skills_available_on_their_harness(self) -> None:
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        available = self._available()
+        all_names = set().union(*available.values())
+        for harness in gs.SKILL_HARNESSES["toolkit-help"]:
+            path = gs.OUTPUT_PATHS[("toolkit-help", harness)]
+            text = rendered[path]
+            self.assertNotIn("{{", text, path)
+            required = (  # Wording is the deliverable: these instructions must survive.
+                "Change nothing and never run the",
+                "the review and landing steps itself",
+                "refusing to write into the main checkout",
+                "claimed by another session",
+                "No review model answers",
+                "The agent stops and asks",
+                "work_tracker.py show",
+                "Which skill for X",
+                "if neither, say what is missing",
+            )
+            for phrase in required:
+                self.assertIn(phrase, text, path)
+            expected = "$" if harness == "codex" else "/"
+            wrong = "/" if expected == "$" else "$"
+            for name in ("dashboard", "backlog-item"):
+                self.assertRegex(
+                    text,
+                    rf"(?<![\w-]){re.escape(expected)}{name}(?![\w-])",
+                    path,
+                )
+            for name in all_names:
+                if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text):
+                    self.assertIn(name, available[harness], f"{path} names {name}")
+                self.assertIsNone(
+                    re.search(
+                        rf"(?<![\w-]){re.escape(wrong)}{re.escape(name)}(?![\w-])",
+                        text,
+                    ),
+                    f"{path} uses {wrong} before {name}",
+                )
 
 
 class EndToEndTests(unittest.TestCase):

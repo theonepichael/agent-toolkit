@@ -775,10 +775,8 @@ def test_interfaces_problem_precedence(
         assert "--update-fingerprints" in result.stderr
 
 
-@pytest.mark.parametrize("name", ["skill-map.md", "skill-drift-audit.md"])
+@pytest.mark.parametrize("name", ["skill-drift-audit.md"])
 def test_skill_follows_generator_footer(name: str) -> None:
     text = (SCRIPTS.parent / "claude" / "commands" / name).read_text()
     assert "next:" in text
     assert "doc's shown command no longer matches" not in text
-    if name == "skill-map.md":
-        assert "relay" in text
