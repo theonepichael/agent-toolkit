@@ -39,6 +39,7 @@ LayoutError = agent_toolkit_paths.LayoutError
 
 pytestmark = pytest.mark.usefixtures("git_finds_no_repo")
 
+
 def py(code: str) -> list[str]:
     """Build a command that runs `code` as a Python one-liner."""
     return [sys.executable, "-c", code]
