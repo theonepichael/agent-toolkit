@@ -507,7 +507,7 @@ that can't be made to fail first isn't verifying anything.
 ## Scripts
 
 - Always use `#!/usr/bin/env <lang>` shebangs (e.g. `#!/usr/bin/env python3`, `#!/usr/bin/env zsh`)
-- In Copilot sessions launched with `copilot-work`, use `copilot-work-python <script-name> [args...]` for its allowlisted toolkit scripts; direct `python3` calls, `work_tracker.py run`, `work_tracker.py worktree`, `foreman_land.py land`, and `foreman_land.py mutants` remain prompt-gated. Other harnesses continue to invoke scripts with `python3`.
+- In Copilot sessions launched with `copilot-work`, use `copilot-work-python <script-name> [args...]` for its allowlisted toolkit scripts; direct `python3` calls, `work_tracker.py run`, `work_tracker.py worktree`, `foreman_land.py land`, `foreman_land.py mutants`, and `foreman_land.py checks` remain prompt-gated. Other harnesses continue to invoke scripts with `python3`.
 
 ## Python
 

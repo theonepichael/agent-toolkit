@@ -10,6 +10,7 @@ constants), then per-test guard activation honoring the
 
 import contextlib
 import os
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -80,6 +81,22 @@ def guard_real_subprocess(request: pytest.FixtureRequest) -> None:
     allowed = request.node.get_closest_marker("allow_real_subprocess") is not None
     with test_bootstrap.guards(subprocess=not allowed):
         yield
+
+
+@pytest.fixture
+def git_finds_no_repo(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git lookups through ``cli_common.run_git`` report no repository.
+
+    This repository commits a .guard-rails.json, so building a grounded review
+    from it asks git for the repository root. Tests that do not run real git
+    get this answer instead of the subprocess guard; one that needs another
+    answer patches ``run_git`` itself.
+    """
+    if request.node.get_closest_marker("allow_real_subprocess") is None:
+        no_repo = subprocess.CompletedProcess([], 128, "", "")
+        monkeypatch.setattr("cli_common.run_git", lambda *_a, **_k: no_repo)
 
 
 @pytest.fixture(autouse=True)

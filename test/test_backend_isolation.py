@@ -33,6 +33,8 @@ import llm_backends  # noqa: E402
 # ── the contract itself ───────────────────────────────────────────────────
 
 
+pytestmark = pytest.mark.usefixtures("git_finds_no_repo")
+
 def test_contract_clauses_are_the_agreed_set() -> None:
     """The clause list is the contract. Changing it is a deliberate act, not a
     refactor, so it is pinned here rather than derived from the descriptors."""

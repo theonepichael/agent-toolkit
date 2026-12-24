@@ -22,6 +22,12 @@ remove` and `work_tracker.py` `review`/`approve`; that skill stages forgotten
 code and moves personal artifacts out, each on the user's confirmation.
 Nothing untracked → it returns silently.
 
+**Landing checks.** Once everything for the commit is staged, run
+`python3 ~/.agent-toolkit/scripts/foreman_land.py checks --worktree <worktree>`. It
+runs the `landing_checks` the repository declares in `.guard-rails.json`, and
+does nothing when there are none. If it fails, fix the failure or show it at the
+gate; do not ask for approval as if it passed. Rerun it after staging anything else.
+
 **Slug-guard callout.** Before requesting commit approval, run
 `python3 ~/.agent-toolkit/scripts/work_tracker.py slug-check --repo <worktree> --slug <slug>`
 (omit `--slug` on an ad-hoc commit with no backlog item) — the no-slugs

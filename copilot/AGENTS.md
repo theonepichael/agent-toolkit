@@ -20,8 +20,8 @@ workflow logic these skills wrap lives in `agent-scripts/`.
   so plain `copilot` finds the launcher, and `copilot-work` also prepends it
   for shells that do not source `agent-tools.zsh`. The launcher allows only
   the toolkit scripts used by Copilot skills and refuses `work_tracker.py run`,
-  `work_tracker.py worktree`, `foreman_land.py land`, and
-  `foreman_land.py mutants`. Direct `python3`
+  `work_tracker.py worktree`, `foreman_land.py land`,
+  `foreman_land.py mutants`, and `foreman_land.py checks`. Direct `python3`
   stays prompt-gated until a user-typed `/<name>` skill declaring
   `allowed-tools: shell` loads (in CLI 1.0.128 on 2026-12-24, agent-invoked
   skills with `allowedTools: ['shell']` still raised `permission.requested`).

@@ -639,15 +639,18 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
     - `--budget` (required)
     - `--budget-sha256` (required)
     - `--expect-fingerprint` — refuse if the staged report has changed
+  - `checks --worktree <path>` — run the repository's declared landing checks
+    - `--worktree` (required)
 - Filesystem constants:
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
-- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
+- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `check-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `malformed-declaration`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree_provenance.py`
 - Public classes:
   - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.
   - `class MutantState(StrEnum)` — Failure states for ``mutants``'s script-level boundary.
   - `class SizeState(StrEnum)`
+  - `class ChecksState(StrEnum)` — Failure states for ``checks``'s script-level boundary.
   - `class ToolPaths` — Executable paths ``land`` shells out to, injectable for tests.
 - Public functions:
   - `default_tool_paths() -> ToolPaths`
@@ -655,7 +658,7 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
   - `land(*, slug: str, sha: str, agent: str, pane: str, coverage_path: Path, verifier_token_file: str, evidence: list[str], worktree: Path | None = None, tool_paths: ToolPaths | None = None, cwd: Path | None = None, quiet: bool = False) -> None` — Land a reviewed item; raises ``FailureExit`` on the first failed step.
   - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
-- Subcommand handlers: `cmd_land`, `cmd_mutants`, `cmd_size_check`
+- Subcommand handlers: `cmd_land`, `cmd_checks`, `cmd_mutants`, `cmd_size_check`
 - Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/foreman_queue.py`
@@ -3233,13 +3236,20 @@ named doc, not regenerating this file.
 | Doc | Status |
 | --- | --- |
 | `agy/skills/backlog-item/SKILL.md` | OK |
+| `agy/skills/land/SKILL.md` | OK |
 | `claude/commands/backlog-item.md` | OK |
 | `claude/commands/foreman.md` | OK |
+| `claude/commands/land.md` | OK |
 | `codex/skills/backlog-item/SKILL.md` | OK |
+| `codex/skills/land/SKILL.md` | OK |
 | `copilot/skills/backlog-item/SKILL.md` | OK |
 | `copilot/skills/foreman/SKILL.md` | OK |
+| `copilot/skills/land/SKILL.md` | OK |
 | `opencode/command/backlog-item.md` | OK |
+| `opencode/command/land.md` | OK |
+| `opencode/skills/land/SKILL.md` | OK |
 | `pi/skills/backlog-item/SKILL.md` | OK |
+| `pi/skills/land/SKILL.md` | OK |
 
 ### `gen_adversarial_review.py`
 

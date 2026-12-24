@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -2590,3 +2591,247 @@ def test_mutants_staged_includes_new_index_file(tmp_path: Path) -> None:
     kw["tests"] = ["test_added.py"]
     kw["mutants"] = [("added.py", "ANSWER = 9", "ANSWER = 8")]
     assert foreman_land.mutants(**kw) == [("added.py", True, "caught")]
+
+
+def _checks_worktree(tmp_path: Path, marker: object) -> tuple[Path, Path]:
+    """A repo whose ``atk-x`` worktree commits ``marker`` as .guard-rails.json."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, {".guard-rails.json": json.dumps(marker)})
+    return repo, worktree
+
+
+def _check(name: str, command: str) -> dict[str, str]:
+    return {"name": name, "command": command}
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_checks_command_runs_every_check_at_once(tmp_path: Path) -> None:
+    # Each end of the fifo blocks until the other opens it, so running the
+    # checks one after the other could not pass. The reader records the line
+    # it got, so a runner that skips the commands fails too.
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    got = tmp_path / "got"
+    _repo, worktree = _checks_worktree(
+        tmp_path,
+        {
+            "landing_checks": [
+                _check(
+                    "read",
+                    f"test -f work.py && read -r line < {fifo} && "
+                    f"printf %s \"$line\" > {got}",
+                ),
+                _check("write", f"echo go > {fifo}"),
+            ]
+        },
+    )
+    foreman_land.cmd_checks(argparse.Namespace(worktree=str(worktree)))
+    assert got.read_text() == "go"
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+@pytest.mark.parametrize("marker", [{"frozen_files": ["docs/*"]}, {"landing_checks": []}])
+def test_checks_command_passes_when_none_are_declared(
+    tmp_path: Path, marker: object
+) -> None:
+    _repo, worktree = _checks_worktree(tmp_path, marker)
+    (worktree / "work.py").write_text("unstaged = 1\n", encoding="utf-8")
+    foreman_land.cmd_checks(argparse.Namespace(worktree=str(worktree)))
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp folder only
+def test_checks_command_refuses_a_path_that_is_not_a_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)  # never fall back to this repo's own checks
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.cmd_checks(argparse.Namespace(worktree=str(tmp_path / "missing")))
+    assert ctx.value.state == failure_contract.SharedState.USAGE
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_checks_command_refuses_an_empty_worktree_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = tmp_path / "ran"
+    _repo, worktree = _checks_worktree(
+        tmp_path, {"landing_checks": [_check("x", f"touch {ran}")]}
+    )
+    monkeypatch.chdir(worktree)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.cmd_checks(argparse.Namespace(worktree=""))
+    assert ctx.value.state == failure_contract.SharedState.USAGE
+    assert not ran.exists()
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_land_refuses_a_malformed_guard_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, {".guard-rails.json": "{not json"})
+    sha = _rev(worktree, "HEAD")
+    monkeypatch.setenv("FAKE_WT_LOG", str(tmp_path / "wt.log"))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.ChecksState.MALFORMED_DECLARATION
+    assert _rev(repo, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_land_with_passing_check_merges_and_keeps_worktree_clean(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ran = tmp_path / "ran"
+    repo, worktree = _checks_worktree(
+        tmp_path, {"landing_checks": [_check("ok", f"touch {ran}")]}
+    )
+    sha = _rev(worktree, "HEAD")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ran.exists()
+    assert _rev(repo, "main") == sha
+    assert log.read_text().splitlines() == [
+        "show",
+        "run",
+        "gate-pass",
+        "review",
+        "approve",
+    ]
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+@pytest.mark.parametrize(
+    "declared",
+    [
+        "nope",
+        [{"name": "a"}],
+        [{"name": "a", "command": "true", "extra": "x"}],
+        [{"name": "a", "command": " "}],
+        [{"name": "a", "command": 3}],
+    ],
+)
+def test_land_refuses_a_malformed_check_declaration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declared: object
+) -> None:
+    repo, worktree = _checks_worktree(tmp_path, {"landing_checks": declared})
+    sha = _rev(worktree, "HEAD")
+    monkeypatch.setenv("FAKE_WT_LOG", str(tmp_path / "wt.log"))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.ChecksState.MALFORMED_DECLARATION
+    assert _rev(repo, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+@pytest.mark.parametrize(
+    ("command", "state"),
+    [
+        ("seq 1 60; exit 3", foreman_land.ChecksState.CHECK_FAILED),
+        ("touch made.txt", foreman_land.LandState.WORKTREE_DIRTY),
+    ],
+)
+def test_land_refuses_a_bad_check_before_recording_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    state: object,
+) -> None:
+    repo, worktree = _checks_worktree(
+        tmp_path,
+        {"landing_checks": [_check("boom", command)]},
+    )
+    sha = _rev(worktree, "HEAD")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == state
+    assert log.read_text().splitlines() == ["show"]
+    assert _rev(repo, "main") != sha
+    if state == foreman_land.ChecksState.CHECK_FAILED:
+        err = capsys.readouterr().err
+        assert "boom" in err
+        assert err.splitlines().count("21") == 1
+        assert err.splitlines().count("20") == 0
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_land_resolves_a_worktree_subdirectory_for_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, worktree = _checks_worktree(
+        tmp_path, {"landing_checks": [_check("boom", "exit 3")]}
+    )
+    subdir = worktree / "sub"
+    subdir.mkdir()
+    git_dir = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "--absolute-git-dir"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    (Path(git_dir) / "devstatus_item").write_text("atk-x")
+    sha = _rev(worktree, "HEAD")
+    monkeypatch.setenv("FAKE_WT_LOG", str(tmp_path / "wt.log"))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(
+            **_land_kwargs(repo, worktree, sha, tmp_path, worktree=subdir)
+        )
+    assert ctx.value.state == foreman_land.ChecksState.CHECK_FAILED
+    assert _rev(repo, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess  # git and bash in a temp repo only
+def test_a_check_that_outlasts_the_limit_is_stopped_and_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    _repo, worktree = _checks_worktree(
+        tmp_path, {"landing_checks": [_check("stuck", f"read -r line < {fifo}")]}
+    )
+    killed: list[int] = []
+    real_killpg = os.killpg
+
+    def record_killpg(pid: int, sig: int) -> None:
+        killed.append(pid)
+        real_killpg(pid, sig)
+
+    monkeypatch.setattr(foreman_land.os, "killpg", record_killpg)
+    monkeypatch.setattr(foreman_land, "_CHECK_TIMEOUT", 0.0)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.cmd_checks(argparse.Namespace(worktree=str(worktree)))
+    assert ctx.value.state == foreman_land.ChecksState.CHECK_FAILED
+    assert "timed out" in capsys.readouterr().err
+    assert len(killed) == 1
+
+
+@pytest.mark.allow_real_subprocess  # git and the CLI in a temp repo only
+def test_a_check_cannot_start_the_checks_it_is_part_of(tmp_path: Path) -> None:
+    script = REPO_ROOT / "agent-scripts" / "foreman_land.py"
+    rounds = tmp_path / "rounds"
+    nested_log = tmp_path / "nested.err"
+    # The count stops the loop by itself on code without the refusal.
+    nested = (
+        f"echo x >> {rounds}; test $(wc -l < {rounds}) -lt 4 && "
+        f"{sys.executable} {script} checks --worktree . > {nested_log} 2>&1"
+    )
+    _repo, worktree = _checks_worktree(
+        tmp_path, {"landing_checks": [_check("nested", nested)]}
+    )
+    with pytest.raises(failure_contract.FailureExit):
+        foreman_land.cmd_checks(argparse.Namespace(worktree=str(worktree)))
+    assert rounds.read_text().split() == ["x"]
+    assert "reason=check-failed" in nested_log.read_text()
+
+
+def test_this_repo_checks_both_python_versions() -> None:
+    commands = dict(foreman_land._load_landing_checks(REPO_ROOT))
+    assert set(commands) == {"pytest-3.12", "pytest-3.14"}
+    for version in ("3.12", "3.14"):
+        assert f"--python {version} " in commands[f"pytest-{version}"]

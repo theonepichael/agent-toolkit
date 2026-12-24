@@ -97,7 +97,7 @@ not the rules themselves; the mechanics stay in the directory file.
 - **`copilot/`** — `copilot/skills/` is generated output. `copilot-work`
   grants the bounded `copilot-work-python` launcher (excluding
   `work_tracker.py run`, `work_tracker.py worktree`, `foreman_land.py land`,
-  and `foreman_land.py mutants`) instead of arbitrary `python3`; see
+  `foreman_land.py mutants`, and `foreman_land.py checks`) instead of arbitrary `python3`; see
   `copilot/AGENTS.md`.
 - **`opencode/`** — `opencode/skills/` is generated output, and
   `opencode.jsonc`'s `permission.bash` is generated from

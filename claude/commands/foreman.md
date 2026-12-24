@@ -877,7 +877,11 @@ keyed by criterion number (`"1"`..`"N"`, not the criterion text) whose
 `--evidence` value so `$(...)` reaches bash unexpanded, and a pipeline inside
 an `--evidence` command must carry its own `set -o pipefail`. The command
 refuses unless the main checkout is on the merge target and the worktree HEAD
-is the reviewed commit. It runs and records each `--evidence` command in that
+is the reviewed commit. Before recording any evidence it runs every check the
+repository declares as `landing_checks` in its committed `.guard-rails.json` —
+all at once, in the worktree — refusing on a malformed declaration, a failing
+check (naming it and showing the end of its output), or a check that moves
+HEAD or dirties the tree. It runs and records each `--evidence` command in that
 worktree through `work_tracker.py run` before merging. If a criterion requires
 leaving tests untouched, pass `git diff --quiet <merge target>...HEAD -- <test paths>`
 as an `--evidence` command, using the repo's actual test paths.

@@ -7,8 +7,9 @@ The script name must be in ``ALLOWED_SCRIPTS``. All arguments after its name
 are passed through unchanged. ``--work-tracker-agent`` sets
 ``WORK_TRACKER_AGENT=1`` for ``work_tracker.py`` only. Subcommands in
 ``REFUSED_SUBCOMMANDS`` (``work_tracker.py run``, ``work_tracker.py worktree``,
-``foreman_land.py land``, and ``foreman_land.py mutants``) are refused because
-they execute caller-supplied commands or code, or repository bootstrap scripts.
+``foreman_land.py land``, ``foreman_land.py mutants``, and
+``foreman_land.py checks``) are refused because they execute caller-supplied
+commands or code, or repository bootstrap scripts.
 The launcher reads the selected script under ``agent-scripts/`` and writes nothing itself. Exit codes: child exit status
 (128 + signal number when signalled), or 2 for an invalid script name, path,
 or refused subcommand.
@@ -54,6 +55,10 @@ REFUSED_SUBCOMMANDS: dict[tuple[str, str], str] = {
         "foreman_land.py",
         "mutants",
     ): "writes caller-supplied code into a copy and runs pytest/bun",
+    (
+        "foreman_land.py",
+        "checks",
+    ): "runs repository-declared landing checks through bash -c",
 }
 SCRIPTS_DIR = Path(__file__).resolve().parent
 

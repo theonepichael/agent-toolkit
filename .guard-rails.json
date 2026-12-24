@@ -1,0 +1,12 @@
+{
+  "landing_checks": [
+    {
+      "name": "pytest-3.12",
+      "command": "d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && UV_PROJECT_ENVIRONMENT=\"$d/venv\" UV_PYTHON=3.12 uv run --python 3.12 python -m pytest -q -n 6"
+    },
+    {
+      "name": "pytest-3.14",
+      "command": "d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && UV_PROJECT_ENVIRONMENT=\"$d/venv\" UV_PYTHON=3.14 uv run --python 3.14 python -m pytest -q -n 6"
+    }
+  ]
+}

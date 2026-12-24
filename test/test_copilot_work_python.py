@@ -116,6 +116,10 @@ def test_refuses_a_script_outside_the_allowlist(
             "foreman_land.py mutants",
         ),
         (
+            ["foreman_land.py", "checks", "--worktree", "."],
+            "foreman_land.py checks",
+        ),
+        (
             ["work_tracker.py", "worktree", "atk-x"],
             "work_tracker.py worktree",
         ),

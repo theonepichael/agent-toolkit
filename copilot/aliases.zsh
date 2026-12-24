@@ -6,9 +6,10 @@
 # `copilot-work` also prepends it defensively for shells that do not source
 # agent-tools.zsh. Direct python3 stays gated. Note two real limits:
 # (1) copilot-work-python refuses `work_tracker.py run`,
-# `work_tracker.py worktree`, `foreman_land.py land`, and
-# `foreman_land.py mutants` because they execute caller-supplied commands or
-# code or repository bootstrap scripts; run them directly when needed;
+# `work_tracker.py worktree`, `foreman_land.py land`,
+# `foreman_land.py mutants`, and `foreman_land.py checks` because they execute
+# caller-supplied commands or code or repository bootstrap scripts; run them
+# directly when needed;
 # (2) a user-typed `/<name>` Copilot skill declaring `allowed-tools: shell`
 # turned off shell prompts in the 2026-12-21 probe (while agent-invoked skills
 # with `allowedTools: ['shell']` still raised `permission.requested` in a

@@ -49,6 +49,8 @@ import failure_contract
 # never depend on a real ADVERSARIAL_REVIEW_* setting. Derived-independent of the
 # implementation: enumerated here explicitly and asserted against the
 # implementation's mapping so cleanup cannot silently hide a mapping omission.
+pytestmark = pytest.mark.usefixtures("git_finds_no_repo")
+
 EXPECTED_MODEL_ENV_VARS = [
     "ADVERSARIAL_REVIEW_CODEX_MODEL_POOL",
     "ADVERSARIAL_REVIEW_CODEX_MODEL",

@@ -9,6 +9,7 @@ Usage:
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
         [--runner {pytest,bun}] [--staged]
     foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
+    foreman_land.py checks --worktree <path>
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
@@ -22,9 +23,11 @@ and a fingerprint of the budget and staged diff as JSON. A valid report exits
 0, including when its status is ``needs-justification`` or
 ``prohibited-test-files``. An invalid budget or snapshot, or a changed
 ``--expect-fingerprint``, exits 2.
-Env vars: none.
+Env vars: FOREMAN_LAND_CHECKING is set for each landing check, to its worktree;
+a check run inside one for the same worktree refuses.
 Files read: the backlog config, the coverage template, the digest, the item's
-foreman artifacts, the size budget, and the worktree's index for staged checks.
+foreman artifacts, the size budget, the worktree's ``.guard-rails.json`` for
+declared landing checks, and the worktree's index for staged checks.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
@@ -41,14 +44,17 @@ Requires Python 3.12+.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -74,6 +80,9 @@ TOOLKIT_DATA = "writer"
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 _GIT_TIMEOUT = 30
 _MUTANT_TIMEOUT = 600.0
+_CHECK_TIMEOUT = 1800.0
+_CHECK_TAIL_LINES = 40
+_CHECKING_ENV = "FOREMAN_LAND_CHECKING"
 
 
 class LandState(StrEnum):
@@ -117,8 +126,16 @@ class SizeState(StrEnum):
     SIZE_SNAPSHOT_CHANGED = "size-snapshot-changed"
 
 
+class ChecksState(StrEnum):
+    """Failure states for ``checks``'s script-level boundary."""
+
+    MALFORMED_DECLARATION = "malformed-declaration"
+    CHECK_FAILED = "check-failed"
+
+
 _ADVICE: dict[
-    failure_contract.SharedState | LandState | MutantState | SizeState, str
+    failure_contract.SharedState | LandState | MutantState | SizeState | ChecksState,
+    str,
 ] = {
     LandState.WRONG_CHECKOUT: "confirm the main checkout is on the merge target and the worktree HEAD is the reviewed commit, then rerun",
     LandState.WORKTREE_DIRTY: "settle the worktree's uncommitted or untracked changes (shunt or commit them) before rerunning",
@@ -158,6 +175,8 @@ _ADVICE: dict[
     SizeState.INVALID_SIZE_BUDGET: "use the budget file and SHA-256 recorded by the foreman",
     SizeState.SIZE_SNAPSHOT_UNREADABLE: "check the worktree, pinned base and Git output before retrying",
     SizeState.SIZE_SNAPSHOT_CHANGED: "remeasure and review the new staged diff before requesting approval",
+    ChecksState.MALFORMED_DECLARATION: "fix landing_checks in the repository's .guard-rails.json, then rerun",
+    ChecksState.CHECK_FAILED: "fix the failing landing check shown above, then rerun",
     failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
     failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
     failure_contract.SharedState.UNCLASSIFIED: "stop and report the error above",
@@ -166,7 +185,11 @@ _ADVICE: dict[
 
 def _fail(
     message: str,
-    state: failure_contract.SharedState | LandState | MutantState | SizeState,
+    state: failure_contract.SharedState
+    | LandState
+    | MutantState
+    | SizeState
+    | ChecksState,
     *,
     code: int = 2,
 ) -> NoReturn:
@@ -378,6 +401,101 @@ def _validate_coverage(coverage: dict, evidence_count: int, criteria: list) -> d
                 LandState.COVERAGE_MISMATCH,
             )
     return cov
+
+
+def _load_landing_checks(worktree: Path) -> list[tuple[str, str]]:
+    """The ``landing_checks`` declared in ``worktree``'s .guard-rails.json.
+
+    No file or no key is an empty list; anything malformed refuses.
+    """
+    data, problem = cli_common.guard_marker_data(str(worktree))
+    raw = [] if data is None else data.get("landing_checks", [])
+    if problem is None and not (
+        isinstance(raw, list)
+        and all(
+            isinstance(entry, dict)
+            and set(entry) == {"name", "command"}
+            and all(isinstance(v, str) and v.strip() for v in entry.values())
+            for entry in raw
+        )
+    ):
+        problem = "landing_checks must be a list of {name, command} objects"
+    if problem is not None:
+        _fail(
+            f"{cli_common.GUARD_MARKER}: {problem}", ChecksState.MALFORMED_DECLARATION
+        )
+    return [(entry["name"], entry["command"]) for entry in raw]
+
+
+def _worktree_root(worktree: str) -> Path | None:
+    """The git top-level of ``worktree``, or None when it is not a worktree."""
+    root = _git(["rev-parse", "--show-toplevel"], Path(worktree))
+    if root is None or root.returncode != 0 or not root.stdout.strip():
+        return None
+    return Path(root.stdout.rstrip("\n"))
+
+
+def _run_landing_checks(worktree: Path) -> bool:
+    """Run every declared landing check at once; refuse if any fails.
+
+    Each check gets its own process group, so a timeout or an interrupt also
+    stops what its shell started. A check is told which worktree it is for, so
+    one that ends up back here refuses instead of starting them all again.
+    Returns whether any check ran.
+    """
+    root = _worktree_root(str(worktree))
+    if root is not None:
+        worktree = root
+    checks = _load_landing_checks(worktree)
+    if not checks:
+        return False
+    if os.environ.get(_CHECKING_ENV) == str(worktree):
+        _fail(
+            f"a landing check of {worktree} tried to run its landing checks",
+            ChecksState.CHECK_FAILED,
+        )
+    failures: list[str] = []
+    deadline = time.monotonic() + _CHECK_TIMEOUT
+    with tempfile.TemporaryDirectory(prefix="foreman-land-checks-") as tmp:
+        started: list[tuple[str, subprocess.Popen[bytes], Path]] = []
+        try:
+            for index, (name, command) in enumerate(checks):
+                log = Path(tmp) / f"{index}.log"
+                with log.open("wb") as handle:
+                    proc = subprocess.Popen(
+                        ["bash", "-c", command],
+                        cwd=worktree,
+                        env={**os.environ, _CHECKING_ENV: str(worktree)},
+                        stdin=subprocess.DEVNULL,
+                        stdout=handle,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                started.append((name, proc, log))
+            for name, proc, log in started:
+                try:
+                    code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+                    outcome = f"exit {code}"
+                except subprocess.TimeoutExpired:
+                    code, outcome = 1, "timed out"
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+                if code != 0:
+                    lines = log.read_text(errors="replace").splitlines()
+                    tail = "\n".join(lines[-_CHECK_TAIL_LINES:])
+                    failures.append(
+                        f"landing check {name!r} failed ({outcome}):\n{tail}"
+                    )
+        finally:
+            for _name, proc, _log in started:
+                if proc.poll() is None:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
+    if failures:
+        _fail("\n".join(failures), ChecksState.CHECK_FAILED)
+    return True
 
 
 def _record_evidence(
@@ -656,6 +774,8 @@ def land(
                 LandState.VERIFIER_TOKEN_INVALID,
             )
 
+    if _run_landing_checks(worktree_path):
+        _assert_reviewed(worktree_path, full_sha)
     _print_digest(slug)
     run_ids = _record_evidence(tools, slug, worktree_path, evidence, full_sha)
 
@@ -1041,6 +1161,16 @@ def cmd_land(args: argparse.Namespace) -> None:
     )
 
 
+def cmd_checks(args: argparse.Namespace) -> None:
+    if not str(args.worktree).strip():
+        _fail("--worktree needs a path", failure_contract.SharedState.USAGE)
+    if _worktree_root(str(args.worktree)) is None:
+        _fail(
+            f"{args.worktree} is not a git worktree", failure_contract.SharedState.USAGE
+        )
+    _run_landing_checks(Path(args.worktree))
+
+
 def cmd_mutants(args: argparse.Namespace) -> None:
     triples: list[tuple[str, str, str]] = [
         (t[0], t[1], t[2]) for t in (args.mutant or [])
@@ -1264,6 +1394,12 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="<digest>",
         help="refuse if the staged report has changed",
     )
+    checks_parser = subparsers.add_parser(
+        "checks",
+        help="run the repository's declared landing checks",
+        parents=[verbosity_parent],
+    )
+    checks_parser.add_argument("--worktree", required=True, metavar="<path>")
     return parser
 
 
@@ -1277,6 +1413,8 @@ def _run_main() -> None:
         cmd_mutants(args)
     elif subcommand == "size-check":
         cmd_size_check(args)
+    elif subcommand == "checks":
+        cmd_checks(args)
 
 
 def main() -> None:

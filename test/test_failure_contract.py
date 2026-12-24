@@ -454,6 +454,7 @@ class ConvertedScriptAdviceTests(unittest.TestCase):
             set(foreman_land.LandState)
             | set(foreman_land.MutantState)
             | set(foreman_land.SizeState)
+            | set(foreman_land.ChecksState)
             | shared,
         )
         self.assertEqual(

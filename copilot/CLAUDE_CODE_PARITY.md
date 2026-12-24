@@ -668,7 +668,8 @@ that directory to PATH so plain `copilot` sessions find the launcher.
 used by Copilot skills (including `setup_check.py` and `toolkit_checkout.py`
 for `/toolkit-help`), passes arguments through to the selected script, and
 refuses `work_tracker.py run`, `work_tracker.py worktree`,
-`foreman_land.py land`, and `foreman_land.py mutants` (which execute
+`foreman_land.py land`, `foreman_land.py mutants`, and
+`foreman_land.py checks` (which execute
 caller-supplied commands or code, or repository bootstrap scripts).
 Unknown names and paths resolving outside the script directory fail before a
 child process starts. In the 2026-12-21 probe, user-typed `/<name>` skills
