@@ -4302,6 +4302,54 @@ class BacklogTestCase(BacklogFixture):
         self.assertEqual((backend, text), ("", ""))
         self.assertEqual(self.recap_cache_file.read_bytes(), before)
 
+    @pytest.mark.regression(
+        "recap-background-never-calls-copilot", "AssertionError: 1 != 0"
+    )
+    def test_recap_background_entry_point_never_calls_copilot(self):
+        # Quiet journal (> debounce) and stale cache, so the detached child
+        # reaches backend selection. Every other installed backend fails;
+        # Copilot would succeed if reached. The explicit `recap --refresh`
+        # control in the same run proves the mock setup really can call it.
+        _FakeDatetime._fixed_now = datetime.now(UTC)
+        self._write_journal_entry_age(400)
+        self._write_cache("Old cached text.", age_hours=2)
+        before = self.recap_cache_file.read_bytes()
+        run_agy = MagicMock(side_effect=llm_backends.BackendError("boom"))
+        run_pi = MagicMock(side_effect=llm_backends.BackendError("boom"))
+        run_opencode = MagicMock(side_effect=llm_backends.BackendError("boom"))
+        run_copilot = MagicMock(return_value="Paid Copilot recap.")
+        with (
+            patch.object(work_tracker, "_sleep"),
+            patch.object(work_tracker_storage, "datetime", _FakeDatetime),
+            patch.object(work_tracker, "RECAP_DEBOUNCE_SECONDS", 300),
+            patch.object(
+                llm_backends, "_quota_cooldown_remaining_seconds", return_value=0
+            ),
+            patch.object(
+                llm_backends,
+                "available_backends",
+                return_value=["agy", "pi", "opencode", "copilot"],
+            ),
+            patch.object(llm_backends, "run_agy", run_agy),
+            patch.object(llm_backends, "run_pi", run_pi),
+            patch.object(llm_backends, "run_opencode", run_opencode),
+            patch.object(llm_backends, "run_copilot", run_copilot),
+        ):
+            work_tracker.cmd_internal_regen()
+            self.assertEqual(run_agy.call_count, 1)
+            self.assertEqual(run_pi.call_count, 1)
+            self.assertEqual(run_opencode.call_count, 1)
+            self.assertEqual(run_copilot.call_count, 0)
+            self.assertEqual(self.recap_cache_file.read_bytes(), before)
+            with patch("sys.stdout", io.StringIO()) as out:
+                work_tracker.cmd_recap(_args(refresh=True))
+            run_copilot.assert_called_once()
+            self.assertEqual(
+                json.loads(self.recap_cache_file.read_text())["text"],
+                "Paid Copilot recap.",
+            )
+            self.assertIn("Paid Copilot recap.", out.getvalue())
+
     def test_r23c_run_recap_regen_persists_board_fingerprint_snapshot(self):
         self.write_items([make_item("x"), make_item("y", status="in-progress")])
         self._seed_recent_journal()

@@ -2419,9 +2419,17 @@ def _normalize_recap_text(raw: str) -> str:
 
 
 def _run_recap_regen(
-    backend_override: str | None = None, *, verbose: bool = False
+    backend_override: str | None = None,
+    *,
+    verbose: bool = False,
+    allow_copilot: bool = True,
 ) -> tuple[str, str]:
     """Generate fresh recap prose and cache it.
+
+    ``allow_copilot=False`` removes Copilot from the discovered candidates so
+    a detached background refresh cannot spend Copilot credits after the other
+    installed (but possibly unauthenticated) backends fail. An explicit
+    ``backend_override`` always wins.
 
     Returns ``(backend, text)`` on success -- including a successful call
     that normalizes to an empty string, which is still cached (see
@@ -2469,9 +2477,14 @@ def _run_recap_regen(
         _render_changelog(entries), buckets, _render_done_facts(done)
     )
 
-    candidates = (
-        [backend_override] if backend_override else llm_backends.available_backends()
-    )
+    if backend_override:
+        candidates = [backend_override]
+    else:
+        candidates = [
+            b
+            for b in llm_backends.available_backends()
+            if allow_copilot or b != "copilot"
+        ]
     for backend in candidates:
         if backend not in ("agy", "opencode", "pi", "copilot"):
             continue
@@ -2572,7 +2585,7 @@ def cmd_internal_regen() -> None:
             return
     with _regen_lock(blocking=False) as acquired:
         if acquired:
-            _run_recap_regen()
+            _run_recap_regen(allow_copilot=False)
 
 
 def _print_recap(cache: dict[str, object]) -> None:

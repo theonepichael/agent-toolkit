@@ -163,6 +163,12 @@ under "Toolkit data paths".
 `ADVERSARIAL_REVIEW_*` model pools, reasoning effort and timeouts: see
 [docs/adversarial-review-config.md](docs/adversarial-review-config.md).
 
+`WORK_TRACKER_RECAP_DISABLE=1` turns off background recap dispatch and dashboard
+recap display; an explicit `recap` command still works. The background refresh
+skips Copilot, so a machine where only Copilot is signed in makes no background
+recap and spends no credits on one. An explicit `recap` still uses every backend
+as before, including Copilot (`recap --refresh --backend copilot` forces one).
+
 ## Harness Setup Notes
 
 | Harness | Primary Config | Skills / Prompts Path | Extensions / Hooks |
