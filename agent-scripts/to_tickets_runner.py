@@ -8,15 +8,15 @@ script. This script owns only the mechanical part: computing a safe
 execution order from each ticket's ``blocked_by`` edges, creating the
 backlog items in that order, and making a partial run safely resumable.
 
-Imports ``work_tracker`` directly rather than shelling out to its CLI — no subprocess, no shell
-string, no CLI output to parse.
+Imports ``work_tracker`` directly rather than shelling out to its CLI — no shell
+string, no CLI output to parse; git runs only for the post-commit warning.
 
 Usage
   to_tickets_runner.py run <batch-file.json>
 
 Batch file schema
   A JSON array of ticket objects: ``{"id", "summary", "category",
-  "context", "next_steps", "related_files", "blocked_by"}``. ``id`` and
+  "context", "next_steps", "related_files", "blocked_by", "no_worker"}``. ``id`` and
   ``summary`` are required; the rest default to ``work_tracker.py add``'s own
   defaults. ``blocked_by`` may name any slug — another ticket in this same
   batch, or an already-existing backlog item — regardless of where in the
@@ -59,8 +59,8 @@ import argparse
 import hashlib
 import json
 import sys
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager, suppress
 from enum import StrEnum
 from pathlib import Path
 from typing import NoReturn, NotRequired, TypedDict, cast
@@ -141,6 +141,7 @@ class Ticket(TypedDict):
     related_files: list[dict[str, object]]
     blocked_by: list[str]
     acceptance: NotRequired[dict[str, object]]
+    no_worker: bool | None
 
 
 class BatchError(Exception):
@@ -206,6 +207,10 @@ def _validate_batch_schema(data: object) -> list[Ticket]:
         if not isinstance(related_files, list):
             raise BatchError(f"ticket '{raw_id}' field 'related_files' must be a list")
 
+        no_worker = entry.get("no_worker")
+        if no_worker is not None and not isinstance(no_worker, bool):
+            raise BatchError(f"ticket '{raw_id}' field 'no_worker' must be a boolean")
+
         acceptance = entry.get("acceptance")
         if acceptance is not None:
             if not isinstance(acceptance, dict):
@@ -229,6 +234,7 @@ def _validate_batch_schema(data: object) -> list[Ticket]:
                 "next_steps": cast(str, entry.get("next_steps", "")),
                 "related_files": cast(list[dict[str, object]], related_files),
                 "blocked_by": cast(list[str], blocked_by),
+                "no_worker": no_worker,
             }
         )
         if acceptance is not None:
@@ -349,6 +355,20 @@ def delete_state(batch_path: Path) -> None:
     _state_path(batch_path).unlink(missing_ok=True)
 
 
+@contextmanager
+def _warn_after_transaction(
+    created: list[str], by_id: dict[str, Ticket]
+) -> Iterator[None]:
+    """Warn per created ticket once the enclosed transaction has been released."""
+    try:
+        yield
+    finally:
+        for slug in created:
+            with suppress(Exception):
+                if text := work_tracker.worker_target_warning(by_id[slug]):
+                    print(f"[to-tickets] {slug}: warning — {text}", file=sys.stderr)
+
+
 def run_batch(
     batch_path: Path,
     open_transaction: Callable[
@@ -400,7 +420,7 @@ def _run_batch_unlocked(
     )
 
     created: list[str] = []
-    with open_transaction() as tx:
+    with _warn_after_transaction(created, by_id), open_transaction() as tx:
         index = tx.index()
         pending = tx.pending_items()
 
@@ -430,6 +450,7 @@ def _run_batch_unlocked(
                 related_files=tuple(ticket["related_files"]),
                 blocked_by=tuple(ticket["blocked_by"]),
                 acceptance=ticket.get("acceptance"),
+                no_worker=ticket.get("no_worker"),
             )
             tx.add_item(req)
 

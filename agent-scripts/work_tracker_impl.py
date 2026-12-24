@@ -3661,29 +3661,26 @@ def cmd_validate(args: argparse.Namespace) -> None:
     )
 
 
-def _with_worker_target_warning(res: MutationResult) -> MutationResult:
-    """Add a warning when the written item cannot target a repository.
+def worker_target_warning(item: Mapping[str, object]) -> str | None:
+    """The no-target-repository warning for ``item``, or None.
 
-    Fires when ``no_worker`` is unset, the item is not closed, and
-    :func:`item_target_repo` finds no single target repository (e.g. the
-    only ``related_files`` entry is a planning artifact). Such an item is
-    written fine, but it is not worker-eligible and ``ready --repo <repo>``
-    omits it silently. Computed here, after the write has released the
-    backlog lock, so the git lookups the resolver runs never hold it.
+    None when ``no_worker`` is set, the item is closed, or
+    :func:`item_target_repo` finds a single target; otherwise it carries that
+    resolver's reason (e.g. only planning artifacts). Callers run this after
+    the write released the backlog lock (so git lookups never hold it).
     """
-    if res.item.get("no_worker") or (
-        res.item.get("status") in work_tracker_types.TERMINAL_STATUSES
+    if item.get("no_worker") or (
+        item.get("status") in work_tracker_types.TERMINAL_STATUSES
     ):
-        return res
-    _repo, reason = item_target_repo(res.item)
+        return None
+    _repo, reason = item_target_repo(item)
     if reason is None:
-        return res
-    warning = (
+        return None
+    return (
         f"{reason} — the item is not worker-eligible and 'ready --repo <repo>' "
         "omits it; make related_files resolve to exactly one target repository, "
         "or set no_worker if that is intended"
     )
-    return replace(res, warnings=(*res.warnings, warning))
 
 
 def cmd_add(args: argparse.Namespace) -> None:
@@ -3738,7 +3735,8 @@ def cmd_add(args: argparse.Namespace) -> None:
     except BacklogMutationError as exc:
         _handle_mutation_error("add", exc)
 
-    res = _with_worker_target_warning(res)
+    if warning := worker_target_warning(res.item):
+        res = replace(res, warnings=(*res.warnings, warning))
     _render_mutation_result(res, compact=_is_compact(args))
     _blocker_check_reminder(
         list(res.items), res.slug, cmd="add", quiet=getattr(args, "quiet", False)
@@ -3901,7 +3899,8 @@ def cmd_update(args: argparse.Namespace) -> None:
     except BacklogMutationError as exc:
         _handle_mutation_error("update", exc)
 
-    res = _with_worker_target_warning(res)
+    if warning := worker_target_warning(res.item):
+        res = replace(res, warnings=(*res.warnings, warning))
     _render_mutation_result(
         res,
         announce=True,

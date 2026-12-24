@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Tests for to_tickets_runner.py. Run with: python3 test_to_tickets_runner.py"""
 
+import argparse
+import fcntl
+import io
 import json
 import shutil
 import sys
@@ -513,6 +516,123 @@ class Candidate13ServiceTests(RunnerTestCase):
         items = {i["id"]: i for i in self.load_items()}
         self.assertIn("batch-mid-coll-1", items)
         self.assertNotIn("batch-mid-coll-3", items)
+
+
+class TargetRepoWarningTests(RunnerTestCase):
+    """`run` warns per created ticket that names no single target repo."""
+
+    def _plan_path(self) -> str:
+        return str(agent_toolkit_paths.path_for("plans") / "some-plan.md")
+
+    def _ticket(self, slug: str, path: str, **extra: object) -> dict:
+        return {**make_ticket(slug), "related_files": [{"path": path}], **extra}
+
+    def _run_cli(self) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["to_tickets_runner.py", "run", str(self.batch_path)]
+        with (
+            patch("sys.stdout", out),
+            patch("sys.stderr", err),
+            patch.object(sys, "argv", argv),
+        ):
+            try:
+                runner.main()
+                code = 0
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def _add_warning_line(self, slug: str, path: str) -> str:
+        err = io.StringIO()
+        with patch("sys.stderr", err), patch("sys.stdout", io.StringIO()):
+            work_tracker.cmd_add(
+                argparse.Namespace(json=json.dumps(self._ticket(slug, path)), quiet=True)
+            )
+        return err.getvalue().splitlines()[0]
+
+    def test_plan_only_ticket_warns_the_same_as_add(self) -> None:
+        self.write_batch([self._ticket("plan-item", self._plan_path())])
+        code, out, err = self._run_cli()
+        add_line = self._add_warning_line("added-item", self._plan_path())
+        expected = add_line.replace("[add] added-item", "[to-tickets] plan-item")
+        self.assertEqual(code, 0)
+        self.assertEqual(err.splitlines()[0], expected)
+        self.assertEqual(out, "Created 1 ticket(s):\n  plan-item\n")
+        self.assertEqual(self.load_items()[0]["status"], "open")
+
+    def test_repo_target_and_no_worker_tickets_stay_quiet(self) -> None:
+        plan_path = self._plan_path()
+        self.write_batch(
+            [
+                self._ticket("warn-item", plan_path),
+                self._ticket("repo-item", "/repos/app/a.py"),
+                self._ticket("opt-item", plan_path, no_worker=True),
+            ]
+        )
+        with patch.object(
+            work_tracker,
+            "_repo_name_for_path",
+            side_effect=lambda path: "app" if path == "/repos/app/a.py" else None,
+        ):
+            _code, _out, err = self._run_cli()
+        self.assertIn("[to-tickets] warn-item: warning — ", err)
+        self.assertNotIn("repo-item", err)
+        self.assertNotIn("opt-item", err)
+        items = {i["id"]: i for i in self.load_items()}
+        self.assertTrue(items["opt-item"]["no_worker"])
+
+    def test_resolver_runs_unlocked_and_failure_keeps_outcome(self) -> None:
+        self.write_batch(
+            [
+                self._ticket("boom-item", "/repos/elsewhere/a.py"),
+                self._ticket("lock-item", "/repos/elsewhere/b.py"),
+            ]
+        )
+        lock_free: list[bool] = []
+
+        def resolver(path: str) -> None:
+            if path.endswith("a.py"):
+                raise RuntimeError("resolver exploded")
+            with open(self.lock_file, "a+") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_free.append(True)
+
+        with patch.object(work_tracker, "_repo_name_for_path", side_effect=resolver):
+            code, out, err = self._run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(lock_free, [True])
+        self.assertIn("[to-tickets] lock-item: warning — ", err)
+        self.assertNotIn("boom-item: warning", err)
+        self.assertEqual(out.splitlines()[0], "Created 2 ticket(s):")
+        self.assertEqual(out.splitlines()[1:], ["  boom-item", "  lock-item"])
+        self.assertEqual([i["id"] for i in self.load_items()], ["boom-item", "lock-item"])
+
+    def test_mid_batch_collision_still_warns_for_committed_ticket(self) -> None:
+        self.seed_items([make_item("taken-item")])
+        self.write_batch(
+            [
+                self._ticket("first-item", self._plan_path()),
+                make_ticket("taken-item"),
+            ]
+        )
+        code, _out, err = self._run_cli()
+        self.assertEqual(code, 1)
+        lines = err.splitlines()
+        self.assertIn("[to-tickets] first-item: warning — ", lines[0])
+        self.assertTrue(lines[-2].startswith("[to_tickets_runner] next:"))
+        self.assertTrue(lines[-1].endswith("reason=slug-collision"))
+
+    def test_non_boolean_no_worker_is_refused_before_any_write(self) -> None:
+        self.write_batch(
+            [
+                self._ticket("good-item", self._plan_path()),
+                self._ticket("bad-item", self._plan_path(), no_worker="yes"),
+            ]
+        )
+        code, _out, err = self._run_cli()
+        self.assertEqual(code, 1)
+        self.assertTrue(err.splitlines()[-1].endswith("reason=batch-invalid"))
+        self.assertEqual(self.load_items(), [])
 
 
 if __name__ == "__main__":
