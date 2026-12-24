@@ -12,11 +12,11 @@ are never that proof.
    or the user; what the app does today may be the bug. If nothing can be
    launched (a library, a docs repo), say so and write nothing. Done when every
    main feature has a right result and its source, or a question to the user.
-2. **Check what is there.** Target: `.agents/skills/verify-app/SKILL.md`. Create
-   the relative symlink `.claude/skills/verify-app` to
+2. **Check what is there.** The skill goes in `.agents/skills/verify-app/SKILL.md`,
+   with a relative symlink `.claude/skills/verify-app` to
    `../../.agents/skills/verify-app`. If a `verify-app` skill exists, propose the
-   changes and wait for a yes. If something else is at the symlink path, leave
-   it and say so.
+   changes and wait for a yes. If anything else is at the symlink path, leave it,
+   say so and make no symlink.
 3. **Write the skill** with `name: verify-app`, a one-line description, and the
    parts below. An agent reads all of it for every change, so keep it under 150
    lines: put long scripts and test data in files beside it and call them.
@@ -45,6 +45,6 @@ are never that proof.
    each kind of proof at least once, and fix what was wrong in it. Done when you
    have shown each proof and that nothing you started is still running. If a
    step cannot be run, name it and call the skill not ready.
-5. **Finish safely.** Stage `.agents/skills/verify-app` and
-   `.claude/skills/verify-app`, then run the repo's own checks: some tools fail
-   on a tracked link to a folder. Hand over through the `land` skill.
+5. **Finish safely.** Stage only what you made, then run the repo's own checks:
+   some tools fail on a tracked link to a folder. Hand over through the `land`
+   skill.
