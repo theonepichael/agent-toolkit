@@ -90,8 +90,7 @@ python3 ~/.agent-toolkit/scripts/setup_check.py
 Every line should start with `✓` or `·`. A `✗` or `⚠` line comes with its fix. When nothing failed, the last lines say
 what to type first. Add `--models` to also call each review model once, which uses your model quota.
 
-If you already had a `~/.claude/settings.json`, the installer keeps it and does not add the toolkit's hooks. This check
-reports that.
+If you already had a `~/.claude/settings.json` (or `~/.gemini/config/hooks.json`), the installer keeps your keys and adds the toolkit's hooks when the file has none; if it already has some of the toolkit's hooks but the write guard is missing, the file is left alone and this check reports it.
 
 ## Git hooks
 

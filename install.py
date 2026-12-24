@@ -1309,6 +1309,7 @@ def seed_claude_settings(ctx: Context) -> tuple[str, str]:
             seed_text, live_text, home=ctx.home
         ),
         hook_layout="settings",
+        hook_guard=lambda path: setup_check._hook_registered("claude", path),
         run_command=run_command,
     )
     return name, drift
@@ -1468,6 +1469,7 @@ def seed_agy_hooks(ctx: Context) -> tuple[str, str]:
             seed_text, live_text, home=ctx.home
         ),
         hook_layout="agy",
+        hook_guard=lambda path: setup_check._hook_registered("agy", path),
         run_command=run_command,
     )
 

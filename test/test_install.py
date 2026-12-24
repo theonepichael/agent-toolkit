@@ -1239,6 +1239,161 @@ def test_settings_seed_skipped_when_claude_not_selected(home):
     assert not (home / ".claude" / "settings.json").exists()
 
 
+def _write_home_file(path, content):
+    path.parent.mkdir(parents=True)
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content)
+
+
+def test_existing_claude_settings_gains_missing_hooks_with_backup(home, capsys, monkeypatch):
+    seed = json.loads((REPO_ROOT / "claude" / "settings.json").read_text())
+    own_hook = {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}
+    live = {"theme": "user-theme", "userKey": {"x": 1}, "fontScale": 1.25, "hooks": {"PreToolUse": [own_hook]}}
+    original = json.dumps(live, indent=2) + "\n"
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, original)
+    backup = dest.with_name("settings.json.bak")
+    ctx = make_ctx(home, harnesses=("claude",))
+    _, drift = install.seed_claude_settings(ctx)
+    merged = json.loads(dest.read_text())
+    assert merged["theme"] == "user-theme" and merged["userKey"] == {"x": 1} and merged["fontScale"] == 1.25
+    assert merged["hooks"]["PreToolUse"][0] == own_hook
+    for event, groups in seed["hooks"].items():
+        for group in groups:
+            assert group in merged["hooks"][event]
+    assert backup.read_text() == original
+    assert kinds(ctx, "file-backed-up") == [{"kind": "file-backed-up", "dest": str(dest), "backup": str(backup)}]
+    guarded = json.loads(dest.read_text())
+    guarded["hooks"]["PreToolUse"][1]["matcher"] += "|Read"
+    guarded["hooks"].pop("Notification")
+    guarded["big"] = 1e5
+    merged_text = json.dumps(guarded, indent=2).replace("100000.0", "1e5") + "\n"
+    assert "1e5" in merged_text
+    dest.write_text(merged_text)
+    ctx2 = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx2)
+    assert dest.read_text() == merged_text
+    assert len(kinds(ctx2, "file-backed-up")) == 1
+    assert not ctx2.reporter.skipped
+    assert install.do_rollback(make_ctx(home)) == 0
+    assert dest.read_text() == original
+    assert "added the toolkit's hooks to" in capsys.readouterr().out
+    monkeypatch.setattr(install.cli_common, "atomic_write_text", _raise_oserror)
+    ctx3 = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx3)
+    assert dest.read_text() == original and len(ctx3.reporter.skipped) == 1
+
+
+def test_existing_agy_hooks_gains_missing_blocks_with_backup(home):
+    seed = json.loads((REPO_ROOT / "agy" / "hooks.json").read_text())
+    custom = {"Stop": [{"command": "echo mine", "type": "command"}]}
+    original = json.dumps({"custom": custom}, indent=2) + "\n"
+    dest = home / ".gemini" / "config" / "hooks.json"
+    _write_home_file(dest, original)
+    backup = dest.with_name("hooks.json.bak")
+    ctx = make_ctx(home, harnesses=("agy",))
+    _, drift = install.seed_agy_hooks(ctx)
+    merged = json.loads(dest.read_text())
+    assert merged["custom"] == custom
+    for key, value in seed.items():
+        assert merged[key] == value
+    assert backup.read_text() == original
+    assert kinds(ctx, "file-backed-up") == [{"kind": "file-backed-up", "dest": str(dest), "backup": str(backup)}]
+    assert drift == "custom"
+
+
+def test_work_profile_merge_uses_work_seed(home):
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, '{"theme": "dark"}\n')
+    ctx = make_ctx(home, harnesses=("claude",), profile="work")
+    install.seed_claude_settings(ctx)
+    work = json.loads((REPO_ROOT / "claude" / "settings.work.json").read_text())
+    assert json.loads(dest.read_text())["hooks"] == work["hooks"]
+
+
+def test_existing_claude_settings_with_partial_hooks_and_no_guard_is_skipped(home):
+    live = json.loads((REPO_ROOT / "claude" / "settings.json").read_text())
+    live["hooks"].pop("PreToolUse")
+    original = json.dumps(live, indent=2) + "\n"
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, original)
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx)
+    assert dest.read_text() == original
+    assert len(ctx.reporter.skipped) == 1
+    assert "settings.json seed" in ctx.reporter.skipped[0]
+    assert "guard" in ctx.reporter.skipped[0]
+    assert not dest.with_name("settings.json.bak").exists()
+
+
+def test_existing_agy_hooks_with_partial_hooks_and_no_guard_is_skipped(home):
+    live = json.loads((REPO_ROOT / "agy" / "hooks.json").read_text())
+    live["worktree-guard"]["PreToolUse"][0]["matcher"] = "view_file"
+    original = json.dumps(live, indent=2) + "\n"
+    dest = home / ".gemini" / "config" / "hooks.json"
+    _write_home_file(dest, original)
+    ctx = make_ctx(home, harnesses=("agy",))
+    install.seed_agy_hooks(ctx)
+    assert dest.read_text() == original
+    assert len(ctx.reporter.skipped) == 1
+    assert "agy hooks.json seed" in ctx.reporter.skipped[0]
+    assert "guard" in ctx.reporter.skipped[0]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "not json\n",
+        "[]\n",
+        '{"hooks": {"Stop": null}}\n',
+        '{"hooks": "not-a-dict"}\n',
+        b"\xff\xfe",
+    ],
+)
+def test_existing_claude_settings_that_cannot_merge_is_skipped(home, content):
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, content)
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx)
+    assert dest.read_bytes() == (content if isinstance(content, bytes) else content.encode())
+    assert len(ctx.reporter.skipped) == 1
+    assert "settings.json seed" in ctx.reporter.skipped[0]
+    assert not dest.with_name("settings.json.bak").exists()
+
+
+def test_unrecorded_backup_blocks_claude_hook_merge(home):
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, '{"theme": "dark"}\n')
+    backup = dest.with_name("settings.json.bak")
+    backup.write_text("foreign\n")
+    ctx = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx)
+    assert dest.read_text() == '{"theme": "dark"}\n'
+    assert backup.read_text() == "foreign\n"
+    assert len(ctx.reporter.skipped) == 1
+    assert "isn't a recorded backup" in ctx.reporter.skipped[0]
+    assert kinds(ctx, "file-backed-up") == []
+    backup.unlink()
+    backup.symlink_to(home / "missing")
+    ctx2 = make_ctx(home, harnesses=("claude",))
+    install.seed_claude_settings(ctx2)
+    assert backup.is_symlink() and len(ctx2.reporter.skipped) == 1
+
+
+def test_dry_run_previews_hook_merge_without_changing_anything(home, capsys):
+    dest = home / ".claude" / "settings.json"
+    _write_home_file(dest, '{"theme": "dark"}\n')
+    ctx = make_ctx(home, harnesses=("claude",), dry_run=True)
+    install.seed_claude_settings(ctx)
+    out = capsys.readouterr().out
+    assert dest.read_text() == '{"theme": "dark"}\n'
+    assert not dest.with_name("settings.json.bak").exists()
+    assert not ctx.manifest.path.exists()
+    assert "merge" in out and "hook entries" in out
+
+
 def test_opencode_seed_has_no_work_variant(home):
     """opencode is excluded from --profile=work at parse_args (see the CLI
     validation test) — this documents that seed_opencode_config itself has

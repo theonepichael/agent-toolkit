@@ -235,6 +235,29 @@ def filter_hook_entries(
     return split_hook_entries(data, layout=layout, home=home, matches=matches)[0]
 
 
+def _append_hook_groups(
+    target: dict[str, object],
+    groups: dict[str | None, dict[str, list[object]]],
+    *,
+    layout: str,
+    strict: bool = False,
+) -> bool:
+    """Append hook groups by section; strict refuses malformed live containers."""
+    for key, events in groups.items():
+        sk = "hooks" if layout == "settings" else key
+        section = target.get(sk)
+        if not isinstance(section, dict):
+            if strict and sk in target:
+                return False
+            section = target[sk] = {}
+        for event, gs in events.items():
+            cur = section.get(event)
+            if strict and event in section and not isinstance(cur, list):
+                return False
+            section[event] = [*cur, *gs] if isinstance(cur, list) else list(gs)
+    return True
+
+
 def preserve_herdr_entries(
     seed_text: str, live_text: str, *, layout: str, home: Path | None = None
 ) -> str | None:
@@ -250,16 +273,11 @@ def preserve_herdr_entries(
     if not isinstance(seed_data, dict) or not isinstance(live_data, dict):
         return None
     merged = split_hook_entries(seed_data, layout=layout, home=home)[0]
-    preserved = split_hook_entries(live_data, layout=layout, home=home)[1]
-    for key, events in preserved.items():
-        section = merged.setdefault("hooks" if layout == "settings" else key, {})
-        if not isinstance(section, dict):
-            section = merged["hooks" if layout == "settings" else key] = {}
-        for event, groups in events.items():
-            existing = section.get(event)
-            section[event] = (
-                [*existing, *groups] if isinstance(existing, list) else list(groups)
-            )
+    _append_hook_groups(
+        merged,
+        split_hook_entries(live_data, layout=layout, home=home)[1],
+        layout=layout,
+    )
     if merged == seed_data:
         return seed_text
     return json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
@@ -526,6 +544,82 @@ def _load_json_pair(
     return _load_json_pair_text(seed_text, live_text)
 
 
+def _merge_hooks_into_existing(
+    ctx: Context,
+    seed: Path,
+    dest: Path,
+    skip_label: str,
+    hook_layout: str,
+    hook_guard: Callable[[Path], bool],
+    drift: Callable[[Path, Path], str],
+) -> str:
+    """Merge a seed's hook groups into an existing un-hooked live file."""
+
+    def skip(reason: str) -> str:
+        ctx.reporter.skip(skip_label, reason)
+        return drift(seed, dest)
+
+    try:
+        live = json.loads(dest.read_text(encoding="utf-8"))
+        seed_data = json.loads(seed.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return skip("the live file or seed does not parse, resolve manually")
+    if not isinstance(live, dict) or not isinstance(seed_data, dict):
+        return skip("the live file or seed is not a JSON object, resolve manually")
+    if hook_guard(dest):
+        return drift(seed, dest)
+    commands: set[str] = set()
+
+    def collect(entry: object) -> bool:
+        if isinstance(entry, dict):
+            commands.update(
+                v for k in ("command", "bash") if isinstance(v := entry.get(k), str)
+            )
+        return True
+
+    groups = split_hook_entries(
+        seed_data, layout=hook_layout, home=ctx.home, matches=collect
+    )[1]
+    if not groups or not commands:
+        return skip("the profile seed declares no hook entries, resolve manually")
+
+    def matches(entry: object) -> bool:
+        return isinstance(entry, dict) and any(
+            isinstance(v := entry.get(k), str) and v in commands
+            for k in ("command", "bash")
+        )
+
+    if split_hook_entries(live, layout=hook_layout, home=ctx.home, matches=matches)[1]:
+        return skip("it holds some toolkit hooks but the write guard is missing")
+    merged = copy.deepcopy(live)
+    if not _append_hook_groups(merged, groups, layout=hook_layout, strict=True):
+        return skip("the live file has a malformed hook section — left unchanged")
+    backup = dest.with_name(dest.name + ".bak")
+    has_backup = ctx.manifest.has_backup(dest)
+    if backup.is_symlink() or (not has_backup and backup.exists()):
+        return skip(f"{backup.name}: isn't a recorded backup — resolve manually")
+    needs_backup = not backup.exists()
+    if ctx.opts.dry_run:
+        cli_common.preview(
+            f"would merge hook entries from {seed.name} into {ctx.display(dest)}",
+            quiet=ctx.opts.quiet,
+        )
+        return drift(seed, dest)
+    try:
+        if needs_backup:
+            shutil.copy2(dest, backup)
+            ctx.manifest.record_backup(dest, backup)
+        payload = json.dumps(merged, indent=2, ensure_ascii=False) + "\n"
+        cli_common.atomic_write_text(dest, payload)
+    except OSError:
+        return skip("hook merge backup or write failed")
+    cli_common.qprint(
+        cli_common.PALETTE.ok(f"  added the toolkit's hooks to {ctx.display(dest)}"),
+        quiet=ctx.opts.quiet,
+    )
+    return drift(seed, dest)
+
+
 def seed_file(
     ctx: Context,
     seed: Path,
@@ -536,16 +630,17 @@ def seed_file(
     adopt_drift: Callable[[str, str], str] | None = None,
     adopt_blocker: Callable[[Context, Path, Path, str, str], str | None] | None = None,
     hook_layout: str | None = None,
+    hook_guard: Callable[[Path], bool] | None = None,
     run_command: Callable[..., CommandOutcome],
 ) -> str:
-    """Copy ``seed`` to ``dest`` once, or report drift if it's already there.
+    """Copy ``seed`` to ``dest`` once, merge missing hook entries, or report drift.
 
     These files (Claude Code's settings.json, opencode's opencode.jsonc,
     Pi's settings.json) are copied rather than symlinked because each tool
     rewrites its own copy in place live (permissions approved, settings
     edited, etc.), which would replace a symlink with a plain file and
     silently detach it from the repo. So the repo copy is a *seed*: written
-    once, never overwritten, with divergence reported instead.
+    once; hook configs gain missing hooks when live has none.
 
     Args:
         ctx: The run context (see the module docstring for the consumed
@@ -558,6 +653,7 @@ def seed_file(
             Adopt then drops herdr's entries from what it writes into the repo
             (and refuses unparseable live text), and reseed publishes the seed
             plus the live file's herdr entries instead of deleting them.
+        hook_guard: Callback for whether ``dest`` already has its guard hook.
         run_command: The installer's subprocess wrapper, injected by the
             caller so the adoption git-cleanliness check stays steerable
             from install.py's namespace (tests stub it there). Required —
@@ -599,6 +695,10 @@ def seed_file(
         )
         return ""
 
+    if not ctx.opts.reseed and hook_layout is not None and hook_guard is not None:
+        return _merge_hooks_into_existing(
+            ctx, seed, dest, skip_label, hook_layout, hook_guard, drift
+        )
     drift_desc = drift(seed, dest)
     if not drift_desc or not ctx.opts.reseed:
         return drift_desc

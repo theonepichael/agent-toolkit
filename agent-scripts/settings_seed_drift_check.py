@@ -20,7 +20,8 @@ Why this exists
 ---------------
 install.py's seed_file contract is copy-once: settings.json and
 opencode.jsonc are written the first time install.py runs on a machine,
-then never overwritten — because Claude Code and opencode both rewrite
+then never overwritten (except a hook config gaining the toolkit's missing
+hook entries when it had none) — because Claude Code and opencode both rewrite
 these files in place as permissions get approved live, which would replace
 a symlink with a plain file and silently detach the seed. install.py
 already has helpers (``describe_settings_drift``, ``describe_opencode_drift``,

@@ -1844,7 +1844,7 @@ Copy-once settings seeding, adoption, reseed, and drift detection.
   - `describe_settings_drift(seed: Path, live: Path, *, home: Path | None = None) -> str` — Describe how a live settings.json diverged from its seed, ignoring herdr's own hook entries.
   - `describe_opencode_drift(seed: Path, live: Path) -> str` — Describe how a live opencode.jsonc diverged from its seed.
   - `describe_vscode_drift(seed: Path, live: Path) -> str` — Describe how a live VS Code settings/keybindings file diverged from its seed.
-  - `seed_file(ctx: Context, seed: Path, dest: Path, *, skip_label: str, drift: Callable[[Path, Path], str], adopt_drift: Callable[[str, str], str] | None = None, adopt_blocker: Callable[[Context, Path, Path, str, str], str | None] | None = None, hook_layout: str | None = None, run_command: Callable[..., CommandOutcome]) -> str` — Copy ``seed`` to ``dest`` once, or report drift if it's already there.
+  - `seed_file(ctx: Context, seed: Path, dest: Path, *, skip_label: str, drift: Callable[[Path, Path], str], adopt_drift: Callable[[str, str], str] | None = None, adopt_blocker: Callable[[Context, Path, Path, str, str], str | None] | None = None, hook_layout: str | None = None, hook_guard: Callable[[Path], bool] | None = None, run_command: Callable[..., CommandOutcome]) -> str` — Copy ``seed`` to ``dest`` once, merge missing hook entries, or report drift.
 - Tested by: `test/test_gen_permissions.py`, `test/test_herdr_hook_ownership.py`, `test/test_install.py`, `test/test_settings_seed.py`
 
 ### `agent-scripts/settings_seed_drift_check.py`

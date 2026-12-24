@@ -338,13 +338,19 @@ def check_guard(harness: str, home: Path) -> Check:
         except (OSError, ValueError) as exc:
             return Check("fail", name, f"cannot read {path}: {exc}", reinstall)
         if not registered:
+            lead = (
+                f"run {_installer(f'--harness={harness}')} — it adds the toolkit's "
+                "hooks when your file has none; if it has some, "
+                if harness in ("claude", "agy")
+                else "the installer keeps a file you already had. "
+            )
             return Check(
                 "fail",
                 name,
                 f"{path} does not have the toolkit's guard hook",
-                "the installer keeps a file you already had. Copy the missing hooks "
-                f"in from {REPO}/{harness}/. Or save a copy of your file, then "
-                f"replace it with {_installer(f'--harness={harness} --reseed')}",
+                lead + f"copy the missing hooks in from {REPO}/{harness}/. Or save "
+                "a copy of your file, then replace it with "
+                f"{_installer(f'--harness={harness} --reseed')}",
             )
     else:
         return Check("note", name, "none: the toolkit does not add hooks here")

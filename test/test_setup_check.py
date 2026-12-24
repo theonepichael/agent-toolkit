@@ -236,6 +236,21 @@ class SetupCheckTests(Fixture):
         self.hooks("claude").write_text("{not json")
         self.assertEqual(self.check()[0], 1)
 
+    def test_guard_fix_text_matches_installer_hook_merge_behavior(self) -> None:
+        for harness, live in (("claude", {"theme": "dark"}), ("agy", {})):
+            path = self.hooks(harness)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(live))
+            fix = setup_check.check_guard(harness, self.home).fix
+            self.assertTrue("adds" in fix and "when your file has none" in fix)
+            self.assertNotIn("keeps a file you already had", fix)
+        copilot = self.hooks("copilot")
+        copilot.parent.mkdir(parents=True, exist_ok=True)
+        copilot.write_text(json.dumps({"version": 1, "hooks": {"preToolUse": []}}))
+        fix = setup_check.check_guard("copilot", self.home).fix
+        self.assertNotIn("adds the toolkit's hooks", fix)
+        self.assertTrue("copy the missing hooks" in fix and "--reseed" in fix)
+
     def test_a_wider_matcher_still_counts(self) -> None:
         self.install("claude")
         wider = hook_file("claude")
