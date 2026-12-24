@@ -112,25 +112,11 @@ not the rules themselves; the mechanics stay in the directory file.
 Every directory carrying agent instructions holds a real `AGENTS.md` and a
 `CLAUDE.md` **symlink** pointing at it. One source of truth, two names.
 
-No single filename reaches every harness this repo supports:
-
-- Claude Code reads `CLAUDE.md` and ignores `AGENTS.md` entirely.
-- Copilot reads either `CLAUDE.md` or `AGENTS.md`.
-- opencode reads `AGENTS.md` and never `CLAUDE.md`.
-- Pi prefers `AGENTS.md`, falling back to `CLAUDE.md`.
-- agy loads no project-level file at all.
-- Codex CLI reads `AGENTS.md` (see `codex/CLAUDE_CODE_PARITY.md` for its
-  global instruction path).
-
-`AGENTS.md` is the canonical name because it is the one opencode requires;
-`CLAUDE.md` is a symlink because it is the one Claude Code requires. Both
-resolve to the same bytes, so they cannot drift.
-
-**Adding a directory file later?** Same pair, no exceptions —
-`test/test_agents_md_links.py` discovers directories rather than listing
-them, so it covers a new one with no edit. Write the `AGENTS.md`, then
-`ln -s AGENTS.md CLAUDE.md` beside it. The test asserts the link is
-committed as a symlink (git mode `120000`) pointing at its own sibling.
+No single filename reaches every harness: Claude Code reads only `CLAUDE.md`,
+opencode and Codex CLI only `AGENTS.md`, Copilot and Pi either, and agy loads
+no project-level file at all. `test/test_agents_md_links.py` finds every such
+directory itself and fails on a missing or regular-file `CLAUDE.md`, so for a
+new one write the `AGENTS.md`, then `ln -s AGENTS.md CLAUDE.md` beside it.
 
 Claude Code and Copilot attach a nested file automatically when they touch a
 file in that directory; Pi and opencode load one only when started with the

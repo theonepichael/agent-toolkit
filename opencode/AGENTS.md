@@ -60,7 +60,7 @@ by `test/test_opencode_ts_checks.py` via `npm run <stage>`:
 
 | Stage | Command |
 |---|---|
-| `test` | `node --import tsx --test --test-concurrency=1 --test-timeout=30000 test/*.test.ts` |
+| `test` | see `opencode/package.json` `scripts.test` |
 | `typecheck` | `tsc --noEmit` |
 | `lint` | see `opencode/package.json` `scripts.lint` |
 | `format:check` | see `opencode/package.json` `scripts.format:check` |

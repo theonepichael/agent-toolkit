@@ -11,7 +11,7 @@ Python
 - Target: Python 3.14 is the default runtime; code must still run on the 3.12 floor (requires-python >=3.12, tested by the python-quality-3-12 CI job) until the work machine's Python is confirmed.
 - Shebangs: use #!/usr/bin/env python3 for Python entrypoints.
 - Use the standard library for CLIs: argparse or getopt only (no external CLI libs). Prefer argparse for new CLIs.
-- Type hints are required on every function/method signature (all parameters and the return type), using modern 3.12+ syntax: built-in generics (`list[str]`, `dict[str, int]`), not `typing.List`/`typing.Dict`; `X | None`, not `Optional[X]`; `X | Y`, not `Union[X, Y]`. Avoid `Any` unless genuinely unavoidable; prefer `object` or a narrower union. Enforced by ruff's ANN rules (see Formatting & linting).
+- Type hints are required on every function/method signature (all parameters and the return type), in modern 3.12+ syntax. Avoid `Any` unless genuinely unavoidable; prefer `object` or a narrower union. Ruff enforces the hints (ANN) and the syntax (UP).
 - Keep modules importable from repository root (tests may insert repo root on sys.path).
 
 Shell
@@ -60,12 +60,11 @@ TypeScript
 - Lint and format are deliberately scoped to each project's source and test directories, keeping directory-level markdown and symlinks out of Prettier's TypeScript path.
 
 Formatting & linting
-- Ruff is the enforced formatter and linter, configured under [tool.ruff] and [tool.ruff.lint] in pyproject.toml (`line-length = 88`; E, F, W, UP, SIM, I, PIE, ISC, FURB, TRY, ANN selected). No black, no isort.
-- Note that E501 is in the `ignore` list: the formatter wraps to 88 columns, but the linter does not fail a line that exceeds it. DTZ011, DTZ005, PLW1510, BLE001 and TRY003 are ignored too.
-- ANN (flake8-annotations) enforces the type-hint requirement above on every function, new or existing.
+- Ruff is the enforced formatter and linter; the rule selection and its exceptions are in pyproject.toml. No black, no isort.
+- E501 is ignored: the formatter wraps, but the linter does not fail a line that stays long.
 - Run `uv run ruff format .` and `uv run ruff check --fix .` before committing Python changes. CI fails on either check, and test/test_lint.py fails the suite as well.
 - Ruff excludes test files (`**/test_*.py`, `test/`). They are lint-exempt, but should still follow the same conventions.
-- Shell files are enforced by `test/lint_shell.sh`: it runs `shellcheck --severity=warning` and `shfmt -i 2 -ci -d` over an explicit in-scope list (`install.sh`, `githooks/post-merge`, `scripts/bootstrap-worktree.sh`, `test/run.sh`, `test/scenarios.sh`, and `test/lint_shell.sh` itself). The pytest suite runs it via `test/test_shell_lint.py`, which is what CI's bare `uv run pytest` step covers it with; run the script locally before committing shell changes too. The list is not every shell file in the repo — `githooks/pre-commit`, `githooks-global/lib/no-commit-on-main.sh`, and `herdr_remote/deploy/deploy.sh` are shell and are not covered.
+- Shell files are enforced by `test/lint_shell.sh` (shellcheck and shfmt over the explicit list in that script), which the pytest suite and CI run through `test/test_shell_lint.py`. Not every shell file in the repo is on the list; run the script locally before committing shell changes.
 
 Files & docs
 - Add a short module docstring to each CLI script listing: flags, env vars, files read/written, and primary exit codes. This discipline is what lets INTERFACES.md be generated from source.

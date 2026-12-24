@@ -242,20 +242,14 @@ After `add` or `pending add`, judge semantically whether any READY or IN
 PROGRESS item blocks the new one or is blocked by it, in either direction —
 the add's default compact confirmation lists no items, so run `render` (or
 pass `--full` to the add) to see them. Record a link with
-`block <id> <blocker>` (the blocked item first),
-never with `update`'s `blocked_by` patch; the mechanics, including the
+`block <id> <blocker>` (the blocked item first); the mechanics, including the
 pending-item case, are in `~/.agent-toolkit/docs/work-tracker-lifecycle.md`. If nothing looks related, do nothing — this
 is a judgment call per add, not a mandatory link.
 
-Never let a backlog slug leak into a file that ships in git history — code
-comments, README, AGENTS.md, and the like. Those ids only resolve inside this
-personal backlog
-store; a collaborator or anyone reading the repo without `work_tracker.py`
-access hits a dangling reference to nothing. When a comment or doc needs to
-explain *why* something exists, describe the defect/rationale directly in
-prose — symptoms, mechanism, counts — instead of citing a backlog id as the
-explanation. Slugs are fine in conversation, `work_tracker.py` calls, and
-scratch notes; just not in anything that gets committed.
+Never put a backlog slug in a committed file: it resolves only in this
+personal store, so other readers hit a dangling reference. Where a comment or
+doc needs a *why*, describe the defect in prose — symptoms, mechanism, counts.
+The installed commit hook refuses a slug it finds.
 
 #### Proactive capture
 
@@ -325,11 +319,9 @@ always apply:
 - Pass a numeric position straight to the script — **do not look up the slug
   in your context; the script resolves numbers internally.** A numeric
   mutating call needs `--if-rev <N>`, read from a `render` run without
-  `WORK_TRACKER_AGENT` in the same step just before it; slugs are exempt
-  (except `acceptance-set`).
-- Every lifecycle move goes through the command for its edge (`start`,
-  `review`, `approve`, `reject`, `done`, `obe`, `reopen`) — never patch
-  `status` or `claimed_by`. Finished work goes `review` then `approve`.
+  `WORK_TRACKER_AGENT` in the same step just before it.
+- Finished work goes `review` then `approve`; `done` alone does not refuse an
+  item that skipped review.
 - Close an item whose need went away with `obe`, not `done` or `remove` —
   proposed with concrete evidence (a commit, an item, a missing path) and run
   only once the user confirms; never for work that stalled or a gate that
@@ -398,11 +390,9 @@ and prose cross-references, use slugs for any item references — never raw hex 
 
 #### Starting work on a backlog item
 
-Follow the Git section's worktree-first policy below: before touching the
-repo under `related_files`, create the item's worktree with
-`work_tracker.py worktree <slug|N>` (described there). `start` refuses on a
-main checkout and refuses an item another live session has claimed; pass
-`--force` only on the user's instruction.
+Before touching the repo under `related_files`, create the item's worktree
+(see Git below), then `start` from inside it. Override a refusal from `start`
+(`--force`, `--allow-main`) only on the user's instruction.
 
 ### Pending Items
 
@@ -437,14 +427,10 @@ used for backlog capture.
   python3 ~/.agent-toolkit/scripts/work_tracker.py worktree <slug|N>
   ```
 
-  This delegates to `worktree.py` internally, which automatically resolves
-  the repository from the backlog item, handles branch creation or
-  attachment (a new branch starts from the item's `integration_branch`
-  when one is set, else `HEAD`; `--base <ref>` overrides), reuses existing
-  worktrees idempotently,
-  and bootstraps project dependencies in a single step. Do not manually run
-  `git worktree add` or execute bare bootstrap scripts (`scripts/bootstrap-worktree.sh`,
-  etc.) for backlog items.
+  It finds the item's repository, creates or reuses the branch and worktree
+  (a new branch starts from the item's `integration_branch` when one is set,
+  else `HEAD`; `--base <ref>` overrides), and installs dependencies. Do not
+  run `git worktree add` or a bootstrap script yourself for a backlog item.
 
   For ad-hoc work outside of any backlog item, give `worktree.py` the repo and
   a branch name; it creates `../<repo-name>-<branch>` and installs
@@ -454,16 +440,12 @@ used for backlog capture.
   python3 ~/.agent-toolkit/scripts/worktree.py --repo <repo> --branch <branch>
   ```
 
-  This sidesteps concurrent-session collisions by construction — repos
-  routinely get worked from more than one tool in parallel against the same
-  checkout. On a machine where `install.py` has run, a pre-tool guard
-  enforces it: every harness refuses a write into a repo's main checkout
-  while a backlog item for that repo is in progress, and warns when a
-  worktree's base is behind `origin/main` (or `origin/<integration_branch>`
-  for an item that declares one). Only the user can switch it off,
-  by setting `GUARD_RAILS_OFF=1` in the environment the harness is launched
-  from — an agent's own `export` never reaches the hook. Elsewhere, this
-  rule is on you.
+  Several tools routinely work the same checkout in parallel, so this avoids
+  collisions. Where `install.py` has run, a pre-tool guard refuses a write
+  into a main checkout while an item for that repo is in progress, and warns
+  about a stale worktree base. Only the user can switch it off, by launching
+  the harness with `GUARD_RAILS_OFF=1`; an agent's own `export` never reaches
+  the hook. Elsewhere, this rule is on you.
 
   If you're already mid-task in a worktree this session created, keep
   working there; don't spin up a second one for the same task. Mention the

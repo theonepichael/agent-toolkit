@@ -19,8 +19,8 @@ conventions are in the repo root's `AGENTS.md` and `STYLE.md`.
 
 ## Standard library only
 
-No runtime third-party imports, ever. These tools have to run on a machine
-that has never run `uv sync` — that is the whole reason the rule exists.
+No runtime third-party imports, ever: these tools have to run on a machine
+that has never run `uv sync`. `test/test_agent_scripts_layout.py` enforces it.
 `argparse` for CLIs, `json` for config, `tomllib` for TOML. `pytest` and
 `ruff` are development tooling and stay out of anything that runs at harness
 runtime.

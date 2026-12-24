@@ -36,11 +36,9 @@ in the shared instructions). Read the blocker-relevant
 items and judge, semantically, whether any listed item has a blocker
 relationship with the one just added, in either direction.
 
-**Use `block`, not `update`, to record it.** `update`'s `blocked_by` patch
-is a raw replacement (`item.update(patch)`) with no existence check and no
-cycle detection — it would silently clobber anything already set and skip
-`cmd_add`'s own validation. `block <id> <blocker>` is additive, validated,
-and duplicate/cycle-safe:
+**Use `block` to record it** (`update` refuses a `blocked_by` patch).
+`block <id> <blocker>` is additive and checks for missing items, duplicates
+and cycles:
 
 - An existing item should block the new one:
   `python3 ~/.agent-toolkit/scripts/work_tracker.py block <new-slug> <existing-slug>`
@@ -53,8 +51,8 @@ first, the blocker second.)
 **After `pending add`, only one direction is possible** — pending items
 have no `blocked_by` field of their own, only `blocking`, and there's no
 `pending block` command, so this has to go through `pending update`
-directly. `pending update`'s patch is also a raw replacement (same clobber
-risk as `update` above), so check the item's current `blocking` first and
+directly. `pending update` replaces the whole `blocking` list, dropping
+anything you leave out, so check the item's current `blocking` first and
 include it in the patch:
 
 ```bash

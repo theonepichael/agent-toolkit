@@ -16,6 +16,7 @@ load-bearing guard; the text sweep is belt-and-braces against prose.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import sys
@@ -215,6 +216,53 @@ def test_no_dead_repo_path_references() -> None:
         "dead repo-path references to claude/scripts/ (runtime-path forms "
         f"~/.claude/scripts are fine): {offenders[:10]}"
     )
+
+
+# Repo-root modules an agent-scripts/ module may import; everything else that is
+# neither standard library nor a sibling is a third-party dependency.
+REPO_ROOT_MODULES = frozenset({"install"})
+
+
+def _third_party_imports(source: str, siblings: frozenset[str]) -> list[str]:
+    """Return the import roots in ``source`` that need an installed package."""
+    allowed = sys.stdlib_module_names | siblings | REPO_ROOT_MODULES
+    roots: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            roots.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            roots.add(node.module.split(".")[0])
+    return sorted(roots - allowed)
+
+
+def test_agent_scripts_import_only_the_standard_library() -> None:
+    """The scripts must run on a machine that has never run ``uv sync``."""
+    scripts = sorted((REPO_ROOT / "agent-scripts").glob("*.py"))
+    siblings = frozenset(path.stem for path in scripts)
+    offenders = {
+        path.name: found
+        for path in scripts
+        if (found := _third_party_imports(path.read_text(encoding="utf-8"), siblings))
+    }
+    assert not offenders, f"third-party imports in agent-scripts/: {offenders}"
+
+
+def test_third_party_import_check_sees_nested_imports() -> None:
+    source = (
+        "import json\nimport sibling\n"
+        "def f():\n    import requests.adapters\n    from yaml import safe_load\n"
+    )
+    assert _third_party_imports(source, frozenset({"sibling"})) == ["requests", "yaml"]
+
+
+def test_agent_scripts_have_module_docstrings() -> None:
+    """INTERFACES.md is generated from these docstrings."""
+    missing = [
+        path.name
+        for path in sorted((REPO_ROOT / "agent-scripts").glob("*.py"))
+        if not ast.get_docstring(ast.parse(path.read_text(encoding="utf-8")))
+    ]
+    assert not missing, f"agent-scripts/ modules without a docstring: {missing}"
 
 
 if __name__ == "__main__":
