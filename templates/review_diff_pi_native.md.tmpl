@@ -56,12 +56,13 @@ starts at the top of the priority order; a group's next round must reuse
 that group's id to rotate.
 
 It returns a review? Never fall back. It throws? The last line of the error
-classifies the failure, and only one of these two, as a complete line, permits
+classifies the failure, and only one of these three, as a complete line, permits
 a fallback:
 
 ```
 [adversarial_review] fallback=eligible-exhausted
 [adversarial_review] fallback=no-backend
+[adversarial_review] fallback=no-sandbox
 ```
 
 Exactly one such line → fall back, below. Anything else is not permission: a

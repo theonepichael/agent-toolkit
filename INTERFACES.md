@@ -155,7 +155,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
 - Filesystem constants:
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`, `2`
-- Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `notes-missing`, `output-locked`, `panel-failed`, `panel-no-backend`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `timeout`, `timeout-ceiling`, `tool-denied`, `unclassified`, `usage`
+- Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `no-sandbox` (fallback), `notes-missing`, `output-locked`, `panel-failed`, `panel-no-backend`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `timeout`, `timeout-ceiling`, `tool-denied`, `unclassified`, `usage`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
@@ -1561,6 +1561,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `class BackendToolPermissionDeniedError(BackendError)` — A backend's tool use was auto-denied, so it produced no output.
   - `class ImageValidationError(ValueError)` — An image request failed validation (path, count, size, or format).
 - Public classes:
+  - `class EligibilityCause(StrEnum)` — Typed cause for a backend's ineligibility, never derived from display text.
   - `class StagedImages` — Images copied into a unique per-invocation HOME-relative staging dir.
 - Public functions:
   - `containment_available() -> bool` — Whether OS containment can actually be established on this host.
@@ -1586,7 +1587,7 @@ llm_backends.py — shared subprocess plumbing for CLI-agent backends (agy, open
   - `run_copilot(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``copilot`` backend and return its text output.
   - `run_pi(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run Pi's headless mode and return its text output.
   - `run_opencode(prompt: str, *, model: str | None, timeout: float, mode: str = 'text-only', target_dir: Path | None = None) -> str` — Run opencode's default agent (no ``--agent`` override) and return its text output.
-- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_panel.py`, `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_timing.py`, `test/test_work_tracker.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_adversarial_review_panel.py`, `test/test_backend_isolation.py`, `test/test_backend_isolation_live.py`, `test/test_gen_interfaces.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_setup_check.py`, `test/test_timing.py`, `test/test_work_tracker.py`
 
 ### `agent-scripts/migration_lock.py`
 
@@ -1916,7 +1917,7 @@ Check that this machine's agent-toolkit install works, then say what to type fir
   - `REPO = Path(__file__).resolve().parents[1]`
 - Explicit exit codes: `1`, `2`
 - Failure states: `interrupted`, `unclassified`, `usage`
-- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`, `link_inspect.py`, `settings_seed_drift_check.py`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`, `link_inspect.py`, `llm_backends.py`, `settings_seed_drift_check.py`
 - Public classes:
   - `class Check` — One reported line.
 - Public functions:
@@ -1927,6 +1928,7 @@ Check that this machine's agent-toolkit install works, then say what to type fir
   - `check_guard(harness: str, home: Path) -> Check` — Check that ``harness``'s guard is registered and refuses what it should.
   - `check_copilot_version() -> Check` — Warn when Copilot is too old to show why a hook refused a call.
   - `check_copilot_work() -> Check` — Check that a new terminal knows ``copilot-work``.
+  - `check_review_sandbox() -> list[Check]` — Report the missing-sandbox fallback, and stay silent when sandboxed.
   - `check_models() -> list[Check]` — Call every review model once through ``adversarial_review.py probe``.
   - `first_steps(startable: Sequence[str], alias_works: bool) -> list[str]` — What to type first, for the agents that can start.
   - `build_parser() -> argparse.ArgumentParser`
@@ -2758,7 +2760,7 @@ the workflow's template plus its generator's capability/parameter tables.
   - Generated from: `templates/retro.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/retro.md` (claude)
-- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (adversarial_review.py review --diff), then triage each finding fix or reject-with-reason, apply simplifications in round 1, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent only when the reviewer reports no backend or every eligible one failed. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
+- **`/review-diff`** — Review the staged git diff for bugs before committing: a non-Claude, grounded reviewer (adversarial_review.py review --diff), then triage each finding fix or reject-with-reason, apply simplifications in round 1, fix, re-verify, max 2 rounds, and print a triage table for the commit gate; falls back to a fresh same-model subagent only when the reviewer reports no backend, every eligible one failed, or a missing OS sandbox on this machine. Use when the user says 'review the diff', 'review my changes', 'review before commit', or when backlog-item delegates its review step.
   - Generated from: `templates/review_diff.md.tmpl` by `gen_skills.py`
   - `claude/commands/{name}.md` is the rendered Claude Code port — edit the template or generator, then regenerate.
   - Installed at: `~/.claude/commands/review-diff.md` (claude)

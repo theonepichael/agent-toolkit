@@ -8501,12 +8501,23 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         cooled: tuple[str, ...] = (),
         ineligible: tuple[str, ...] = (),
         unfit: set[tuple[str, str]] | None = None,
+        causes: dict[str, object] | None = None,
+        reason: str = "no bwrap",
         **kwargs: object,
     ) -> tuple[int, list[str], str]:
         """Run the CLI ``review`` boundary; return (exit code, stderr, stdout)."""
         out, err = io.StringIO(), io.StringIO()
         report = {
-            b: {"present": True, "eligible": b not in ineligible, "reason": "no bwrap"}
+            b: {
+                "present": True,
+                "eligible": b not in ineligible,
+                "reason": reason,
+                **(
+                    {"cause": (causes or {}).get(b)}
+                    if causes is not None
+                    else {}
+                ),
+            }
             for b in installed
         }
 
@@ -8643,6 +8654,94 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         for name, installed, kwargs, line in cases:
             with self.subTest(name):
                 self._assert_outcome(self._review(installed, **kwargs), line)
+
+    def test_no_sandbox_grounded_diff_falls_back_but_plan_still_refuses(self) -> None:
+        # Typed cause on the report entry is what grants the fallback: an
+        # isolated refusal without it (even one whose reason text names OS
+        # containment, or a plain string cause) stays reason=isolation, and a
+        # plan critique never falls back even with the typed cause.
+        ok = subprocess.CompletedProcess([], 0, stdout="+diff\n", stderr="")
+        down = self._down()
+        no_sandbox = llm_backends.EligibilityCause.NO_SANDBOX
+        with patch.object(adversarial_review.cli_common, "run_git", return_value=ok):
+            diff_typed = self._review(
+                {"agy": down},
+                diff=True,
+                plan=None,
+                ineligible=("agy",),
+                causes={"agy": no_sandbox},
+            )
+            diff_prose_only = self._review(
+                {"agy": down},
+                diff=True,
+                plan=None,
+                ineligible=("agy",),
+                reason="requires OS containment for grounded mode, unavailable on this host",
+            )
+            diff_string_cause = self._review(
+                {"agy": down},
+                diff=True,
+                plan=None,
+                ineligible=("agy",),
+                causes={"agy": "no-sandbox"},
+            )
+            diff_text_only = self._review(
+                {"agy": down},
+                diff=True,
+                text_only=True,
+                plan=None,
+                ineligible=("agy",),
+                causes={"agy": no_sandbox},
+            )
+            diff_mixed = self._review(
+                {"agy": down, "pi": down},
+                diff=True,
+                plan=None,
+                ineligible=("agy", "pi"),
+                causes={"agy": no_sandbox},
+            )
+            diff_explicit_list = self._review(
+                {"agy": down},
+                diff=True,
+                plan=None,
+                backend=["agy", "pi"],
+                ineligible=("agy",),
+                causes={"agy": no_sandbox},
+            )
+            diff_forced_single = self._review(
+                {"agy": down},
+                diff=True,
+                plan=None,
+                backend=["agy"],
+                ineligible=("agy",),
+                causes={"agy": no_sandbox},
+            )
+            plan_typed = self._review(
+                {"agy": down},
+                ineligible=("agy",),
+                causes={"agy": no_sandbox},
+            )
+        self._assert_outcome(diff_typed, "fallback=no-sandbox")
+        self._assert_outcome(diff_prose_only, "reason=isolation")
+        self._assert_outcome(diff_string_cause, "reason=isolation")
+        self._assert_outcome(diff_text_only, "reason=isolation")
+        self._assert_outcome(diff_mixed, "reason=isolation")
+        self._assert_outcome(diff_explicit_list, "fallback=no-sandbox")
+        self._assert_outcome(diff_forced_single, "fallback=no-sandbox")
+        self._assert_outcome(plan_typed, "reason=isolation")
+        # Wording check: the plan refusal's next step is the instruction the
+        # agent acts on, and it must name the retry the user can run.
+        self.assertIn("--text-only", plan_typed[1][-2])
+        # The inline error hint must offer --text-only to a plan critique only,
+        # never to a grounded diff review.
+        diff_message = next(
+            line for line in diff_prose_only[1] if "no backend is eligible for" in line
+        )
+        plan_message = next(
+            line for line in plan_typed[1] if "no backend is eligible for" in line
+        )
+        self.assertNotIn("--text-only", diff_message)
+        self.assertIn("--text-only", plan_message)
 
     def test_retry_states_follow_typed_causes(self) -> None:
         tool_denied = llm_backends.BackendToolPermissionDeniedError("auto-denied")
@@ -8942,20 +9041,27 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         )
 
     def test_two_states_sharing_a_next_step_need_a_written_reason(self) -> None:
-        # The one pair that shares a next step (the two fallback outcomes) may
-        # do so only because FALLBACK_OUTCOMES declares it. Undeclared, the
-        # helper must report the pair; a third state given the same advice must
-        # be reported too, so a helper that vacuously returns nothing is caught.
+        # The two fallback outcomes that share a next step may do so only
+        # because that pair is declared; a no-sandbox outcome has its own
+        # advice, so it is not in the shared group. Undeclared, the helper
+        # must report the pair; a third state given the same advice must be
+        # reported too, so a helper that vacuously returns nothing is caught.
+        shared = frozenset(
+            {
+                adversarial_review.ReviewOutcome.ELIGIBLE_EXHAUSTED,
+                adversarial_review.ReviewOutcome.NO_BACKEND,
+            }
+        )
         self.assertEqual(
             failure_contract.shared_next_step_violations(
                 adversarial_review._OUTCOME_ADVICE
             ),
-            [frozenset(adversarial_review.FALLBACK_OUTCOMES)],
+            [shared],
         )
         self.assertEqual(
             failure_contract.shared_next_step_violations(
                 adversarial_review._OUTCOME_ADVICE,
-                allowed_groups=[adversarial_review.FALLBACK_OUTCOMES],
+                allowed_groups=[shared],
             ),
             [],
         )
@@ -8966,7 +9072,7 @@ class ReviewOutcomeContractTests(unittest.TestCase):
         self.assertEqual(
             failure_contract.shared_next_step_violations(
                 extended,
-                allowed_groups=[adversarial_review.FALLBACK_OUTCOMES],
+                allowed_groups=[shared],
             ),
             [
                 frozenset(

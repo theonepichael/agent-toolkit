@@ -27,6 +27,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 
 import cli_common
@@ -80,6 +81,17 @@ OS_CONTAINED = object()
 # reach to constrain. Distinct from an empty flag list, which means "declared,
 # and satisfied by the base command".
 NOT_APPLICABLE = object()
+
+
+class EligibilityCause(StrEnum):
+    """Typed cause for a backend's ineligibility, never derived from display text.
+
+    Report entries carry ``cause`` so callers can act on a machine-readable
+    fact (a missing OS sandbox) without matching the human ``reason`` string.
+    """
+
+    NO_SANDBOX = "no-sandbox"
+
 
 # Per-backend capability descriptor: for each contract clause, the concrete
 # mechanism that satisfies it. Coverage lives in data rather than in branches
@@ -322,16 +334,24 @@ def containment_preflight(
     return _cached_containment_preflight(backend, mode, target)
 
 
-@functools.cache
-def _cached_containment_preflight(
+def _preflight_command(
     backend: str, mode: str, target: str | None
-) -> str | None:
+) -> tuple[list[str] | None, str | None]:
+    """Build the containment preflight command after its local checks.
+
+    Runs the local validation (auth exposure resolution, the target's
+    ``no_egress`` marker, wrapper arguments) without spawning ``unshare``, so an
+    uncontainable host still reports a local refusal such as a malformed guard
+    marker. Returns ``(command, problem)``: with an OS containment clause
+    exactly one side is set; a backend with no such clause returns
+    ``(None, None)``.
+    """
     spec = BACKEND_ISOLATION.get(backend)
     if spec is None:
-        return "no isolation descriptor"
+        return None, "no isolation descriptor"
     effective = _effective_spec(spec, mode)
     if not any(effective[c] is OS_CONTAINED for c in ISOLATION_CLAUSES):
-        return None
+        return None, None
     contain = effective.get("_contain", {})
     if not isinstance(contain, dict):
         contain = {}
@@ -351,12 +371,12 @@ def _cached_containment_preflight(
         try:
             contain["expose_file"] = _opencode_auth_exposure()
         except IsolationError as exc:
-            return str(exc)
+            return None, str(exc)
     if backend == "agy" and mode == "grounded":
         try:
             contain["expose_file"] = _agy_grounded_exposure()
         except IsolationError as exc:
-            return str(exc)
+            return None, str(exc)
         _, expose_ro_extra = _backend_install_exposure("agy")
     if backend == "codex" and mode == "grounded":
         auth_json = _codex_auth_json_realpath(_codex_real_home())
@@ -365,7 +385,7 @@ def _cached_containment_preflight(
                 _auth_exposure(auth_json, "codex") if auth_json is not None else None
             )
         except IsolationError as exc:
-            return str(exc)
+            return None, str(exc)
         contain["expose"] = []
         contain["expose_file"] = [exposure] if exposure is not None else []
         _, expose_ro_extra = _backend_install_exposure(backend)
@@ -380,7 +400,19 @@ def _cached_containment_preflight(
             preflight=True,
         )
     except IsolationError as exc:
-        return str(exc)
+        return None, str(exc)
+    return cmd, None
+
+
+@functools.cache
+def _cached_containment_preflight(
+    backend: str, mode: str, target: str | None
+) -> str | None:
+    cmd, problem = _preflight_command(backend, mode, target)
+    if problem is not None:
+        return problem
+    if cmd is None:
+        return None
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=10, check=False
@@ -1515,13 +1547,25 @@ def _sweep_stale_codex_homes(max_age_s: int = 86400) -> int:
 
 def _target_no_egress(target: Path | None) -> tuple[Path, worker_policy.GlobList]:
     """(repo root, declaration); Git owns the repo boundary, fail loud."""
-    if target is None or not any(
-        os.path.lexists(str(p / cli_common.GUARD_MARKER))
-        for p in (target, *target.parents)
-    ):
+    if target is None:
+        return Path(), worker_policy.GlobList(False)
+    marker = next(
+        (
+            p / cli_common.GUARD_MARKER
+            for p in (target, *target.parents)
+            if os.path.lexists(str(p / cli_common.GUARD_MARKER))
+        ),
+        None,
+    )
+    if marker is None:
         return Path(), worker_policy.GlobList(False)
     proc = cli_common.run_git(["rev-parse", "--show-toplevel"], cwd=target)
-    if proc is None or proc.returncode != 0:
+    if proc is None:
+        raise IsolationError(
+            f"grounded review refused: could not run git to resolve the "
+            f"repository for guard marker at {marker}"
+        )
+    if proc.returncode != 0:
         return Path(), worker_policy.GlobList(False)  # no repo, no declaration
     root = Path(str(proc.stdout).rstrip("\n"))
     data, problem = cli_common.guard_marker_data(str(root))
@@ -1674,18 +1718,23 @@ def eligibility_report(
     read-only bind source for grounded dispatch. Installed backends that pass
     containment are also checked for an active vendor daemon
     (:func:`daemon_listening`), except grounded opencode, which is isolated
-    from it, and for backend-specific credential constraints.
+    from it, and for backend-specific credential constraints. Each entry
+    carries a typed ``cause`` (:class:`EligibilityCause`) when a caller may
+    branch on it — ``NO_SANDBOX`` marks the host's missing OS containment —
+    otherwise ``None``; callers never infer a cause from ``reason``.
     """
     can_contain = containment_available()
     report: dict[str, dict[str, object]] = {}
     for name in BACKEND_PRIORITY:
         present = shutil.which(name) is not None
         spec = BACKEND_ISOLATION.get(name)
+        cause: EligibilityCause | None = None
         if spec is None:
             report[name] = {
                 "present": present,
                 "eligible": False,
                 "reason": "no isolation descriptor",
+                "cause": cause,
             }
             continue
         effective = _effective_spec(spec, mode)
@@ -1695,17 +1744,26 @@ def eligibility_report(
         elif not present:
             reason = "not installed"
         elif any(effective[c] is OS_CONTAINED for c in ISOLATION_CLAUSES):
-            bind_failure = containment_preflight(name, mode=mode, target_dir=target_dir)
-            if bind_failure:
-                reason = f"requires OS containment; {bind_failure}"
-            elif not can_contain:
+            if can_contain:
+                bind_failure = containment_preflight(
+                    name, mode=mode, target_dir=target_dir
+                )
                 reason = (
-                    "requires OS containment, unavailable on this host"
-                    if mode == "text-only"
-                    else "requires OS containment for grounded mode, unavailable on this host"
+                    f"requires OS containment; {bind_failure}" if bind_failure else ""
                 )
             else:
-                reason = ""
+                target = str(target_dir.resolve()) if target_dir is not None else None
+                _, local_problem = _preflight_command(name, mode, target)
+                if local_problem:
+                    reason = f"requires OS containment; {local_problem}"
+                else:
+                    reason = (
+                        "requires OS containment, unavailable on this host"
+                        if mode == "text-only"
+                        else "requires OS containment for grounded mode, "
+                        "unavailable on this host"
+                    )
+                    cause = EligibilityCause.NO_SANDBOX
         else:
             reason = ""
         if not reason and _daemon_blocks(name, mode):
@@ -1734,6 +1792,7 @@ def eligibility_report(
             "present": present,
             "eligible": not reason,
             "reason": reason,
+            "cause": cause,
         }
     return report
 

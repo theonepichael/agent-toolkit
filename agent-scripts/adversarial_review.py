@@ -355,9 +355,10 @@ stderr verbatim) ends stderr with two footer lines, a recovery step and then
 one machine-readable state:
     [adversarial_review] next: <what the calling agent should do>
     [adversarial_review] fallback=<outcome>   or   reason=<outcome>
-  Only ``review`` outcomes ``fallback=eligible-exhausted`` (every eligible
-  backend was dispatched and failed) and ``fallback=no-backend`` (none
-  installed, or no forced one is) let a caller use its own fallback reviewer;
+  Only the :data:`FALLBACK_OUTCOMES` (``eligible-exhausted``: every eligible
+  backend was dispatched and failed; ``no-backend``: none installed, or no
+  forced one is; ``no-sandbox``: a grounded ``--diff`` review blocked only by
+  this host's missing OS sandbox) let a caller use its own fallback reviewer;
   ``--diff`` reviews keep ``fallback=eligible-exhausted``, while a plan review
   whose typed cause names one retry reports ``reason=tool-denied``, ``timeout``
   or ``timeout-ceiling`` instead. Every other failure uses
@@ -526,8 +527,8 @@ class ReviewResult:
 class ReviewOutcome(StrEnum):
     """Failure states behind this script's footer lines across its subcommands.
 
-    Only the two :data:`FALLBACK_OUTCOMES` let a caller with its own fallback
-    reviewer use it. Every member needs a recovery step in
+    Only the states in :data:`FALLBACK_OUTCOMES` let a caller with its own
+    fallback reviewer use it. Every member needs a recovery step in
     :data:`_OUTCOME_ADVICE`; a failure nobody classified is ``UNCLASSIFIED``,
     which never permits a fallback.
     """
@@ -551,6 +552,7 @@ class ReviewOutcome(StrEnum):
     QUOTA_COOLDOWN = "quota-cooldown"
     QUARANTINED = "quarantined"
     ISOLATION = "isolation"
+    NO_SANDBOX = "no-sandbox"
     IMAGE_CAPABILITY = "image-capability"
     AUTHOR_FAMILY = "author-family"
     EXCLUDED = "excluded"
@@ -559,7 +561,11 @@ class ReviewOutcome(StrEnum):
 
 
 FALLBACK_OUTCOMES = frozenset(
-    {ReviewOutcome.ELIGIBLE_EXHAUSTED, ReviewOutcome.NO_BACKEND}
+    {
+        ReviewOutcome.ELIGIBLE_EXHAUSTED,
+        ReviewOutcome.NO_BACKEND,
+        ReviewOutcome.NO_SANDBOX,
+    }
 )
 
 _FALLBACK_ADVICE = (
@@ -607,8 +613,13 @@ _OUTCOME_ADVICE: dict[ReviewOutcome | failure_contract.SharedState, str] = {
     "outlive this one",
     ReviewOutcome.ISOLATION: (
         "fix the backend isolation problem (run detect for the reason, with "
-        "--mode grounded for a grounded run), or report that the run produced "
-        "no result; never loosen the backend's permissions"
+        "--mode grounded for a grounded run), or on a plan critique retry with "
+        "--text-only, or report that the run produced no result; never loosen "
+        "the backend's permissions"
+    ),
+    ReviewOutcome.NO_SANDBOX: (
+        "this machine has no working sandbox for a grounded diff review; "
+        "review-diff may use its same-model fallback now"
     ),
     ReviewOutcome.IMAGE_CAPABILITY: "install or name a backend that accepts images",
     ReviewOutcome.AUTHOR_FAMILY: "ask the user to configure a model of another "
@@ -645,9 +656,11 @@ class NoBackendAvailableError(ReviewError):
     All causes exit 1 before any runner runs, and ``outcome`` tells them apart:
     no backend is installed/on PATH and none was forced; ``--exclude-backend``
     dropped every installed one; none accepts images; none meets the review
-    mode's isolation contract; or ``--author-model`` excluded every candidate
-    because each one's model resolves to the author's family. Only the first
-    permits a fallback, so a raise that names no outcome is ``UNCLASSIFIED``.
+    mode's isolation contract; a grounded ``--diff`` review whose only dropped
+    candidates lack a working OS sandbox (``NO_SANDBOX``); or ``--author-model``
+    excluded every candidate because each one's model resolves to the author's
+    family. Only :data:`FALLBACK_OUTCOMES` permit a fallback; a raise that names
+    no outcome is ``UNCLASSIFIED``.
     """
 
     outcome = ReviewOutcome.UNCLASSIFIED
@@ -2626,7 +2639,8 @@ def cmd_detect(args: argparse.Namespace) -> None:
     isolation contract is never used, so reporting it as simply available
     invited the discovery to happen at the moment a critique was wanted rather
     than before. Each entry carries ``present``, ``eligible`` and, when
-    ineligible, the ``reason``. ``--mode`` selects the contract view:
+    ineligible, the ``reason`` (plus a typed ``cause`` when a caller may branch
+    on it, such as ``no-sandbox``). ``--mode`` selects the contract view:
     ``text-only`` (default) or ``grounded`` (which also checks the per-mode
     read-reach override, so a backend that re-enables read tools under
     containment reports as unavailable for grounded mode when containment is
@@ -3394,6 +3408,23 @@ def review_plan(
     report = llm_backends.eligibility_report(
         mode=mode, target_dir=target_dir if mode == "grounded" else None
     )
+
+    def _isolation_outcome(backends: list[str]) -> ReviewOutcome:
+        """ISOLATION, or NO_SANDBOX for a grounded --diff review whose only
+        dropped candidates lack a working OS sandbox (typed cause, not text)."""
+        if (
+            request.diff
+            and mode == "grounded"
+            and backends
+            and all(
+                report.get(b, {}).get("cause")
+                is llm_backends.EligibilityCause.NO_SANDBOX
+                for b in backends
+            )
+        ):
+            return ReviewOutcome.NO_SANDBOX
+        return ReviewOutcome.ISOLATION
+
     pre_filter = list(candidates)
     dropped = [
         b
@@ -3402,22 +3433,27 @@ def review_plan(
         and report.get(b, {}).get("eligible") is False
     ]
     candidates = [b for b in candidates if b not in dropped]
+    isolation_outcome = _isolation_outcome(dropped)
     if request.backend and len(pre_filter) == 1 and not candidates:
         # Strict single-name contract: a forced backend that cannot meet the
         # selected mode's isolation requirements fails with the reason.
         reason = report.get(pre_filter[0], {}).get("reason", "unknown")
         raise ReviewError(
             f"{pre_filter[0]} is not eligible for {mode} review — {reason}",
-            outcome=ReviewOutcome.ISOLATION,
+            outcome=isolation_outcome,
         )
     if not candidates:
-        retry = " — retry with --text-only" if mode == "grounded" else ""
+        retry = (
+            " — retry with --text-only"
+            if mode == "grounded" and not request.diff
+            else ""
+        )
         reasons = [
             f"{b}: {report.get(b, {}).get('reason', 'unknown')}" for b in pre_filter
         ] + [f"{b}: no headless image flag" for b in image_dropped]
         raise NoBackendAvailableError(
             f"no backend is eligible for {mode} review — " + "; ".join(reasons) + retry,
-            outcome=ReviewOutcome.ISOLATION,
+            outcome=isolation_outcome,
         )
     for b in dropped:
         notices.append(
@@ -3854,7 +3890,7 @@ def review_plan(
                 (ReviewOutcome.QUOTA_COOLDOWN, quota_cooled),
                 (ReviewOutcome.QUARANTINED, pool_quarantined),
                 (ReviewOutcome.ELIGIBLE_EXHAUSTED, dispatched),
-                (ReviewOutcome.ISOLATION, dropped),
+                (isolation_outcome, dropped),
                 (ReviewOutcome.IMAGE_CAPABILITY, image_dropped),
                 (ReviewOutcome.AUTHOR_FAMILY, family_excluded),
             )

@@ -18,8 +18,10 @@ Measured evidence behind the shipped descriptors is recorded in
 ``~/.claude/data/grill/2026-08-31-meta-second-opinion-backend-isol-plan.md``.
 """
 
+import json
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -460,6 +462,74 @@ def test_grounded_eligibility_reports_unavailable_on_uncontainable_host(
         assert text_only[name]["eligible"], name
         assert not grounded[name]["eligible"], name
         assert "grounded" in grounded[name]["reason"], name
+
+
+def test_eligibility_report_types_missing_sandbox_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An uncontainable host carries a typed cause; a bind failure does not."""
+    for var in ("CODEX_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(llm_backends, "containment_available", lambda: False)
+    monkeypatch.setattr(llm_backends.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(llm_backends, "daemon_listening", lambda backend: False)
+    report = llm_backends.eligibility_report(mode="grounded")
+    for name in ("codex", "agy", "pi", "opencode", "copilot"):
+        entry = report[name]
+        assert not entry["eligible"], name
+        assert entry.get("cause") is llm_backends.EligibilityCause.NO_SANDBOX, name
+
+    monkeypatch.setattr(llm_backends, "containment_available", lambda: True)
+    monkeypatch.setattr(
+        llm_backends,
+        "containment_preflight",
+        lambda backend, mode="text-only", target_dir=None: (
+            "bind failed" if backend == "agy" else None
+        ),
+    )
+    bind = llm_backends.eligibility_report(mode="grounded")["agy"]
+    assert not bind["eligible"]
+    assert "bind failed" in str(bind["reason"])
+    assert "cause" in bind and bind["cause"] is None
+
+
+def test_uncontainable_host_still_runs_local_preflight_validation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Skipping the unshare probe must not hide a malformed guard marker."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / ".guard-rails.json").write_text(
+        json.dumps({"no_egress": "not a list"}), encoding="utf-8"
+    )
+    target = repo / "sub"
+    target.mkdir()
+    for var in ("CODEX_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(llm_backends, "containment_available", lambda: False)
+    monkeypatch.setattr(llm_backends.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(llm_backends, "daemon_listening", lambda backend: False)
+    monkeypatch.setattr(
+        llm_backends.cli_common,
+        "run_git",
+        lambda args, cwd=None: Mock(returncode=0, stdout=str(repo)),
+    )
+    entry = llm_backends.eligibility_report(mode="grounded", target_dir=target)[
+        "codex"
+    ]
+    assert not entry["eligible"]
+    assert ".guard-rails.json" in str(entry["reason"])
+    assert "cause" in entry and entry["cause"] is None
+
+    # A failed repository lookup with a marker present is not a clean check.
+    monkeypatch.setattr(llm_backends.cli_common, "run_git", lambda args, cwd=None: None)
+    entry = llm_backends.eligibility_report(mode="grounded", target_dir=target)[
+        "codex"
+    ]
+    assert not entry["eligible"]
+    assert "could not run git" in str(entry["reason"])
+    assert str(repo / ".guard-rails.json") in str(entry["reason"])
+    assert "cause" in entry and entry["cause"] is None
 
 
 # ── codex shadow home: the global instruction files have no codex flag ─────

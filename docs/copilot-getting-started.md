@@ -154,9 +154,11 @@ The pull request is merged. Update main, clean up, and close the backlog item.
 You can stop at any question by choosing **No**. Your own folder changes only
 when you approve the merge.
 
-**On a Mac, Copilot can't get a second opinion on code yet.** Elsewhere, a second
-model reviews a code change before the commit question. On a Mac, that question
-says no review ran, so read the change with extra care.
+**On a Mac, code review falls back to a same-model reviewer.** A Mac has no
+sandbox for a second model to read code in, so the review-diff step uses a
+fresh same-model reviewer instead of another model; text-only reviews still
+run, and a plan critique refuses unless you run it with `--text-only`.
+`setup_check.py` says so on a Mac.
 
 ## 7. What will feel weird
 

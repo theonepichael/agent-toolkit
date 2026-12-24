@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts")
 import test_bootstrap  # noqa: E402, F401
 import cli_common  # noqa: E402
 import harness_spec  # noqa: E402
+import llm_backends  # noqa: E402
 import setup_check  # noqa: E402
 from pytest_shim import pytest  # noqa: E402
 
@@ -74,6 +75,9 @@ class Fixture(unittest.TestCase):
         self._p("setup_check.REPO", self.repo)
         self._p("setup_check.shutil.which", lambda cli: self.which(cli))
         self._p("setup_check.cli_common.binary_version", lambda _cli: self.version)
+        # setup_check probes namespace creation through llm_backends; stub it
+        # so no test triggers a real unshare subprocess under the sandbox.
+        self._p("llm_backends.containment_available", lambda: True)
         env = {"HOME": str(self.home), "SHELL": "/bin/zsh"}
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
@@ -392,6 +396,22 @@ class SetupCheckTests(Fixture):
         self.install("pi")
         self.assertNotIn(".claude/a.md", self.check()[1])
         self.assertIn(".claude/a.md", self.check("--verbose")[1])
+
+    def test_review_sandbox_note_is_reported_only_when_missing(self) -> None:
+        self.install("claude")
+        healthy_code, healthy_out = self.check()
+        self.assertEqual(healthy_code, 0, healthy_out)
+        self.assertNotIn("Reviews:", healthy_out)
+        self._p("llm_backends.containment_available", lambda: False)
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        # The note is the instruction the user reads: name the fallback and
+        # the plan-critique retry option, and stay a note (hidden by --quiet).
+        self.assertRegex(out, r"(?m)^· Reviews: .*same-model")
+        self.assertRegex(out, r"(?m)^· Reviews: .*--text-only")
+        quiet_code, quiet_out = self.check("--quiet")
+        self.assertEqual(quiet_code, 0, quiet_out)
+        self.assertNotIn("Reviews:", quiet_out)
 
     def test_quiet_keeps_problems_and_the_result(self) -> None:
         self.install("claude", "pi")

@@ -60,12 +60,13 @@ Refused with `reason=output-locked`, or its output warns "another process wrote 
 That is not a backend failure: rerun the round with a per-call output file.
 
 It exits 0? That is the review: never fall back. It exits nonzero? Its last
-stderr line classifies the failure, and only one of these two, as a complete
+stderr line classifies the failure, and only one of these three, as a complete
 line, permits a fallback:
 
 ```
 [adversarial_review] fallback=eligible-exhausted
 [adversarial_review] fallback=no-backend
+[adversarial_review] fallback=no-sandbox
 ```
 
 Exactly one such line → fall back, below. Anything else is not permission: a

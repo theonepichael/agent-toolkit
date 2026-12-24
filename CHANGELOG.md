@@ -37,8 +37,12 @@ the warning. Run `./install.sh --report-legacy-env` to see any still set.
   exit used to license the same-model reviewer, including a bad argument, an
   oversized diff or a quota cooldown. `adversarial_review.py review` now ends
   every exit-1 failure with a recovery step (`next:`) and one outcome line:
-  `fallback=eligible-exhausted` and `fallback=no-backend` permit the fallback,
-  `reason=<outcome>` does not, and neither does a missing line. **Two cases that
+  `fallback=eligible-exhausted`, `fallback=no-backend` and
+  `fallback=no-sandbox` permit the fallback, `reason=<outcome>` does not, and
+  neither does a missing line. `fallback=no-sandbox` is the grounded
+  `--diff` review on a host with no working OS sandbox: it falls back to the
+  same-model reviewer, while a plan critique still refuses with a next step
+  naming `--text-only`. **Two cases that
   used to fall back no longer do:** every candidate is the author's own model
   family, and every eligible backend is in quota cooldown. Both now report
   `no review ran`.

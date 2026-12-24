@@ -19,6 +19,8 @@ What it checks:
 - GitHub Copilot CLI is new enough to show why a hook refused a call, and
   ``copilot-work`` exists in a new shell. That check starts ``$SHELL``, so your
   startup file runs as it does for any new terminal.
+- When this machine cannot create an OS sandbox, a note says grounded outside
+  reviews cannot run and what happens instead; it stays silent when they can.
 - With ``--models``, every review model answers one small request. These are
   real model calls and are logged like any other review call.
 
@@ -63,6 +65,7 @@ import cli_common
 import failure_contract
 import harness_spec
 import link_inspect
+import llm_backends
 import settings_seed_drift_check
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
@@ -412,6 +415,24 @@ def check_copilot_work() -> Check:
     return Check("ok", "copilot-work", "is defined in a new terminal")
 
 
+def check_review_sandbox() -> list[Check]:
+    """Report the missing-sandbox fallback, and stay silent when sandboxed.
+
+    The probe is namespace creation only; backend-specific bind checks are not
+    run here, so the note says the sandbox itself is missing, not that every
+    review path is unusable.
+    """
+    if llm_backends.containment_available():
+        return []
+    detail = (
+        "grounded outside reviews cannot run — this machine has no working "
+        "sandbox, so review-diff uses its same-model fallback, text-only "
+        "reviews still run, and a plan critique refuses unless run with "
+        "--text-only"
+    )
+    return [Check("note", "Reviews", detail)]
+
+
 def _probe_rows(report: str) -> list[dict[str, object]]:
     """The probe report's rows; raise if any is not one it is known to print."""
     rows = json.loads(report)["probes"]
@@ -529,6 +550,7 @@ def _run_main(argv: Sequence[str] | None = None) -> None:
         alias = check_copilot_work()
         alias_works = alias.mark == "ok"
         report(alias)
+    report(*check_review_sandbox())
     if args.models:
         cli_common.qprint("Calling each review model once...", quiet=args.quiet)
         report(*check_models())
