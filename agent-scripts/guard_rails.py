@@ -34,7 +34,13 @@ which sees the fully shell-resolved state. What Bash *is* checked for is the
 git-native ways to defeat that hook on a protected branch: ``--no-verify``,
 overriding or redirecting ``core.hooksPath`` (``-c``, ``GIT_CONFIG_*`` env
 vars, a plain ``git config`` mutation), and a direct write to
-``.git/config``. agy and Copilot get the same hook-defeat checks as Claude's
+``.git/config``. Those hook-defeat checks are judged on each git
+invocation's target repo (``cd``/``pushd``, subshell, ``git -C``, nested
+shell), or session cwd when unresolved (shell/``mktemp`` var, glob) or the
+target directory is missing, failing open when the branch is unknown;
+whole-command forms (``GIT_CONFIG_*``, ``.git/config`` write, ``core.hooksPath``
+substitution) use session cwd and ``git --git-dir=<main>/.git`` is a gap.
+agy and Copilot get the same hook-defeat checks as Claude's
 Bash tool, plus agy's and Copilot's ``sudo`` and ``rm -rf`` deny (mirroring
 pi's guard-rails.ts, whose interactive confirm agy's ``--mode accept-edits``
 workers cannot answer, and Copilot's workers have no equivalent for). Copilot
@@ -579,7 +585,6 @@ if __name__ == "__main__" and _fast_path(sys.argv[1:]):
 # which is the point: see the fast path comment above.
 import argparse
 import contextlib
-import shlex
 import signal
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -1289,19 +1294,8 @@ def _remember_stale_base(worktree: str, base: str) -> None:
 
 
 def _shell_tokens(command: str) -> list[str]:
-    """Tokenize a shell command, keeping control operators (``&&``, ``||``,
-    ``|``, ``;``, ``>``, ``>>``, ``<``) as their own tokens rather than
-    folding them into neighbouring words. This is what lets the scans below
-    stop a value-token search at the right place instead of misreading `git
-    config core.hooksPath || echo unset` as a write with value `||`."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    try:
-        return list(lexer)
-    except ValueError:
-        # Unbalanced quote or similar -- fall back to a plain split so the
-        # scans below still see *something* rather than raising.
-        return command.split()
+    """Shell tokens with control operators and newline as their own tokens."""
+    return worker_policy.shell_tokens(command)
 
 
 # A heredoc operator (`<<WORD`, `<<'WORD'`, `<<"WORD"`, `<<-WORD`), but not a
@@ -1598,20 +1592,37 @@ def _parse_cd_target(args: list[str]) -> tuple[str | None, bool]:
         return os.path.expanduser("~"), False
 
     target = pos_args[0]
-    if any(ch in target for ch in ("$", "`", "*", "?")):
+    if any(ch in target for ch in ("$", "`", "*", "?", "[")):
         return target, True
 
     return target, False
 
 
-def _checkout_off_default_reason(
-    tokens: list[str], cwd: str, info: RepoInfo | None, command: str | None = None
+def _walk_git_invocations(
+    tokens: list[str],
+    cwd: str,
+    info: RepoInfo | None,
+    command: str | None = None,
+    on_git: Callable[[list[str], str, bool], None] | None = None,
+    start_unresolved: bool = False,
 ) -> str | None:
-    """Whether any git invocation in tokens switches a live install main
-    checkout off its default branch, returning a denial reason if so."""
+    """Walk each git invocation's target, calling ``on_git(invocation_tokens,
+    target_dir, target_unresolved)``; return a live-checkout denial reason."""
+    cleaned: list[str] = []
+    skip = False
+    for k, tok in enumerate(tokens):
+        nxt = tokens[k + 1] if k + 1 < len(tokens) else ""
+        if skip:
+            skip = False
+        elif _is_control_token(tok) and "(" not in tok and set(tok) & set("<>"):
+            skip = bool(nxt) and not nxt.startswith("-")
+        elif not (tok.isdigit() and any(ch in nxt for ch in "<>")):
+            cleaned.append(tok)
+    tokens = cleaned
     n = len(tokens)
     current_dir = cwd
-    dir_unresolved = False
+    dir_unresolved = start_unresolved
+    invocation_end = 0
     dir_stack: list[tuple[str, bool]] = []
     subshell_stack: list[tuple[str, bool]] = []
 
@@ -1633,7 +1644,7 @@ def _checkout_off_default_reason(
             and not in_command_position
             and not (
                 _is_control_token(tokens[i - 1])
-                and any(ch in tokens[i - 1] for ch in ";|&()")
+                and any(ch in tokens[i - 1] for ch in ";|&()\n")
                 and command is not None
                 and re.search(
                     re.escape(tokens[i - 1]) + r"\s*" + re.escape(tok), command
@@ -1685,13 +1696,18 @@ def _checkout_off_default_reason(
                 if (effective_dir == cwd and info is not None)
                 else repo_info(effective_dir)
             )
-            nested_reason = _checkout_off_default_reason(
-                _shell_tokens(nested_cmd), effective_dir, effective_info, nested_cmd
+            nested_reason = _walk_git_invocations(
+                _shell_tokens(_strip_heredoc_bodies(nested_cmd)),
+                effective_dir,
+                effective_info,
+                nested_cmd,
+                on_git=on_git,
+                start_unresolved=dir_unresolved,
             )
             if nested_reason is not None:
                 return nested_reason
 
-        if tok != "git":
+        if i < invocation_end or tok != "git":
             continue
 
         j = i + 1
@@ -1715,7 +1731,7 @@ def _checkout_off_default_reason(
                 if _mktemp_var_target(val, command):
                     target_dir = _MKTEMP_DIR
                     target_unresolved = False
-                elif any(ch in val for ch in ("$", "`", "*", "?")):
+                elif any(ch in val for ch in ("$", "`", "*", "?", "[")):
                     target_unresolved = True
                 else:
                     exp = os.path.expanduser(val)
@@ -1723,7 +1739,7 @@ def _checkout_off_default_reason(
                         target_dir = os.path.realpath(exp)
                         target_unresolved = False
                     elif not target_unresolved:
-                        target_dir = _absolutize(exp, current_dir)
+                        target_dir = _absolutize(exp, target_dir)
                         target_unresolved = False
                     else:
                         target_unresolved = True
@@ -1739,6 +1755,20 @@ def _checkout_off_default_reason(
                 subcmd = curr
                 j += 1
                 break
+
+        end = j
+        depth = invocation_end = 0
+        while end < n:
+            if _is_control_token(tokens[end]):
+                # Arguments go on after an unquoted $(...) or <(...).
+                invocation_end = invocation_end or end
+                depth += tokens[end].count("(") - tokens[end].count(")")
+                if depth < 0 or (depth == 0 and tokens[end].strip("()")):
+                    break
+            end += 1
+        invocation_end = invocation_end or end
+        if on_git is not None:
+            on_git(tokens[i:end], target_dir, target_unresolved)
 
         if subcmd not in ("checkout", "switch"):
             continue
@@ -1884,15 +1914,20 @@ def evaluate_bash_override(command: str, cwd: str) -> Verdict:
     any directory, repository or not.
     Known, accepted gaps (see the spec this implements): ``git commit -n``
     (the short ``--no-verify`` alias) is not checked -- too generic a
-    single-letter flag to deny without real false-positive risk. This
-    covers only agent-mediated Bash tool calls, never arbitrary manual
+    single-letter flag to deny without real false-positive risk. Per-git
+    hook-defeat checks are judged on each git invocation's target repo
+    (``cd``/``pushd``, subshell, ``git -C``, nested shell), session cwd when
+    unresolved (shell/``mktemp`` var, glob) or the target is missing;
+    whole-command forms (``GIT_CONFIG_*``, ``.git/config`` write) use session
+    cwd; ``--git-dir`` is unresolved.
+    This covers only agent-mediated Bash tool calls, never arbitrary manual
     shell use outside the harness.
     """
-    return _evaluate_bash_override(command, cwd, skip_checkout_check=False)
+    return _evaluate_bash_override(command, cwd, whole_command_only=False)
 
 
 def _evaluate_bash_override(
-    command: str, cwd: str, *, skip_checkout_check: bool = False
+    command: str, cwd: str, *, whole_command_only: bool = False
 ) -> Verdict:
     if _QUESTION_ANSWERS_DATA_RE.search(command):
         return Verdict(
@@ -1904,9 +1939,27 @@ def _evaluate_bash_override(
 
     info = repo_info(cwd)
     tokens = _shell_tokens(_strip_heredoc_bodies(command))
+    prot = info is not None and info.branch in PROTECTED_BRANCHES
+    hook_rules: set[str] = set()
 
-    if not skip_checkout_check:
-        reason = _checkout_off_default_reason(tokens, cwd, info, command)
+    def on_git(invocation: list[str], target_dir: str, unresolved: bool) -> None:
+        if "--no-verify" in invocation:
+            rule = "no-verify"
+        elif _has_config_override_flag(invocation):
+            rule = "hookspath-config-override"
+        elif _find_hookspath_mutation(invocation):
+            rule = "hookspath-mutation"
+        else:
+            return
+        if unresolved or target_dir == cwd or not os.path.isdir(target_dir):
+            source = info  # a failed cd leaves the command in the session cwd
+        else:
+            source = repo_info(target_dir)
+        if source is not None and source.branch in PROTECTED_BRANCHES:
+            hook_rules.add(rule)
+
+    if not whole_command_only:
+        reason = _walk_git_invocations(tokens, cwd, info, command, on_git=on_git)
         if reason is not None:
             return Verdict("deny", reason, rule="live-checkout-off-default")
 
@@ -1914,15 +1967,12 @@ def _evaluate_bash_override(
         nested_cmd = _nested_shell_command(tokens, i)
         if nested_cmd is not None:
             nested_verdict = _evaluate_bash_override(
-                nested_cmd, cwd, skip_checkout_check=True
+                nested_cmd, cwd, whole_command_only=True
             )
             if nested_verdict.decision == "deny":
                 return nested_verdict
 
-    if info is None or info.branch not in PROTECTED_BRANCHES:
-        return Verdict("allow")
-
-    if "core.hooksPath" in command and ("$" in command or "`" in command):
+    if prot and "core.hooksPath" in command and ("$" in command or "`" in command):
         return Verdict(
             "deny",
             "Referencing core.hooksPath through a shell variable or command "
@@ -1931,7 +1981,7 @@ def _evaluate_bash_override(
             rule="hookspath-shell-substitution",
         )
 
-    if "git" in tokens and "--no-verify" in tokens:
+    if "no-verify" in hook_rules:
         return Verdict(
             "deny",
             "git --no-verify is blocked on a protected branch -- it would "
@@ -1939,7 +1989,7 @@ def _evaluate_bash_override(
             rule="no-verify",
         )
 
-    if _has_config_override_flag(tokens):
+    if "hookspath-config-override" in hook_rules:
         return Verdict(
             "deny",
             "git -c/--config core.hooksPath=... is blocked on a protected "
@@ -1948,7 +1998,7 @@ def _evaluate_bash_override(
             rule="hookspath-config-override",
         )
 
-    if re.search(r"\bGIT_CONFIG_KEY_\d+\s*=\s*[\"']?core\.hooksPath", command):
+    if prot and re.search(r"\bGIT_CONFIG_KEY_\d+\s*=\s*[\"']?core\.hooksPath", command):
         return Verdict(
             "deny",
             "GIT_CONFIG_KEY_N=core.hooksPath is blocked on a protected "
@@ -1956,7 +2006,7 @@ def _evaluate_bash_override(
             "config-override env vars.",
             rule="hookspath-env-config",
         )
-    if re.search(r"\bGIT_CONFIG_(GLOBAL|SYSTEM)=", command):
+    if prot and re.search(r"\bGIT_CONFIG_(GLOBAL|SYSTEM)=", command):
         return Verdict(
             "deny",
             "GIT_CONFIG_GLOBAL=/GIT_CONFIG_SYSTEM= is blocked on a "
@@ -1965,7 +2015,7 @@ def _evaluate_bash_override(
             "directly would.",
             rule="hookspath-env-config",
         )
-    if re.search(r"\bGIT_CONFIG_PARAMETERS=", command):
+    if prot and re.search(r"\bGIT_CONFIG_PARAMETERS=", command):
         return Verdict(
             "deny",
             "GIT_CONFIG_PARAMETERS= is blocked on a protected branch -- "
@@ -1973,7 +2023,7 @@ def _evaluate_bash_override(
             rule="hookspath-env-config",
         )
 
-    if _find_hookspath_mutation(tokens):
+    if "hookspath-mutation" in hook_rules:
         return Verdict(
             "deny",
             "Setting or unsetting core.hooksPath is blocked on a protected "
@@ -1981,7 +2031,7 @@ def _evaluate_bash_override(
             rule="hookspath-mutation",
         )
 
-    if _writes_git_config_file(tokens):
+    if prot and _writes_git_config_file(tokens):
         return Verdict(
             "deny",
             "Writing directly to .git/config is blocked on a protected "

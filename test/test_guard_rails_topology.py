@@ -633,6 +633,8 @@ def test_bash_checkout_nested_shell_uses_tracked_directory(
         "cd /tmp && bash -c 'git checkout --detach HEAD'",
         "cd /tmp && sh -c 'git checkout --detach HEAD'",
         'd=$(mktemp -d); cd "$d/repo" && bash -c "git checkout --detach HEAD"',
+        "cd /tmp && bash -c 'git commit --no-verify -m x'",
+        "cd /tmp && bash -c 'git config --unset core.hooksPath'",
     ]
     for command in allowed:
         verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
@@ -643,12 +645,107 @@ def test_bash_checkout_nested_shell_uses_tracked_directory(
         ("cd $VAR && bash -c 'git checkout --detach HEAD'", "live-checkout-off-default"),
         (f"cd /tmp && bash -c 'cd {main_checkout} && git checkout --detach HEAD'", "live-checkout-off-default"),
         (f"cd /tmp && bash -c 'git -C {main_checkout} checkout --detach HEAD'", "live-checkout-off-default"),
-        ("cd /tmp && bash -c 'git commit --no-verify -m x'", "no-verify"),
-        ("cd /tmp && bash -c 'git config --unset core.hooksPath'", "hookspath-mutation"),
     ]
     for command, rule in denied:
         verdict = guard_rails.evaluate_bash_override(command, str(main_checkout))
         assert (verdict.decision, verdict.rule) == ("deny", rule), (command, verdict.rule)
+
+
+def _bash_v(command: str, cwd: Path) -> tuple[str, str]:
+    v = guard_rails.evaluate_bash_override(command, str(cwd))
+    return v.decision, v.rule
+
+
+_MAIN_TARGETED_DENIES = [
+    "cd {main} && git commit --no-verify -m x",
+    "git -C {main} commit --no-verify -m x",
+    "(cd {main} && git commit --no-verify -m x)",
+    "cd {main} && bash -c 'git commit --no-verify -m x'",
+    "bash -c 'cd {main} && git commit --no-verify -m x'",
+    "bash -c 'git -C {main} commit --no-verify -m x'",
+    "git -C {main} commit 2>/dev/null --no-verify -m x",
+    "git -C 2>/dev/null {main} commit --no-verify -m x",
+    "git 2>/dev/null -C {main} commit --no-verify -m x",
+    "git -C {main} commit -m $(echo $(date)) --no-verify",
+    "git -C {main} commit --no-verify -m x > /tmp/out",
+    "git -C {main} -C . commit --no-verify -m x",
+    "# note\ngit -C {main} commit --no-verify -m x",
+    "git -C {main} \\\n  commit --no-verify -m x",
+]
+
+
+@pytest.mark.parametrize("template", _MAIN_TARGETED_DENIES)
+def test_bash_override_denies_hook_defeat_aimed_at_main_from_worktree(
+    template: str, main_checkout: Path, worktree: Path
+) -> None:
+    assert _bash_v(template.format(main=main_checkout), worktree) == ("deny", "no-verify")
+
+
+def test_bash_override_allows_hook_defeat_aimed_at_worktree_from_main(
+    main_checkout: Path, worktree: Path
+) -> None:
+    commands = [
+        f"cd {worktree} && git commit --no-verify -m x",
+        f"git -C {worktree} commit --no-verify -m x",
+        f"bash -c 'git -C {worktree} commit --no-verify -m x'",
+        f"(cd {worktree} && git commit --no-verify -m x)",
+        f"cd {worktree} && bash -c 'git commit --no-verify -m x'",
+        f"bash -c 'cd {worktree} && git commit --no-verify -m x'",
+        f"git -C {worktree} commit -m git --no-verify",
+        "bash -c 'cat <<EOF\ngit commit --no-verify -m x\nEOF'",
+    ]
+    for command in commands:
+        assert _bash_v(command, main_checkout) == ("allow", ""), command
+    for command in (
+        f"git -C {main_checkout} log -1 && git commit --no-verify -m x",
+        f"git -C {main_checkout} status\ngit commit --no-verify -m x",
+        f"(git -C {main_checkout} log -1); git commit --no-verify -m x",
+        f"git -C {main_checkout} log --since=$(date); git commit --no-verify -m x",
+    ):
+        assert _bash_v(command, worktree) == ("allow", ""), command
+
+
+def test_bash_hookspath_checks_are_judged_on_the_target_repo(
+    main_checkout: Path, worktree: Path
+) -> None:
+    for command, rule in (
+        (f"git -C {main_checkout} config --unset core.hooksPath", "hookspath-mutation"),
+        (f"git -C {main_checkout} config 2>/dev/null --unset core.hooksPath", "hookspath-mutation"),
+        (f"git -C {main_checkout} -c core.hooksPath=/tmp/x commit -m x", "hookspath-config-override"),
+    ):
+        assert _bash_v(command, worktree) == ("deny", rule), command
+    for command in (
+        f"git -C {worktree} config --unset core.hooksPath",
+        f"git -C {worktree} -c core.hooksPath=/tmp/x commit -m x",
+    ):
+        assert _bash_v(command, main_checkout) == ("allow", ""), command
+    nested = "bash -c 'echo x >> .git/config'"
+    assert _bash_v(nested, main_checkout) == ("deny", "git-config-file-write")
+    assert _bash_v(nested, worktree) == ("allow", "")
+
+
+def test_bash_hook_defeat_unresolved_target_falls_back_to_session_cwd(
+    main_checkout: Path, worktree: Path
+) -> None:
+    unresolved = (
+        "cd $DIR && git commit --no-verify -m x",
+        "git -C $DIR commit --no-verify -m x",
+        "cd ../pr[o]j && git commit --no-verify -m x",
+        "git -C ../pr[o]j commit --no-verify -m x",
+        'd=$(mktemp -d); git -C "$d" commit --no-verify -m x',
+        'd=$(mktemp -d); cd "$d" && cd sub && git commit --no-verify -m x',
+        "cd $DIR && bash -c 'git -C sub commit --no-verify -m x'",
+    )
+    for command in unresolved:
+        assert _bash_v(command, main_checkout) == ("deny", "no-verify"), command
+        assert _bash_v(command, worktree) == ("allow", ""), command
+    for command in (
+        "git commit -m $(date) --no-verify",
+        "git commit -F <(echo hi) --no-verify",
+        "cd missing; git commit --no-verify -m x",
+    ):
+        assert _bash_v(command, main_checkout) == ("deny", "no-verify"), command
+    assert _bash_v("git -C ../proj -C . commit --no-verify -m x", worktree) == ("deny", "no-verify")
 
 
 # ── the shipped git hook itself, against real commits ──────────────────────
