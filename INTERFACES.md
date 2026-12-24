@@ -1101,7 +1101,7 @@ Pre-tool guard shared by every harness: refuse a write into a repository's main 
   - `--quiet/-q`
   - `--verbose/-v`
 - Environment: `GUARD_RAILS_LIVE_REPO`, `GUARD_RAILS_NO_FAST_PATH`, `GUARD_RAILS_OFF`
-- Explicit exit codes: `0`
+- Explicit exit codes: `0`, `2`
 - Depends on: `agent_toolkit_paths.py`, `backlog_claim_lookup.py`, `cli_common.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worker_policy.py`, `worktree_provenance.py`
 - Public classes:
   - `class Request` — A normalized tool call: what family, from where, against which path (write-family) or command (bash-family).
@@ -1816,6 +1816,7 @@ sessionstart_checks.py — run the SessionStart context checks concurrently.
 - Installed at: `~/.agent-toolkit/scripts/sessionstart_checks.py` (all harnesses)
 - Entrypoint: not executable, `#!/usr/bin/env python3`
 - CLI: none (library module).
+- Explicit exit codes: `0`
 - Public functions:
   - `foreign_script(command: str) -> str | None` — Return the origin-repo script a check command runs, or None if none.
   - `run_checks(checks: list[tuple[str, int]] | None = None) -> str` — Run all checks concurrently, returning their outputs concatenated in the original list order — not completion order — so the session-start context stays stable and reviewable run over run.
