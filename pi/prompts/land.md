@@ -118,7 +118,7 @@ If any ignored file sits under a provenance root the repo declares in
 so cited evidence is not deleted with the worktree. Run the same check before
 the recovery `rm -rf` below.
 
-**CI callout.** Before the merge/push question, run
+**CI callout.** Before the landing question, run
 `python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
 and put its output in the question. Red never blocks the landing, since the
 push that repairs CI lands on red too; it means the target's checks cannot
@@ -129,24 +129,22 @@ explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
 `python3 ~/.agent-toolkit/scripts/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
 (`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above, leave the branch unmerged, and report a `contract-touch`
-result for the commit before the final `FOREMAN-HANDOFF` marker. A session
-holding the verifier token is the verifier and continues through merge and
-Close normally.
+sequence above and leave the branch unmerged. Report a `contract-touch` result for the commit before the final `FOREMAN-HANDOFF` marker. A session holding the verifier
+token is the verifier and continues through merge and Close normally.
 
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question via the `question` tool (CLAUDE.md's Git section) — "merge
-to main, push, and clean up the worktree?" — then merge locally, push,
-`git worktree remove`, `git branch -d` on that single approval. Work-related
-or ambiguous: ask separately for merge and for push via the `question`
-tool — never bundle. Same reason as step 1: `question`, not plain text, so
-this gate registers as `blocked`, not indistinguishable from done.
+**Landing route.** Read the repository's route by running
+`python3 ~/.agent-toolkit/scripts/foreman_land.py landing-route --worktree <worktree>`.
+Select a route only when it exits 0 with exactly one of `bundle`, `separate` or
+`pull-request` on stdout (a warning on stderr is fine); on a nonzero exit or other
+stdout, stop and report it instead of choosing a route.
 
-When landing work on an `integration_branch` (declared via `update`): merge
+- `bundle`: offer the follow-on sequence as one bundled question via the `question` tool (CLAUDE.md's Git section) — "merge to main, push, and clean up the worktree?" — then merge locally, push, `git worktree remove`, `git branch -d` on that single approval.
+- `separate`: ask separately for merge and for push via the `question` tool — never bundle. Same reason as step 1: `question`, not plain text, so this gate registers as `blocked`, not indistinguishable from done.
+- `pull-request`: after one approval push the branch and open the pull request with `gh pr create --base <merge target>` (the item's declared `integration_branch`, else the default branch). Keep the worktree, never merge locally and run no worktree cleanup; stop there. The item closes once the pull request is merged and its merge reaches the local merge target: `review` and `approve` refuse until then, and a squash or rebase merge needs a human to confirm the content reached the target and the stale local branch or worktree deleted, as Close says below. Take that approval with the `question` tool, not plain text, so this gate registers as `blocked` (same reason as step 1).
+
+When merging locally onto an `integration_branch` (declared via `update`): merge
 through a temporary worktree via `python3 ~/.agent-toolkit/scripts/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout. Then remove the
-worktree and branch as normal.
+— never by checking the branch out in the live main checkout. Then remove the worktree and branch as normal.
 
 **`git worktree remove` fails with "Directory not empty"?** A dev server
 (or other long-running process) launched against this worktree during

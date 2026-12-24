@@ -639,10 +639,12 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
     - `--expect-fingerprint` — refuse if the staged report has changed
   - `checks --worktree <path>` — run the repository's declared landing checks
     - `--worktree` (required)
+  - `landing-route --worktree <path>` — print the repository's declared landing route
+    - `--worktree` (required)
 - Filesystem constants:
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
-- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `check-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `malformed-declaration`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
+- Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `check-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `malformed-declaration`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `pull-request-route`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
 - Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree_provenance.py`
 - Public classes:
   - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.
@@ -658,7 +660,7 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
   - `generate_mutants(source: str, lines: set[int]) -> list[GeneratedMutant]` — Every flip in ``source`` that starts on one of ``lines``, in file order.
   - `mutants(*, worktree: Path, tests: list[str], mutants: list[tuple[str, str, str]], python: Path | None = None, runner: str | None = None, bun: Path | None = None, staged: bool = False, deadline: float | None = None) -> list[tuple[str, bool, str]]` — Run a mutation check; returns [(file, caught, reason), ...].
   - `build_parser() -> argparse.ArgumentParser`
-- Subcommand handlers: `cmd_land`, `cmd_checks`, `cmd_mutants`, `cmd_size_check`
+- Subcommand handlers: `cmd_land`, `cmd_checks`, `cmd_landing_route`, `cmd_mutants`, `cmd_size_check`
 - Tested by: `test/test_failure_contract.py`, `test/test_foreman_land.py`, `test/test_migration_lock_adoption.py`
 
 ### `agent-scripts/foreman_queue.py`

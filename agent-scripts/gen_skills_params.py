@@ -1752,27 +1752,7 @@ LAND_PARAMS: dict[str, dict[str, str]] = {
             "approval. No exceptions for being mid-pipeline, and no exception for "
             "code an external executor wrote (CLAUDE.md)."
         ),
-        "LAND_BODY": (
-            """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above and leave the branch unmerged. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
-
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question (CLAUDE.md's Git section) — "merge to main, push, and
-clean up the worktree?" — then merge locally, push, `git worktree remove`,
-`git branch -d` on that single approval. Work-related or ambiguous: ask
-separately for merge and for push — never bundle.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout."""
-        ),
+        "BUNDLE_ASK": "question (CLAUDE.md's Git section)",
         "CLOSE_BODY": (
             """\
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
@@ -1807,31 +1787,10 @@ full dashboard is needed.\nA tokenless agent — one that does not hold the item
             """\
 Show the staged diff (read from the worktree, not root) (`--stat` plus the files that need review when it runs past ~50 lines; a full diff is re-sent on every later call). Stop before committing until you have explicit commit approval. In an interactive Copilot session where `ask_user` is available, use Copilot's interactive question picker and state your recommendation first. In headless `copilot -p`, where `ask_user` is unavailable, state the approval request in plain text and stop; never commit without an explicit affirmative answer. No exceptions for being mid-pipeline, and no exception for code an external executor wrote (the shared instructions file)."""
         ),
-        "LAND_BODY": (
-            """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above and leave the branch unmerged. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
-
-Personal project (this repo, a personal side project —
-never a `work-`-prefixed item or a work repo): offer the follow-on
-sequence as one bundled plain-text question (the shared instructions
-file's Git section) — "merge to main, push, and clean up the worktree?" —
-then merge locally, push, `git worktree remove`, `git branch -d` on that
-single approval. Work-related or ambiguous: ask separately for merge and
-for push — never bundle. Run merge, push, `git worktree remove`, and `git
-branch -d` from the main checkout (`git -C <repo> merge <slug>` etc.), not
-from inside the worktree being removed — a branch cannot merge into
-itself.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout."""
+        "BUNDLE_ASK": (
+            "plain-text question (the shared instructions file's Git section)"
         ),
+        "MERGE_LOCATION": " When merging and cleaning up locally, run merge, push, `git worktree remove`, and `git branch -d` from the main checkout (`git -C <repo> merge <slug>` etc.), not from inside the worktree being removed — a branch cannot merge into itself.",
         "CLOSE_BODY": (
             """\
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
@@ -1868,27 +1827,7 @@ full dashboard is needed.\nA tokenless agent — one that does not hold the item
             "exception for code an external executor wrote (the shared "
             "instructions file)."
         ),
-        "LAND_BODY": (
-            """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above and leave the branch unmerged. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
-
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question (the shared instructions file's Git section) — "merge to
-main, push, and clean up the worktree?" — then merge locally, push, `git
-worktree remove`, `git branch -d` on that single approval. Work-related or
-ambiguous: ask separately for merge and for push — never bundle.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout."""
-        ),
+        "BUNDLE_ASK": "question (the shared instructions file's Git section)",
         "CLOSE_BODY": (
             """\
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
@@ -1928,27 +1867,7 @@ same as getting an answer. No exceptions for being mid-pipeline, and no
 exception for code an external executor wrote (the shared instructions
 file)."""
         ),
-        "LAND_BODY": (
-            """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above and leave the branch unmerged. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
-
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question (the shared instructions file's Git section) — "merge to
-main, push, and clean up the worktree?" — then merge locally, push, `git
-worktree remove`, `git branch -d` on that single approval. Work-related or
-ambiguous: ask separately for merge and for push — never bundle.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout."""
-        ),
+        "BUNDLE_ASK": "question (the shared instructions file's Git section)",
         "CLOSE_BODY": (
             """\
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
@@ -1988,27 +1907,7 @@ same as getting an answer. No exceptions for being mid-pipeline, and no
 exception for code an external executor wrote (the shared instructions
 file)."""
         ),
-        "LAND_BODY": (
-            """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above and leave the branch unmerged. A session holding the verifier
-token is the verifier and continues through merge and Close normally.
-
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question (the shared instructions file's Git section) — "merge to
-main, push, and clean up the worktree?" — then merge locally, push, `git
-worktree remove`, `git branch -d` on that single approval. Work-related or
-ambiguous: ask separately for merge and for push — never bundle.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout."""
-        ),
+        "BUNDLE_ASK": "question (the shared instructions file's Git section)",
         "CLOSE_BODY": (
             """\
 `work_tracker.py review <slug>` then `approve <slug>` — never a bare
@@ -2056,30 +1955,18 @@ every blocking prompt reports `blocked` without each call site having to
 remember to emit anything. The consequence worth knowing: a session started
 with `-ne`/`--no-extensions` has no bridge and no herdr integration, so
 nothing it does will ever report `blocked`.""",
-        "LAND_BODY": """\
-**Independent-verifier handoff, before merge, workers only.** Outside an
-explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
-does not succeed for this session's token path
-(`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
-sequence above, leave the branch unmerged, and report a `contract-touch`
-result for the commit before the final `FOREMAN-HANDOFF` marker. A session
-holding the verifier token is the verifier and continues through merge and
-Close normally.
-
-Personal project (this repo, a personal side project — never
-a `work-`-prefixed item or a work repo): offer the follow-on sequence as one
-bundled question via the `question` tool (CLAUDE.md's Git section) — "merge
-to main, push, and clean up the worktree?" — then merge locally, push,
-`git worktree remove`, `git branch -d` on that single approval. Work-related
-or ambiguous: ask separately for merge and for push via the `question`
-tool — never bundle. Same reason as step 1: `question`, not plain text, so
-this gate registers as `blocked`, not indistinguishable from done.
-
-When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 {{TOOLKIT_SCRIPTS}}/work_tracker.py integration-merge <slug> [--push]`
-— never by checking the branch out in the live main checkout. Then remove the
-worktree and branch as normal.""",
+        "BUNDLE_ASK": "question via the `question` tool (CLAUDE.md's Git section)",
+        "SEPARATE_ASK": " via the `question` tool",
+        "SEPARATE_TAIL": (
+            " Same reason as step 1: `question`, not plain text, so this gate "
+            "registers as `blocked`, not indistinguishable from done."
+        ),
+        "VERIFIER_EXTRA": (
+            " Report a `contract-touch` result for the commit before the final "
+            "`FOREMAN-HANDOFF` marker."
+        ),
+        "INTEGRATION_EXTRA": " Then remove the worktree and branch as normal.",
+        "PR_ASK": " Take that approval with the `question` tool, not plain text, so this gate registers as `blocked` (same reason as step 1).",
         "CLOSE_BODY": """\
 Call the tool with `action: "review", slug: "<slug>"`, then
 `action: "approve", slug: "<slug>"` — never a bare `done` on an
@@ -2121,6 +2008,14 @@ each mutating call to read the current rev for `--if-rev` (CLAUDE.md's
 Backlog section).""",
     },
 }
+for _route_params in LAND_PARAMS.values():
+    _route_params.setdefault("SEPARATE_ASK", "")
+    _route_params.setdefault("SEPARATE_TAIL", "")
+    _route_params.setdefault("VERIFIER_EXTRA", "")
+    _route_params.setdefault("INTEGRATION_EXTRA", "")
+    _route_params.setdefault("MERGE_LOCATION", "")
+    _route_params.setdefault("PR_ASK", "")
+
 _SHUNT_HOW = {
     "claude": _DELEGATE_HOW["claude"].format(skill="shunt-artifacts"),
     "copilot": _DELEGATE_HOW["copilot"].format(skill="shunt-artifacts"),

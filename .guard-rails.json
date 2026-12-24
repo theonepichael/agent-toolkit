@@ -1,4 +1,5 @@
 {
+  "landing_route": "bundle",
   "landing_checks": [
     {
       "name": "pytest-3.12",

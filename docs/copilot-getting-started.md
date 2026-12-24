@@ -128,15 +128,15 @@ task. These are the usual stops:
 | The same thing twice | The first box is about the folder, the second about the command. Answer both. |
 | A question about the task | Answer it, or ask what it recommends. |
 | To commit | Read the change. **Yes** commits it on a separate branch. Nothing is merged or pushed yet. |
-| To merge, push and clean up | Read the next paragraph first. |
+| To merge, or to push | Read the next paragraph first. |
 
-**Yes** to the last question merges the change into your main branch and pushes
-it. **Yes** is already highlighted, so don't press Enter out of habit. Choose it
-only in a repository where you push to main directly. Copilot then marks the task
-as done.
+**Yes** to the merge question merges the change into your main branch. Copilot
+then asks separately whether to push it. **Yes** is already highlighted, so don't
+press Enter out of habit. Choose it only in a repository where you push to main
+directly. Copilot then marks the task as done.
 
-If your team uses pull requests, choose **No**. Nothing is merged or pushed. Then
-type:
+If your team uses pull requests, choose **No** to the merge. Nothing is merged
+or pushed. Then type:
 
 ```text
 Don't merge. Push the branch and open a pull request.
@@ -150,6 +150,16 @@ The task stays in progress until your team merges the pull request. Then type:
 ```text
 The pull request is merged. Update main, clean up, and close the backlog item.
 ```
+
+To be asked the right question every time, put this in `.guard-rails.json` at the
+root of your repository and commit it:
+
+```json
+{"landing_route": "pull-request"}
+```
+
+Copilot then asks once, to push the branch and open the pull request. Use
+`"bundle"` instead to be asked once to merge, push and clean up.
 
 You can stop at any question by choosing **No**. Your own folder changes only
 when you approve the merge.

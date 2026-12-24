@@ -11,6 +11,7 @@ Usage:
     foreman_land.py mutants --worktree <path> --tests <file> --generate
     foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
     foreman_land.py checks --worktree <path>
+    foreman_land.py landing-route --worktree <path>
 
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
@@ -27,11 +28,15 @@ and a fingerprint of the budget and staged diff as JSON. A valid report exits
 0, including when its status is ``needs-justification`` or
 ``prohibited-test-files``. An invalid budget or snapshot, or a changed
 ``--expect-fingerprint``, exits 2.
+``landing-route`` prints the committed ``landing_route`` (``bundle``, ``separate``
+or ``pull-request``; ``separate`` when unset, malformed or unknown). ``land``
+refuses a ``pull-request`` repository before it merges anything.
 Env vars: FOREMAN_LAND_CHECKING is set for each landing check, to its worktree;
 a check run inside one for the same worktree refuses.
 Files read: the backlog config, the coverage template, the digest, the item's
 foreman artifacts, the size budget, the worktree's ``.guard-rails.json`` for
-declared landing checks, and the worktree's index for staged checks.
+declared landing checks and landing route, and the worktree's index for staged
+checks.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
@@ -117,6 +122,7 @@ class LandState(StrEnum):
     WORKTREE_REMOVE_FAILED = "worktree-remove-failed"
     BRANCH_DELETE_FAILED = "branch-delete-failed"
     CLOSE_FAILED = "close-failed"
+    PULL_REQUEST_ROUTE = "pull-request-route"
 
 
 class MutantState(StrEnum):
@@ -173,6 +179,7 @@ _ADVICE: dict[
     LandState.WORKTREE_REMOVE_FAILED: "the worktree could not be removed; inspect the error above and remove it manually",
     LandState.BRANCH_DELETE_FAILED: "the branch could not be deleted; inspect the error above and delete it manually (never -D)",
     LandState.CLOSE_FAILED: "the worker tab could not be closed; inspect the error above and close it manually (never --force)",
+    LandState.PULL_REQUEST_ROUTE: "push the branch and open the pull request with gh pr create instead of merging locally",
     MutantState.BASELINE_FAILED: "the named tests did not pass a clean baseline; fix the tests or the test list and rerun",
     MutantState.SNAPSHOT_FAILED: "the worktree could not be snapshotted; inspect the error above and rerun",
     MutantState.REPORT_UNREADABLE: "the test runner's junitxml report could not be read; inspect it and rerun",
@@ -410,6 +417,32 @@ def _validate_coverage(coverage: dict, evidence_count: int, criteria: list) -> d
                 LandState.COVERAGE_MISMATCH,
             )
     return cov
+
+
+_LANDING_ROUTE_DEFAULT = "separate"
+_LANDING_ROUTES = ("bundle", "separate", "pull-request")
+
+
+def _landing_route(worktree: Path) -> str:
+    """The repository's declared ``landing_route``, or ``separate``."""
+    data, problem = cli_common.guard_marker_data(str(worktree))
+    if problem is not None:
+        print(
+            f"landing_route: ignoring {cli_common.GUARD_MARKER} ({problem}); "
+            f"using {_LANDING_ROUTE_DEFAULT}",
+            file=sys.stderr,
+        )
+        return _LANDING_ROUTE_DEFAULT
+    if data is None or "landing_route" not in data:
+        return _LANDING_ROUTE_DEFAULT
+    raw = data["landing_route"]
+    if isinstance(raw, str) and raw in _LANDING_ROUTES:
+        return raw
+    print(
+        f"landing_route: unknown value {raw!r}; using {_LANDING_ROUTE_DEFAULT}",
+        file=sys.stderr,
+    )
+    return _LANDING_ROUTE_DEFAULT
 
 
 def _load_landing_checks(worktree: Path) -> list[tuple[str, str]]:
@@ -754,6 +787,18 @@ def land(
             LandState.WRONG_CHECKOUT,
         )
     worktree_path, worktree_branch = _resolve_worktree(main, slug, worktree)
+    route_root = _worktree_root(str(worktree_path))
+    if route_root is None:
+        _fail(
+            f"cannot resolve the worktree root of {worktree_path}",
+            LandState.WRONG_CHECKOUT,
+        )
+    if _landing_route(route_root) == "pull-request":
+        _fail(
+            f"{route_root} declares landing_route pull-request; land the item by "
+            "pushing the branch and opening a pull request, not by merging",
+            LandState.PULL_REQUEST_ROUTE,
+        )
     full_sha = _full_sha(main, sha)
     _assert_reviewed(worktree_path, full_sha)
 
@@ -1308,14 +1353,21 @@ def cmd_land(args: argparse.Namespace) -> None:
     )
 
 
-def cmd_checks(args: argparse.Namespace) -> None:
-    if not str(args.worktree).strip():
+def _worktree_or_usage(path: str) -> Path:
+    if not str(path).strip():
         _fail("--worktree needs a path", failure_contract.SharedState.USAGE)
-    if _worktree_root(str(args.worktree)) is None:
-        _fail(
-            f"{args.worktree} is not a git worktree", failure_contract.SharedState.USAGE
-        )
-    _run_landing_checks(Path(args.worktree))
+    root = _worktree_root(str(path))
+    if root is None:
+        _fail(f"{path} is not a git worktree", failure_contract.SharedState.USAGE)
+    return root
+
+
+def cmd_checks(args: argparse.Namespace) -> None:
+    _run_landing_checks(_worktree_or_usage(args.worktree))
+
+
+def cmd_landing_route(args: argparse.Namespace) -> None:
+    print(_landing_route(_worktree_or_usage(args.worktree)))
 
 
 def _report_generated(args: argparse.Namespace) -> None:
@@ -1587,6 +1639,12 @@ def build_parser() -> argparse.ArgumentParser:
         parents=[verbosity_parent],
     )
     checks_parser.add_argument("--worktree", required=True, metavar="<path>")
+    route_parser = subparsers.add_parser(
+        "landing-route",
+        help="print the repository's declared landing route",
+        parents=[verbosity_parent],
+    )
+    route_parser.add_argument("--worktree", required=True, metavar="<path>")
     return parser
 
 
@@ -1602,6 +1660,8 @@ def _run_main() -> None:
         cmd_size_check(args)
     elif subcommand == "checks":
         cmd_checks(args)
+    elif subcommand == "landing-route":
+        cmd_landing_route(args)
 
 
 def main() -> None:
