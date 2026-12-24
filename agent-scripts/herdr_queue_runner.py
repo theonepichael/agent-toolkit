@@ -849,8 +849,10 @@ LAUNCH_KINDS = ("pi", "copilot", "agy", "codex")
 # follows the matching row instead of re-deriving the harness's transport; the
 # skill keeps the approval authority and the safety rules that must survive
 # lost output.
+_RUNNER_COMMAND = "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py"
+_LAUNCHER_COMMAND = "copilot-work-python herdr_queue_runner.py"
 _GRANT_COMMIT = (
-    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py grant {agent} "
+    f"{_RUNNER_COMMAND} grant {{agent}} "
     "--expect-pane {pane} --class commit --worktree {worktree}"
 )
 _WORKTREE_FROM_RUN_STATUS = "WORKTREE_FROM_RUN_STATUS"
@@ -861,7 +863,7 @@ it if left unsubstituted.
 """
 
 _APPROVE_COMMIT = (
-    "python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py approve {agent} "
+    f"{_RUNNER_COMMAND} approve {{agent}} "
     "--expect-pane {pane} --class commit --worktree {worktree}"
 )
 
@@ -883,6 +885,14 @@ COMMIT_APPROVAL_STEPS: dict[str, str] = {
         "codex self-lands, so its later merge/push gate follows step 7"
     ),
 }
+
+
+def _format_commit_approval(kind: str, *, agent: str, pane: str, worktree: str) -> str:
+    """Format the approval step for the calling foreman's launcher."""
+    template = COMMIT_APPROVAL_STEPS[kind]
+    if _launch_identity()[0] == "copilot":
+        template = template.replace(_RUNNER_COMMAND, _LAUNCHER_COMMAND)
+    return template.format(agent=agent, pane=pane, worktree=worktree)
 
 
 def resolve_launch_target(args: argparse.Namespace) -> None:
@@ -7534,7 +7544,8 @@ def cmd_launch(args: argparse.Namespace) -> None:
     named_worktree = (
         cwd if kind in ("agy", "codex", "copilot") else _WORKTREE_FROM_RUN_STATUS
     )
-    summary["commit_approval"] = COMMIT_APPROVAL_STEPS[kind].format(
+    summary["commit_approval"] = _format_commit_approval(
+        kind,
         agent=summary["agent"],
         pane=summary["pane"],
         worktree=shlex.quote(named_worktree),
@@ -7784,8 +7795,11 @@ def build_run_status(run: str) -> dict[str, object]:
                         and harness in COMMIT_APPROVAL_STEPS
                     ):
                         named = worktree or _WORKTREE_FROM_RUN_STATUS
-                        commit_approval = COMMIT_APPROVAL_STEPS[harness].format(
-                            agent=agent, pane=pane, worktree=shlex.quote(named)
+                        commit_approval = _format_commit_approval(
+                            harness,
+                            agent=agent,
+                            pane=pane,
+                            worktree=shlex.quote(named),
                         )
         rows.append(
             {

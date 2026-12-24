@@ -8,6 +8,7 @@ The park ledger is real files under a temp foreman directory.
 """
 
 import json
+import shlex
 import sys
 from pathlib import Path
 
@@ -320,6 +321,7 @@ def run_cli(monkeypatch, capsys, argv):
 def _run_status_env(tmp_path, monkeypatch):
     import subprocess
 
+    monkeypatch.delenv("COPILOT_AGENT_SESSION_ID", raising=False)
     foreman = tmp_path / "foreman"
     foreman.mkdir()
     monkeypatch.setattr(foreman_queue, "foreman_dir", lambda: foreman)
@@ -469,6 +471,37 @@ def test_run_status_commit_approval_uses_launch_harness(tmp_path, monkeypatch, c
     assert rows["other-item"]["commit_approval"] == COPILOT_APPROVAL_OTHER_ITEM
     for slug in ("unknown-item", "stale-item", "missing-item"):
         assert rows[slug]["commit_approval"] is None
+
+
+@pytest.mark.regression(
+    "copilot-caller-run-status-uses-launcher",
+    "AssertionError: assert ['python3', '...y', 'approve'] == ['copilot-wor...y', 'approve']",
+)
+def test_run_status_copilot_caller_uses_launcher_prefix(tmp_path, monkeypatch, capsys):
+    _run_status_env(tmp_path, monkeypatch)
+    launch_log = tmp_path / "launch.jsonl"
+    launch_log.write_text("\n".join(json.dumps(x) for x in [
+        {"pane": "p1", "agent": "item-a", "slug": "item-a", "worker_harness": "pi"},
+        {"pane": "p3", "agent": "other-item", "slug": "other-item", "worker_harness": "agy"},
+    ]) + "\n")
+    monkeypatch.setattr(herdr_queue_runner, "launch_log_file", lambda: launch_log)
+    foreman_queue.add("run-a", ["item-a", "other-item"])
+    for copilot in (False, True):
+        if copilot:
+            monkeypatch.setenv("COPILOT_AGENT_SESSION_ID", "c-42")
+        else:
+            monkeypatch.delenv("COPILOT_AGENT_SESSION_ID", raising=False)
+        code, out, err = run_cli(monkeypatch, capsys, ["run-status", "--run", "run-a"])
+        assert code == 0 and err == ""
+        rows = {row["slug"]: row for row in json.loads(out)["items"]}
+        runner = (
+            ["copilot-work-python", "herdr_queue_runner.py"]
+            if copilot
+            else ["python3", "~/.agent-toolkit/scripts/herdr_queue_runner.py"]
+        )
+        for slug, verb in (("item-a", "approve"), ("other-item", "grant")):
+            step = rows[slug]["commit_approval"]
+            assert shlex.split(step.split("with: ", 1)[1])[:3] == [*runner, verb]
 
 
 def test_run_status_flock_probe_distinguishes_held_from_unheld(tmp_path, monkeypatch, capsys):

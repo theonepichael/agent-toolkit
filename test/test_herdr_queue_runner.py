@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -960,6 +961,10 @@ class PromptContractTests(unittest.TestCase):
 class LaunchTests(DelegateTests):
     def setUp(self) -> None:
         start_launch_gate_stubs(self)
+        env_patcher = mock.patch.dict(os.environ, {})
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        clear_launcher_identity()
         records = agent_toolkit_paths.path_for("question-answers") / "launch-records"
         self.addCleanup(lambda: shutil.rmtree(records, ignore_errors=True))
         # No super() call: this class replaces the parent's herdr fake, so it
@@ -1023,6 +1028,29 @@ class LaunchTests(DelegateTests):
         self.assertIn(summary["agent"], steps)
         self.assertIn(summary["pane"], steps)
         self.assertIn("--worktree /tmp/copilot-item-worktree", steps)
+
+    @pytest.mark.regression(
+        "copilot-caller-launch-approve-uses-launcher",
+        "AssertionError: Lists differ: ['python3', '~/.agent-toolkit/scripts/herdr_queue_runner.py', 'approve'] != ['copilot-work-python', 'herdr_queue_runner.py', 'approve']",
+    )
+    def test_copilot_caller_launch_prints_launcher_approve(self) -> None:
+        for env, command in (
+            (
+                {"CLAUDE_CODE_SESSION_ID": "d-42"},
+                ["python3", "~/.agent-toolkit/scripts/herdr_queue_runner.py", "approve"],
+            ),
+            (
+                {"COPILOT_AGENT_SESSION_ID": "c-42"},
+                ["copilot-work-python", "herdr_queue_runner.py", "approve"],
+            ),
+        ):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                code, out, _ = self.run_main(
+                    ["launch", "--slug", "atk-example", "--cwd", "/tmp"]
+                )
+                self.assertEqual(code, 0)
+                steps = json.loads(out)["commit_approval"]
+                self.assertEqual(shlex.split(steps.split("with: ", 1)[1])[:3], command)
 
     def test_launch_fails_loudly_when_the_durable_record_cannot_be_written(self) -> None:
         with mock.patch.object(
