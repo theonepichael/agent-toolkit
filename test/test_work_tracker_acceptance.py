@@ -548,7 +548,10 @@ class StartAcceptanceWarningTestCase(AcceptanceFixture):
         for token in ("rev=", "reason=", "fallback=", "[work_tracker]"):
             self.assertNotIn(token, warning_lines[0])
         self.assertEqual(self.item("atk-none")["status"], "in-progress")
-        self.assertNotIn("warning", json.dumps(self.item("atk-none")))
+        # claimed_by records the claiming process's command line, which
+        # carries the checkout path; a path naming "warning" is not a leak.
+        stored = {k: v for k, v in self.item("atk-none").items() if k != "claimed_by"}
+        self.assertNotIn("warning", json.dumps(stored))
         slug_events = [
             e for e in self._journal_entries() if e.get("slug") == "atk-none"
         ]
