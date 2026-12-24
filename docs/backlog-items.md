@@ -39,6 +39,11 @@ An item's target repository is the one its `related_files` resolve to:
   repository. No paths left, a path that does not resolve, or paths in two
   repositories means the item has no single target.
 
+`add` and `update` write such an item anyway, but warn on stderr when
+`no_worker` is unset and the item is not closed (`done` or `obe`): the
+warning names the reason and says the item is not worker-eligible (it is
+omitted from `ready --repo`).
+
 `work_tracker.py ready --repo <name-or-path>` lists the ready items targeting
 one repository. Bare names match repository directory names; absolute or
 path-like values resolve to the main checkout root. Blank or unresolved

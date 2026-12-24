@@ -6299,6 +6299,131 @@ class PrefixFreeWorkerSafetyTests(unittest.TestCase):
                     work_tracker.load_backlog_config(path)
 
 
+class AddUpdateTargetWarningTests(BacklogFixture):
+    """``add``/``update`` warn on stderr when the written item has no single
+    target repository and ``no_worker`` is unset: such an item is not
+    worker-eligible and ``ready --repo`` omits it."""
+
+    REPO_BY_PATH = {"/repos/iron-logbook/a.py": "iron-logbook"}
+
+    def _plan_path(self) -> str:
+        return str(agent_toolkit_paths.path_for("plans") / "some-plan.md")
+
+    def _run(self, func, payload: dict) -> str:
+        err = io.StringIO()
+        with (
+            patch.object(
+                work_tracker,
+                "_repo_name_for_path",
+                side_effect=lambda path: self.REPO_BY_PATH.get(path),
+            ),
+            patch("sys.stderr", err),
+        ):
+            func(_args(**payload))
+        return err.getvalue()
+
+    def _add(self, item: dict) -> str:
+        return self._run(work_tracker.cmd_add, {"json": json.dumps(item)})
+
+    def _update(self, slug: str, patch_body: dict) -> str:
+        return self._run(
+            work_tracker.cmd_update,
+            {"id": slug, "patch": json.dumps(patch_body)},
+        )
+
+    @pytest.mark.regression(
+        "add-warns-no-target-repo",
+        "AssertionError: '[add] plan-only-item: warning — ' not found in ''",
+    )
+    def test_add_warns_when_related_files_name_no_target_repo(self):
+        plan_only = self._add(
+            {
+                "id": "plan-only-item",
+                "summary": "S",
+                "related_files": [{"path": self._plan_path()}],
+            }
+        )
+        self.assertIn("[add] plan-only-item: warning — ", plan_only)
+        self.assertIn("not worker-eligible", plan_only)
+        _repo, reason = work_tracker.item_target_repo(self._item_by_id("plan-only-item"))
+        self.assertIsNotNone(reason)
+        self.assertIn(f"warning — {reason}", plan_only)
+        # Written anyway: the warning never refuses the add.
+        self.assertEqual(self._item_by_id("plan-only-item")["status"], "open")
+
+        opted_out = self._add(
+            {
+                "id": "opted-out-item",
+                "summary": "S",
+                "no_worker": True,
+                "related_files": [{"path": self._plan_path()}],
+            }
+        )
+        self.assertNotIn("warning — ", opted_out)
+        self.assertEqual(self._item_by_id("opted-out-item")["no_worker"], True)
+
+        targeted = self._add(
+            {
+                "id": "targeted-item",
+                "summary": "S",
+                "related_files": [{"path": "/repos/iron-logbook/a.py", "note": "n"}],
+            }
+        )
+        self.assertNotIn("warning — ", targeted)
+        self.assertEqual(self._item_by_id("targeted-item")["status"], "open")
+
+    @pytest.mark.regression(
+        "update-warns-no-target-repo",
+        "AssertionError: '[update] item-one: warning — ' not found in ''",
+    )
+    def test_update_warns_when_related_files_lose_their_target_repo(self):
+        self.write_items(
+            [
+                make_item(
+                    "item-one",
+                    related_files=[
+                        {"path": "/repos/iron-logbook/a.py", "note": "n"}
+                    ],
+                )
+            ]
+        )
+        lost = self._update(
+            "item-one", {"related_files": [{"path": self._plan_path()}]}
+        )
+        self.assertIn("[update] item-one: warning — ", lost)
+        self.assertIn("not worker-eligible", lost)
+        _repo, reason = work_tracker.item_target_repo(self._item_by_id("item-one"))
+        self.assertIsNotNone(reason)
+        self.assertIn(f"warning — {reason}", lost)
+
+        restored = self._update(
+            "item-one",
+            {
+                "related_files": [
+                    {"path": "/repos/iron-logbook/a.py", "note": "n"}
+                ]
+            },
+        )
+        self.assertNotIn("warning — ", restored)
+        self.assertEqual(
+            self._item_by_id("item-one")["related_files"],
+            [{"path": "/repos/iron-logbook/a.py", "note": "n"}],
+        )
+
+
+    @pytest.mark.regression(
+        "update-closed-item-no-target-warning",
+        "AssertionError: 'warning — ' unexpectedly found in \"[update] closed-one: warning",
+    )
+    def test_update_of_closed_item_does_not_warn(self):
+        # A done item is never in ready, so its related_files cannot drop it
+        # out of ready --repo; editing its notes must not claim it does.
+        self.write_items(
+            [make_item("closed-one", status="done", related_files=[])]
+        )
+        out = self._update("closed-one", {"context": "linked PR"})
+        self.assertNotIn("warning — ", out)
+
 class SerialRepoNameRealGitTests(unittest.TestCase):
     """`_repo_name_for_path` against a real `git` subprocess.
 
