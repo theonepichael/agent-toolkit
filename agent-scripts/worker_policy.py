@@ -529,15 +529,21 @@ def classify_argv(
     if not script:
         return None
     name = os.path.basename(script[0])
-    sub = _first_positional(script[1:])
-    if name in TRACKER_SCRIPTS and sub == "run" and "--" in script:
-        # `run` executes its child command itself; judge that command instead.
-        child = script[script.index("--") + 1 :]
-        # The tracker resolves the item's checkout (and honours --cwd) itself;
-        # the child's target is not provable from the command text.
-        return classify_argv(
-            child, cwd, branch_of, switched_to_protected, True, on_argv
-        )
+    sub_index = next(
+        (i for i, arg in enumerate(script[1:], 1) if not arg.startswith("-")),
+        None,
+    )
+    sub = script[sub_index] if sub_index is not None else None
+    if name in TRACKER_SCRIPTS and sub == "run" and sub_index is not None:
+        tail = script[sub_index + 1 :]
+        if "--" in tail:
+            # `run` executes its child command itself; judge that command instead.
+            child = tail[tail.index("--") + 1 :]
+            # The tracker resolves the item's checkout (and honours --cwd) itself;
+            # the child's target is not provable from the command text.
+            return classify_argv(
+                child, cwd, branch_of, switched_to_protected, True, on_argv
+            )
     if name in TRACKER_SCRIPTS and sub in DENIED_TRACKER_SUBCOMMANDS:
         return _deny(
             "worker-tracker-lifecycle",

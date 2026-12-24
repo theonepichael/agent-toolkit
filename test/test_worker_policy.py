@@ -397,6 +397,60 @@ class HardDenyTests(GuardCase):
             "allow",
         )
 
+    @pytest.mark.regression(
+        "worker-run-leading-separators", "AssertionError: 'allow' != 'deny'"
+    )
+    def test_run_child_denied_with_leading_separators(self) -> None:
+        for command in (
+            "python3 work_tracker.py -- run atk-x -- git push",
+            "python3 work_tracker.py -- -- run atk-x -- git push",
+            "copilot-work-python work_tracker.py -- run atk-x -- git push",
+            "copilot-work-python --work-tracker-agent work_tracker.py -- "
+            "run atk-x -- git push",
+            "python3 work_tracker.py -- run atk-x -- git push -- origin main",
+            "copilot-work-python work_tracker.py -- -- run atk-x -- git push "
+            "-- origin main",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("copilot", "bash", command), "deny")
+                self.assertEqual(
+                    self.decide("copilot", "bash", command, worker=False), "allow"
+                )
+
+    def test_run_child_allowed_with_leading_separators(self) -> None:
+        for command in (
+            "python3 work_tracker.py -- run atk-x -- git status",
+            "copilot-work-python work_tracker.py -- run atk-x -- git status",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("copilot", "bash", command), "allow")
+
+    @pytest.mark.regression(
+        "worker-run-child-separator",
+        "AssertionError: Lists differ: ['run', 'atk-x', '--', 'git', 'push', "
+        "'--', 'origin', 'main'] != ['git', 'push', '--', 'origin', 'main']",
+    )
+    def test_run_judges_tokens_after_the_first_separator_following_run(self) -> None:
+        for prefix in (
+            ["python3", "work_tracker.py", "--"],
+            ["copilot-work-python", "work_tracker.py", "--"],
+        ):
+            for child, expected_rule in (
+                (["git", "push", "--", "origin", "main"], "worker-git-push"),
+                (["git", "status"], None),
+            ):
+                with self.subTest(prefix=prefix[0], child=child):
+                    seen: list[list[str]] = []
+                    argv = [*prefix, "run", "atk-x", "--", *child]
+                    hit = worker_policy.classify_argv(
+                        argv,
+                        "/w",
+                        lambda _: "feature",
+                        on_argv=lambda a, _cwd: seen.append(a),
+                    )
+                    self.assertEqual(seen[-1], child)
+                    self.assertEqual(hit.rule if hit else None, expected_rule)
+
     def test_ordinary_commands_stay_allowed_for_a_worker(self) -> None:
         # Positive control: the same session is a marked worker.
         self.assertEqual(self.decide("copilot", "bash", "git push"), "deny")
