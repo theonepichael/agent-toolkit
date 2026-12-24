@@ -221,6 +221,10 @@ dest = "~/.agent-toolkit/scripts/dev_status.py"
 
 
 [[link]]
+src = "agent-scripts/setup_check.py"
+dest = "~/.agent-toolkit/scripts/setup_check.py"
+
+[[link]]
 src = "agent-scripts/sessionstart_checks.py"
 dest = "~/.agent-toolkit/scripts/sessionstart_checks.py"
 

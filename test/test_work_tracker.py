@@ -1345,6 +1345,21 @@ class BacklogTestCase(BacklogFixture):
             work_tracker.cmd_list(_args(status="done", raw=True))
         self.assertEqual(out2.getvalue(), "b-done\tdone\tSummary of b-done\n")
 
+    def test_empty_render_shows_how_to_add_the_first_item(self):
+        """/dashboard renders with WORK_TRACKER_AGENT=1, so the hint must survive it."""
+        for agent in ("", "1"):
+            out, err = io.StringIO(), io.StringIO()
+            with (
+                self.subTest(agent=agent),
+                patch.dict(os.environ, {"WORK_TRACKER_AGENT": agent}),
+                patch("sys.stdout", out),
+                patch("sys.stderr", err),
+            ):
+                work_tracker.cmd_render(_args())
+                lines = out.getvalue().splitlines()
+                self.assertEqual(lines[0], "(backlog is empty)")
+                self.assertIn("README.md", lines[1])
+
     def test_20s_list_default_empty_and_no_match_messages(self):
         out, err = io.StringIO(), io.StringIO()
         with patch("sys.stdout", out), patch("sys.stderr", err):

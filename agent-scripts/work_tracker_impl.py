@@ -1772,6 +1772,11 @@ def render(
 
     if not ordered:
         print("(backlog is empty)", file=out)
+        print(
+            "To add your first item, tell your agent what you want done, for "
+            'example: "Add a backlog item: fix the typo in README.md"',
+            file=out,
+        )
         for line in _recap_section_lines(color, current_fingerprint) or []:
             print(line, file=out)
         if not _agent_quiet():

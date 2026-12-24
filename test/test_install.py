@@ -6557,6 +6557,15 @@ def test_main_fails_loudly_when_harness_binary_missing(home, monkeypatch, capsys
 # ── print_summary's manual steps (watchcommit manual-step leak) ──────────────
 
 
+@pytest.mark.parametrize("system", ["Linux", "Darwin"])
+def test_manual_steps_name_the_shell_line_and_the_setup_check(home, capsys, system):
+    """Every platform is told what to add, then what to run next."""
+    ctx = replace(make_ctx(home, harnesses=("claude",)), system=system)
+    install.print_summary(ctx, ("", ""), ("", ""))
+    out = capsys.readouterr().out
+    assert out.index(".agent-tools.zsh") < out.index("setup_check.py")
+
+
 def test_manual_steps_never_name_watchcommit(home, capsys):
     """agent-toolkit does not ship watchcommit, so its summary must not.
 

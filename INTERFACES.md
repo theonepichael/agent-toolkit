@@ -82,6 +82,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`sessionstart_checks.py`](#agentscriptssessionstartcheckspy) | sessionstart_checks.py — run the SessionStart context checks concurrently. |
 | [`settings_seed.py`](#agentscriptssettingsseedpy) | Copy-once settings seeding, adoption, reseed, and drift detection. |
 | [`settings_seed_drift_check.py`](#agentscriptssettingsseeddriftcheckpy) | SessionStart hook + CLI: detect (and optionally fix) drift between the live ``~/.claude/settings.json`` / ``~/.config/opencode/opencode.jsonc`` / ``~/.pi/agent/settings.json`` / ``~/.gemini/config/hooks.json`` / (under WSL) the Windows-side VS Code ``settings.json`` and ``keybindings.json`` and their seeds in this repo. |
+| [`setup_check.py`](#agentscriptssetupcheckpy) | Check that this machine's agent-toolkit install works, then say what to type first. |
 | [`stale_cache_check.py`](#agentscriptsstalecachecheckpy) | Claude Code UserPromptSubmit hook: stop one prompt that would resend a large context whose prompt cache has certainly expired. |
 | [`standup.py`](#agentscriptsstanduppy) | standup.py — /standup skill CLI and read-only fetch service. |
 | [`standup_adapters.py`](#agentscriptsstandupadapterspy) | standup_adapters.py — provider-agnostic adapter interfaces for /standup. |
@@ -469,7 +470,7 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `state_dir() -> Path` — The XDG state base directory: $XDG_STATE_HOME, default ~/.local/state.
   - `timing_log_path() -> Path` — The timing log path: $XDG_STATE_HOME/agent-toolkit/timing.jsonl.
   - `timing_span(name: str, **fields: str | int) -> Iterator[dict[str, object]]` — Opt-in nested timings; callers must supply only fixed operational labels.
-- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`, `test/test_worktree_provenance.py`
+- Tested by: `test/test_adversarial_review.py`, `test/test_cli_common.py`, `test/test_guard_rails.py`, `test/test_guard_rails_git_layer.py`, `test/test_guard_rails_provenance.py`, `test/test_harness_discovery_check.py`, `test/test_herdr_remote_deploy.py`, `test/test_install.py`, `test/test_llm_backends.py`, `test/test_migration_lock_adoption.py`, `test/test_rename_transition.py`, `test/test_settings_seed.py`, `test/test_setup_check.py`, `test/test_standup.py`, `test/test_timing.py`, `test/test_to_tickets_runner.py`, `test/test_work_tracker.py`, `test/test_work_tracker_integration_merge.py`, `test/test_worktree.py`, `test/test_worktree_footer.py`, `test/test_worktree_provenance.py`
 
 ### `agent-scripts/copilot_author_model.py`
 
@@ -1266,7 +1267,7 @@ Declarative harness specification registry.
   - `probe_expected_root(name: str) -> frozenset[str]` — Return the fixture root tokens expected for the given harness.
   - `feature_spec(harness: str, feature: str) -> FeatureImplementation` — Return the FeatureImplementation declaration for a harness and feature.
   - `assert_feature_coverage(repo_root: Path | None = None) -> None` — Validate that all active harnesses have declared valid implementations for all required features.
-- Tested by: `test/test_agent_toolkit_paths.py`, `test/test_check_toolkit_paths.py`, `test/test_gen_hooks.py`, `test/test_gen_keybinds.py`, `test/test_harness_discovery_check.py`, `test/test_harness_feature_coverage.py`, `test/test_harness_spec.py`, `test/test_herdr_hook_ownership.py`, `test/test_install.py`, `test/test_permission_matrix.py`, `test/test_sessionstart_checks.py`, `test/test_settings_seed_drift_check.py`
+- Tested by: `test/test_agent_toolkit_paths.py`, `test/test_check_toolkit_paths.py`, `test/test_gen_hooks.py`, `test/test_gen_keybinds.py`, `test/test_harness_discovery_check.py`, `test/test_harness_feature_coverage.py`, `test/test_harness_spec.py`, `test/test_herdr_hook_ownership.py`, `test/test_install.py`, `test/test_permission_matrix.py`, `test/test_sessionstart_checks.py`, `test/test_settings_seed_drift_check.py`, `test/test_setup_check.py`
 
 ### `agent-scripts/herdr_queue_runner.py`
 
@@ -1882,6 +1883,37 @@ SessionStart hook + CLI: detect (and optionally fix) drift between the live ``~/
   - `vscode_drift(seed: Path, live: Path) -> str` — Describe how a live VS Code settings.json/keybindings.json diverged from its seed, or "" if there's nothing to compare or nothing drifted.
 - Subcommand handlers: `cmd_check`, `cmd_fix`, `cmd_sync_to_seed`, `cmd_push_vscode`
 - Tested by: `test/test_install.py`, `test/test_settings_seed_drift_check.py`
+
+### `agent-scripts/setup_check.py`
+
+Check that this machine's agent-toolkit install works, then say what to type first.
+
+- Installed at: `~/.agent-toolkit/scripts/setup_check.py` (all harnesses)
+- Entrypoint: not executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): Check this machine's agent-toolkit install, then say what to type first.
+  - `--models` — also call each review model once (uses your model quota)
+  - `--quiet/-q`
+  - `--verbose/-v`
+- Environment: `GUARD_RAILS_OFF`, `SHELL`
+- Filesystem constants:
+  - `REPO = Path(__file__).resolve().parents[1]`
+- Explicit exit codes: `1`, `2`
+- Failure states: `interrupted`, `unclassified`, `usage`
+- Depends on: `cli_common.py`, `failure_contract.py`, `harness_spec.py`, `link_inspect.py`, `settings_seed_drift_check.py`
+- Public classes:
+  - `class Check` — One reported line.
+- Public functions:
+  - `check_python() -> Check` — Check the ``python3`` that hooks will run, not the one running this.
+  - `set_up_harnesses(specs: Sequence[link_inspect.LinkSpec], home: Path) -> list[str]` — Agents with an installed link of their own, working or not.
+  - `check_harnesses(names: Sequence[str], startable: Sequence[str]) -> list[Check]` — Report which agents are set up, and which of those can start.
+  - `check_links(specs: Sequence[link_inspect.LinkSpec], home: Path, names: Sequence[str], verbose: bool) -> list[Check]` — Run the shared link audit for the agents that are set up.
+  - `check_guard(harness: str, home: Path) -> Check` — Check that ``harness``'s guard is registered and refuses what it should.
+  - `check_copilot_version() -> Check` — Warn when Copilot is too old to show why a hook refused a call.
+  - `check_copilot_work() -> Check` — Check that a new terminal knows ``copilot-work``.
+  - `check_models() -> list[Check]` — Call every review model once through ``adversarial_review.py probe``.
+  - `first_steps(startable: Sequence[str], alias_works: bool) -> list[str]` — What to type first, for the agents that can start.
+  - `build_parser() -> argparse.ArgumentParser`
+- Tested by: `test/test_setup_check.py`
 
 ### `agent-scripts/stale_cache_check.py`
 

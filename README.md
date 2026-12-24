@@ -79,6 +79,20 @@ Add this line to your `~/.zshrc` (or `~/.bashrc`):
 [[ -f "$HOME/.agent-tools.zsh" ]] && source "$HOME/.agent-tools.zsh"
 ```
 
+### Check the setup
+
+Open a new terminal and run:
+
+```bash
+python3 ~/.agent-toolkit/scripts/setup_check.py
+```
+
+Every line should start with `✓` or `·`. A `✗` or `⚠` line comes with its fix. When nothing failed, the last lines say
+what to type first. Add `--models` to also call each review model once, which uses your model quota.
+
+If you already had a `~/.claude/settings.json`, the installer keeps it and does not add the toolkit's hooks. This check
+reports that.
+
 ## Git hooks
 
 The repo ships `githooks/pre-commit` (no-commit-on-main, a slug-check scan, a seed SessionStart-subset guard, and the

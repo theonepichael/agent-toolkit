@@ -1295,6 +1295,12 @@
       "reason": "CLI entry point: the module-level dispatch into main()."
     }
   ],
+  "agent-scripts/setup_check.py": [
+    {
+      "fingerprint": "sys.exit in <module>",
+      "reason": "Old-Python message: it must exit before any import, because failure_contract itself needs Python 3.11 or newer to load."
+    }
+  ],
   "agent-scripts/standup.py": [
     {
       "fingerprint": "sys.exit in main",

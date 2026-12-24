@@ -56,6 +56,7 @@ import gen_permissions  # noqa: E402 — sibling dir inserted above (codex seed 
 import harness_spec  # noqa: E402 — sibling dir inserted above
 import link_inspect  # noqa: E402 — sibling dir inserted above
 import settings_seed  # noqa: E402 — sibling dir inserted above
+import setup_check  # noqa: E402 — sibling dir inserted above
 
 import uninstall_exec  # noqa: E402 — sibling dir on path above
 import uninstall_state  # noqa: E402 — sibling dir on path above
@@ -2797,8 +2798,10 @@ def print_summary(
     if ctx.opts.profile == "work":
         print("  - ~/.secrets is sourced if present — for work-issued tokens only;")
         print("    do NOT put a personal ANTHROPIC_API_KEY on this machine")
-    if ctx.is_linux:
-        print("  - Restart your shell to pick up the new config")
+    print("  - Add this line to ~/.zshrc or ~/.bashrc if it is not there yet:")
+    print(f"      {setup_check.SHELL_LINE}")
+    print("  - Open a new terminal and check that the install works:")
+    print("      python3 ~/.agent-toolkit/scripts/setup_check.py")
 
 
 # ── links.toml audit ──────────────────────────────────────────────────────────
