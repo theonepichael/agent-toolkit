@@ -2083,6 +2083,36 @@ def _normalize_resource_tags(tags: Sequence[object], cmd: str) -> list[str]:
     return cleaned
 
 
+def _new_item_problems(request: NewItemRequest, slug: str) -> list[str]:
+    """Every problem in ``request`` that needs no store lookup; empty = valid.
+
+    All of them at once, because some harnesses ask the user to approve each
+    attempt.
+    """
+    problems: list[str] = []
+    if not slug:
+        problems.append("'id' is required")
+    elif err := validate_slug(slug):
+        problems.append(err)
+    if not request.summary.strip():
+        problems.append("'summary' is required")
+    if request.priority is not None and request.priority not in VALID_PRIORITIES:
+        problems.append(
+            f"invalid priority '{request.priority}' — must be one of: "
+            f"{', '.join(sorted(VALID_PRIORITIES))}"
+        )
+    if request.no_worker is not None and not isinstance(request.no_worker, bool):
+        problems.append("'no_worker' must be a boolean")
+    if request.no_worker_reason is not None and not isinstance(
+        request.no_worker_reason, str
+    ):
+        problems.append("'no_worker_reason' must be a string")
+    problems += _resource_tag_problems(request.resource_tags)
+    if request.acceptance is not None:
+        problems += _validate_acceptance_shape(request.acceptance)
+    return problems
+
+
 def add_item(
     request: NewItemRequest,
     *,
@@ -2091,25 +2121,9 @@ def add_item(
 ) -> MutationResult:
     """Append a new backlog item."""
     slug = request.id.strip()
-    if not slug:
-        raise ValidationError("[add] 'id' is required")
-    err = validate_slug(slug, "add")
-    if err:
-        raise ValidationError(err)
-    if not request.summary.strip():
-        raise ValidationError("[add] 'summary' is required")
-    if request.priority is not None and request.priority not in VALID_PRIORITIES:
-        raise ValidationError(
-            f"[add] invalid priority '{request.priority}' — must be one of: "
-            f"{', '.join(sorted(VALID_PRIORITIES))}"
-        )
-
-    if request.no_worker is not None and not isinstance(request.no_worker, bool):
-        raise ValidationError("[add] 'no_worker' must be a boolean")
-    if request.no_worker_reason is not None and not isinstance(
-        request.no_worker_reason, str
-    ):
-        raise ValidationError("[add] 'no_worker_reason' must be a string")
+    problems = _new_item_problems(request, slug)
+    if problems:
+        raise ValidationError("\n".join(f"[add] {p}" for p in problems))
 
     paths = _storage_bundle(items_path)
     with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
@@ -2162,9 +2176,6 @@ def add_item(
 
         token_to_publish: str | None = None
         if request.acceptance is not None:
-            problems = _validate_acceptance_shape(request.acceptance)
-            if problems:
-                raise ValidationError("[add] " + "; ".join(problems))
             token_to_publish = _store_acceptance(
                 item,
                 data_dir=paths["data_dir"],

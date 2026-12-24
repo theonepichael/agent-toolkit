@@ -5560,6 +5560,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser(
         "add",
         help="append a new item (id required in JSON)",
+        description=(
+            "Append a new item. id: lowercase words joined by hyphens, "
+            f"{SLUG_MIN}-{SLUG_MAX} characters. summary: required. priority: "
+            f"{', '.join(sorted(VALID_PRIORITIES))}, or left out. acceptance: an "
+            "object with a criteria list, or left out. Every field is described "
+            "in ~/.agent-toolkit/docs/backlog-items.md."
+        ),
         parents=[verbosity_parent, compact_parent],
     )
     p.add_argument(

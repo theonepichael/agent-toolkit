@@ -1508,6 +1508,22 @@ class BacklogTestCase(BacklogFixture):
         self.assertIn("high, low, normal", msg)
         self.assertEqual(len(self.read_items()), 0)
 
+    def test_29b_add_reports_every_problem_at_once(self):
+        """One rerun is enough: some harnesses ask the user before each try."""
+        item = {
+            "id": "a-" + "b" * 40,
+            "summary": "x",
+            "priority": "medium",
+            "acceptance": ["a criterion"],
+        }
+        err = io.StringIO()
+        with self.assertRaises(SystemExit) as cm, patch("sys.stderr", err):
+            work_tracker.cmd_add(_args(json=json.dumps(item)))
+        self.assertEqual(cm.exception.code, 1)
+        for token in ("[3,40]", "'medium'", "'acceptance'"):
+            self.assertIn(token, err.getvalue())
+        self.assertEqual(len(self.read_items()), 0)
+
     def test_30_update_priority_high_floats_to_top_of_ready(self):
         # FIFO setup: A (oldest), B, C (newest) — READY renders A,B,C
         self.write_items(
