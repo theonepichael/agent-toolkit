@@ -34,7 +34,7 @@ runner's summary lines before its full log. Open one file's diff when you need
 to inspect it; never paste a whole multi-file diff into context.
 
 ## 1. Resolve
-`python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>`. Read the full
+`copilot-work-python work_tracker.py show <slug|N>`. Read the full
 record — never start from the dashboard's one-line summary (the shared
 instructions file). Empty context/next_steps/related_files: stop and ask
 the user to fill them in; don't fabricate a plan from the title. Numeric
@@ -43,7 +43,7 @@ related_files already names a grill plan (`~/.agent-toolkit/data/grill/<slug>-pl
 or a spec (`~/.agent-toolkit/data/grill/<slug>-spec.md`)?
 Don't redraft it. Gated (`show` has `gate.required: true`)? Skip to step 8
 only if its critique already ran against the artifact as it is now:
-`python3 ~/.agent-toolkit/scripts/adversarial_review.py check-notes <plan-or-spec
+`copilot-work-python adversarial_review.py check-notes <plan-or-spec
 path>` prints `current`. Adversarial-review binds the `<artifact without
 .md>-critique-notes.md` companion (e.g.
 `~/.agent-toolkit/data/grill/<slug>-spec-critique-notes.md`) to the artifact's
@@ -182,7 +182,7 @@ STYLE.md) and cite the clause each criterion covers; a criterion with no
 contract clause is labelled as your own, never as contract-derived:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py gate-set <slug|N> '{"required": true, "criteria": ["<short imperative criterion per judgment step>", "..."]}'
+copilot-work-python work_tracker.py gate-set <slug|N> '{"required": true, "criteria": ["<short imperative criterion per judgment step>", "..."]}'
 ```
 
 If every step is mechanical and the item has no `acceptance`, leave the
@@ -334,7 +334,7 @@ failure's message), not the full stream — "should work" is not verification
 (the shared instructions file).
 
 **Size target.** For a Foreman brief with a JSON budget, run
-`python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
+`copilot-work-python foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
 on the staged diff before requesting commit approval and again after review or
 `shunt-artifacts` changes the index. Use the digest Foreman provided, not a
 digest recomputed from a changed budget. The approval request always carries

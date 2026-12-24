@@ -8,7 +8,7 @@ allowed-tools: shell
 Run:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py recap
+copilot-work-python work_tracker.py recap
 ```
 
 Display stdout verbatim — do not narrate, do not reformat.
@@ -16,5 +16,5 @@ Display stdout verbatim — do not narrate, do not reformat.
 If invoked with `--refresh` or if the user asks to refresh/regenerate the recap, pass `--refresh`:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py recap --refresh
+copilot-work-python work_tracker.py recap --refresh
 ```

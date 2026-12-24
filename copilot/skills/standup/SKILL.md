@@ -12,7 +12,7 @@ No autonomous scanning: this only runs when invoked.
 ## 1. Fetch
 
 ```
-python3 ~/.agent-toolkit/scripts/standup.py fetch [--date YYYY-MM-DD]
+copilot-work-python standup.py fetch [--date YYYY-MM-DD]
 ```
 
 `--date` overrides the reference date (defaults to today) — use it after a
@@ -54,14 +54,14 @@ user in chat first — nothing gets written until they confirm, since "was
 this actually answered" is a judgment call, not a pattern match:
 
 ```
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <id> '{"status": "reply_received"}'
+copilot-work-python work_tracker.py pending update <id> '{"status": "reply_received"}'
 ```
 
 Only move an item to `resolved` when the user confirms it's actually done,
 and record what happened:
 
 ```
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
+copilot-work-python work_tracker.py pending update <id> '{"status": "resolved", "outcome": "what actually happened"}'
 ```
 
 For anything in the fetched data that looks like a new item worth tracking
@@ -70,7 +70,7 @@ request not yet approved) but isn't already in `pending_items_open`,
 propose adding it:
 
 ```
-python3 ~/.agent-toolkit/scripts/work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
+copilot-work-python work_tracker.py pending add '{"id", "description", "kind", "source_ref": {...}, "context", "next_steps": [...], "sent_at", "due"}'
 ```
 
 `<id>` can be the pending item's slug — `work_tracker.py`'s cross-section

@@ -23,7 +23,7 @@ code and moves personal artifacts out, each on the user's confirmation.
 Nothing untracked → it returns silently.
 
 **Slug-guard callout.** Before requesting commit approval, run
-`python3 ~/.agent-toolkit/scripts/work_tracker.py slug-check --repo <worktree> --slug <slug>`
+`copilot-work-python work_tracker.py slug-check --repo <worktree> --slug <slug>`
 (omit `--slug` on an ad-hoc commit with no backlog item) — the no-slugs
 rule in enforced form: it scans the staged diff's added lines for the
 item's resolved slug and any other backlog-store id. Any nonzero exit
@@ -53,7 +53,7 @@ tree and carry the results into this approval prompt.
 
 **Contract-touch callout.** If the item's `acceptance` criteria cite contract
 files (`refs[].path`), check whether this staged tree touches any of them:
-run `python3 ~/.agent-toolkit/scripts/work_tracker.py contract-touch <slug> --repo <path>`
+run `copilot-work-python work_tracker.py contract-touch <slug> --repo <path>`
 (NUL-delimited `git diff --cached --name-status -z -M -C` under the hood, so
 unusual filenames and both sides of renames/copies survive; JSON output) or
 `--range <base>..<head>` for the whole branch. If it reports matches, call
@@ -99,14 +99,14 @@ so cited evidence is not deleted with the worktree. Run the same check before
 the recovery `rm -rf` below.
 
 **CI callout.** Before the merge/push question, run
-`python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
+`copilot-work-python ci_status.py --repo <worktree> --branch <merge target>`
 and put its output in the question. Red never blocks the landing, since the
 push that repairs CI lands on red too; it means the target's checks cannot
 vouch for this change. No answer is shown as it is, never as green.
 
 **Independent-verifier handoff, before merge, workers only.** Outside an
 explicit `--handoff` run, if the item has `acceptance.independent_verifier` and
-`python3 ~/.agent-toolkit/scripts/work_tracker.py verifier-check <slug> --verifier-token-file <path>`
+`copilot-work-python work_tracker.py verifier-check <slug> --verifier-token-file <path>`
 does not succeed for this session's token path
 (`WORK_TRACKER_VERIFIER_TOKEN_FILE`, or none), use the post-commit handoff
 sequence above and leave the branch unmerged. A session holding the verifier
@@ -124,7 +124,7 @@ from inside the worktree being removed — a branch cannot merge into
 itself.
 
 When landing work on an `integration_branch` (declared via `update`): merge
-through a temporary worktree via `python3 ~/.agent-toolkit/scripts/work_tracker.py integration-merge <slug> [--push]`
+through a temporary worktree via `copilot-work-python work_tracker.py integration-merge <slug> [--push]`
 — never by checking the branch out in the live main checkout.
 
 **`git worktree remove` fails with "Directory not empty"?** A dev server

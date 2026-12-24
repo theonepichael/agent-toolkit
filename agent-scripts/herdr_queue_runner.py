@@ -379,6 +379,16 @@ def worker_env_pairs(slug: str, cwd: str) -> list[str]:
     ]
 
 
+def copilot_worker_path() -> str:
+    """Put the installed toolkit scripts first for Copilot worker commands."""
+    scripts = str(Path.home() / ".agent-toolkit" / "scripts")
+    inherited = os.environ.get("PATH", "")
+    entries = [
+        entry for entry in inherited.split(os.pathsep) if entry and entry != scripts
+    ]
+    return os.pathsep.join([scripts, *entries])
+
+
 COPILOT_REASONING_EFFORTS = (
     "none",
     "minimal",
@@ -949,6 +959,8 @@ def build_tab_argv(
     if worker_slug and kind in WORKER_MARKED_KINDS:
         for pair in worker_env_pairs(worker_slug, cwd):
             argv += ["--env", pair]
+        if kind == "copilot":
+            argv += ["--env", f"PATH={copilot_worker_path()}"]
     argv += ["--no-focus"]
     return argv
 

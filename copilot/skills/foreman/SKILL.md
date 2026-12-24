@@ -158,7 +158,7 @@ the operator:
 Eligibility comes from `work_tracker.py`, never from this skill's guesswork:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py ready
+copilot-work-python work_tracker.py ready
 ```
 
 Add `--repo <repo-name-or-path>` to list items targeting one repository.
@@ -171,7 +171,7 @@ is worked in a normal interactive session, never by a worker.
 Launch one item per worker:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py launch --slug <slug> --run <run> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff] [--launch-budget <n>]
+copilot-work-python herdr_queue_runner.py launch --slug <slug> --run <run> [--kind {pi,agy,copilot}] [--model <model>] [--reasoning-effort {none,minimal,low,medium,high,xhigh,max}] [--handoff] [--launch-budget <n>]
 ```
 
 Always pass `--run <run>`: launch records the item in the run's membership
@@ -179,10 +179,10 @@ ledger (launch still works without it). When the brief sets a launch budget,
 pass `--launch-budget <n>` with the brief's total cap on every launch of that
 slug (and a new value when the brief changes): the cap is per item, survives a
 relaunch, and an omitted flag leaves the previous cap in force. Record queued items not launched yet
-with `python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py run-add <run> <slug>...`;
+with `copilot-work-python herdr_queue_runner.py run-add <run> <slug>...`;
 remove them with `run-remove <run> <slug>...`.
 
-Before each launch, run `python3 ~/.agent-toolkit/scripts/quota_status.py`. A bucket
+Before each launch, run `copilot-work-python quota_status.py`. A bucket
 at 100% `percent_used` for the worker's harness, and for agy the pool its model
 draws on, means launching on another harness or model. Neither `"unknown"` nor an
 exit 2 stops a launch; report an exit 2 as format drift.
@@ -218,7 +218,7 @@ not valid with pi, agy, or codex.
   session first (acceptance, gate and verifier mechanics). Before
   `launch --handoff`, set the
   item's contract acceptance:
-  `python3 ~/.agent-toolkit/scripts/work_tracker.py acceptance-set <slug> '{"criteria": [{"text": "...", "refs": [{"repo": "<main checkout root>", "path": "<repo-relative path>", "clause": "<clause>"}]}], "independent_verifier": true}' --if-rev <rev>`
+  `copilot-work-python work_tracker.py acceptance-set <slug> '{"criteria": [{"text": "...", "refs": [{"repo": "<main checkout root>", "path": "<repo-relative path>", "clause": "<clause>"}]}], "independent_verifier": true}' --if-rev <rev>`
   — criteria drawn from the repo's written contract (AGENTS.md/README/
   PROJECT_PLAN.md), each citing the clause it covers. For a bug whose root
   cause the item's record already confirms, at least one criterion names
@@ -297,7 +297,7 @@ not valid with pi, agy, or codex.
 Do not poll by hand. Run this in the background and let the settle wake you:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --run <run> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--compact] [--ack-cost <token>]... [--ack-error <token>]...
+copilot-work-python herdr_queue_runner.py watch <agent>... --strict [--prefix <prefix>] --run <run> --timeout-s <n> [--grace-s 60] [--poll-s 15] [--cost-cap-agent <usd>] [--cost-cap-total <usd>] [--cost-cap-watched <usd>] [--aic-cap-agent <aic>] [--aic-cap-watched <aic>] [--aic-cost-step <aic>] [--call-cap-agent <calls>] [--call-cap-total <calls>] [--elapsed-cap-agent <seconds>] [--elapsed-cap-total <seconds>] [--planning-note-usd <usd>] [--compact] [--ack-cost <token>]... [--ack-error <token>]...
 ```
 
 `watch --run <run>` uses that run's fixed watch-state file; pass exactly one of
@@ -628,7 +628,7 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
-contract and step 4's checklist. For pi and Copilot, read its approval request with `python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py gate <agent> --expect-pane <pane>` — the open question, its options and the uncut report text before it, from its session record. Then read the `review-diff` triage table in
+contract and step 4's checklist. For pi and Copilot, read its approval request with `copilot-work-python herdr_queue_runner.py gate <agent> --expect-pane <pane>` — the open question, its options and the uncut report text before it, from its session record. Then read the `review-diff` triage table in
 the worker's commit-approval request, **reject** and **open** rows first:
 check each reason against the brief, the acceptance criteria and the cited
 code. A rejected or open finding that breaks the item's core use or a criterion
@@ -636,7 +636,7 @@ goes back via step 5, whatever its reason says ("rare", "over budget"). So does
 a request with neither the table nor a stated reason that review did not run
 (`--reason report-rules`). For a JSON size budget, require the worker's
 size-check report. Rerun
-`python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest> --expect-fingerprint <fingerprint>`
+`copilot-work-python foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest> --expect-fingerprint <fingerprint>`
 with the digest saved before launch and the reported staged fingerprint.
 Send back a missing or malformed report, any failed remeasurement (including
 a budget digest mismatch or changed fingerprint), prohibited test files, or an
@@ -720,7 +720,7 @@ durably — this is what lets `worker_run_metrics.py` measure rework — before
 delivering the feedback:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py sendback <slug> --feedback ~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md --round <n> --reason <code> --fault <who>
+copilot-work-python work_tracker.py sendback <slug> --feedback ~/.agent-toolkit/data/foreman/<slug>-feedback-<n>.md --round <n> --reason <code> --fault <who>
 ```
 
 The record keeps the first 8000 characters of the feedback file's text, so
@@ -768,7 +768,7 @@ Send-back depends on the worker's current state:
   pointer with `answer`:
 
   ```bash
-  python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py answer <agent> --expect-pane <pane> --other --text "Changes requested: read <path> and apply"
+  copilot-work-python herdr_queue_runner.py answer <agent> --expect-pane <pane> --other --text "Changes requested: read <path> and apply"
   ```
 
   `--text` is a short pointer, not the payload (≤120 chars, printable ASCII,
@@ -803,7 +803,7 @@ record, so a previous launch of a *different* harness on a reused pane cannot
 answer for this one.
 
 ```bash
-python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py handoff <agent> --expect-pane <pane>
+copilot-work-python herdr_queue_runner.py handoff <agent> --expect-pane <pane>
 ```
 
 It prints a JSON outcome whose `state` says what to do next, per `handoff
@@ -866,12 +866,12 @@ reason, sends it back. Run the mutant check with the command:
 non-zero if any mutant is not caught. It defaults to bun when the repository
 has a bun lockfile and no `.venv/bin/python`, else pytest; pass `--runner` to
 override. Run
-`python3 ~/.agent-toolkit/scripts/ci_status.py --repo <worktree> --branch <merge target>`
+`copilot-work-python ci_status.py --repo <worktree> --branch <merge target>`
 and keep every `CI on` line that is not green for your report to the operator: it
 never blocks the landing. Only then run the landing command.
 
 Before the landing command, run
-`python3 ~/.agent-toolkit/scripts/work_tracker.py contract-touch <slug> --repo <path> --range <merge-base>..HEAD`
+`copilot-work-python work_tracker.py contract-touch <slug> --repo <path> --range <merge-base>..HEAD`
 after the rebase (and re-run it against the merge target) so any
 contract-file change in the branch — including earlier commits and anything
 the rebase introduces — is caught. Then `cd` to the main checkout and stay
@@ -924,7 +924,7 @@ is closed, worktree removed and agent gone is closed without asking too, with
 
 **After every landing**, once the push is out, run this in the background and
 let it wake you:
-`python3 ~/.agent-toolkit/scripts/ci_status.py --repo <main checkout> --commit <landed sha>`
+`copilot-work-python ci_status.py --repo <main checkout> --commit <landed sha>`
 Exit 0 is green. 1 is red: tell the operator now and land nothing else until
 it is fixed, except the fix itself (step 7 says who may land it). 2 (unknown),
 3 (still running at the timeout) and 4 (no CI for the commit) are reported as
@@ -968,7 +968,7 @@ When a foreman run ends or hands off, collect every outstanding step 6 CI
 result first, then report how its workers performed:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/worker_run_metrics.py
+copilot-work-python worker_run_metrics.py
 ```
 
 Show the operator its per-model rows — launched, landed, `SentBack` (all
@@ -991,7 +991,7 @@ handoff), with your recommendation like any other offer, naming each session ID,
 agent or slug you can identify and saying briefly that it covers environment
 fixes to instructions, checks and tools. A run resumed after `/clear` spans
 several coordinator sessions: list them all with
-`python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts --grep <run>`. Keep
+`copilot-work-python analyze_sessions.py prompts --grep <run>`. Keep
 going without waiting for a reply: finish the handoff below in that turn, and
 run a retro once the operator says yes to it or to your recommendation; an
 unattended run lists the offer in its end report instead.
@@ -1059,7 +1059,7 @@ ask the operator, this run parks the item instead: a classifier denial or
 permission prompt on a routine command parks that item; one on merge or push
 stops the run.
 
-1. **Grant.** `python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py authority show
+1. **Grant.** `copilot-work-python herdr_queue_runner.py authority show
    --run <run>` must print a record for `<repo>`. None? Stop and give the
    operator the `authority grant` line to run themselves (it is denied to
    you). Pass the record's `cost_cap_total` to step 3's `watch
@@ -1086,7 +1086,7 @@ landing or park. Done when `picks` is empty or the slots are full.
    background. Keep the worktree until approve succeeds.
 5. **Park** with `herdr_queue_runner.py park --run <run> --slug <slug>
    --reason <why>`, leave its worker idle at its gate, keep its slug in
-   `--running`, and notify the operator: `python3 ~/.agent-toolkit/scripts/notify.py
+   `--running`, and notify the operator: `copilot-work-python notify.py
    --title "foreman <run>" --type waiting_for_input "<slug> parked: <why>"`.
    Park on: a third send-back (instead of step 5's relaunch); `contract-touch`
    matching a contract file the

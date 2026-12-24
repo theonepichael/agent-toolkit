@@ -55,6 +55,9 @@ REQUIRED_MARKERS = (
 # copies run the script; pi's names its native tool's action, because
 # adversarial_review.py is deliberately off pi's bash allowlist.
 BIND_NOTES_MARKERS = {
+    "copilot/skills/adversarial-review/SKILL.md": (
+        "the `bind-notes` command above",
+    ),
     "pi/prompts/adversarial-review.md": ("`adversarial_review` tool's `bind-notes` action",),
     "pi/skills/adversarial-review/SKILL.md": (
         "`adversarial_review` tool's `bind-notes` action",

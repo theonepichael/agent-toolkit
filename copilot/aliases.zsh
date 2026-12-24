@@ -1,26 +1,35 @@
-# GitHub Copilot CLI — pre-approves the shared backlog/pending/standup tooling.
-# `copilot help permissions` (1.0.128) matches git/gh/npm/cargo/go and similar
-# tools by first subcommand: `shell(git log:*)` covers `git log ...`, and `:*`
-# matches the command plus anything after it. Only the first subcommand is part
-# of the name, so a per-script `python3 <path>` pattern is unsupported (not a
-# documented form, not probed); python3 stays broadly pre-approved, so the
-# `shell(python3:*)` rule is unchanged.
+# GitHub Copilot CLI — pre-approves the toolkit scripts used by Copilot skills
+# through the fixed allowlist in copilot_work_python.py. CLI 1.0.128 does not
+# match Python script paths; the 12-21 probe confirmed such a rule prompts.
+# The custom executable is allowlisted by bare command name; shell/agent-tools.zsh
+# adds ~/.agent-toolkit/scripts to PATH so plain `copilot` finds it too, and
+# `copilot-work` also prepends it defensively for shells that do not source
+# agent-tools.zsh. Direct python3 stays gated. Note two real limits:
+# (1) copilot-work-python refuses `work_tracker.py run`,
+# `work_tracker.py worktree`, `foreman_land.py land`, and
+# `foreman_land.py mutants` because they execute caller-supplied commands or
+# code or repository bootstrap scripts; run them directly when needed;
+# (2) a user-typed `/<name>` Copilot skill declaring `allowed-tools: shell`
+# turned off shell prompts in the 2026-12-21 probe (while agent-invoked skills
+# with `allowedTools: ['shell']` still raised `permission.requested` in a
+# 2026-12-24 CLI 1.0.128 session; see copilot/CLAUDE_CODE_PARITY.md §1 and §8).
+# Git grants use the CLI's first-subcommand matching, e.g. shell(git log:*).
 # RTK: a wrapped `git push` was denied as `rtk` on 12-17, and the 12-18 probe
 # saw a bare `git log` with no permission event and `rtk git diff --stat HEAD`
 # denied as `rtk`. Command-keyed rules stay unreliable for commands that
 # reach the check with an `rtk` prefix; see copilot/CLAUDE_CODE_PARITY.md §8.
-alias copilot-work='copilot \
-  --allow-tool "shell(python3:*)" \
+alias copilot-work='PATH="$HOME/.agent-toolkit/scripts:$PATH" copilot \
+  --allow-tool "shell(copilot-work-python:*)" \
   --allow-tool "shell(git status)" --allow-tool "shell(git log:*)" \
   --allow-tool "shell(git diff:*)"'
 
-# Copilot checks the resolved target of every path a tool touches. The alias
-# above pre-approves python3 but not the paths it reads from
-# ~/.agent-toolkit/scripts, so a headless skill run from another cwd stalls on
-# a path prompt. Grant the symlink anchor and the checkout its scripts resolve
-# into instead of turning path verification off (--allow-all-paths); the
-# worker launch keeps that blanket grant because no finite root list covers
-# its resolved symlinks (guard_rails.py is its protection layer).
+# Copilot checks the resolved target of every path a tool touches. The wrapper
+# grant does not grant paths it reads from ~/.agent-toolkit/scripts, so a
+# headless skill run from another cwd can still prompt. Grant the symlink
+# anchor and the checkout its scripts resolve into instead of turning path
+# verification off (--allow-all-paths); the worker launch keeps that blanket
+# grant because no finite root list covers its resolved symlinks
+# (guard_rails.py is its protection layer).
 # The zsh body is a single-quoted eval string so bash — README also sources
 # the wrapper from ~/.bashrc — parses this file without seeing zsh-only
 # syntax; a skipped guard leaves the alias above in place with a zero status.
@@ -28,7 +37,7 @@ if [[ -n ${ZSH_VERSION-} ]]; then
   eval '
   () {
     emulate -L zsh
-    local anchor user_home link root dirs
+    local anchor user_home link root dirs alias_tail
     anchor=$HOME/.agent-toolkit
     anchor=${anchor:A}
     user_home=${HOME:A}
@@ -40,7 +49,8 @@ if [[ -n ${ZSH_VERSION-} ]]; then
         dirs+=" --add-dir ${(q)root}"
       fi
     fi
-    alias copilot-work="copilot${dirs}${aliases[copilot-work]#copilot}"
+    alias_tail=${aliases[copilot-work]#* copilot}
+    alias copilot-work="PATH=${(q)anchor}/scripts:\$PATH copilot${dirs}${alias_tail}"
   }
 
   # copilot-foreman [repo ...] [-- copilot-args ...]: start a foreman pane.
@@ -99,7 +109,7 @@ if [[ -n ${ZSH_VERSION-} ]]; then
         grants+=("$top")
       fi
     done
-    local prefix=${aliases[copilot-work]#copilot} granted=" ${aliases[copilot-work]} " dir
+    local granted=" ${aliases[copilot-work]} " dir
     local -a flags
     for dir in "${(u)grants[@]}"; do
       [[ $granted == *" --add-dir ${(q)dir} "* ]] || flags+=(--add-dir "$dir")
@@ -108,7 +118,7 @@ if [[ -n ${ZSH_VERSION-} ]]; then
     # present: copilot creates it on first run.
     [[ -d $HOME/.copilot/session-state ]] && flags+=(--add-dir "${HOME:A}/.copilot/session-state")
     flags+=(--allow-tool "write($anchor/data/**)")
-    eval "AGENT_TOOLKIT_COPILOT_FOREMAN=1 copilot $prefix ${(j: :)${(q)flags[@]}} ${(j: :)${(q)passthrough[@]}}"
+    eval "AGENT_TOOLKIT_COPILOT_FOREMAN=1 ${aliases[copilot-work]} ${(j: :)${(q)flags[@]}} ${(j: :)${(q)passthrough[@]}}"
   }
   '
 fi

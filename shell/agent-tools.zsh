@@ -14,7 +14,11 @@ fi
 # HARNESS PATHS
 # ============================================================================
 
-for pathdir in "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin"; do
+for pathdir in \
+    "$HOME/.local/bin" \
+    "$HOME/.opencode/bin" \
+    "$HOME/.bun/bin" \
+    "$HOME/.agent-toolkit/scripts"; do
     if [[ -d "$pathdir" && ":$PATH:" != *":$pathdir:"* ]]; then
         PATH="$pathdir:$PATH"
     fi

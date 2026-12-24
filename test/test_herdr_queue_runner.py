@@ -4392,6 +4392,34 @@ class WorkerCredentialTests(unittest.TestCase):
             )
         )
 
+    def test_copilot_worker_gets_toolkit_launcher_on_path(self) -> None:
+        home = Path("/tmp/copilot-worker-home")
+        path = "/usr/bin:/bin"
+        with mock.patch.dict(
+            os.environ, {"HOME": str(home), "PATH": path}, clear=False
+        ):
+            argv = herdr_queue_runner.build_tab_argv(
+                cwd="/tmp",
+                label="copilot-worker",
+                kind="copilot",
+                worker_slug="atk-foo",
+            )
+
+        env_pairs = [
+            argv[index + 1]
+            for index, value in enumerate(argv)
+            if value == "--env"
+        ]
+        self.assertIn(
+            f"PATH={home / '.agent-toolkit' / 'scripts'}{os.pathsep}{path}",
+            env_pairs,
+        )
+        with mock.patch.dict(os.environ, {"HOME": str(home), "PATH": ""}, clear=False):
+            self.assertEqual(
+                herdr_queue_runner.copilot_worker_path(),
+                str(home / ".agent-toolkit" / "scripts"),
+            )
+
     def test_reset_does_not_include_the_worker_config_in_itself(self) -> None:
         worker_cfg = herdr_queue_runner.worker_gh_config_dir().with_name(
             "worker-gitconfig"

@@ -949,8 +949,10 @@ class CapabilityFixtureTests(unittest.TestCase):
         text = self._render("standup", "copilot")
         self.assertIn("name: standup", text)
         self.assertIn("allowed-tools: shell", text)
-        self.assertIn("python3 ~/.agent-toolkit/scripts/standup.py fetch", text)
-        self.assertIn("python3 ~/.agent-toolkit/scripts/work_tracker.py pending update", text)
+        self.assertIn("copilot-work-python standup.py fetch", text)
+        self.assertIn(
+            "copilot-work-python work_tracker.py pending update", text
+        )
 
     def test_standup_opencode(self) -> None:
         text = self._render("standup", "opencode")

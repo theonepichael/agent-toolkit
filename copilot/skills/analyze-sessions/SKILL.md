@@ -10,38 +10,38 @@ Analyze coding-agent sessions across harnesses using `analyze_sessions.py`.
 Run:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/analyze_sessions.py <subcommand> [flags]
+copilot-work-python analyze_sessions.py <subcommand> [flags]
 ```
 
 ### Subcommands
 
 - **Cost and token analysis**:
   ```bash
-  python3 ~/.agent-toolkit/scripts/analyze_sessions.py cost [--by total|day|project|harness|model|session|item] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--no-subagents] [--json]
+  copilot-work-python analyze_sessions.py cost [--by total|day|project|harness|model|session|item] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--no-subagents] [--json]
   ```
   Calculates token breakdowns (input, output, cache read, cache write, total) and USD costs (native for pi/opencode, derived for Claude Code and Codex). Every rollup displays its cost origin. Subagents are included by default; pass `--no-subagents` to exclude them. Pass `--by item` to group by the backlog item slug parsed from each session's launch prompt (`/backlog-item ... <slug>`), summing across relaunches; sessions without one group as `unattributed`.
 
 - **First-write milestones**:
   ```bash
-  python3 ~/.agent-toolkit/scripts/analyze_sessions.py milestones [--repo <path>] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--json]
+  copilot-work-python analyze_sessions.py milestones [--repo <path>] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--json]
   ```
   Reports elapsed time and spend from session start to the first file write (write/edit tool call) into the repo given by `--repo` (default: each session's own cwd). Measurable on harnesses whose logs carry explicit write tool calls with paths (pi, Claude Code, opencode); codex, copilot, and agy are reported as `unsupported`, never as zero. No launch-time claim is made without a real launch signal.
 
 - **Copilot AI credits**:
   ```bash
-  python3 ~/.agent-toolkit/scripts/analyze_sessions.py copilot-credits [--since <date>] [--until <date>] [--json]
+  copilot-work-python analyze_sessions.py copilot-credits [--since <date>] [--until <date>] [--json]
   ```
   Reports where Copilot's AI credits went: by token type, on re-reading the starting prompt, and which kinds of tool output later calls re-read. Use this for credit questions, since `cost` reports Copilot in derived USD only. The output holds totals and no session content, so the user can share it. Relay an `INCOMPLETE` line with the figures: it means they are too low.
 
 - **List prompts**:
   ```bash
-  python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts [--format markdown|jsonl] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--include-subagents] [--json]
+  copilot-work-python analyze_sessions.py prompts [--format markdown|jsonl] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--include-subagents] [--json]
   ```
   Lists user prompts across sessions. Subagents are excluded by default; pass `--include-subagents` to include them.
 
 - **Search message transcripts**:
   ```bash
-  python3 ~/.agent-toolkit/scripts/analyze_sessions.py search "<query>" [--regex] [--context N] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--include-subagents] [--json]
+  copilot-work-python analyze_sessions.py search "<query>" [--regex] [--context N] [--since <date>] [--until <date>] [--cwd <path>] [--model <name>] [--session <id>] [--grep <pattern>] [--limit N] [--harness all|pi|claude|opencode|copilot|agy|codex] [--include-subagents] [--json]
   ```
   Searches user and assistant messages across session transcripts. Subagents are excluded by default; pass `--include-subagents` to include them.
 

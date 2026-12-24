@@ -10,10 +10,11 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALIAS_FILE = REPO_ROOT / "copilot" / "aliases.zsh"
+AGENT_TOOLS_FILE = REPO_ROOT / "shell" / "agent-tools.zsh"
 
 GRANTS = (
     "--allow-tool",
-    "shell(python3:*)",
+    "shell(copilot-work-python:*)",
     "--allow-tool",
     "shell(git status)",
     "--allow-tool",
@@ -28,6 +29,20 @@ copilot() {
   for arg in "$@"; do print -r -- "$arg"; done
 }
 eval "copilot-work"
+'''
+
+ZSH_PATH_SCRIPT = r'''
+source "$ALIAS_FILE" || exit $?
+copilot() {
+  print -r -- "${PATH%%:*}"
+}
+eval "copilot-work"
+'''
+
+ZSH_AGENT_TOOLS_PATH_SCRIPT = r'''
+source "$AGENT_TOOLS_FILE" || exit $?
+print -r -- "${PATH%%:*}"
+print -r -- "$(whence -p copilot-work-python)"
 '''
 
 
@@ -57,6 +72,32 @@ def _run(script: str, home: Path) -> list[str]:
     )
     assert result.returncode == 0, result.stderr
     return result.stdout.splitlines()
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns PATH lookup and command discovery
+def test_agent_tools_exposes_launcher_for_plain_shells(tmp_path: Path) -> None:
+    _require("zsh")
+    home = tmp_path / "home"
+    scripts = home / ".agent-toolkit" / "scripts"
+    scripts.mkdir(parents=True)
+    (home / ".copilot_aliases").write_text("")
+    launcher = scripts / "copilot-work-python"
+    launcher.write_text("#!/bin/sh\n")
+    launcher.chmod(0o755)
+    env = _env(home)
+    env["AGENT_TOOLS_FILE"] = str(AGENT_TOOLS_FILE)
+    env["PATH"] = "/usr/bin:/bin"
+
+    result = subprocess.run(
+        ["zsh", "-f", "-c", ZSH_AGENT_TOOLS_PATH_SCRIPT],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [str(scripts), str(launcher)]
 
 
 def _layout(tmp_path: Path, name: str, kind: str) -> tuple[Path, Path]:
@@ -124,6 +165,12 @@ def test_non_checkout_layouts_omit_checkout_root(tmp_path: Path) -> None:
 
 
 @pytest.mark.allow_real_subprocess  # zsh owns alias expansion and (q) quoting
+def test_copilot_work_prepends_scripts_dir_to_path(tmp_path: Path) -> None:
+    home, _ = _layout(tmp_path, "path", "linked")
+    assert _run(ZSH_PATH_SCRIPT, home) == [str(home / ".agent-toolkit" / "scripts")]
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns alias expansion and (q) quoting
 def test_spaced_paths_stay_single_argv_words(tmp_path: Path) -> None:
     home, checkout = _layout(tmp_path, "home with space", "linked")
     assert _run(ZSH_ARGV_SCRIPT, home) == _expected(home, checkout)
@@ -160,6 +207,9 @@ FOREMAN_ARGV_SCRIPT = r'''
 source "$ALIAS_FILE" || exit $?
 copilot() {
   print -r -- "MARKER=${AGENT_TOOLKIT_COPILOT_FOREMAN-unset}"
+  if [[ ${REPORT_PATH-0} == 1 ]]; then
+    print -r -- "PATH=${PATH%%:*}"
+  fi
   for arg in "$@"; do print -r -- "$arg"; done
 }
 cd "$START_DIR" || exit $?
@@ -187,12 +237,14 @@ def _repo(path: Path) -> Path:
 
 
 def _run_foreman(
-    home: Path, start: Path, *args: str, ok: bool = True
+    home: Path, start: Path, *args: str, ok: bool = True, report_path: bool = False
 ) -> subprocess.CompletedProcess[str]:
     _require("zsh")
     env = _env(home)
     env["START_DIR"] = str(start)
     env["FOREMAN_ARGS"] = "\n".join(args)
+    if report_path:
+        env["REPORT_PATH"] = "1"
     result = subprocess.run(
         ["zsh", "-f", "-c", FOREMAN_ARGV_SCRIPT],
         env=env,
@@ -203,6 +255,19 @@ def _run_foreman(
     if ok:
         assert result.returncode == 0, result.stderr
     return result
+
+
+@pytest.mark.allow_real_subprocess  # zsh owns the function; git resolves the repo
+def test_foreman_path_and_args_survive_home_with_copilot_word(
+    tmp_path: Path,
+) -> None:
+    home, checkout = _layout(tmp_path, "my copilot", "linked")
+    repo = _repo(tmp_path / "my copilot" / "projects" / "app")
+    output = _run_foreman(home, repo, report_path=True).stdout.splitlines()
+
+    assert output[0] == "MARKER=1"
+    assert output[1] == f"PATH={home / '.agent-toolkit' / 'scripts'}"
+    assert output[2:] == _foreman_expected(home, checkout, repo, repo.parent)[1:]
 
 
 def _foreman_expected(

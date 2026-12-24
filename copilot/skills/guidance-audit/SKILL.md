@@ -13,7 +13,7 @@ never as a side effect of an unrelated task.
 
 2. Run, with no `--doc-set` flag:
    ```
-   python3 ~/.agent-toolkit/scripts/guidance_audit.py check --repo-root <repo-root>
+   copilot-work-python guidance_audit.py check --repo-root <repo-root>
    ```
    The tool auto-discovers `<repo-root>/guidance-audit.toml` when the
    target repo carries one (its own doc-set config, owned by that repo —
@@ -41,7 +41,7 @@ never as a side effect of an unrelated task.
      before editing.
    - **Progressive disclosure findings (`symlink`, `signpost`, `budget`)**:
      - `symlink`: If a paired `CLAUDE.md` symlink is missing or broken, offer
-       to run `python3 ~/.agent-toolkit/scripts/guidance_audit.py scaffold <dir>`
+       to run `copilot-work-python guidance_audit.py scaffold <dir>`
        (which non-destructively creates the missing symlink without modifying
        existing `AGENTS.md` content).
      - `signpost`: If a directory carries `AGENTS.md` but lacks a root
@@ -54,7 +54,7 @@ never as a side effect of an unrelated task.
      `docs/architecture/progressive-disclosure-rubric.md`. If the user wants
      to document the directory, run:
      ```
-     python3 ~/.agent-toolkit/scripts/guidance_audit.py scaffold <dir> --repo-root <repo-root>
+     copilot-work-python guidance_audit.py scaffold <dir> --repo-root <repo-root>
      ```
      Interview the user to author its three rubric sections (`## Responsibilities & Boundary`,
      `## Hazards & Signposts`, `## Local Conventions`), and append a signpost
@@ -66,7 +66,7 @@ never as a side effect of an unrelated task.
    user explicitly confirms they just read a specific section and it's
    still accurate:
    ```
-   python3 ~/.agent-toolkit/scripts/guidance_audit.py mark-reviewed "<doc>" "<heading>" --repo-root <repo-root> [--doc-set agent-toolkit]
+   copilot-work-python guidance_audit.py mark-reviewed "<doc>" "<heading>" --repo-root <repo-root> [--doc-set agent-toolkit]
    ```
    Same resolution as step 2: omit `--doc-set` when the repo has its own
    `guidance-audit.toml`, pass `--doc-set agent-toolkit` only when

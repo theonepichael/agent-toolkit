@@ -13,9 +13,9 @@ the two starter commands below.
 
 1. **Read state first when the answer depends on it**, with a read-only
    command:
-   - item state: `python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>`
-   - what is ready: `python3 ~/.agent-toolkit/scripts/work_tracker.py ready`
-   - setup trouble: `python3 ~/.agent-toolkit/scripts/setup_check.py` (never add
+   - item state: `copilot-work-python work_tracker.py show <slug|N>`
+   - what is ready: `copilot-work-python work_tracker.py ready`
+   - setup trouble: `copilot-work-python setup_check.py` (never add
      `--models` yourself: it calls review models and spends quota)
 
 2. **Start here — the two commands to learn.**
@@ -45,11 +45,11 @@ the two starter commands below.
    | --- | --- |
    | "refusing to write into the main checkout" | Do nothing: the agent moves to its worktree by itself. |
    | Item is claimed by another session | Wait, or tell the agent to take the item over. |
-   | No review model answers | Run `python3 ~/.agent-toolkit/scripts/setup_check.py --models`; fix or remove the named model pool variable in your shell environment (the variables are documented in the checkout's `docs/adversarial-review-config.md`). With no review tool installed, install one or work without reviews. |
+   | No review model answers | Run `copilot-work-python setup_check.py --models`; fix or remove the named model pool variable in your shell environment (the variables are documented in the checkout's `docs/adversarial-review-config.md`). With no review tool installed, install one or work without reviews. |
    | The agent stops and asks | Normal. Answer yes or no. It stops before commit and again before merge and push; nothing lands until you say yes. |
 
 5. **Which skill for X, and how skills connect.** In the checkout printed by
-   `python3 ~/.agent-toolkit/scripts/toolkit_checkout.py checkout` (`R`), read
+   `copilot-work-python toolkit_checkout.py checkout` (`R`), read
    `$R/INTERFACES.md`. Section 2 lists every skill and its harnesses: filter
    rows with `yes` for your harness and use this harness's command prefix.
    Section 6 is the generated table of which skills mention which others.

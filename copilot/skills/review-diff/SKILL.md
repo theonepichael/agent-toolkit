@@ -27,7 +27,7 @@ Run one cross-model review round. Use one `--run-id` for the whole loop
 (e.g. `review-diff-<branch>-<unix-time>`):
 
 ```bash
-python3 ~/.agent-toolkit/scripts/adversarial_review.py review --diff --dir <worktree> --run-id <run-id> --author-model "<own model id>"
+copilot-work-python adversarial_review.py review --diff --dir <worktree> --run-id <run-id> --author-model "<own model id>"
 ```
 
 Given a spec, add `--spec <spec path>`.
@@ -42,11 +42,11 @@ leading token is a *provider* rather than a family (`anthropic.claude-sonnet`
 resolves to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
 (`anthropic=claude`) before trusting the exclusion.
 On `--model auto` — and whenever your harness reports no concrete id —
-`~/.agent-toolkit/scripts/copilot_author_model.py` prints the model your
-session is actually routed to (the latest `session.usage_record` in your
-own session's `events.jsonl`, `data.usage.model`). Capture its stdout and
-pass that id; drop the flag only when it printed nothing and exited
-nonzero.
+the `copilot-work-python` launcher with `copilot_author_model.py`
+prints the model your session is actually routed to (the latest
+`session.usage_record` in your own session's `events.jsonl`,
+`data.usage.model`). Capture its stdout and pass that id; drop the
+flag only when it printed nothing and exited nonzero.
 
 The reviewer is the label it prints (`Adversarial review via <label>:`), which
 ends with the author family it used. Rounds sharing a run-id rotate across

@@ -44,6 +44,7 @@ Shared primitives to check before writing a helper: [`cli_common.py`](#agentscri
 | [`ci_status.py`](#agentscriptscistatuspy) | ci_status.py — is CI green on a branch, and if not, since when. |
 | [`cli_common.py`](#agentscriptsclicommonpy) | Shared CLI helpers used across agent-toolkit scripts. |
 | [`copilot_author_model.py`](#agentscriptscopilotauthormodelpy) | copilot_author_model.py — the model a Copilot CLI session is routed to. |
+| [`copilot_work_python.py`](#agentscriptscopilotworkpythonpy) | Run the fixed set of toolkit scripts used by Copilot skills. |
 | [`decision_registry.py`](#agentscriptsdecisionregistrypy) | decision_registry.py — promote settled grill decisions into the decision registry. |
 | [`dev_status.py`](#agentscriptsdevstatuspy) | dev_status.py — forwarder to work_tracker.py, removed once every machine is switched. |
 | [`failure_contract.py`](#agentscriptsfailurecontractpy) | Shared failure-state contract for agent-run scripts. |
@@ -491,6 +492,20 @@ copilot_author_model.py — the model a Copilot CLI session is routed to.
   - `session_events_file() -> Path` — This session's own event log, via herdr_queue_runner's resolver.
   - `last_routed_model(path: Path) -> str` — ``path``'s latest model id, or raise why it has none.
 - Tested by: `test/test_copilot_author_model.py`, `test/test_failure_contract.py`
+
+### `agent-scripts/copilot_work_python.py`
+
+Run the fixed set of toolkit scripts used by Copilot skills.
+
+- Installed at: `~/.agent-toolkit/scripts/copilot-work-python` (all harnesses)
+- Entrypoint: executable, `#!/usr/bin/env python3`
+- CLI (`argparse`): Run the fixed set of toolkit scripts used by Copilot skills.
+  - `--work-tracker-agent` — set WORK_TRACKER_AGENT=1 for work_tracker.py
+  - `script` (choices computed at runtime)
+- Filesystem constants:
+  - `SCRIPTS_DIR = Path(__file__).resolve().parent`
+- Depends on: `failure_contract.py`
+- Tested by: `test/test_copilot_work_python.py`
 
 ### `agent-scripts/decision_registry.py`
 
@@ -970,7 +985,7 @@ gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`
   - `--repo-root` — repository root (default: inferred from this script's path)
 - Explicit exit codes: `1`, `2`
 - Failure states: `interrupted`, `invalid-override`, `missing-template`, `stale`, `unclassified`, `usage`
-- Depends on: `cli_common.py`, `failure_contract.py`, `gen_skills_params.py`, `harness_spec.py`
+- Depends on: `cli_common.py`, `copilot_work_python.py`, `failure_contract.py`, `gen_skills_params.py`, `harness_spec.py`
 - Public classes:
   - `class SkillState(StrEnum)` — Classified failures from the skill generator.
 - Public functions:
@@ -980,6 +995,7 @@ gen_skills.py — regenerate the generated skill copies (every skill in `SKILLS`
   - `capability_tokens(harness: str) -> dict[str, str]` — Map the shared capability facts to the `{{TOKEN}}` names templates use.
   - `apply_placeholders(text: str, values: dict[str, str]) -> str` — Replace every `{{TOKEN}}` in ``text`` with its harness-specific value.
   - `render_body(template_text: str, values: dict[str, str]) -> str` — Render one harness's body: substitute placeholders, no reflow.
+  - `rewrite_copilot_script_calls(text: str) -> str` — Rewrite standard toolkit script invocations to ``copilot-work-python``.
   - `render_one(skill: str, harness: str, template_text: str, params: dict) -> str` — Render one (skill, harness) pair's complete file.
   - `render_all(repo_root: Path, skill_params: dict[str, dict[str, dict]]) -> dict[str, str]` — Render every (skill, harness) pair, keyed by its repo-relative output path.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
@@ -1360,7 +1376,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
     - `slug` (nargs: +)
   - `run-remove <run> <slug>` — remove items from a run
     - `slug` (nargs: +)
-- Environment: `COPILOT_AGENT_SESSION_ID`, `GIT_CONFIG_GLOBAL`, `GIT_DIR`, `GIT_WORK_TREE`, `XDG_CONFIG_HOME`
+- Environment: `COPILOT_AGENT_SESSION_ID`, `GIT_CONFIG_GLOBAL`, `GIT_DIR`, `GIT_WORK_TREE`, `PATH`, `XDG_CONFIG_HOME`
 - Filesystem constants:
   - `WORK_TRACKER = Path(__file__).parent / 'work_tracker.py'`
   - `AGY_CONFIG_DIR = Path.home() / '.gemini' / 'antigravity-cli'`
@@ -1382,6 +1398,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `worker_git_config_path() -> Path` — The worker git config, beside the empty ``GH_CONFIG_DIR``.
   - `reset_worker_gh_config_dir() -> None` — Recreate the worker ``GH_CONFIG_DIR`` empty and publish its git config.
   - `worker_env_pairs(slug: str, cwd: str) -> list[str]` — The env pairs that mark a worker tab for the guard's worker policy and strip its gh and push credentials (see ``worker_policy``).
+  - `copilot_worker_path() -> str` — Put the installed toolkit scripts first for Copilot worker commands.
   - `foreman_capture_file(slug: str) -> Path` — The worker's digest-capture file for a handoff launch.
   - `foreman_capture_env(slug: str) -> str` — The env pair that points a handoff worker at its capture file.
   - `launch_log_file() -> Path` — The launch ledger: one JSONL record per completed launch.

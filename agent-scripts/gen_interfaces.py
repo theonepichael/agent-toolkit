@@ -1817,6 +1817,10 @@ SHELL_PROMPT_TOKENS = frozenset({"$", "#", "&&", ";", "|", "|&"})
 INTERPRETER_PREFIXES = frozenset(
     {"python3", "python", "uv", "run", "bun", "node", "npm"}
 )
+LAUNCHER_PREFIX_OPTIONS = {
+    "copilot-work-python": frozenset({"--work-tracker-agent"}),
+    "copilot_work_python.py": frozenset({"--work-tracker-agent"}),
+}
 
 _CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 _FENCED_BLOCK_RE = re.compile(r"```[a-zA-Z0-9]*\n(.*?)```", re.DOTALL)
@@ -1861,6 +1865,29 @@ def code_regions(text: str) -> list[str]:
     return regions
 
 
+def _strip_shell_comment(line: str) -> str:
+    """Drop a trailing unquoted shell comment (``#`` at start or after whitespace)."""
+    quote: str | None = None
+    escaped = False
+    for index, char in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            escaped = True
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            continue
+        if char in ("'", '"'):
+            quote = char
+            continue
+        if char == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+    return line
+
+
 def tokenize_invocation_line(line: str) -> list[str]:
     """Shell-tokenize one line, after stripping argparse-usage brackets.
 
@@ -1869,7 +1896,7 @@ def tokenize_invocation_line(line: str) -> list[str]:
     flag-token recognition (the leading ``[`` makes ``[--date`` fail the
     "starts with a hyphen" check).
     """
-    line = line.replace("[", "").replace("]", "")
+    line = _strip_shell_comment(line).replace("[", "").replace("]", "")
     try:
         return shlex.split(line, posix=True)
     except ValueError:
@@ -1880,16 +1907,22 @@ def invocation_tokens(tokens: list[str], script_basename: str) -> list[str] | No
     """Return the token stream starting at ``script_basename``, or None.
 
     Strips known shell-prompt/separator tokens, interpreter/runner prefixes,
-    and ``NAME=VALUE`` environment assignments from the front, then requires
-    the script's basename as the next token — rejecting lines where the
-    script name is not effectively first (``cp work_tracker.py backup_dir``)
-    while still matching ``$ work_tracker.py show 5`` or
-    ``python3 ~/.agent-toolkit/scripts/work_tracker.py show 5``.
+    toolkit launcher prefixes and their options, and ``NAME=VALUE``
+    environment assignments from the front, then requires the script's
+    basename as the next token — rejecting lines where the script name is not
+    effectively first (``cp work_tracker.py backup_dir``).
     """
+    launcher_options: frozenset[str] = frozenset()
     for index, token in enumerate(tokens):
         if Path(token).name == script_basename:
             return tokens[index:]
         if token in SHELL_PROMPT_TOKENS or token in INTERPRETER_PREFIXES:
+            continue
+        token_launcher_options = LAUNCHER_PREFIX_OPTIONS.get(Path(token).name)
+        if token_launcher_options is not None:
+            launcher_options = token_launcher_options
+            continue
+        if token in launcher_options:
             continue
         if _ENV_ASSIGNMENT_RE.fullmatch(token):
             continue

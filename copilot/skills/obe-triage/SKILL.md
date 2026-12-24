@@ -8,7 +8,7 @@ allowed-tools: shell
 Find open backlog items overtaken by events (OBE) and close the ones the
 user confirms. An optional prefix from the invocation's arguments scopes the sweep.
 
-1. **Collect.** `python3 ~/.agent-toolkit/scripts/work_tracker.py list --raw` lists
+1. **Collect.** `copilot-work-python work_tracker.py list --raw` lists
    every item with its status. Candidates are the open items (in the prefix,
    if one was given); `show` each for `created`, `context`, `next_steps`, and
    `related_files`. In-progress and in-review items are never candidates.
@@ -47,7 +47,7 @@ user confirms. An optional prefix from the invocation's arguments scopes the swe
 6. **Apply leaves-first.** `unblock` the confirmed edges, then close the
    confirmed items so none closes while something still depends on it. Per
    item, write the reason to a scratch file and run
-   `WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py obe <slug> --reason-file <path> [--superseded-by <ref>]`.
+   `copilot-work-python --work-tracker-agent work_tracker.py obe <slug> --reason-file <path> [--superseded-by <ref>]`.
    For a bug symptom tied to a release or commit, cite both runs in the reason.
    Slugs only, never display numbers. A blocker whose dependent the user
    kept blocked stays open; say so. `reopen <slug>` undoes a wrong close.

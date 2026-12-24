@@ -477,18 +477,20 @@ allowed-tools: shell
         adversary_ref="the",
         # every harness but Pi shells out to the script itself,
         # 2026-08-30
-        io_entrypoint="`python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py`",
+        io_entrypoint="the `copilot-work-python` launcher",
         # every harness but Pi invokes the script through bash, so the
         # usage block stays a runnable command block, 2026-08-30
         usage_block="""\
 ```
-adversarial_review.py detect --mode grounded        # which backends can run a
+copilot-work-python adversarial_review.py detect --mode grounded
+                                                  # which backends can run a
                                                   # grounded review (JSON); plain
                                                   # `detect` reports the text-only
                                                   # contract, for --text-only runs
-adversarial_review.py probe [--backend NAME]        # one cheap call per pool model:
+copilot-work-python adversarial_review.py probe [--backend NAME]
+                                                  # one cheap call per pool model:
                                                   # per-model availability (JSON)
-adversarial_review.py review <plan-file-or-text> \\
+copilot-work-python adversarial_review.py review <plan-file-or-text> \\
     [--dir <path>] \\
     [--text-only] \\
     [--focus-file <path>] \\
@@ -499,23 +501,29 @@ adversarial_review.py review <plan-file-or-text> \\
                                                   # optionally scoped with
                                                   # plan-specific risk hints; the
                                                   # round cap counts per run-id
-adversarial_review.py bind-notes <artifact>         # stamp the critique notes with
+copilot-work-python adversarial_review.py bind-notes <artifact>
+                                                  # stamp the critique notes with
                                                   # the artifact's content hash
-adversarial_review.py check-notes <artifact>        # current, stale, unbound,
+copilot-work-python adversarial_review.py check-notes <artifact>
+                                                  # current, stale, unbound,
                                                   # missing or no-artifact
+copilot-work-python copilot_author_model.py       # resolve --model auto to a session model
+copilot-work-python grill.py show                # find the most recent plan_path
 ```\
 """,
         # the loop's per-round call, matching the bash usage block above,
         # 2026-08-30
         review_call="""\
-    critique = adversarial_review.py review <current_plan> \\
+    critique = copilot-work-python adversarial_review.py review <current_plan> \\
                    [--focus-file <focus-hints-path>] \\
                    --author-model "<own model id>" \\
                    --run-id <run_id>   # one call; rotates backends per run-id\
 """,
         # every harness but Pi still reaches grill.py through bash, so the
         # plan-path lookup stays a CLI invocation, 2026-08-30
-        grill_plan_lookup="`grill.py show`'s most recent session `plan_path`",
+        grill_plan_lookup=(
+            "the most recent session's `plan_path` from the `grill.py` command above"
+        ),
         # A Copilot session is never told its own model, so on --model auto the
         # "leave the flag out" branch was its only executable one; this copy
         # names the lookup instead, 2026-12-07
@@ -967,8 +975,15 @@ def substitutions(params: HarnessParams) -> dict[str, str]:
             "the `adversarial_review` tool's `bind-notes` action with `planFile` "
             "set to the saved plan path"
             if is_native_tool(params)
-            else "`python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py bind-notes "
-            "<plan path>`"
+            else (
+                "the `bind-notes` command above with the saved plan path"
+                if (
+                    f"`{harness_spec.COPILOT_SCRIPT_PREFIX.strip()}`"
+                    in params.io_entrypoint
+                )
+                else "`python3 {{TOOLKIT_SCRIPTS}}/adversarial_review.py bind-notes "
+                "<plan path>`"
+            )
         ),
         # Same io_entrypoint split: Pi scopes a probe with the native tool's
         # `backend` parameter, not the script's `--backend` flag.

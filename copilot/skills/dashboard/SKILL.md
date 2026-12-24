@@ -8,7 +8,7 @@ allowed-tools: shell
 If invoked with `recap` (e.g. `/dashboard recap`), run the recap command instead, display stdout verbatim, and stop:
 
 ```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py recap
+copilot-work-python work_tracker.py recap
 ```
 
 (pass `--refresh` if requested).
@@ -16,7 +16,7 @@ python3 ~/.agent-toolkit/scripts/work_tracker.py recap
 Otherwise, run:
 
 ```bash
-WORK_TRACKER_AGENT=1 python3 ~/.agent-toolkit/scripts/work_tracker.py render
+copilot-work-python --work-tracker-agent work_tracker.py render
 ```
 
 Display stdout verbatim — do not narrate, do not reformat. `WORK_TRACKER_AGENT=1` suppresses the agent-only `item-map:` line at the source, so stdout is just the dashboard; there's nothing to filter.

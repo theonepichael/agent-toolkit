@@ -68,6 +68,7 @@ FROZEN_SCRIPT_DESTS = frozenset(
         "quota_status.py",
         "backlog_claim_lookup.py",
         "copilot_author_model.py",
+        "copilot-work-python",
         "foreman_authority.py",
         "foreman_queue.py",
         "foreman_land.py",
@@ -154,7 +155,7 @@ def test_links_toml_srcs_live_in_agent_scripts() -> None:
         if isinstance(entry.get("src"), str)
         and str(entry.get("dest", "")).startswith(f"{MANAGED_DIR_DEST}/")
     ]
-    assert len(script_links) == 68, f"expected 68 script links, got {len(script_links)}"
+    assert len(script_links) == 69, f"expected 69 script links, got {len(script_links)}"
     bad = [
         entry["src"]
         for entry in script_links

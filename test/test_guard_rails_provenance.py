@@ -601,6 +601,24 @@ def test_worker_egress_hard_deny(
     assert interactive.decision == "allow", interactive.reason
 
 
+def test_worker_egress_wrapper_hard_deny(
+    main_checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _egress_marker(main_checkout, ["reports/*.png"])
+    (main_checkout / "reports").mkdir()
+    declared = main_checkout / "reports/a.png"
+    declared.write_bytes(b"x")
+    verdict = _worker_egress_bash(
+        monkeypatch,
+        main_checkout,
+        f"copilot-work-python adversarial_review.py review --image {declared}",
+    )
+    assert verdict.decision == "deny" and verdict.rule == "worker-no-egress", (
+        verdict.rule,
+        verdict.reason,
+    )
+
+
 def test_worker_egress_resolved_path_and_relative_cd(
     main_checkout: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -176,6 +176,10 @@ src = "agent-scripts/copilot_author_model.py"
 dest = "~/.agent-toolkit/scripts/copilot_author_model.py"
 
 [[link]]
+src = "agent-scripts/copilot_work_python.py"
+dest = "~/.agent-toolkit/scripts/copilot-work-python"
+
+[[link]]
 src = "agent-scripts/work_tracker.py"
 dest = "~/.agent-toolkit/scripts/work_tracker.py"
 

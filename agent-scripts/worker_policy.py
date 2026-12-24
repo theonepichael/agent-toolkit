@@ -266,24 +266,39 @@ def _prefix_unresolved(prefix: list[str]) -> bool:
     )
 
 
+_LAUNCHER_NAMES = ("copilot-work-python", "copilot_work_python.py")
+
+
 def _script_argv(argv: list[str]) -> list[str]:
     """The argv as the named program sees it: ``python3 -u x.py a`` and
-    ``uv run python x.py a`` both give ``[x.py, a]``; anything else is returned
-    as it is."""
+    ``uv run python x.py a`` both give ``[x.py, a]``. The Copilot toolkit
+    launcher likewise exposes its selected script and arguments."""
     head = os.path.basename(argv[0]) if argv else ""
     if head == "uv" and len(argv) > 1 and argv[1] == "run":
         rest = argv[2:]
         while rest and rest[0].startswith("-"):
             rest = rest[1:]
         return _script_argv(rest) if rest else []
+    target = argv
+    via_module = False
     if re.fullmatch(r"python[0-9.]*", head):
         rest = argv[1:]
         while rest and rest[0].startswith("-") and rest[0] not in ("-m", "-c"):
             rest = rest[1:]
         if rest and rest[0] == "-m":
-            return rest[1:]
+            via_module = True
+            target = rest[1:]
+        else:
+            target = rest
+    if not target:
+        return []
+    name = os.path.basename(target[0])
+    if name in _LAUNCHER_NAMES or (via_module and name == "copilot_work_python"):
+        rest = target[1:]
+        if rest and rest[0] == "--work-tracker-agent":
+            rest = rest[1:]
         return rest
-    return argv
+    return target
 
 
 def _first_positional(args: list[str]) -> str | None:

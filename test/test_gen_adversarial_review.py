@@ -175,6 +175,44 @@ class EndToEndTests(unittest.TestCase):
                 continue
             self.assertNotIn("copilot_author_model.py", text, other)
 
+    def test_copilot_author_model_command_is_unwrapped_and_reflow_safe(self) -> None:
+        rendered = gso.render_all(REPO_ROOT)
+        copilot = rendered["copilot/skills/adversarial-review/SKILL.md"]
+        self.assertIn(
+            " ".join(("copilot-work-python", "copilot_author_model.py")),
+            copilot,
+        )
+        self.assertIn("`copilot-work-python`", copilot)
+        self.assertIn("launcher with `copilot_author_model.py`", copilot)
+        self.assertNotIn("— The", copilot)
+        direct_author_model = " ".join(
+            ("python3", "~/.agent-toolkit/scripts/" + "copilot_author_model.py")
+        )
+        self.assertNotIn(direct_author_model, copilot)
+
+    def test_copilot_bind_notes_uses_allowlisted_wrapper(self) -> None:
+        rendered = gso.render_all(REPO_ROOT)
+        copilot = rendered["copilot/skills/adversarial-review/SKILL.md"]
+        params = gso.HARNESS_TABLE["copilot/skills/adversarial-review/SKILL.md"]
+        self.assertIn(
+            " ".join(
+                ("copilot-work-python", "adversarial_review.py", "bind-notes")
+            ),
+            copilot,
+        )
+        self.assertIn(
+            "the `bind-notes` command above",
+            gso.substitutions(params)["BIND_NOTES_CALL"],
+        )
+        direct_bind_notes = " ".join(
+            (
+                "python3",
+                "~/.agent-toolkit/scripts/" + "adversarial_review.py",
+                "bind-notes",
+            )
+        )
+        self.assertNotIn(direct_bind_notes, copilot)
+
 
 
 class PiProbeWordingTests(unittest.TestCase):

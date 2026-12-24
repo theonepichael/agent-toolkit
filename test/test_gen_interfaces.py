@@ -1589,6 +1589,32 @@ class DocDriftTests(unittest.TestCase):
             )
         )
 
+    def test_copilot_wrapper_and_worker_mode_invocations_are_matched(self) -> None:
+        self.assertEqual(
+            gi.invocation_tokens(
+                [
+                    "copilot-work-python",
+                    "--work-tracker-agent",
+                    "work_tracker.py",
+                    "show",
+                ],
+                "work_tracker.py",
+            ),
+            ["work_tracker.py", "show"],
+        )
+        self.assertEqual(
+            gi.invocation_tokens(
+                [
+                    "python3",
+                    "~/.agent-toolkit/scripts/copilot-work-python",
+                    "work_tracker.py",
+                    "show",
+                ],
+                "work_tracker.py",
+            ),
+            ["work_tracker.py", "show"],
+        )
+
     def test_non_invocation_shell_command_is_not_matched(self) -> None:
         self.assertIsNone(
             gi.invocation_tokens(["cp", "work_tracker.py", "backup_dir"], "work_tracker.py")
@@ -1600,6 +1626,20 @@ class DocDriftTests(unittest.TestCase):
     def test_bracket_wrapped_flag_is_tokenized_as_a_real_flag(self) -> None:
         tokens = gi.tokenize_invocation_line("standup.py fetch [--date YYYY-MM-DD]")
         self.assertEqual(tokens, ["standup.py", "fetch", "--date", "YYYY-MM-DD"])
+
+    def test_shell_comment_is_not_validated_as_script_arguments(self) -> None:
+        tokens = gi.tokenize_invocation_line(
+            "copilot-work-python copilot_author_model.py "
+            "# resolve --model auto to a session model"
+        )
+        self.assertEqual(
+            tokens,
+            ["copilot-work-python", "copilot_author_model.py"],
+        )
+        self.assertEqual(
+            gi.tokenize_invocation_line("work_tracker.py show atk-x#1 --bogus"),
+            ["work_tracker.py", "show", "atk-x#1", "--bogus"],
+        )
 
     def test_coverage_section_is_sorted_regardless_of_input_order(self) -> None:
         # Insertion order is deliberately the reverse of sorted order, both at

@@ -58,6 +58,7 @@ from enum import StrEnum
 from pathlib import Path
 
 import cli_common
+import copilot_work_python
 import failure_contract
 import harness_spec
 
@@ -294,12 +295,41 @@ def render_body(template_text: str, values: dict[str, str]) -> str:
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+_COPILOT_SCRIPT_CALL_RE = re.compile(
+    r"(?P<agent>WORK_TRACKER_AGENT=1 )?"
+    r"python3 \{\{TOOLKIT_SCRIPTS\}\}/(?P<script>[A-Za-z0-9_-]+\.py)"
+    r"(?P<subcommand> [A-Za-z0-9_-]+)?\b"
+)
+
+
+def rewrite_copilot_script_calls(text: str) -> str:
+    """Rewrite standard toolkit script invocations to ``copilot-work-python``."""
+
+    def replace(match: re.Match[str]) -> str:
+        script = match.group("script")
+        subcommand_token = match.group("subcommand") or ""
+        subcommand = subcommand_token.strip()
+        if (script, subcommand) in copilot_work_python.REFUSED_SUBCOMMANDS:
+            return match.group(0)
+        if match.group("agent"):
+            if script != "work_tracker.py":
+                raise ValueError(
+                    f"WORK_TRACKER_AGENT=1 is only supported with work_tracker.py, got {script}"
+                )
+            return f"{harness_spec.COPILOT_WORK_TRACKER_AGENT_PREFIX}{script}{subcommand_token}"
+        return f"{harness_spec.COPILOT_SCRIPT_PREFIX}{script}{subcommand_token}"
+
+    return _COPILOT_SCRIPT_CALL_RE.sub(replace, text)
+
+
 def render_one(skill: str, harness: str, template_text: str, params: dict) -> str:
     """Render one (skill, harness) pair's complete file."""
     values = {**capability_tokens(harness), **params}
     frontmatter = values.pop("FRONTMATTER")
     body = render_body(template_text, values)
     text = f"{frontmatter}\n{do_not_edit_marker(skill, harness)}\n\n{body}"
+    if harness == "copilot":
+        text = rewrite_copilot_script_calls(text)
     return harness_spec.apply_toolkit_path_tokens(text)
 
 

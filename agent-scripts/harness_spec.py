@@ -33,6 +33,9 @@ TOOLKIT_PATH_TOKENS: dict[str, str] = {
     "TOOLKIT_DOCS": f"{TOOLKIT_DISPLAY_ROOT}/docs",
 }
 
+COPILOT_SCRIPT_PREFIX = "copilot-work-python "
+COPILOT_WORK_TRACKER_AGENT_PREFIX = "copilot-work-python --work-tracker-agent "
+
 # What a Copilot copy of review-diff / adversarial-review says where the shared
 # wording would leave `--author-model` unfilled. It lives here, beside the other
 # generated-text constants, because both generators emit it (`gen_skills.py`
@@ -43,16 +46,16 @@ TOOLKIT_PATH_TOKENS: dict[str, str] = {
 # put the note on its own line; `gen_adversarial_review.py` reflows each
 # paragraph, collapsing that newline into a space. Lines are hand-wrapped to
 # the 79-column house width for the no-reflow caller — do not reflow this
-# value, and keep every inline code span free of spaces so that reflow can
-# never split one across a line (gen_interfaces.py reads a doc's script
-# references out of whole-line code spans).
+# value, and keep each script reference in its own space-free code span so
+# reflow cannot split a command reference across lines. gen_interfaces.py reads
+# script references from whole-line code spans.
 COPILOT_AUTHOR_MODEL_AUTO_NOTE = (
     "\nOn `--model auto` — and whenever your harness reports no concrete id —"
-    "\n`{{TOOLKIT_SCRIPTS}}/copilot_author_model.py` prints the model your"
-    "\nsession is actually routed to (the latest `session.usage_record` in your"
-    "\nown session's `events.jsonl`, `data.usage.model`). Capture its stdout and"
-    "\npass that id; drop the flag only when it printed nothing and exited"
-    "\nnonzero."
+    "\nthe `copilot-work-python` launcher with `copilot_author_model.py`"
+    "\nprints the model your session is actually routed to (the latest"
+    "\n`session.usage_record` in your own session's `events.jsonl`,"
+    "\n`data.usage.model`). Capture its stdout and pass that id; drop the"
+    "\nflag only when it printed nothing and exited nonzero."
 )
 """The `{{AUTHOR_MODEL_AUTO_NOTE}}` value: Copilot's note, "" for the rest."""
 

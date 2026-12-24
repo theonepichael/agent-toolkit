@@ -412,10 +412,18 @@ def test_claude_script_links_use_correct_dest(links):
     """A typo'd dest is as broken as a missing entry -- the src still
     exists so test_links_table_parses_and_sources_exist won't catch it, but
     ~/.agent-toolkit/scripts/<name> never gets the right symlink."""
+    dest_overrides = {
+        "agent-scripts/copilot_work_python.py": (
+            "~/.agent-toolkit/scripts/copilot-work-python"
+        ),
+    }
     for spec in links:
         if spec.src.startswith("agent-scripts/") and spec.src.endswith(".py"):
             name = Path(spec.src).name
-            assert spec.dest == f"~/.agent-toolkit/scripts/{name}", spec.src
+            expected = dest_overrides.get(
+                spec.src, f"~/.agent-toolkit/scripts/{name}"
+            )
+            assert spec.dest == expected, spec.src
 
 
 def test_no_links_target_legacy_claude_dirs(links):

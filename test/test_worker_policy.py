@@ -376,6 +376,27 @@ class HardDenyTests(GuardCase):
                         self.decide(harness, "bash", command, worker=False), "allow"
                     )
 
+    def test_copilot_wrapper_does_not_skip_worker_hard_denies(self) -> None:
+        for command in (
+            "copilot-work-python work_tracker.py approve atk-x",
+            "copilot-work-python --work-tracker-agent work_tracker.py approve atk-x",
+            "python3 ~/.agent-toolkit/scripts/copilot-work-python "
+            "--work-tracker-agent work_tracker.py approve atk-x",
+            "python3 -m copilot_work_python work_tracker.py approve atk-x",
+            "python3 -m copilot_work_python --work-tracker-agent "
+            "work_tracker.py approve atk-x",
+            "copilot-work-python work_tracker.py run atk-x -- git push",
+            "copilot-work-python herdr_queue_runner.py watch --run r",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decide("copilot", "bash", command), "deny")
+        self.assertEqual(
+            self.decide(
+                "copilot", "bash", "copilot-work-python adversarial_review.py --help"
+            ),
+            "allow",
+        )
+
     def test_ordinary_commands_stay_allowed_for_a_worker(self) -> None:
         # Positive control: the same session is a marked worker.
         self.assertEqual(self.decide("copilot", "bash", "git push"), "deny")

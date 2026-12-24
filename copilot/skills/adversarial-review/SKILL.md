@@ -8,52 +8,54 @@ allowed-tools: shell
 edit the body template for shared wording or the per-harness parameter table
 for harness-specific wording, then regenerate -->
 
-All backend I/O goes through `python3
-~/.agent-toolkit/scripts/adversarial_review.py` — never shell out to
-`codex`/`agy`/`opencode`/`pi`/`copilot` directly. Three operations: `detect`
-reports each backend's presence AND whether it currently meets the isolation
-contract (with the reason when it does not), `review` returns one critique, and
-`probe` runs one trivial, cheap, text-only request per model in the selected
-backend's pool (or its single override / default model) and reports per-model
-availability as JSON — each probed entry also carries the installed CLI's own
-version (`cli_version`), so an outdated binary that fails every request is not
-mistaken for a model outage — use it to check the pools' health (and their
-family overlap, warned on stderr) before a multi-round loop, and remember it
-calls the real models once each, so pass `--backend` deliberately. It is
-single-round: one call, one critique. The multi-round loop and plan revision
-are your job, not the script's. By default, reviews are grounded in the target
-codebase (`--dir` or current working directory) with read-only tools enabled;
-use `--text-only` to opt out. A fourth subcommand, `panel`, runs a multi-model
-panel discussion — one brief to N panelists in parallel (round 1), where a
-panelist is a (backend, model) slot rather than a backend, so omitting the
-backend list gives one panelist per distinct model family over the eligible
-backends' pools — a machine with only one backend installed but several
-families in its pool runs a real panel instead of stopping at "needs 2 distinct
-backends" — while `--backends` seats one panelist per named backend, exactly as
-before. Then one anonymised cross-round in which the panelists other than the
-synthesizer cross-examine one another's round-1 positions and, once that round
-has finished, a designated panelist synthesizes an agreed/disputed/open summary
-from those round-1 positions plus whatever replies arrived, every reply
-appended to a transcript file as it lands. Exclusion uses `--author-model` (as
-for `review`), which drops the author's own model family from the roster either
-way, and fewer than 2 distinct families is an error naming the families found.
-Before round 1 it checks each panelist's own model against that backend's own
-catalogue (a stale id is reported up front as that panelist's round-1 failure,
-a backend that publishes no catalogue is reported as unverifiable rather than
-assumed good, and a listing this tool cannot read — a changed vendor format,
-say — is reported as a failure instead of passing for "no catalogue"), and it
-inlines files the brief cites under the grill data root, since backend
-sandboxes cannot read them (CLI-only: the native tool has no `panel` action) —
-a separate workflow from this single-round critique loop.
+All backend I/O goes through the `copilot-work-python` launcher — never shell
+out to `codex`/`agy`/`opencode`/`pi`/`copilot` directly. Three operations:
+`detect` reports each backend's presence AND whether it currently meets the
+isolation contract (with the reason when it does not), `review` returns one
+critique, and `probe` runs one trivial, cheap, text-only request per model in
+the selected backend's pool (or its single override / default model) and
+reports per-model availability as JSON — each probed entry also carries the
+installed CLI's own version (`cli_version`), so an outdated binary that fails
+every request is not mistaken for a model outage — use it to check the pools'
+health (and their family overlap, warned on stderr) before a multi-round loop,
+and remember it calls the real models once each, so pass `--backend`
+deliberately. It is single-round: one call, one critique. The multi-round loop
+and plan revision are your job, not the script's. By default, reviews are
+grounded in the target codebase (`--dir` or current working directory) with
+read-only tools enabled; use `--text-only` to opt out. A fourth subcommand,
+`panel`, runs a multi-model panel discussion — one brief to N panelists in
+parallel (round 1), where a panelist is a (backend, model) slot rather than a
+backend, so omitting the backend list gives one panelist per distinct model
+family over the eligible backends' pools — a machine with only one backend
+installed but several families in its pool runs a real panel instead of
+stopping at "needs 2 distinct backends" — while `--backends` seats one panelist
+per named backend, exactly as before. Then one anonymised cross-round in which
+the panelists other than the synthesizer cross-examine one another's round-1
+positions and, once that round has finished, a designated panelist synthesizes
+an agreed/disputed/open summary from those round-1 positions plus whatever
+replies arrived, every reply appended to a transcript file as it lands.
+Exclusion uses `--author-model` (as for `review`), which drops the author's own
+model family from the roster either way, and fewer than 2 distinct families is
+an error naming the families found. Before round 1 it checks each panelist's
+own model against that backend's own catalogue (a stale id is reported up front
+as that panelist's round-1 failure, a backend that publishes no catalogue is
+reported as unverifiable rather than assumed good, and a listing this tool
+cannot read — a changed vendor format, say — is reported as a failure instead
+of passing for "no catalogue"), and it inlines files the brief cites under the
+grill data root, since backend sandboxes cannot read them (CLI-only: the native
+tool has no `panel` action) — a separate workflow from this single-round
+critique loop.
 
 ```
-adversarial_review.py detect --mode grounded        # which backends can run a
+copilot-work-python adversarial_review.py detect --mode grounded
+                                                  # which backends can run a
                                                   # grounded review (JSON); plain
                                                   # `detect` reports the text-only
                                                   # contract, for --text-only runs
-adversarial_review.py probe [--backend NAME]        # one cheap call per pool model:
+copilot-work-python adversarial_review.py probe [--backend NAME]
+                                                  # one cheap call per pool model:
                                                   # per-model availability (JSON)
-adversarial_review.py review <plan-file-or-text> \
+copilot-work-python adversarial_review.py review <plan-file-or-text> \
     [--dir <path>] \
     [--text-only] \
     [--focus-file <path>] \
@@ -64,10 +66,14 @@ adversarial_review.py review <plan-file-or-text> \
                                                   # optionally scoped with
                                                   # plan-specific risk hints; the
                                                   # round cap counts per run-id
-adversarial_review.py bind-notes <artifact>         # stamp the critique notes with
+copilot-work-python adversarial_review.py bind-notes <artifact>
+                                                  # stamp the critique notes with
                                                   # the artifact's content hash
-adversarial_review.py check-notes <artifact>        # current, stale, unbound,
+copilot-work-python adversarial_review.py check-notes <artifact>
+                                                  # current, stale, unbound,
                                                   # missing or no-artifact
+copilot-work-python copilot_author_model.py       # resolve --model auto to a session model
+copilot-work-python grill.py show                # find the most recent plan_path
 ```
 
 Rounds rotate across backends and their model pools on their own. Every
@@ -97,22 +103,22 @@ one of your own family never rotates in. Exclusion is priority-order only: with
 the header still prints your family. Fill `<own model id>` with the id your
 harness reports, in quotes: ids carry spaces and parentheses. Cannot name it?
 Leave the flag out and record `author family unknown` in the reviewer line. On
-`--model auto` — and whenever your harness reports no concrete id —
-`~/.agent-toolkit/scripts/copilot_author_model.py` prints the model your
-session is actually routed to (the latest `session.usage_record` in your own
-session's `events.jsonl`, `data.usage.model`). Capture its stdout and pass that
-id; drop the flag only when it printed nothing and exited nonzero. If your id's
-leading token is a *provider* rather than a family (`anthropic.claude-sonnet`
-resolves to `anthropic`), ask for an `ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry
-(`anthropic=claude`) before trusting the exclusion. A preferred backend that
-fails is skipped forward to the next candidate, the script prints a one-line
-stderr notice (suppressed by `--quiet`) naming what it passed over and why, and
-that backend sorts last for the rest of the run (only a real dispatch failure
-demotes; a payload-size rule-out or a not-installed entry is just skipped); a
-backend inside a log-derived account quota cooldown is filtered before
-dispatch, is recorded once as an `outcome="skipped"` quota-cooldown decision,
-and is tried again after expiry. Read the `Adversarial review via ...` header
-to see who answered.
+`--model auto` — and whenever your harness reports no concrete id — the
+`copilot-work-python` launcher with `copilot_author_model.py` prints the model
+your session is actually routed to (the latest `session.usage_record` in your
+own session's `events.jsonl`, `data.usage.model`). Capture its stdout and pass
+that id; drop the flag only when it printed nothing and exited nonzero. If your
+id's leading token is a *provider* rather than a family
+(`anthropic.claude-sonnet` resolves to `anthropic`), ask for an
+`ADVERSARIAL_REVIEW_FAMILY_ALIASES` entry (`anthropic=claude`) before trusting
+the exclusion. A preferred backend that fails is skipped forward to the next
+candidate, the script prints a one-line stderr notice (suppressed by `--quiet`)
+naming what it passed over and why, and that backend sorts last for the rest of
+the run (only a real dispatch failure demotes; a payload-size rule-out or a
+not-installed entry is just skipped); a backend inside a log-derived account
+quota cooldown is filtered before dispatch, is recorded once as an
+`outcome="skipped"` quota-cooldown decision, and is tried again after expiry.
+Read the `Adversarial review via ...` header to see who answered.
 
 Inside one backend, the model comes from a per-machine pool
 (`ADVERSARIAL_REVIEW_CODEX_MODEL_POOL` / `_AGY_MODEL_POOL` / `_PI_MODEL_POOL` /
@@ -174,9 +180,10 @@ opencode `--file`) is encoded in `llm_backends.BACKEND_IMAGE_INPUT`.
 ## Resolving the target plan
 
 If the user named a specific file path or pasted plan text, treat that as the
-target. Otherwise infer it: prefer `grill.py show`'s most recent session
-`plan_path` if one exists, otherwise the plan or proposal visible in the
-current conversation. If neither exists, ask the user what to review.
+target. Otherwise infer it: prefer the most recent session's `plan_path` from
+the `grill.py` command above if one exists, otherwise the plan or proposal
+visible in the current conversation. If neither exists, ask the user what to
+review.
 
 Whenever the resolved plan has no backing file yet — pasted text, or the
 "visible in the current conversation" fallback — write it to
@@ -237,7 +244,7 @@ prior_critique = None
 loop:
     focus_hints = derive 2-3 plan-specific risk bullets from current_plan
                   (see above), or skip if nothing specific stands out
-    critique = adversarial_review.py review <current_plan> \
+    critique = copilot-work-python adversarial_review.py review <current_plan> \
                    [--focus-file <focus-hints-path>] \
                    --author-model "<own model id>" \
                    --run-id <run_id>   # one call; rotates backends per run-id
@@ -317,13 +324,13 @@ earlier notes file for this plan — so it doesn't need the same overwrite
 confirmation.
 
 Once the final plan and the critique-notes file are both saved, bind them with
-`bind-notes`: run `python3 ~/.agent-toolkit/scripts/adversarial_review.py
-bind-notes <plan path>`. It stamps the plan's content hash as the notes file's
-first line, and a later resume (backlog-item step 1, via `check-notes`) trusts
-the critique only while that hash still matches the plan on disk — any later
-edit to the plan means another critique. If the user declined overwriting the
-plan file, do not bind: the notes describe a revision that is not on disk, and
-leaving them unbound is what makes a resume re-critique.
+`bind-notes`: run the `bind-notes` command above with the saved plan path. It
+stamps the plan's content hash as the notes file's first line, and a later
+resume (backlog-item step 1, via `check-notes`) trusts the critique only while
+that hash still matches the plan on disk — any later edit to the plan means
+another critique. If the user declined overwriting the plan file, do not bind:
+the notes describe a revision that is not on disk, and leaving them unbound is
+what makes a resume re-critique.
 
 ## On cap-out without convergence
 

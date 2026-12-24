@@ -12,11 +12,11 @@ review's job, not this one. the invocation's arguments may name a past session o
 look for; none means this session.
 
 1. **Read the session.** This session is already in context. For a past one,
-   find its id with `python3 ~/.agent-toolkit/scripts/analyze_sessions.py prompts`
+   find its id with `copilot-work-python analyze_sessions.py prompts`
    (narrowed with `--since`, `--harness`, or `--cwd`, which agy sessions do
    not record), then read the whole session, not just the matching lines,
    keeping the same `--harness`:
-   `python3 ~/.agent-toolkit/scripts/analyze_sessions.py search "." --regex --session <id> --harness <harness>`.
+   `copilot-work-python analyze_sessions.py search "." --regex --session <id> --harness <harness>`.
    That shows user and assistant messages, not tool calls, and Copilot keeps
    only a per-turn digest: say so in the report wherever a finding would turn
    on what you could not see.

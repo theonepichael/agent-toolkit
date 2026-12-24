@@ -94,9 +94,11 @@ not the rules themselves; the mechanics stay in the directory file.
 - **`pi/`** — a new extension is invisible until `links.toml` names it, and
   it has its own TypeScript toolchain (as does `opencode/`). See
   `pi/AGENTS.md`.
-- **`copilot/`** — `copilot/skills/` is generated output, and `aliases.zsh`
-  keeps a broad `shell(python3:*)` grant because Copilot rules cannot match a
-  per-script prefix. See `copilot/AGENTS.md`.
+- **`copilot/`** — `copilot/skills/` is generated output. `copilot-work`
+  grants the bounded `copilot-work-python` launcher (excluding
+  `work_tracker.py run`, `work_tracker.py worktree`, `foreman_land.py land`,
+  and `foreman_land.py mutants`) instead of arbitrary `python3`; see
+  `copilot/AGENTS.md`.
 - **`opencode/`** — `opencode/skills/` is generated output, and
   `opencode.jsonc`'s `permission.bash` is generated from
   `agent-scripts/permission_matrix.py` (with Claude's and Pi's permission

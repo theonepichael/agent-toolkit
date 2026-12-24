@@ -69,9 +69,13 @@ the locally-installed CLI surface, except where noted.
   | `["shell(python3:*)", "shell(git:*)"]` | runs | prompt | runs | runs |
   | `shell(python3 <script>:*)` | prompt | prompt | prompt | prompt |
 
-  So a grant can name a command but not one script. A grant outlasts the
-  skill's own turn (§8's assisted-mode probe). In headless `-p` runs no grant
-  took effect, not even `shell`, for a project or a personal skill: use
+  So a grant can name a command but not one script. For a user-typed
+  `/<name>` skill, the grant outlasted the skill's own turn (§8's
+  assisted-mode probe). By contrast, in a 2026-12-24 CLI 1.0.128 session,
+  agent-invoked `backlog-item` and `spec` (`skill.invoked`,
+  `trigger: agent-invoked`, `allowedTools: ['shell']`) still raised
+  `permission.requested` on later shell commands. In headless `-p` runs no
+  grant took effect, not even `shell`, for a project or a personal skill: use
   `--allow-tool` there.
 
 - **Skill invocation model: BOTH model-decision-activated AND user-typed.**
@@ -526,9 +530,10 @@ A foreman pane started as a bare `copilot` stalled on 18 permission prompts in
 the 2026-12-17 drill (its `events.jsonl`): 17 were path prompts
 (`promptRequest.kind: "path"`) for `~/.agent-toolkit/data/…`, the checkout's
 templates and `~/.agent-toolkit/scripts/*` (the grant records the resolved
-checkout path), and one was a write prompt. None were tool prompts: every
-Copilot skill's `allowed-tools: shell` grants the whole shell tool once the
-skill loads. The worker had none (`--allow-all-tools --allow-all-paths`).
+checkout path), and one was a write prompt. None were tool prompts: a
+user-typed `/foreman` skill's `allowed-tools: shell` grants the whole shell
+tool once loaded (agent-invoked skills behaved differently; see §1). The
+worker had none (`--allow-all-tools --allow-all-paths`).
 
 Operator decision: `copilot-foreman [repo ...] [-- copilot-args]`
 (`copilot/aliases.zsh`, zsh only) is `copilot-work` plus an `--add-dir` for
@@ -583,7 +588,7 @@ rewrites). Subcommand matching rests on `copilot help permissions` (1.0.128),
 not this probe: `git log` is read-only and that help says read-only commands
 run without asking, so this event does not prove a `shell(git log:*)` match.
 Per-script `python3 <path>` patterns stay unsupported; broad `shell(python3:*)`
-stays.
+stayed until replaced by `copilot-work-python` on 2026-12-24 (see below).
 
 Interactive drill (2026-12-17, CLI 1.0.128): a pane started with
 `copilot-foreman <scratch repo>` ran step 2, one send-back and the landing
@@ -628,10 +633,11 @@ repository with a local remote.
 
 - **The judge sees only requests that would otherwise prompt.** Read-only
   commands and anything an allow rule covers skip it.
-- **A loaded skill therefore hides the shell from it.** After `/dashboard`
-  (`allowed-tools: shell`), the same type check ran in manual mode with no
-  permission request, and the same `chmod -R 777` ran in assisted mode
-  unjudged. A path outside the roots was still judged.
+- **A user-typed `/<name>` skill therefore hides the shell from it.** After
+  typing `/dashboard` (`allowed-tools: shell`), the same type check ran in
+  manual mode with no permission request, and the same `chmod -R 777` ran in
+  assisted mode unjudged. A path outside the roots was still judged.
+  Agent-invoked skills did not show this (see §1, 2026-12-24 note).
 - **RTK's hook can approve before either.** `rtk hook copilot` returned
   `permissionDecision: "allow"` for commands Claude Code's own `settings.json`
   allows (`uv run pytest`, `ls`), and dropped it when run without those
@@ -644,6 +650,43 @@ So `copilot-foreman` stays as it is: once the foreman skill loads, repository
 suites and evidence commands do not prompt, and assisted mode would only
 auto-approve outside paths, URLs and repository edits. Not tested: whether an
 organization policy blocks the mode, and edits to repository files.
+
+### Bounded Python launcher probe (2026-12-24, CLI 1.0.128)
+
+The existing per-script Python rule remains unsupported: the 12-21 probe
+showed `shell(python3 <script>:*)` still prompting for
+`python3 <script> --help`. A disposable executable named
+`copilot-work-python-probe`, found through PATH, ran under
+`shell(copilot-work-python-probe:*)`; a following `python3 -c` request was
+denied in the same headless run. Invoking that executable by absolute path
+was also denied because the command identifier was the path, not its basename.
+Therefore `copilot-work` prepends `~/.agent-toolkit/scripts` to PATH and
+grants the wrapper by its bare command name; `shell/agent-tools.zsh` also adds
+that directory to PATH so plain `copilot` sessions find the launcher.
+
+`agent-scripts/copilot_work_python.py` dispatches only the 18 toolkit scripts
+used by Copilot skills (including `setup_check.py` and `toolkit_checkout.py`
+for `/toolkit-help`), passes arguments through to the selected script, and
+refuses `work_tracker.py run`, `work_tracker.py worktree`,
+`foreman_land.py land`, and `foreman_land.py mutants` (which execute
+caller-supplied commands or code, or repository bootstrap scripts).
+Unknown names and paths resolving outside the script directory fail before a
+child process starts. In the 2026-12-21 probe, user-typed `/<name>` skills
+declaring `allowed-tools: shell` disabled shell prompts for later turns; in a
+2026-12-24 CLI 1.0.128 session, agent-invoked `backlog-item` and `spec`
+(`skill.invoked`, `trigger: agent-invoked`, `allowedTools: ['shell']`) still
+raised `permission.requested` on later shell commands.
+
+Live probes on this branch's launcher (2026-12-24, CLI 1.0.128, temp symlink
+on `PATH` with the alias's exact flags from outside the repo): ran
+`copilot-work-python work_tracker.py --help` with no permission event, denied
+`python3 -c "print(123)"`, and refused `copilot-work-python work_tracker.py --
+run atk-nonexistent -- echo PWN` (exit `2`); in a second run, refused
+`foreman_land.py -- land` and `gen_skills.py --check` (exit `2`), ran
+`--work-tracker-agent work_tracker.py --help` and `copilot_author_model.py`
+(printed `mai-code-2-flash`), and denied invoking the launcher by absolute
+path; in a third run, refused `foreman_land.py mutants` with caller-supplied
+code (exit `2`, no marker written).
 
 ---
 

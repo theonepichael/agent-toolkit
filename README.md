@@ -171,6 +171,13 @@ under "Toolkit data paths".
 | **Pi** | `~/.pi/agent/AGENTS.md` | `~/.pi/agent/prompts/` | `~/.pi/agent/extensions/` |
 | **Codex CLI** | `~/.codex/AGENTS.md` | `~/.codex/skills/` | none provisioned |
 
+**Copilot work alias.** `copilot-work` pre-approves the fixed toolkit-script
+allowlist through `copilot-work-python <script-name> [args...]` (direct
+`python3` commands remain prompt-gated, and `work_tracker.py run`,
+`work_tracker.py worktree`, `foreman_land.py land`, and
+`foreman_land.py mutants` are refused by the launcher). Run
+`copilot-work-python --help` to see the available script names.
+
 **Herdr integrations are not managed here** — herdr installs its own agent-state hooks (`herdr integration install
 <harness>`); see [docs/architecture/overview.md](docs/architecture/overview.md) for how the toolkit treats them.
 

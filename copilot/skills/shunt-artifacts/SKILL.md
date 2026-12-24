@@ -14,7 +14,7 @@ labels and moves; you own the conversation. Every file ends staged, moved, or
 left in place, never deleted.
 
 1. **Scan.**
-   `python3 ~/.agent-toolkit/scripts/ticket_artifacts.py scan --worktree <worktree>`
+   `copilot-work-python ticket_artifacts.py scan --worktree <worktree>`
    prints JSON. Exit 2 → report its stderr and stop; in a handoff run, take
    `n` from `git -C <worktree> ls-files --others --exclude-standard`
    instead.
@@ -50,7 +50,7 @@ left in place, never deleted.
      and whether those checks pass.
    - artifacts, in one call with the same `--key`/`--description` the scan
      used:
-     `python3 ~/.agent-toolkit/scripts/ticket_artifacts.py move --worktree <worktree> -- <file>...`
+     `copilot-work-python ticket_artifacts.py move --worktree <worktree> -- <file>...`
 6. **Report** each result. `moved` → its target. `skipped-collision` → both
    copies still exist; ask the user. Never overwrite, rename, or delete to
    resolve it. `error` → its detail. Then list anything still untracked, and
