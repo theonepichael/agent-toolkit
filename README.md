@@ -4,6 +4,9 @@ A modular, multi-harness platform for AI agent workflows and paired development 
 **GitHub Copilot CLI** (GitHub), **OpenCode** (Local / Multi-provider TUI), **Google Antigravity (AGY)** (Google
 DeepMind), **Pi** (Lightweight extensible terminal assistant), and **Codex CLI** (OpenAI).
 
+**New here and using GitHub Copilot CLI?** Start with
+[Getting started with GitHub Copilot CLI](docs/copilot-getting-started.md).
+
 > **Status: independent.** Every file in this repository, including `claude/CORE_INSTRUCTIONS.md`, is authored directly here — zero external dependency.
 
 ## Features & Capabilities

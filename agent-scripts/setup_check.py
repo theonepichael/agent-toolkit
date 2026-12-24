@@ -458,6 +458,9 @@ def first_steps(startable: Sequence[str], alias_works: bool) -> list[str]:
         start = "copilot-work" if name == "copilot" and alias_works else cli
         dashboard = "$dashboard" if name == "codex" else "/dashboard"
         lines.append(f"  Start `{start}`, then type: {dashboard}")
+    if "copilot" in startable:
+        guide = REPO / "docs" / "copilot-getting-started.md"
+        lines.append(f"  New to this with Copilot? Follow {guide} from step 4.")
     return lines
 
 

@@ -12,6 +12,7 @@ import copy
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -164,6 +165,16 @@ class SetupCheckTests(Fixture):
         self.assertNotRegex(out, "[✗⚠]")
         self.assertRegex(out, r"`copilot-work`.*: /dashboard")
         self.assertRegex(out, r"`codex`.*: \$dashboard")
+        guide = re.search(r"\S+copilot-getting-started\.md", out)
+        assert guide is not None, out
+        page = Path(guide.group()).relative_to(self.repo)
+        self.assertTrue((Path(__file__).parents[1] / page).is_file(), page)
+
+    def test_the_copilot_guide_is_offered_only_with_copilot(self) -> None:
+        self.install("claude")
+        out = self.check()[1]
+        self.assertIn("/dashboard", out)
+        self.assertNotIn("copilot-getting-started", out)
 
     def test_nothing_installed_fails(self) -> None:
         code, out = self.check()
