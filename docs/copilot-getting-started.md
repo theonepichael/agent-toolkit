@@ -26,7 +26,7 @@ cd ~/Workspace/agent-toolkit/agent-toolkit
 You should see `✓ all steps completed` near the end. If you see
 `step(s) DID NOT run`, each one is listed below that line with its reason.
 
-Then add this line to `~/.zshrc`:
+Then add this line to `~/.zshrc`, or to `~/.bashrc` if you use bash:
 
 ```bash
 [[ -f "$HOME/.agent-tools.zsh" ]] && source "$HOME/.agent-tools.zsh"
