@@ -54,18 +54,20 @@ if [[ -n ${ZSH_VERSION-} ]]; then
     alias copilot-work="PATH=${(q)anchor}/scripts:\$PATH copilot${dirs}${alias_tail}"
   }
 
-  # copilot-foreman [repo ...] [-- copilot-args ...]: start a foreman pane.
-  # The foreman skill already grants the shell tool, so what stalls a foreman
-  # is path verification and file writes. On top of copilot-work, grant each
-  # repo main checkout plus its parent (worktree.py puts worktrees beside the
-  # checkout) and writes under the toolkit data dir; edits to repo files and
-  # URLs keep prompting. Repos default to the current directory. The marker
-  # lets the foreman preflight tell this start from a bare copilot.
-  copilot-foreman() {
+  # Shared repository rules for copilot-foreman and copilot-worktrees.
+  # $1 is the calling command name for diagnostics; the rest is
+  # [repo ...] [-- copilot-args ...], with repositories defaulting to the
+  # current directory. Each repository grants its main checkout plus the parent
+  # folder that holds its worktrees (worktree.py puts them beside the checkout),
+  # never $HOME or /; a linked worktree resolves to its main checkout. Leaves
+  # the --add-dir words and the trailing copilot arguments in the arrays
+  # `flags` and `passthrough`, which the caller declares.
+  _copilot-worktree-flags() {
     emulate -L zsh
-    local -a repos passthrough grants
-    local repo common main user_home=${HOME:A} anchor=$HOME/.agent-toolkit
-    anchor=${anchor:A}
+    local name=$1
+    shift
+    local -a repos grants
+    local repo common main user_home=${HOME:A} top gitdir parent_granted
     if (( ${argv[(I)--]} )); then
       repos=("${(@)argv[1,${argv[(i)--]}-1]}")
       passthrough=("${(@)argv[${argv[(i)--]}+1,-1]}")
@@ -73,11 +75,10 @@ if [[ -n ${ZSH_VERSION-} ]]; then
       repos=("$@")
     fi
     (( $#repos )) || repos=("$PWD")
-    local top gitdir parent_granted
     for repo in "${repos[@]}"; do
       top=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null)
       if (( $? )) || [[ -z $top ]]; then
-        print -ru2 -- "copilot-foreman: not a git repository: $repo"
+        print -ru2 -- "$name: not a git repository: $repo"
         return 2
       fi
       top=${top:A}
@@ -89,32 +90,63 @@ if [[ -n ${ZSH_VERSION-} ]]; then
         # A linked worktree: its main checkout owns the common git dir.
         main=${common:A:h}
         if [[ $(git -C "$main" rev-parse --absolute-git-dir 2>/dev/null) != $common ]]; then
-          print -ru2 -- "copilot-foreman: no main checkout for $repo (git dir $common)"
+          print -ru2 -- "$name: no main checkout for $repo (git dir $common)"
           return 2
         fi
       fi
       if [[ $main == $user_home || $main == / ]]; then
-        print -ru2 -- "copilot-foreman: refusing to grant $main as a repository root"
+        print -ru2 -- "$name: refusing to grant $main as a repository root"
         return 2
       fi
       grants+=("$main")
       parent_granted=1
       if [[ ${main:h} == $user_home || ${main:h} == / ]]; then
         parent_granted=0
-        print -ru2 -- "copilot-foreman: not granting ${main:h} for worktrees of $main; their paths will prompt"
+        print -ru2 -- "$name: not granting ${main:h} for worktrees of $main; their paths will prompt"
       else
         grants+=("${main:h}")
       fi
       # A worktree the parent grant does not cover gets its own root.
       if [[ $top != $main ]] && { (( ! parent_granted )) || [[ ${top:h} != ${main:h} ]] }; then
-        grants+=("$top")
+        if [[ $top == $user_home || $top == / ]]; then
+          print -ru2 -- "$name: not granting $top as a worktree root"
+        else
+          grants+=("$top")
+        fi
       fi
     done
     local granted=" ${aliases[copilot-work]} " dir
-    local -a flags
+    flags=()
     for dir in "${(u)grants[@]}"; do
       [[ $granted == *" --add-dir ${(q)dir} "* ]] || flags+=(--add-dir "$dir")
     done
+  }
+
+  # copilot-worktrees [repo ...] [-- copilot-args ...]: copilot-work with
+  # access to the worktrees beside each repository main checkout. Unlike
+  # copilot-foreman it sets no foreman marker, grants no worker session logs and
+  # pre-approves no writes, so edits still ask. Repositories default to the
+  # current directory.
+  copilot-worktrees() {
+    emulate -L zsh
+    local -a flags passthrough
+    _copilot-worktree-flags copilot-worktrees "$@" || return 2
+    eval "${aliases[copilot-work]} ${(j: :)${(q)flags[@]}} ${(j: :)${(q)passthrough[@]}}"
+  }
+
+  # copilot-foreman [repo ...] [-- copilot-args ...]: start a foreman pane.
+  # The foreman skill already grants the shell tool, so what stalls a foreman
+  # is path verification and file writes. On top of copilot-work, grant each
+  # repo main checkout plus its parent (worktree.py puts worktrees beside the
+  # checkout) and writes under the toolkit data dir; edits to repo files and
+  # URLs keep prompting. Repos default to the current directory. The marker
+  # lets the foreman preflight tell this start from a bare copilot.
+  copilot-foreman() {
+    emulate -L zsh
+    local -a flags passthrough
+    local anchor=$HOME/.agent-toolkit
+    anchor=${anchor:A}
+    _copilot-worktree-flags copilot-foreman "$@" || return 2
     # Worker session logs (events.jsonl), which the foreman reads. Only when
     # present: copilot creates it on first run.
     [[ -d $HOME/.copilot/session-state ]] && flags+=(--add-dir "${HOME:A}/.copilot/session-state")

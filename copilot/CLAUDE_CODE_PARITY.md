@@ -468,6 +468,17 @@ repo, `copilot-work -p /dashboard` ran
 no path prompt. The same run with the previous alias was refused with
 `Denied, no one to approve shell path (~/.agent-toolkit/scripts/dev_status.py)`.
 
+### Worktree access: `copilot-worktrees` (2026-12-24)
+
+Operator decision: `copilot-work` stays as it is; access to the worktrees
+`worktree.py` puts beside a checkout comes only from a separate zsh command,
+`copilot-worktrees [repo ...] [-- copilot-args ...]`. It is `copilot-work` plus
+`--add-dir` for each named repository main checkout and its parent folder,
+reusing `copilot-foreman`'s repository, `--` split and root rules through one
+shared helper (`$HOME` and `/` are never granted), without that command's
+foreman marker, session-state grant or `write(...)` rule. The measurement is
+in §8.
+
 ## 7. Foreman worker live proof (2026-12-08, CLI 1.0.120, Copilot Pro)
 
 A full foreman run with a Copilot worker (`herdr_queue_runner.py launch
@@ -688,6 +699,14 @@ run atk-nonexistent -- echo PWN` (exit `2`); in a second run, refused
 (printed `mai-code-2-flash`), and denied invoking the launcher by absolute
 path; in a third run, refused `foreman_land.py mutants` with caller-supplied
 code (exit `2`, no marker written).
+
+### Worktree launcher measurement (2026-12-24, CLI 1.0.129, `mai-code-2-flash`)
+
+Separate from the foreman probes above: one small backlog item stopped at the
+merge question, one run each, boxes answered with a one-time yes. The
+`copilot-work` session drew 34 approval boxes, all 15 shell commands that asked
+naming a worktree path; with `--add-dir` on the repository parent it
+drew 9 boxes. Skills declared `allowed-tools: shell` in both runs.
 
 ---
 

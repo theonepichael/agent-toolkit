@@ -121,14 +121,20 @@ task. These are the usual stops:
 
 | Copilot asks | What to answer |
 |---|---|
-| To use a new folder named after your repository and the task | **Yes, and remember these paths for this session**. This is a separate copy of your repository, so your own folder stays as it is. |
+| To use a new folder named after your repository and the task | **Yes, and remember these paths for this session**. This is a separate copy of your repository, so your own folder stays as it is; `copilot-worktrees` below avoids this box. |
 | To change a file, with the change shown | **Yes** if it looks right. If not, choose **No** and say what to do instead. |
 | To run a command, such as your tests | **Yes** if you would run it yourself. |
 | To save its plan under `~/.agent-toolkit` | **Yes, and remember**. The plan stays on your computer, outside your repository. |
 | The same thing twice | The first box is about the folder, the second about the command. Answer both. |
 | A question about the task | Answer it, or ask what it recommends. |
 | To commit | Read the change. **Yes** commits it on a separate branch. Nothing is merged or pushed yet. |
-| To merge, or to push | Read the next paragraph first. |
+| To merge, or to push | Read the merge paragraph below first. |
+
+**If the folder questions get in the way**, start Copilot with
+`copilot-worktrees` instead of `copilot-work`. It can then reach the separate
+copies without asking, but also every other folder next to your repository.
+It still asks before it changes a file. It needs zsh, and it can't help with a
+repository that sits directly in your home folder.
 
 **Yes** to the merge question merges the change into your main branch. Copilot
 then asks separately whether to push it. **Yes** is already highlighted, so don't

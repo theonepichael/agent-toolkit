@@ -445,3 +445,55 @@ def test_bash_defines_no_foreman_function(tmp_path: Path) -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+# --- copilot-worktrees -----------------------------------------------------
+
+
+def _run_worktrees(
+    home: Path, start: Path, *args: str
+) -> subprocess.CompletedProcess[str]:
+    _require("zsh")
+    script = FOREMAN_ARGV_SCRIPT.replace("copilot-foreman ", "copilot-worktrees ")
+    env = _env(home) | {"START_DIR": str(start), "FOREMAN_ARGS": "\n".join(args)}
+    return subprocess.run(
+        ["zsh", "-f", "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.allow_real_subprocess  # git resolves the repo and its worktree
+def test_worktrees_grants_roots_but_nothing_foreman_only(tmp_path: Path) -> None:
+    home, checkout = _layout(tmp_path, "wt", "linked")
+    (home / ".copilot" / "session-state").mkdir(parents=True)
+    repo = _repo(tmp_path / "wt" / "projects" / "my app")
+    worktree = repo.parent / "my app-feature"
+    _git("-C", repo, "worktree", "add", "-q", worktree, "-b", "feature")
+    result = _run_worktrees(home, worktree, "--", "--model", "a b")
+    assert result.stdout.splitlines() == [
+        "MARKER=unset",
+        *_expected(home, checkout),
+        *("--add-dir", str(repo), "--add-dir", str(repo.parent)),
+        *("--model", "a b"),
+    ]
+
+
+@pytest.mark.allow_real_subprocess  # git resolves the home worktree
+def test_worktrees_never_grants_home(tmp_path: Path) -> None:
+    repo = _repo(tmp_path / "projects" / "app")
+    home = tmp_path / "home"
+    _git("-C", repo, "worktree", "add", "-q", home, "-b", "home")
+    result = _run_worktrees(home, home)
+    assert "--add-dir\n" + str(repo) in result.stdout
+    assert str(home) not in result.stdout.splitlines()
+
+
+@pytest.mark.allow_real_subprocess  # git reports the folder is no repository
+def test_worktrees_refusal_carries_its_own_name(tmp_path: Path) -> None:
+    home, _checkout = _layout(tmp_path, "wtplain", "linked")
+    result = _run_worktrees(home, tmp_path)
+    assert (result.returncode, result.stdout) == (2, "")
+    assert result.stderr.startswith("copilot-worktrees: ")
