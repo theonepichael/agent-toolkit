@@ -2262,6 +2262,8 @@ class HandoffTests(unittest.TestCase):
                 return {"result": {"text": "\n".join(prompts)}}
             return {"result": {}}
 
+        # Every test shares one sandbox HOME, and other suites read this file.
+        self.addCleanup((agy_dir / "antigravity-oauth-token").unlink, True)
         (agy_dir / "antigravity-oauth-token").write_text(
             json.dumps(
                 {
