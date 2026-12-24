@@ -171,8 +171,8 @@ def _fingerprint(
     audit's findings depend on: the repo-side files in _FINGERPRINT_FILES,
     the composed-instructions inputs (core, the personal overlay and the
     composed file), the history manifest, each ``dir=true`` row's source root, the live
-    managed symlink destinations, and the directory listing of each
-    declared ``[[managed_dir]]``.
+    managed symlink destinations, the dead links left beside them, and the
+    directory listing of each declared ``[[managed_dir]]``.
 
     The directory listing matters because ``check_unmanaged_files`` reports
     foreign entries by walking ``os.listdir()`` at check time -- a listing
@@ -248,6 +248,8 @@ def _fingerprint(
         else:
             records.append([str(directory), "listing", entries])
         records.append(_py_dir_records(directory))
+    dests = {link_inspect.expand_dest(spec.dest, home) for spec in specs}
+    records.append([str(p) for p in link_inspect.dead_links_into(repo, dests)])
     return hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
 
 

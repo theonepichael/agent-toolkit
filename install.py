@@ -207,14 +207,16 @@ usage: ./install.sh --harness=<claude,copilot,opencode,agy,pi,codex>[,...]|all [
               broken-source (the link is correct but its repo file is
               gone), wrong-target (the link points somewhere other than
               links.toml says), not-a-symlink (a real file sits where a
-              link belongs), orphaned (a symlink an earlier run recorded
-              in the history that no links.toml entry produces anymore,
-              e.g. the entry was deleted or its dest renamed), and
+              link belongs), orphaned (a symlink no links.toml entry
+              produces anymore, e.g. the entry was deleted or its dest
+              renamed: one the history recorded, or a dead one into this
+              checkout beside a current link), and
               unmanaged (a file sitting in a directory links.toml declares
               exclusive via a [[managed_dir]] row, that no [[link]] row
-              produces) — none of which a plain re-run surfaces, since
+              produces) — none of which a plain re-run reports, since
               symlink() happily creates a dangling link and never revisits
-              a dest that links.toml stopped mentioning. --harness and
+              a dest that links.toml stopped mentioning (a plain install
+              still removes orphaned links). --harness and
               --profile scope which entries are considered; with no
               --harness, every harness's entries are checked, which cannot
               produce false positives because every bucket requires the
@@ -2844,7 +2846,10 @@ def _find_orphaned_links(
 ) -> list[Path]:
     """Adapter for link_inspect.find_orphaned_links; see it for detail."""
     return link_inspect.find_orphaned_links(
-        links, manifest_entries=ctx.manifest.entries(), home=ctx.home
+        links,
+        manifest_entries=ctx.manifest.entries(),
+        home=ctx.home,
+        repo_root=ctx.repo_root,
     )
 
 
@@ -2947,10 +2952,14 @@ def _cleanup_orphaned_links(
             recorded_srcs.setdefault(Path(str(e.get("dest", ""))), []).append(
                 str(e.get("src", ""))
             )
+    known = {dest for _src, dest, _rel, _app in links}
+    filesystem_orphans = set(link_inspect.dead_links_into(ctx.repo_root, known))
     removed: list[Path] = []
     for dest in orphans:
-        srcs = recorded_srcs.get(dest) or [""]
-        if not any(link_inspect.is_orphan_owned(dest, s) for s in srcs):
+        recorded = any(
+            link_inspect.is_orphan_owned(dest, s) for s in recorded_srcs.get(dest, [])
+        )
+        if not recorded and dest not in filesystem_orphans:
             continue
         try:
             dest.unlink()
@@ -2982,9 +2991,10 @@ def do_check_links(ctx: Context) -> int:
     only inspects what the history recorded and only asks whether the target
     string still matches, while ``--uninstall`` compares against an install-time
     baseline. Neither notices that a link's repo-side source was deleted or
-    renamed, and a plain re-run does not either — ``symlink`` never checks
+    renamed, and a plain re-run does neither — ``symlink`` never checks
     ``src.exists()`` before creating the link, and stops visiting a
-    destination the moment its links.toml entry goes away.
+    destination the moment its links.toml entry goes away (orphan cleanup
+    now removes dead ones).
 
     Links pointing at the same file in a *different* checkout of this repo
     are reported as an informational note rather than as findings, and do

@@ -1532,12 +1532,13 @@ link_inspect.py — link inspection, path classification, drift finding, and the
   - `check_composed_instructions(links: Iterable[tuple[Path, Path, str, bool]], *, repo_root: Path, home: Path, manifest_file: Path) -> list[LinkFinding]` — Flag a composed instructions file that no longer matches core + overlay.
   - `scan_importers(import_dir: Path, module_name: str) -> list[str]` — Return the installed modules in ``import_dir`` that import ``module_name``.
   - `check_applicable_links(links: Sequence[tuple[Path, Path, str, bool]], *, repo_root: Path, manifest_entries: Iterable[dict[str, object]] = (), report_uninstalled: bool = False, home: Path | None = None, specs: Sequence[LinkSpec] | None = None, force_uninstalled: bool = False) -> tuple[list[LinkFinding], dict[Path, int]]` — Report inconsistencies on destinations in scope for this machine.
-  - `find_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[Path]` — Return manifest-recorded symlink destinations no current entry produces.
+  - `dead_links_into(repo_root: Path, known: set[Path]) -> list[Path]` — Dead symlinks into ``repo_root`` beside a ``links.toml`` destination.
+  - `find_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None, repo_root: Path | None = None) -> list[Path]` — Return symlink destinations no current entry produces.
   - `is_orphan_owned(dest: Path, recorded_src: str) -> bool` — Whether an orphaned ``dest`` is still agent-toolkit's to remove.
-  - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None) -> list[LinkFinding]` — Return typed findings for manifest-recorded symlinks that links.toml no longer produces.
+  - `check_orphaned_links(links: Sequence[tuple[Path, Path, str, bool]], *, manifest_entries: Iterable[dict[str, object]], home: Path | None = None, repo_root: Path | None = None) -> list[LinkFinding]` — Return typed findings for symlinks that links.toml no longer produces.
   - `live_backup_paths(manifest_entries: Iterable[dict[str, object]]) -> set[Path]` — Return manifest-recorded backups that are still live ``--rollback`` payload.
   - `check_unmanaged_files(managed_dirs: Sequence[ManagedDirSpec], links: Sequence[tuple[Path, Path, str, bool]], *, home: Path, dir_applies: Callable[[ManagedDirSpec], bool], manifest_entries: Iterable[dict[str, object]] = ()) -> tuple[list[LinkFinding], int]` — Report foreign entries in directories ``links.toml`` owns exclusively.
-- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_permission_matrix.py`, `test/test_pi_extension_links.py`, `test/test_work_tracker_forwarder.py`
+- Tested by: `test/test_check_toolkit_paths.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_drift_check.py`, `test/test_link_inspect.py`, `test/test_orphan_disk_scan.py`, `test/test_orphan_moved_checkout.py`, `test/test_permission_matrix.py`, `test/test_pi_extension_links.py`, `test/test_work_tracker_forwarder.py`
 
 ### `agent-scripts/llm_backends.py`
 
@@ -3004,7 +3005,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `do_check_links(ctx: Context) -> int` — Audit the live symlinks against ``links.toml`` and report, changing nothing.
   - `run_data_transforms(ctx: Context) -> None` — Upgrade persisted store data for a clean-break rename release.
   - `run_install(ctx: Context, specs: Sequence[LinkSpec]) -> int` — Run every install step in order and return the process exit status.
-- Tested by: `test/test_dead_installers_stripped.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_inspect.py`, `test/test_orphan_moved_checkout.py`, `test/test_settings_seed.py`
+- Tested by: `test/test_dead_installers_stripped.py`, `test/test_harness_spec.py`, `test/test_install.py`, `test/test_link_inspect.py`, `test/test_orphan_disk_scan.py`, `test/test_orphan_moved_checkout.py`, `test/test_settings_seed.py`
 
 ### `uninstall_state.py`
 

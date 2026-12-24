@@ -31,6 +31,7 @@ the end-to-end audit coverage through the unchanged entrypoint.
 """
 
 import ast
+import contextlib
 import fnmatch
 import hashlib
 import json
@@ -820,7 +821,9 @@ def collect_link_findings(
         specs=specs,
         force_uninstalled=force_uninstalled,
     )
-    orphaned = check_orphaned_links(links, manifest_entries=entries, home=home)
+    orphaned = check_orphaned_links(
+        links, manifest_entries=entries, home=home, repo_root=repo_root
+    )
     unmanaged, dirs_audited = check_unmanaged_files(
         managed_dirs,
         links,
@@ -904,10 +907,7 @@ def render_findings(
                 if finding.symlink_target_path is not None
                 else f"still present as a real {finding.entry_kind}"
             )
-            detail = (
-                "recorded by a past install run, but no links.toml entry produces "
-                f"it anymore; {detail}"
-            )
+            detail = f"no links.toml entry produces it anymore; {detail}"
         elif finding.kind == CHECK_BUCKET_UNMANAGED:
             if finding.error_text is not None:
                 detail = (
@@ -1462,13 +1462,59 @@ def check_applicable_links(
     return findings, foreign
 
 
+def dead_links_into(repo_root: Path, known: set[Path]) -> list[Path]:
+    """Dead symlinks into ``repo_root`` beside a ``links.toml`` destination.
+
+    The install history misses links that predate it, so a deleted row can
+    leave one behind that no entry names. Only the folders the current rows
+    write to are listed, plus each sibling of a ``<name>/SKILL.md`` folder.
+    Folders that are symlinks, and links that cannot be read, are skipped.
+    """
+    root = repo_root.resolve()
+    candidates: set[Path] = set()
+    for folder in {dest.parent for dest in known}:
+        with contextlib.suppress(OSError):
+            if not folder.is_symlink():
+                candidates.update(folder.iterdir())
+    for skills in {dest.parent.parent for dest in known if dest.name == "SKILL.md"}:
+        with contextlib.suppress(OSError):
+            candidates.update(
+                child / "SKILL.md"
+                for child in skills.iterdir()
+                if not child.is_symlink()
+            )
+    dead: list[Path] = []
+    for dest in sorted(candidates - known):
+        if not is_symlink(dest):
+            continue
+        try:
+            os.stat(dest)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        else:
+            continue
+        with contextlib.suppress(OSError):
+            target = _resolved_live_target(link_target(dest))
+            if target is not None and root == next(
+                (anc for anc in target.parents if is_repo_checkout(anc)), None
+            ):
+                dead.append(dest)
+    return dead
+
+
 def find_orphaned_links(
     links: Sequence[tuple[Path, Path, str, bool]],
     *,
     manifest_entries: Iterable[dict[str, object]],
     home: Path | None = None,
+    repo_root: Path | None = None,
 ) -> list[Path]:
-    """Return manifest-recorded symlink destinations no current entry produces.
+    """Return symlink destinations no current entry produces.
+
+    These are the ones the manifest records, plus, given ``repo_root``, the
+    unrecorded dead links :func:`dead_links_into` finds.
 
     Compared against *every* triple's destination rather than only the
     applicable ones: a triple that is merely gated off on this machine (a
@@ -1524,6 +1570,12 @@ def find_orphaned_links(
             continue
         seen.add(dest)
         orphans.append(dest)
+    if repo_root is not None:
+        orphans.extend(
+            dest
+            for dest in dead_links_into(repo_root, known)
+            if dest not in seen and dest not in retired and dest != root_alias
+        )
     return orphans
 
 
@@ -1554,16 +1606,16 @@ def check_orphaned_links(
     *,
     manifest_entries: Iterable[dict[str, object]],
     home: Path | None = None,
+    repo_root: Path | None = None,
 ) -> list[LinkFinding]:
-    """Return typed findings for manifest-recorded symlinks that links.toml
-    no longer produces.
+    """Return typed findings for symlinks that links.toml no longer produces.
 
     ``home`` is forwarded to :func:`find_orphaned_links` so the toolkit-root
     exemption uses the caller's sandbox rather than the real home.
     """
     findings: list[LinkFinding] = []
     for dest in find_orphaned_links(
-        links, manifest_entries=manifest_entries, home=home
+        links, manifest_entries=manifest_entries, home=home, repo_root=repo_root
     ):
         if is_symlink(dest):
             try:

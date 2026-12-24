@@ -345,6 +345,33 @@ class CacheTests(unittest.TestCase):
         second = self.fx.check()
         self.assertIn("unmanaged (1)", second)
 
+    def test_dead_orphan_appearance_and_target_state_invalidate_cache(self) -> None:
+        self.fx.write_links(
+            BASE_LINKS
+            + '[[link]]\nsrc = "claude/commands/current.md"\n'
+            'dest = "~/.claude/commands/current.md"\n'
+        )
+        self.fx.source("claude/commands/current.md")
+        self.fx.link("claude/commands/current.md", "~/.claude/commands/current.md")
+        self.assertEqual(self.fx.check(), "")
+        dead = self.fx.expand("~/.claude/commands/dead.md")
+        dead.symlink_to(self.fx.repo / "later.md")
+        self.assertIn("orphaned (1)", self.fx.check())
+        self.fx.source("later.md")
+        self.assertEqual(self.fx.check(), "")
+        (self.fx.repo / "later.md").unlink()
+        self.assertIn("orphaned (1)", self.fx.check())
+        dead.unlink()
+        self.assertEqual(self.fx.check(), "")
+        nested = self.fx.expand("~/.claude/commands/nested.md")
+        nested.symlink_to(self.fx.repo / "vendor" / "gone.md")
+        self.assertIn("orphaned (1)", self.fx.check())
+        vendor = self.fx.repo / "vendor"
+        vendor.mkdir()
+        (vendor / "links.toml").write_text("")
+        (vendor / "install.py").write_text("")
+        self.assertEqual(self.fx.check(), "")
+
     def test_core_edit_after_compose_invalidates_the_cache(self) -> None:
         """The composed-instructions check reads core and the overlay by
         content; neither is a link target, so without fingerprinting them a
