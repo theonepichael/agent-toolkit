@@ -2522,51 +2522,43 @@ def start_item(
         )
 
 
-def done_item(
+def _close_item(
+    verb: str,
     slug_or_id: str,
     *,
-    if_rev: int | None = None,
-    verbose: bool = False,
-    items_path: Path | None = None,
+    if_rev: int | None,
+    verbose: bool,
+    items_path: Path | None,
+    check: Callable[[str, BacklogItem], None],
 ) -> MutationResult:
-    """Mark a backlog item done."""
+    """Run the shared done/approve close transaction with a verb-specific check."""
     paths = _storage_bundle(items_path)
-    pre_verdict = _prepass_committed_work("done", slug_or_id, paths)
+    pre_verdict = _prepass_committed_work(verb, slug_or_id, paths)
     with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
         items = work_tracker_storage.load_items(paths["items_path"])
         pending_items = work_tracker_storage.load_pending(paths["pending_path"])
         current_rev = work_tracker_storage.load_rev(paths["meta_path"])
-        enforce_rev_guard("done", slug_or_id, if_rev, current_rev, items, pending_items)
+        enforce_rev_guard(verb, slug_or_id, if_rev, current_rev, items, pending_items)
 
         kind, slug = resolve_id(slug_or_id, items, pending_items)
-        require_kind("done", slug_or_id, kind, "backlog")
+        require_kind(verb, slug_or_id, kind, "backlog")
 
         index = build_index(items)
         item = index.get(slug)
         if item is None:
-            raise NotFoundError(f"[done] not found: {slug}")
+            raise NotFoundError(f"[{verb}] not found: {slug}")
 
-        if item.get("status") == "in-review":
-            raise InvalidItemStateError(
-                f"[done] {slug} is in-review -- use 'approve <id>' to "
-                "complete it or 'reject <id> <feedback>' to send it back to "
-                "in-progress."
-            )
-        if item.get("status") == "obe":
-            raise InvalidItemStateError(
-                f"[done] {slug} is OBE (no longer needed) -- 'reopen' it first "
-                "if work on it actually shipped."
-            )
+        check(slug, item)
 
-        gate_msg = _gate_block_message("done", item)
+        gate_msg = _gate_block_message(verb, item)
         if gate_msg:
             raise GateUnmetError(gate_msg)
 
-        acc_block = _completion_acceptance_block("done", item)
+        acc_block = _completion_acceptance_block(verb, item)
         if acc_block is not None:
             raise GateUnmetError(acc_block[0], state=acc_block[1])
 
-        _raise_on_prepass("done", slug, item, pre_verdict)
+        _raise_on_prepass(verb, slug, item, pre_verdict)
 
         old_status = item.get("status")
         _apply_status_transition(item, "done", "completed_at", "done")
@@ -2581,7 +2573,7 @@ def done_item(
 
         _append_journal_event(
             work_tracker_storage.journal_entry(
-                "done",
+                verb,
                 "backlog",
                 new_rev,
                 slug=slug,
@@ -2594,7 +2586,7 @@ def done_item(
         )
 
         return MutationResult(
-            cmd="done",
+            cmd=verb,
             slug=slug,
             status="done",
             rev=new_rev,
@@ -2605,6 +2597,38 @@ def done_item(
             pending_items=pending_items,
             warnings=_prepass_warnings(pre_verdict),
         )
+
+
+def done_item(
+    slug_or_id: str,
+    *,
+    if_rev: int | None = None,
+    verbose: bool = False,
+    items_path: Path | None = None,
+) -> MutationResult:
+    """Mark a backlog item done."""
+
+    def _check_status(slug: str, item: BacklogItem) -> None:
+        if item.get("status") == "in-review":
+            raise InvalidItemStateError(
+                f"[done] {slug} is in-review -- use 'approve <id>' to "
+                "complete it or 'reject <id> <feedback>' to send it back to "
+                "in-progress."
+            )
+        if item.get("status") == "obe":
+            raise InvalidItemStateError(
+                f"[done] {slug} is OBE (no longer needed) -- 'reopen' it first "
+                "if work on it actually shipped."
+            )
+
+    return _close_item(
+        "done",
+        slug_or_id,
+        if_rev=if_rev,
+        verbose=verbose,
+        items_path=items_path,
+        check=_check_status,
+    )
 
 
 _OBE_STATUS_REFUSALS: Final[Mapping[str, str]] = {
@@ -2842,24 +2866,8 @@ def approve_item(
     items_path: Path | None = None,
 ) -> MutationResult:
     """Accept an in-review item, marking it done."""
-    paths = _storage_bundle(items_path)
-    pre_verdict = _prepass_committed_work("approve", slug_or_id, paths)
-    with work_tracker_storage.backlog_lock(paths["data_dir"], paths["lock_file"]):
-        items = work_tracker_storage.load_items(paths["items_path"])
-        pending_items = work_tracker_storage.load_pending(paths["pending_path"])
-        current_rev = work_tracker_storage.load_rev(paths["meta_path"])
-        enforce_rev_guard(
-            "approve", slug_or_id, if_rev, current_rev, items, pending_items
-        )
 
-        kind, slug = resolve_id(slug_or_id, items, pending_items)
-        require_kind("approve", slug_or_id, kind, "backlog")
-
-        index = build_index(items)
-        item = index.get(slug)
-        if item is None:
-            raise NotFoundError(f"[approve] not found: {slug}")
-
+    def _check_review(slug: str, item: BacklogItem) -> None:
         if item.get("status") != "in-review":
             raise InvalidItemStateError(
                 f"[approve] {slug} is '{item.get('status')}', not "
@@ -2873,53 +2881,14 @@ def approve_item(
                 "the current content before approving."
             )
 
-        gate_msg = _gate_block_message("approve", item)
-        if gate_msg:
-            raise GateUnmetError(gate_msg)
-
-        acc_block = _completion_acceptance_block("approve", item)
-        if acc_block is not None:
-            raise GateUnmetError(acc_block[0], state=acc_block[1])
-
-        _raise_on_prepass("approve", slug, item, pre_verdict)
-
-        old_status = item.get("status")
-        _apply_status_transition(item, "done", "completed_at", "done")
-        item["status"] = "done"
-        item.setdefault("worked_by", []).append(
-            {"harness": _detect_harness(None), "at": datetime.now(UTC).isoformat()}
-        )
-        item["updated"] = today()
-
-        new_rev = _bump_rev(paths["meta_path"])
-        _save_items(items, paths["items_path"])
-
-        _append_journal_event(
-            work_tracker_storage.journal_entry(
-                "approve",
-                "backlog",
-                new_rev,
-                slug=slug,
-                summary=cast(str, item.get("summary", "")),
-                from_status=old_status if old_status != "done" else None,
-                to_status="done" if old_status != "done" else None,
-            ),
-            journal_file=paths["journal_path"],
-            verbose=verbose,
-        )
-
-        return MutationResult(
-            cmd="approve",
-            slug=slug,
-            status="done",
-            rev=new_rev,
-            ref=slug_or_id,
-            detail=cast(str, item.get("summary", "")),
-            item=item,
-            items=items,
-            pending_items=pending_items,
-            warnings=_prepass_warnings(pre_verdict),
-        )
+    return _close_item(
+        "approve",
+        slug_or_id,
+        if_rev=if_rev,
+        verbose=verbose,
+        items_path=items_path,
+        check=_check_review,
+    )
 
 
 def reject_item(
