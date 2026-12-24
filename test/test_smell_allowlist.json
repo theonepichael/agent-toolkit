@@ -295,16 +295,6 @@
       "reason": "Documented README Quick Start command example; the exact command line in the doc is the subject."
     }
   ],
-  "test/test_check_toolkit_paths.py": [
-    {
-      "fingerprint": "time.monotonic",
-      "reason": "Performance regression guard - a generous wall-clock upper bound because speed is the behavior under test; the budget is named in the test's own comment."
-    },
-    {
-      "fingerprint": "time.monotonic",
-      "reason": "Performance regression guard - a generous wall-clock upper bound because speed is the behavior under test; the budget is named in the test's own comment."
-    }
-  ],
   "test/test_claim_liveness_live.py": [
     {
       "fingerprint": "time.monotonic",
