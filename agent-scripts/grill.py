@@ -255,27 +255,6 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
-def validate_decision_id(decision_id: str, context: str) -> None:
-    """Validate a decision id's format and length (CLI contract: exits).
-
-    Delegates the checks to the service-layer
-    :func:`_validate_service_decision_id` and maps its ``ValidationError``
-    to ``die()`` — the checks are defined once, not duplicated.
-
-    Args:
-        decision_id: The candidate id.
-        context: Command name to prefix onto any error message.
-
-    Raises:
-        failure_contract.FailureExit: If ``decision_id`` isn't lowercase
-            kebab-case or is outside ``[ID_MIN, ID_MAX]`` characters.
-    """
-    try:
-        _validate_service_decision_id(decision_id)
-    except ValidationError as e:
-        die(context, str(e))
-
-
 def parse_json_arg(raw: str, context: str) -> dict[str, object]:
     """Parse a CLI argument as a JSON object.
 
@@ -691,28 +670,6 @@ def is_open(decision: Decision) -> bool:
     return decision.get("decision") is None
 
 
-def _validate_depends_on(
-    session: Session, owner_id: str, raw: object, context: str
-) -> list[str]:
-    """Validate and normalize a ``depends_on`` array from a JSON patch.
-
-    CLI wrapper over the service-layer :func:`_svc_validate_depends_on`:
-    maps its ``ValidationError`` to ``die()`` with the given command-name
-    prefix. Kept only for the non-adapter mutating commands; the four
-    service-adapted paths validate via the service directly.
-
-    Args:
-        session: The session to check referenced ids against.
-        owner_id: The id of the decision ``raw`` will be attached to.
-        raw: The decoded ``depends_on`` value from a JSON patch.
-        context: Command name to prefix onto any error message.
-    """
-    try:
-        return _svc_validate_depends_on(session, owner_id, raw)
-    except ValidationError as e:
-        die(context, str(e))
-
-
 def _would_cycle(session: Session, owner_id: str, new_depends_on: list[str]) -> bool:
     """Return whether setting ``owner_id``'s ``depends_on`` to ``new_depends_on``
     would introduce a cycle.
@@ -795,9 +752,7 @@ def _dangling_deps(decision: Decision, session: Session) -> list[str]:
 def _validate_service_decision_id(decision_id: str) -> None:
     """Validate a decision id's format and length, raising typed errors.
 
-    Service-layer counterpart of :func:`validate_decision_id` (which keeps
-    its die() contract for ``cmd_new`` and delegates here). Message bodies
-    are byte-identical to the CLI's.
+    Message bodies are byte-identical to the CLI's.
 
     Raises:
         ValidationError: If ``decision_id`` isn't lowercase kebab-case or
@@ -829,10 +784,10 @@ def _svc_text(value: object, default: str = "") -> str:
 def _svc_validate_depends_on(session: Session, owner_id: str, raw: object) -> list[str]:
     """Service-layer ``depends_on`` validation, raising typed errors.
 
-    Same checks and normalization as the CLI's ``_validate_depends_on``
-    (type, order-preserving dedupe, self-reference, id format, unknown
-    ids), with ``ValidationError`` instead of ``die()``. Message bodies are
-    byte-identical. All-or-nothing: raises before returning on any failure.
+    Same checks and normalization as the CLI (type, order-preserving dedupe,
+    self-reference, id format, unknown ids), with ``ValidationError`` instead
+    of ``die()``. Message bodies are byte-identical. All-or-nothing: raises
+    before returning on any failure.
     """
     if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
         raise ValidationError("'depends_on' must be a list of strings")

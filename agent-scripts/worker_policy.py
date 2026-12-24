@@ -212,9 +212,9 @@ def _is_separator(tok: str) -> bool:
 def simple_commands_with_prefix(
     tokens: list[str],
 ) -> list[tuple[list[str], list[str]]]:
-    """As :func:`simple_commands`, but pairs each argv with the leading
-    assignments and wrappers it dropped, so a caller can tell what selected
-    the repository without a second parser over the raw command text."""
+    """Split shell tokens into simple commands' argv lists, pairing each with
+    the leading assignments and wrappers it dropped so a caller can tell what
+    selected the repository without a second parser over the raw command text."""
     commands: list[list[str]] = []
     current: list[str] = []
     skip_next = False
@@ -245,13 +245,6 @@ def simple_commands_with_prefix(
         if i < len(argv):
             stripped.append((argv[:i], argv[i:]))
     return stripped
-
-
-def simple_commands(tokens: list[str]) -> list[list[str]]:
-    """Split shell tokens into simple commands' argv lists, dropping redirect
-    targets, leading ``VAR=value`` assignments and plain wrappers (``env``,
-    ``command``, ``nohup``...)."""
-    return [argv for _prefix, argv in simple_commands_with_prefix(tokens)]
 
 
 _REPO_ENV_RE = re.compile(r"^(?:GIT_DIR|GIT_WORK_TREE|GIT_INDEX_FILE|GIT_COMMON_DIR)=")

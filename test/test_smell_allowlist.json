@@ -1133,6 +1133,10 @@
     {
       "fingerprint": "sys.exit in main",
       "reason": "Legacy exit site frozen by the ratchet; harness_discovery_check.py has not adopted the failure contract."
+    },
+    {
+      "fingerprint": "test-only: _extract_version",
+      "reason": "Test-only version parser called by test/test_harness_discovery_check.py."
     }
   ],
   "agent-scripts/settings_seed.py": [
@@ -1149,6 +1153,22 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
+    },
+    {
+      "fingerprint": "test-only: StoreFormatError",
+      "reason": "Test-only error type raised and asserted by test/test_rename_transition.py."
+    },
+    {
+      "fingerprint": "test-only: _reset_warnings_for_tests",
+      "reason": "Test-only reset helper called by test/test_rename_transition.py and test/test_adversarial_review.py."
+    },
+    {
+      "fingerprint": "test-only: validate_legacy_env",
+      "reason": "Test-only validator called by test/test_rename_transition.py."
+    },
+    {
+      "fingerprint": "test-only: validate_registry",
+      "reason": "Test-only validator called by test/test_rename_transition.py."
     }
   ],
   "test/test_pi_extension_links.py": [
@@ -1187,6 +1207,58 @@
     {
       "fingerprint": "git-call: git config --global \u2026 \u2026",
       "reason": "Argv for run_command, the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this write of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
+    },
+    {
+      "fingerprint": "identical-body: install.py:_fsync_dir == uninstall_state.py:_fsync_dir",
+      "reason": "One frozen duplicate of uninstall_state.py's fsync helper: install.py already imports sibling agent-scripts, so this is not a standalone constraint; deduplicating into cli_common is deferred."
+    },
+    {
+      "fingerprint": "test-only: _check_applicable_links",
+      "reason": "Test-only install adapter asserted by test/test_link_inspect.py and its InstallAliasTests alias list."
+    },
+    {
+      "fingerprint": "test-only: _check_orphaned_links",
+      "reason": "Test-only install adapter called/asserted by test/test_install.py and test/test_link_inspect.py."
+    },
+    {
+      "fingerprint": "test-only: _check_unmanaged_files",
+      "reason": "Test-only install adapter asserted by test/test_link_inspect.py and its InstallAliasTests alias list."
+    },
+    {
+      "fingerprint": "test-only: _execute_remove_file",
+      "reason": "Test-only install helper called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: _live_backup_paths",
+      "reason": "Test-only install adapter asserted by test/test_link_inspect.py and its InstallAliasTests alias list."
+    },
+    {
+      "fingerprint": "test-only: _vscode_guard_preflight_annotations",
+      "reason": "Test-only install helper called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: build_preflight_report",
+      "reason": "Test-only install shim called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: execute_file_symlink_phase",
+      "reason": "Test-only install shim called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: execute_package_phase",
+      "reason": "Test-only install shim called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: execute_uninstall",
+      "reason": "Test-only install shim called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: seed_vscode_settings",
+      "reason": "Test-only install helper called by test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: iter_concrete_links",
+      "reason": "Test-only install adapter asserted by test/test_link_inspect.py and its InstallAliasTests alias list."
     }
   ],
   "test/test_gen_permissions.py": [
@@ -1225,6 +1297,14 @@
     {
       "fingerprint": "sys.exit in cmd_panel_worker",
       "reason": "Permanent panel-worker exemption: internal child whose stderr its parent reads verbatim."
+    },
+    {
+      "fingerprint": "test-only: _uncooled_panel_backends",
+      "reason": "Test-only helper called by test/test_adversarial_review.py for panel quota-cooldown filtering."
+    },
+    {
+      "fingerprint": "test-only: rotation_order",
+      "reason": "Test-only helper called by test/test_adversarial_review.py for rotation ordering."
     }
   ],
   "agent-scripts/agy_workspace_trust.py": [
@@ -1249,6 +1329,10 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
+    },
+    {
+      "fingerprint": "test-only: _reset_for_tests",
+      "reason": "Test-only reset helper called by the migration-lock, adoption and rename-transition tests."
     }
   ],
   "agent-scripts/opencode_trust.py": [
@@ -1279,6 +1363,10 @@
     {
       "fingerprint": "sys.exit in <module>",
       "reason": "CLI entry point: the module-level dispatch into main()."
+    },
+    {
+      "fingerprint": "identical-body: agent-scripts/settings_seed_drift_check.py:_vscode_wsl_user_dir == install.py:_vscode_wsl_user_dir",
+      "reason": "One frozen pair: the drift-check hook keeps its own WSL VS Code user-dir finder and install.py carries the same helper. install.py already imports sibling agent-scripts (not standalone in the no-import sense); deduplicating is deferred."
     }
   ],
   "agent-scripts/setup_check.py": [
@@ -1327,6 +1415,10 @@
     {
       "fingerprint": "os.rename in consume_approval",
       "reason": "Claims a one-shot approval record by renaming it to a per-process name before reading it, so two concurrent guard calls cannot both use it; a claim-by-rename of an existing file, not a content publish the shared writer could express."
+    },
+    {
+      "fingerprint": "test-only: launch_count",
+      "reason": "Test-only counter accessor called by test/test_worker_policy.py."
     }
   ],
   "uninstall_exec.py": [
@@ -1343,6 +1435,128 @@
     {
       "fingerprint": "git-call: git -C \u2026 rev-parse --short HEAD",
       "reason": "Best-effort version string for /api/health: already bounded (timeout=5) and degrades to \"unknown\" on any failure. The herdr_remote package does not import from agent-scripts/, and one diagnostic call does not justify that dependency."
+    }
+  ],
+  "agent-scripts/analyze_sessions.py": [
+    {
+      "fingerprint": "test-only: agy_session_calls",
+      "reason": "Test-only helper called by test/test_analyze_sessions.py for AgY session database totals."
+    },
+    {
+      "fingerprint": "test-only: load_all_records",
+      "reason": "Test-only legacy shim called by test/test_analyze_sessions.py."
+    }
+  ],
+  "agent-scripts/decision_registry.py": [
+    {
+      "fingerprint": "test-only: needs_review_reason",
+      "reason": "Test-only helper called by test/test_decision_registry.py for the NEEDS_REVIEW breakdown."
+    }
+  ],
+  "agent-scripts/failure_contract.py": [
+    {
+      "fingerprint": "test-only: shared_next_step_violations",
+      "reason": "Test-only validator asserted by test/test_failure_contract.py and the six *_footer.py tests."
+    }
+  ],
+  "agent-scripts/gen_adversarial_review.py": [
+    {
+      "fingerprint": "identical-body: agent-scripts/gen_adversarial_review.py:apply_placeholders == agent-scripts/gen_skills.py:apply_placeholders",
+      "reason": "One frozen pair: the two generator scripts keep independent template-placeholder helpers; sharing them is a generator refactor deferred."
+    }
+  ],
+  "agent-scripts/gen_interfaces.py": [
+    {
+      "fingerprint": "test-only: build_document",
+      "reason": "Test-only document builder called by test/test_gen_interfaces.py."
+    }
+  ],
+  "agent-scripts/gen_keybinds.py": [
+    {
+      "fingerprint": "identical-body: agent-scripts/gen_keybinds.py:main == agent-scripts/gen_permissions.py:main",
+      "reason": "One frozen pair: the two generator scripts keep independent failure-contract main wrappers; sharing them is deferred."
+    },
+    {
+      "fingerprint": "test-only: main",
+      "reason": "Test-only CLI entry point called by test/test_gen_keybinds.py."
+    }
+  ],
+  "agent-scripts/gen_permissions.py": [
+    {
+      "fingerprint": "test-only: codex_verdict",
+      "reason": "Test-only helper called by test/test_gen_permissions.py for Codex verdict precedence."
+    }
+  ],
+  "agent-scripts/gen_shell_completion.py": [
+    {
+      "fingerprint": "test-only: main",
+      "reason": "Test-only CLI entry point called by test/test_gen_shell_completion.py."
+    }
+  ],
+  "agent-scripts/grill.py": [
+    {
+      "fingerprint": "test-only: all_sessions",
+      "reason": "Test-only bulk loader called by test/test_grill.py."
+    },
+    {
+      "fingerprint": "test-only: frontier_of",
+      "reason": "Test-only service-API name called by test/test_grill.py."
+    }
+  ],
+  "agent-scripts/harness_spec.py": [
+    {
+      "fingerprint": "test-only: assert_feature_coverage",
+      "reason": "Test-only validator called by test/test_harness_feature_coverage.py."
+    },
+    {
+      "fingerprint": "test-only: feature_spec",
+      "reason": "Test-only accessor called by test/test_harness_feature_coverage.py."
+    }
+  ],
+  "agent-scripts/llm_backends.py": [
+    {
+      "fingerprint": "test-only: resolve_backend",
+      "reason": "Test-only selection helper called by test/test_llm_backends.py."
+    },
+    {
+      "fingerprint": "test-only: run_with_fallback",
+      "reason": "Test-only runner called by test/test_llm_backends.py and test/test_backend_isolation.py."
+    }
+  ],
+  "agent-scripts/permission_matrix.py": [
+    {
+      "fingerprint": "test-only: shared_allow",
+      "reason": "Test-only matrix helper asserted by test/test_permission_matrix.py and test/test_install.py."
+    }
+  ],
+  "scripts/check_toolkit_paths.py": [
+    {
+      "fingerprint": "test-only: ts_script_references",
+      "reason": "Test-only TS/JS reference scanner called by test/test_pi_extension_links.py."
+    }
+  ],
+  "uninstall_state.py": [
+    {
+      "fingerprint": "test-only: read_lock",
+      "reason": "Test-only lock reader called by test/test_uninstall_state.py and test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: record_installed_tree",
+      "reason": "Test-only baseline recorder called by test/test_uninstall_state.py and test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: record_transaction",
+      "reason": "Test-only transaction recorder called by test/test_uninstall_transactions.py and test/test_install.py."
+    },
+    {
+      "fingerprint": "test-only: runtime_nvm_diverged",
+      "reason": "Test-only NVM divergence check called by test/test_uninstall_state.py."
+    }
+  ],
+  "agent-scripts/gen_hooks.py": [
+    {
+      "fingerprint": "test-only: main",
+      "reason": "Test-only CLI entry point reached by test/test_generator_failure_cli.py."
     }
   ]
 }

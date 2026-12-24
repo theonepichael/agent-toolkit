@@ -1840,18 +1840,6 @@ def _publish_verifier_token(data_dir: Path | None, slug: str) -> None:
             os.replace(new_path, _verifier_token_path_for(data_dir, slug))
 
 
-def _gate_covers_acceptance(item: Mapping[str, object]) -> bool:
-    """True when the gate is required, passed, and a superset of acceptance texts."""
-    gate = item.get("gate")
-    if not isinstance(gate, dict) or not gate.get("required"):
-        return False
-    if gate.get("passed_at") is None:
-        return False
-    acc_texts = _acceptance_texts(item.get("acceptance"))
-    gate_criteria = set(gate.get("criteria") or [])
-    return all(t in gate_criteria for t in acc_texts)
-
-
 def _completion_acceptance_block(
     cmd: str, item: Mapping[str, object]
 ) -> tuple[str, str] | None:

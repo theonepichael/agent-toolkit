@@ -179,22 +179,6 @@ class OutlookEmailAdapter:
             return updates
 
 
-class StubEmailAdapter:
-    def get_correspondence(self, since: date) -> list[Message]:
-        raise NotConfiguredError(
-            "email adapter not configured — see backlog item "
-            "meta-standup-email-adapter-outlook"
-        )
-
-    def get_thread_updates(
-        self, pending_items: list[dict[str, object]]
-    ) -> list[Message]:
-        raise NotConfiguredError(
-            "email adapter not configured — see backlog item "
-            "meta-standup-email-adapter-outlook"
-        )
-
-
 class OutlookCalendarAdapter:
     """Calendar adapter communicating with Outlook on Windows host via PowerShell COM."""
 
@@ -228,14 +212,6 @@ class OutlookCalendarAdapter:
             raise NotConfiguredError(f"Outlook calendar adapter error: {exc}") from exc
         else:
             return events
-
-
-class StubCalendarAdapter:
-    def get_calendar_events(self, days: list[date]) -> list[CalEvent]:
-        raise NotConfiguredError(
-            "calendar adapter not configured — confirm Outlook/Google "
-            "Calendar/other at work, then implement CalendarAdapter here"
-        )
 
 
 # Swap a stub for a concrete adapter instance here once it's written.

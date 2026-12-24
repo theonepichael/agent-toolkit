@@ -136,10 +136,6 @@ class StandupReport:
         }
 
 
-def today() -> str:
-    return date.today().isoformat()
-
-
 def last_working_day(ref: date) -> date:
     # Monday -> back to Friday; every other day -> back one day.
     return ref - timedelta(days=3 if ref.weekday() == 0 else 1)

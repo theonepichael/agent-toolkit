@@ -986,11 +986,6 @@ def agent_name_for(label: str) -> str:
     return label.replace("_", "-")[:32]
 
 
-def build_tab_list_argv() -> list[str]:
-    """`herdr tab list` argv."""
-    return ["tab", "list"]
-
-
 def build_agent_list_argv() -> list[str]:
     """`herdr agent list` argv."""
     return ["agent", "list"]
@@ -1095,30 +1090,6 @@ def worker_prompt(
         "root verbatim instead of rebuilding one from the slug. It is also "
         f"your working directory. Worktree: {worktree}"
     )
-
-
-def parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]:
-    """Tabs out of a `herdr tab list` envelope; [] on anything unexpected."""
-    result = listing.get("result") if isinstance(listing, dict) else None
-    tabs = result.get("tabs") if isinstance(result, dict) else None
-    if not isinstance(tabs, list):
-        return []
-    return [t for t in tabs if isinstance(t, dict)]
-
-
-def live_tab_ids_with_label(label: str) -> list[str]:
-    """Ids of every live tab carrying exactly ``label``.
-
-    Exact equality, never a prefix match: launch created the label verbatim,
-    so the contract is exact, and a prefix match could swallow a human's
-    differently-suffixed tab.
-    """
-    listing = herdr(build_tab_list_argv())
-    return [
-        str(t["tab_id"])
-        for t in parse_tab_list(listing)
-        if t.get("label") == label and isinstance(t.get("tab_id"), str)
-    ]
 
 
 def parse_agent_names(listing: dict[str, object]) -> list[str]:

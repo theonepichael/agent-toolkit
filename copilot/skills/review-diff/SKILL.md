@@ -105,7 +105,9 @@ diff is the blind spot this skill exists to remove.
 Read the cited lines, then decide each finding: **fix**, or **reject** with a
 one-line reason grounded in the code ("already handled at file:line", "this
 input cannot reach here"). Fix only what breaks this change or the item's
-acceptance criteria. Code this diff adds that breaks a rule in
+acceptance criteria. Also check whether any new code in the diff repeats an
+existing helper, and fix it to call the helper instead (or reject with a
+reason). Code this diff adds that breaks a rule in
 the shared instructions file or the repo's written conventions counts as breaking
 this change. A real issue outside that, including extra hardening of
 code this diff adds against inputs the item never names, is a reject

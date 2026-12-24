@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """uninstall_exec.py — --uninstall execution: preflight, phases, confirmation, cleanup.
 
-Extracted interface-preserving from ``install.py`` (which keeps thin
-binding wrappers so its CLI, stdout/stderr, exit codes, and imported API
-are unchanged). This module owns the uninstall *execution* half — baseline
+Extracted from ``install.py``, which keeps thin binding wrappers for the
+uninstall calls its CLI and tests still make. This module owns the
+uninstall *execution* half — baseline
 capture, preflight classification reporting, the confirmation contract,
 the per-category execution phases, the uninstall-ledger retry loop, and
 state finalization. The pure data model stays in ``uninstall_state.py``;

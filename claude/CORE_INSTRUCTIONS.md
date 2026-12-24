@@ -98,6 +98,8 @@ addition (a new backend, pool, policy or status) is a local change rather
 than edits scattered across modules. In plans, name the seams: which module
 owns which concern, and where the next addition would plug in.
 
+When a change leaves code with no caller, delete that code in the same change.
+
 ### Reading other programs' output
 
 Code that reads another program's data reads what that program writes for

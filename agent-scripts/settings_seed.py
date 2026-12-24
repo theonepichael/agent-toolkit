@@ -532,18 +532,6 @@ def describe_vscode_drift(seed: Path, live: Path) -> str:
     return _describe_vscode_text(seed_text, live_text)
 
 
-def _load_json_pair(
-    seed: Path, live: Path
-) -> tuple[dict[str, object], dict[str, object]] | None:
-    """Load a (seed, live) JSON pair, or None if either can't be read."""
-    try:
-        seed_text = seed.read_text(encoding="utf-8")
-        live_text = live.read_text(encoding="utf-8")
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return None
-    return _load_json_pair_text(seed_text, live_text)
-
-
 def _merge_hooks_into_existing(
     ctx: Context,
     seed: Path,

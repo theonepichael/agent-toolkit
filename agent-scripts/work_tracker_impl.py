@@ -2014,16 +2014,6 @@ def load_runs(item: str | None = None) -> list[RunRecord]:
     return work_tracker_storage.load_runs(item)
 
 
-def write_runs_file(runs: Sequence[RunRecord]) -> None:
-    """Atomically rewrite :func:`work_tracker_storage.runs_file` with ``runs`` (one JSON line each)."""
-    work_tracker_storage.write_runs_file(runs)
-
-
-def append_run_record(record: RunRecord) -> bool:
-    """Append one run-evidence row to :func:`work_tracker_storage.runs_file` (best-effort)."""
-    return work_tracker_storage.append_run_record(record)
-
-
 def read_journal_entries(
     within_hours: float | None = None, *, verbose: bool = False
 ) -> list[dict[str, object]]:
@@ -2273,21 +2263,6 @@ def _bucket_summary(
     )
 
 
-def _current_bucket_summary() -> str:
-    """Summarize the current board's section counts for the recap prompt."""
-    items = load_items()
-    pending_items = load_pending()
-    in_progress, ready, blocked, in_review, done = _render_order(items)
-    return _bucket_summary(
-        len(in_progress),
-        len(ready),
-        len(blocked),
-        len(in_review),
-        len(done),
-        len(pending_items),
-    )
-
-
 def _board_fingerprint(
     items: list[BacklogItem], pending_items: list[PendingItem]
 ) -> str:
@@ -2365,7 +2340,7 @@ def _current_board_fingerprint() -> str:
 
     Inherits whatever :func:`load_items`/:func:`load_pending` do with a
     missing or corrupt data file (defaults/empty, per their own contract)
-    -- no special-casing here, same as :func:`_current_bucket_summary`.
+    -- no special-casing here.
     """
     return _board_fingerprint(load_items(), load_pending())
 

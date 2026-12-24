@@ -179,7 +179,6 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
   - `round_count_for(state: dict[str, object]) -> int` — The number of reviews already recorded for a run's state dict.
   - `would_exceed_cap(count: int) -> bool` — True when ``count`` already reaches the cap (the call must be refused).
   - `record_review(state: dict[str, object]) -> dict[str, object]` — Return a copy of ``state`` with the review count incremented and the ``updated`` timestamp refreshed.
-  - `rotation_history_for(key: str) -> tuple[str, ...]` — The backends that served ``key``'s earlier rounds, oldest first.
   - `run_codex(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``codex`` backend and return its critique text.
   - `run_agy(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None) -> str` — Run the ``agy`` backend and return its critique text.
   - `run_opencode(prompt: str, *, model_index: int | None = None, mode: str | None = None, target_dir: Path | None = None, images: list[str] | None = None) -> str` — Run the ``opencode`` backend's adversary agent and return its critique text.
@@ -240,7 +239,6 @@ Read-modify-write agy's ``trustedWorkspaces`` list safely.
   - `class TrustSettingsError(RuntimeError)` — A settings edit that must not proceed, with a reason fit to show the user.
 - Public functions:
   - `settings_path() -> Path` — The default agy settings.json path (expanduser'd).
-  - `load_settings(path: object) -> dict[str, object]` — Parse ``path``; raises :class:`TrustSettingsError` on a missing file, invalid JSON, or a non-object root (the ``trustedWorkspaces`` shape is validated by :func:`trusted_entries`, not here).
   - `trusted_entries(path: object) -> list[str]` — The ``trustedWorkspaces`` entries of ``path`` (missing key -> ``[]``).
   - `ensure_trusted(dir_path: object, *, path: object = None) -> bool` — Add ``dir_path`` (resolved) to ``trustedWorkspaces`` if its exact spelling is not already present; True if changed.
   - `remove_trusted(dir_path: object, *, path: object = None) -> bool` — Remove ``dir_path`` (resolved) from ``trustedWorkspaces`` if present; True if changed.
@@ -1080,7 +1078,6 @@ grill.py — grill-me session state CLI. All session mutations go through here.
   - `now() -> str` — Return the current local time as a full ISO-8601 timestamp.
   - `die(context: str, msg: str, *, state: GrillState | failure_contract.SharedState = GrillState.INVALID) -> NoReturn` — Print an error to stderr and raise FailureExit carrying its state.
   - `slugify(text: str) -> str` — Lowercase ``text`` and collapse runs of non-alphanumerics to single hyphens.
-  - `validate_decision_id(decision_id: str, context: str) -> None` — Validate a decision id's format and length (CLI contract: exits).
   - `parse_json_arg(raw: str, context: str) -> dict[str, object]` — Parse a CLI argument as a JSON object.
   - `session_path(slug: str, data_dir: Path | None = None) -> Path` — Return the on-disk path for the session identified by ``slug``.
   - `open_session(slug: str, *, data_dir: Path | None = None) -> Session` — Load one session by exact slug as a typed service operation.
@@ -1413,12 +1410,9 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `canonical_prefix(prefix: str) -> str` — Slug-head form used in prompts, labels, state and comparisons.
   - `build_tab_argv(*, cwd: str, label: str, kind: str = 'pi', handoff_slug: str | None = None, worker_slug: str | None = None) -> list[str]` — `herdr tab create` argv.
   - `agent_name_for(label: str) -> str` — The herdr agent name derived from a tab label.
-  - `build_tab_list_argv() -> list[str]` — `herdr tab list` argv.
   - `build_agent_list_argv() -> list[str]` — `herdr agent list` argv.
   - `build_agent_start_argv(*, name: str, pane: str, model: str | None, kind: str = 'pi', session_id: str | None = None, allow_all_tools: bool = True, writable_roots: list[str] | None = None, reasoning_effort: str | None = None) -> list[str]` — `herdr agent start` argv, with flags passed through after a bare ``--``.
   - `worker_prompt(slug: str, kind: str = 'pi', handoff: bool = False, worktree: str | None = None) -> str` — One worker, one item, unattended.
-  - `parse_tab_list(listing: dict[str, object]) -> list[dict[str, object]]` — Tabs out of a `herdr tab list` envelope; [] on anything unexpected.
-  - `live_tab_ids_with_label(label: str) -> list[str]` — Ids of every live tab carrying exactly ``label``.
   - `parse_agent_names(listing: dict[str, object]) -> list[str]` — Agent names out of a `herdr agent list` envelope; [] on anything unexpected.
   - `parse_agent_listing_strict(listing: dict[str, object]) -> list[dict[str, object]]` — Agent records out of `herdr agent list`, strict; refuse a malformed envelope.
   - `agy_brain_dir() -> Path` — Where the Antigravity CLI keeps one directory per conversation.
@@ -1986,7 +1980,6 @@ standup.py — /standup skill CLI and read-only fetch service.
   - `config_file() -> Path`
   - `backlog_file() -> Path`
   - `canonical_pending_file() -> Path`
-  - `today() -> str`
   - `last_working_day(ref: date) -> date`
   - `find_previous_standup(before: date, standup_data_dir: Path | None = None) -> dict[str, str] | None`
   - `load_config(config_file: Path | None = None) -> dict[str, object]`
@@ -2018,9 +2011,7 @@ standup_adapters.py — provider-agnostic adapter interfaces for /standup.
   - `class StubIssueTrackerAdapter`
   - `class StubChatAdapter`
   - `class OutlookEmailAdapter` — Email adapter communicating with Outlook on Windows host via PowerShell COM.
-  - `class StubEmailAdapter`
   - `class OutlookCalendarAdapter` — Calendar adapter communicating with Outlook on Windows host via PowerShell COM.
-  - `class StubCalendarAdapter`
 - Tested by: `test/test_gen_interfaces.py`, `test/test_outlook_calendar.py`, `test/test_outlook_email.py`, `test/test_standup.py`
 
 ### `agent-scripts/statusline.py`
@@ -2288,8 +2279,6 @@ work_tracker.py v2 — slug IDs, structured dependency graph, pure render.
   - `render(items: list[BacklogItem] | None = None, pending_items: list[PendingItem] | None = None, *, out: TextIO | None = None, err: TextIO | None = None, rev: int | None = None, dispatch: bool = False) -> None` — Render the full dashboard: pending items, then the five backlog sections.
   - `append_journal_event(entry: dict[str, object], *, verbose: bool = False) -> None` — Append one event to the journal, best-effort.
   - `load_runs(item: str | None = None) -> list[RunRecord]` — Load run-evidence rows from :func:`work_tracker_storage.runs_file`, optionally for one item.
-  - `write_runs_file(runs: Sequence[RunRecord]) -> None` — Atomically rewrite :func:`work_tracker_storage.runs_file` with ``runs`` (one JSON line each).
-  - `append_run_record(record: RunRecord) -> bool` — Append one run-evidence row to :func:`work_tracker_storage.runs_file` (best-effort).
   - `read_journal_entries(within_hours: float | None = None, *, verbose: bool = False) -> list[dict[str, object]]` — Read journal entries, optionally filtered to the last ``within_hours``.
   - `confirm_resolution(cmd: str, arg: str | int, item: BacklogItem | PendingItem, summary_key: str = 'summary', *, quiet: bool = False) -> None` — Echo what a mutating command resolved to, so misresolution is visible.
   - `ready_records() -> tuple[int, list[dict[str, object]]]` — The store's rev and its READY bucket, each record stamped with its worker safety.
@@ -2552,8 +2541,7 @@ Foreman-worker capability policy: what an unattended worker may not do, and what
   - `worker_slug(env: dict[str, str] | None = None) -> str | None` — The worker marker's slug, or None in a session the launcher did not mark.
   - `worker_root(env: dict[str, str] | None = None) -> str | None` — The worker's launch directory from the launcher's env, or None.
   - `shell_tokens(command: str) -> list[str]` — Shell words and control operators, keeping a newline as a command separator (a backslash-newline continues the line, as in the shell).
-  - `simple_commands_with_prefix(tokens: list[str]) -> list[tuple[list[str], list[str]]]` — As :func:`simple_commands`, but pairs each argv with the leading assignments and wrappers it dropped, so a caller can tell what selected the repository without a second parser over the raw command text.
-  - `simple_commands(tokens: list[str]) -> list[list[str]]` — Split shell tokens into simple commands' argv lists, dropping redirect targets, leading ``VAR=value`` assignments and plain wrappers (``env``, ``command``, ``nohup``...).
+  - `simple_commands_with_prefix(tokens: list[str]) -> list[tuple[list[str], list[str]]]` — Split shell tokens into simple commands' argv lists, pairing each with the leading assignments and wrappers it dropped so a caller can tell what selected the repository without a second parser over the raw command text.
   - `directory_before(tokens: list[str], cwd: str) -> tuple[str, bool]` — The directory after the ``cd`` commands in ``tokens``, and whether any of them was unresolvable.
   - `classify_argv(argv: list[str], cwd: str, branch_of: Callable[[str], str | None], switched_to_protected: bool = False, target_unresolved: bool = False, on_argv: Callable[[list[str], str], None] | None = None) -> Match | None` — The policy hit for one simple command's argv, or None.
   - `classify_tokens(tokens: list[str], cwd: str, branch_of: Callable[[str], str | None], on_argv: Callable[[list[str], str], None] | None = None) -> list[Match]` — Every policy hit across one command line's simple commands, in order.
@@ -2993,13 +2981,7 @@ install.py — agent-toolkit provisioner for macOS/Linux.
   - `install_global_git_hooks_path(ctx: Context) -> None` — Point global ``core.hooksPath`` at ``githooks-global/``, so every repo without its own local override picks up the no-commit-on-main hook.
   - `capture_uninstall_baseline(ctx: Context, specs: Sequence[LinkSpec], extra_dests: Sequence[Path] = (), protected_dirs: Sequence[Path] = ()) -> None` — Thin shim — implementation in uninstall_exec.
   - `build_preflight_report(ctx: Context) -> dict[str, uninstall_state.Classification] | None` — Thin shim — implementation in uninstall_exec.
-  - `build_package_preflight(ctx: Context) -> list[uninstall_state.PackageClassification] | None` — Thin shim — implementation in uninstall_exec.
-  - `execute_service_phase(ctx: Context, baseline: uninstall_state.Baseline, ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
-  - `execute_gitconfig_phase(ctx: Context, baseline: uninstall_state.Baseline, ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
   - `execute_file_symlink_phase(ctx: Context, baseline: uninstall_state.Baseline, report: dict[str, uninstall_state.Classification], ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
-  - `execute_directory_phase(ctx: Context, baseline: uninstall_state.Baseline, report: dict[str, uninstall_state.Classification], ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
-  - `execute_runtime_phase(ctx: Context, report: dict[str, uninstall_state.Classification], ledger: uninstall_state.UninstallLedger) -> None` — Thin shim — implementation in uninstall_exec.
-  - `live_package_snapshots(baseline: uninstall_state.Baseline) -> dict[str, dict[str, str] | None]` — Thin shim — implementation in uninstall_exec.
   - `execute_package_phase(ctx: Context, baseline: uninstall_state.Baseline, ledger: uninstall_state.UninstallLedger) -> bool` — Thin shim — implementation in uninstall_exec.
   - `execute_uninstall(ctx: Context, baseline: uninstall_state.Baseline, report: dict[str, uninstall_state.Classification]) -> uninstall_state.UninstallLedger` — Thin shim — implementation in uninstall_exec.
   - `do_uninstall(ctx: Context) -> int` — Thin shim — implementation in uninstall_exec.

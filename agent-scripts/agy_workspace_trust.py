@@ -119,13 +119,6 @@ def _trusted(obj: dict[str, object], path: Path) -> list[str]:
     return entries
 
 
-def load_settings(path: object) -> dict[str, object]:
-    """Parse ``path``; raises :class:`TrustSettingsError` on a missing file,
-    invalid JSON, or a non-object root (the ``trustedWorkspaces`` shape is
-    validated by :func:`trusted_entries`, not here)."""
-    return _read_obj(Path(path))
-
-
 def trusted_entries(path: object) -> list[str]:
     """The ``trustedWorkspaces`` entries of ``path`` (missing key -> ``[]``)."""
     p = Path(path)

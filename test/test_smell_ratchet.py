@@ -50,6 +50,13 @@ allowlisted function still fails. The hook-protocol scripts
 exempt: their exit code is a harness protocol or test machinery, not a
 failure an agent reads.
 
+It also carries a fourth production-code rule: a shipped Python file may not
+gain a top-level function or class that nothing references, or that only
+tests reference, nor a top-level function whose arguments and body are
+identical to another's. Python's module hooks and pytest's hooks and fixtures
+are exempt by shape. The rule goes by name, so a dead definition stays hidden
+while a file that could mean it uses the same name for something else.
+
 The scanner excludes its own file (by exact resolved path) because its
 detector pattern strings and short-token assertions are not test subjects, and
 excludes ``agent-scripts/cli_common.py`` from the git and atomic-write rules
@@ -603,6 +610,122 @@ def _exit_rule_applies(rel: str) -> bool:
     if rel.rsplit("/", 1)[-1].startswith("test_"):
         return False
     return True
+
+
+# The dead-code and duplicate-body rule: top-level definitions in shipped Python
+# that nothing references, or only tests do, and functions with identical
+# arguments and bodies.
+_DEFINITION_GLOBS = (
+    "*.py",
+    "agent-scripts/*.py",
+    "scripts/*.py",
+    "herdr_remote/**/*.py",
+)
+_DUP_MIN_BODY_NODES = 20
+_IDENT_RE = re.compile(r"[A-Za-z_]\w*")
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def _references(tree: ast.AST) -> Counter[str]:
+    """Names ``tree`` uses: reads, imports, and words in non-docstring strings."""
+    docstrings = {
+        id(node.body[0].value)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Module, *_DEFINITIONS))
+        and ast.get_docstring(node) is not None
+    }
+    names: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            names[node.id] += 1
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+            names[node.attr] += 1
+        elif isinstance(node, ast.ImportFrom):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if id(node) not in docstrings:
+                names.update(_IDENT_RE.findall(node.value))
+    return names
+
+
+def _imported_modules(tree: ast.AST) -> set[str]:
+    """Last segment of every module ``tree`` imports, or imports from."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            found.update(alias.name.split(".")[-1] for alias in node.names)
+        if isinstance(node, ast.ImportFrom) and node.module:
+            found.add(node.module.split(".")[-1])
+    return found
+
+
+def _is_hook_or_fixture(node: ast.AST) -> bool:
+    """Whether Python or pytest calls ``node`` without naming it."""
+    if re.fullmatch(r"__\w+__|pytest_\w+", node.name):
+        return True
+    if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        return False
+    return any(
+        ast.unparse(decorator).startswith(("pytest.fixture", "pytest.hookimpl"))
+        for decorator in node.decorator_list
+    )
+
+
+def scan_definitions(root: Path = REPO_ROOT) -> dict[str, Counter[str]]:
+    """Dead, test-only and identical top-level definitions, by repo path.
+
+    A name defined in one shipped file counts as used wherever it appears. A
+    name defined in several counts for one of them only in that file and in
+    files that import it, so ``main`` in one script does not hide a dead
+    ``main`` in another.
+    """
+    trees = {
+        path.relative_to(root).as_posix(): ast.parse(path.read_bytes())
+        for pattern in (*_DEFINITION_GLOBS, "test/**/*.py")
+        for path in root.glob(pattern)
+        if path != _SELF and not path.is_symlink()
+    }
+    tests = {rel for rel in trees if rel.startswith(("test/", "agent-scripts/test_"))}
+    shipped = trees.keys() - tests
+    used = {
+        rel: (_references(tree), _imported_modules(tree))
+        for rel, tree in trees.items()
+    }
+    definitions = [
+        (rel, node)
+        for rel in sorted(shipped)
+        for node in trees[rel].body
+        if isinstance(node, _DEFINITIONS)
+    ]
+    files = Counter(name for _rel, name in {(r, n.name) for r, n in definitions})
+    hits: dict[str, Counter[str]] = {}
+    bodies: dict[str, list[str]] = {}
+    for rel, node in definitions:
+        name = node.name
+
+        def uses(users: set[str]) -> int:
+            return sum(
+                used[user][0][name]
+                for user in users
+                if files[name] == 1
+                or user == rel
+                or Path(rel).stem in used[user][1]
+            )
+
+        if not _is_hook_or_fixture(node):
+            if uses(shipped) <= _references(node)[name]:
+                kind = "test-only" if uses(tests) else "unreferenced"
+                hits.setdefault(rel, Counter())[f"{kind}: {name}"] += 1
+        if not isinstance(node, ast.ClassDef):
+            body = node.body[ast.get_docstring(node) is not None :]
+            if sum(1 for stmt in body for _ in ast.walk(stmt)) >= _DUP_MIN_BODY_NODES:
+                key = ast.dump(node.args) + "".join(map(ast.dump, body))
+                bodies.setdefault(key, []).append(f"{rel}:{name}")
+    for twins in bodies.values():
+        if len(twins) > 1:
+            rel = twins[0].split(":")[0]
+            hits.setdefault(rel, Counter())["identical-body: " + " == ".join(twins)] += 1
+    return hits
 
 
 def scan_python_file(path: Path) -> Counter[str]:
@@ -1540,6 +1663,96 @@ def test_planted_exit_outside_the_contract_is_reported(
     ), partially_allowed
 
 
+def test_planted_unreferenced_definitions_are_reported(tmp_path: Path) -> None:
+    _plant(
+        "agent-scripts/planted.py",
+        '"""Names in_docstring."""\n'
+        "def live(): return 1\n"
+        "class Unused: pass\n"
+        "def recursive(n): return recursive(n - 1)\n"
+        "def in_docstring(): return 2\n"
+        "def in_comment(): return 3  # in_comment\n"
+        "def in_interfaces(): return 4\n"
+        "def by_string(): return 5\n"
+        "getattr(live(), 'by_string')\n",
+        tmp_path,
+    )
+    _plant("INTERFACES.md", "`in_interfaces`\n", tmp_path)
+    hits = scan_definitions(tmp_path)
+    dead = ("Unused", "recursive", "in_docstring", "in_comment", "in_interfaces")
+    assert hits == {
+        "agent-scripts/planted.py": Counter(f"unreferenced: {name}" for name in dead)
+    }
+    unlisted, _stale = diff(hits, {})
+    assert len(unlisted) == len(dead)
+
+
+def test_planted_test_only_definition_is_reported(tmp_path: Path) -> None:
+    _plant(
+        "agent-scripts/planted.py",
+        "def shared(): return 1\ndef for_tests(): return shared()\n",
+        tmp_path,
+    )
+    _plant(
+        "test/test_planted.py",
+        "import planted\nplanted.for_tests()\nplanted.shared()\n",
+        tmp_path,
+    )
+    assert scan_definitions(tmp_path) == {
+        "agent-scripts/planted.py": Counter({"test-only: for_tests": 1})
+    }
+
+
+def test_a_live_name_does_not_hide_a_dead_one_in_another_file(tmp_path: Path) -> None:
+    _plant("agent-scripts/dead.py", "def run(): return 1\n", tmp_path)
+    _plant("agent-scripts/own.py", "def run(): return 2\nrun()\n", tmp_path)
+    _plant("agent-scripts/lib.py", "def run(): return 3\n", tmp_path)
+    _plant("agent-scripts/user.py", "from lib import run as go\ngo()\n", tmp_path)
+    assert scan_definitions(tmp_path) == {
+        "agent-scripts/dead.py": Counter({"unreferenced: run": 1})
+    }
+
+
+def test_planted_hooks_and_fixtures_stay_quiet(tmp_path: Path) -> None:
+    _plant(
+        "conftest.py",
+        "import pytest\n"
+        "def __getattr__(name): raise AttributeError(name)\n"
+        "def pytest_configure(config): pass\n"
+        "@pytest.fixture\ndef plain(): pass\n"
+        "@pytest.fixture(autouse=True)\ndef called(): pass\n"
+        "@pytest.hookimpl\nclass Decorated: pass\n"
+        "@staticmethod\ndef ordinary(): pass\n",
+        tmp_path,
+    )
+    assert scan_definitions(tmp_path) == {
+        "conftest.py": Counter(
+            {"unreferenced: ordinary": 1, "unreferenced: Decorated": 1}
+        )
+    }
+
+
+def test_planted_identical_bodies_are_reported(tmp_path: Path) -> None:
+    body = "    total = x * 2 + 1\n    return [total, x, total - x, -total]\n"
+    calls = "same(1)\nother(1)\nsmall(1)\n"
+    _plant(
+        "agent-scripts/a.py",
+        f'def same(x):\n    """One."""\n{body}'
+        f"def other(x, y=0):\n{body}def small(x): return x\n{calls}",
+        tmp_path,
+    )
+    _plant(
+        "agent-scripts/b.py",
+        f'def same(x):\n    """Two."""\n{body}'
+        f"def other(x):\n{body.replace('2', '3')}def small(x): return x\n{calls}",
+        tmp_path,
+    )
+    pair = "agent-scripts/a.py:same == agent-scripts/b.py:same"
+    assert scan_definitions(tmp_path) == {
+        "agent-scripts/a.py": Counter({f"identical-body: {pair}": 1})
+    }
+
+
 @pytest.mark.regression(
     "test-clears-sandbox-home",
     "test/test_adversarial_review.py: 4x 'home-missing: "
@@ -1560,6 +1773,8 @@ def test_real_tree_matches_allowlist() -> None:
     # zero hits does not break this test.
     assert len(targets) > 50, "scan discovered no files"
     hits = scan_surface(targets)
+    for rel, counter in scan_definitions().items():
+        hits.setdefault(rel, Counter()).update(counter)
     allowlist = load_allowlist()
     unlisted, stale = diff(hits, allowlist)
     assert not unlisted, "unlisted test smells:\n" + "\n".join(unlisted)

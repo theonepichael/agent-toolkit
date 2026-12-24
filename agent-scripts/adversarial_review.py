@@ -2112,16 +2112,6 @@ def _rotation_state_for(key: str) -> _RotationState:
     )
 
 
-def rotation_history_for(key: str) -> tuple[str, ...]:
-    """The backends that served ``key``'s earlier rounds, oldest first.
-
-    The served-only view of :func:`_rotation_state_for`, kept as its own entry
-    because it is an interface-inventory name: a caller importing it keeps
-    working unchanged. Read-only, same as the combined accessor.
-    """
-    return _rotation_state_for(key).served
-
-
 def _refuse_if_cap_reached(key: str) -> None:
     """Die with the cap message when ``key``'s review count has reached the cap.
 

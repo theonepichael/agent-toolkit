@@ -2137,8 +2137,8 @@ def _current_user() -> str:
 # The --uninstall execution machinery — baseline capture, preflight
 # reporting, the confirmation contract, the per-category phases, the
 # ledger retry loop, and state finalization — lives in uninstall_exec.py
-# now. install.py keeps thin binding wrappers (exact pre-extraction
-# signatures) so its CLI, tests, and external callers are unchanged.
+# now. install.py keeps thin binding wrappers for the calls its CLI and
+# tests make.
 # Dependencies are resolved at call time so test monkeypatching of
 # install.run_command / have / _vscode_wsl_user_dir and later mutation
 # of MANAGED_SERVICES keep working.
@@ -2186,31 +2186,6 @@ def build_preflight_report(
     return uninstall_exec.build_preflight_report(_uninstall_deps(), ctx)
 
 
-def build_package_preflight(
-    ctx: Context,
-) -> list[uninstall_state.PackageClassification] | None:
-    """Thin shim — implementation in uninstall_exec."""
-    return uninstall_exec.build_package_preflight(_uninstall_deps(), ctx)
-
-
-def execute_service_phase(
-    ctx: Context,
-    baseline: uninstall_state.Baseline,
-    ledger: uninstall_state.UninstallLedger,
-) -> None:
-    """Thin shim — implementation in uninstall_exec."""
-    uninstall_exec.execute_service_phase(_uninstall_deps(), ctx, baseline, ledger)
-
-
-def execute_gitconfig_phase(
-    ctx: Context,
-    baseline: uninstall_state.Baseline,
-    ledger: uninstall_state.UninstallLedger,
-) -> None:
-    """Thin shim — implementation in uninstall_exec."""
-    uninstall_exec.execute_gitconfig_phase(_uninstall_deps(), ctx, baseline, ledger)
-
-
 def execute_file_symlink_phase(
     ctx: Context,
     baseline: uninstall_state.Baseline,
@@ -2221,34 +2196,6 @@ def execute_file_symlink_phase(
     uninstall_exec.execute_file_symlink_phase(
         _uninstall_deps(), ctx, baseline, report, ledger
     )
-
-
-def execute_directory_phase(
-    ctx: Context,
-    baseline: uninstall_state.Baseline,
-    report: dict[str, uninstall_state.Classification],
-    ledger: uninstall_state.UninstallLedger,
-) -> None:
-    """Thin shim — implementation in uninstall_exec."""
-    uninstall_exec.execute_directory_phase(
-        _uninstall_deps(), ctx, baseline, report, ledger
-    )
-
-
-def execute_runtime_phase(
-    ctx: Context,
-    report: dict[str, uninstall_state.Classification],
-    ledger: uninstall_state.UninstallLedger,
-) -> None:
-    """Thin shim — implementation in uninstall_exec."""
-    uninstall_exec.execute_runtime_phase(_uninstall_deps(), ctx, report, ledger)
-
-
-def live_package_snapshots(
-    baseline: uninstall_state.Baseline,
-) -> dict[str, dict[str, str] | None]:
-    """Thin shim — implementation in uninstall_exec."""
-    return uninstall_exec.live_package_snapshots(_uninstall_deps(), baseline)
 
 
 def execute_package_phase(
