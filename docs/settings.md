@@ -39,7 +39,7 @@ only the keys you need:
 |---|---|---|
 | `landing_route` | How finished work lands. `separate` asks about merge, then push. `bundle` asks once for merge, push and cleanup. `pull-request` pushes the branch and opens a pull request, and never merges on your machine. Default: `separate`. | `"pull-request"` |
 | `landing_checks` | Commands that must pass before work lands. They run at the same time. Each needs a name and a command. | `[{"name": "tests", "command": "npm test"}]` |
-| `no_egress` | Files to keep from non-Claude models. A reviewer that opens your repository sees them blank, and a worker can't pass one to a review script or an upload command. [Know its limits](#what-no_egress-does-not-cover). | `["private/**"]` |
+| `no_egress` | Files to keep from non-Claude models. A reviewer that opens your repository sees them blank, `/review-diff` leaves them out of the changes it sends, and a worker can't pass one to a review script or an upload command. [Know its limit](#what-no_egress-does-not-cover). | `["private/**"]` |
 | `provenance_roots` | Folders that git ignores where agents may write even while your main checkout is protected. | `["notes"]` |
 | `frozen_files` | Files a worker can't change until you or the foreman approve that edit. | `["docs/spec/*.md"]` |
 | `counted_commands` | Commands a worker may run only a set number of times. List the first words of each command. The limit is set when the worker starts. | `[["python3", "train.py"]]` |
@@ -59,11 +59,8 @@ python3 ~/.agent-toolkit/scripts/foreman_land.py checks --worktree .
 
 ### What `no_egress` does not cover
 
-- **Changes you are about to commit.** `/review-diff` sends the staged changes to
-  the reviewer as text, protected files included. `/backlog-item` runs that
-  review by itself. Don't stage a protected file in either.
-- **An agent that itself runs on a non-Claude model.** It can read the file like
-  any other file in the repository.
+An agent that itself runs on a non-Claude model can read a protected file like
+any other file in the repository.
 
 ## This machine's settings
 

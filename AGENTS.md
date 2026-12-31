@@ -38,6 +38,10 @@ this repo.
   including the fresh-session body probe (use the source file for hand-written
   skills), before the first commit containing the change; leave installed-copy
   trigger probes until after merge, as prescribed.
+- **Session checks**: a change to skill wording, hooks or guards, launching,
+  landing, questions to the user, or a script whose output an agent acts on is
+  not merged until a real agent session has used it. Follow
+  `.agents/skills/verify-app/SKILL.md`; a skipped check counts as failed.
 - **Terms used in more than one sense, or that sound related without being
   the same thing** (`acceptance` vs. `gate`, `contract`, `dispatch`,
   `handoff`, `prefix`, `seed` vs. `composed instructions`,

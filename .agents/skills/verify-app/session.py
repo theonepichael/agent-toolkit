@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Drive one real Copilot session that runs a worktree's unmerged toolkit code.
+
+The installed commands, skills, hooks and docs are links into the main checkout.
+``start`` lays the worktree's tracked folders over the main checkout inside a
+private mount namespace, so this session alone sees the unmerged code. Toolkit
+data goes to a throwaway folder. Decisions are read from Copilot's own
+``events.jsonl``, never from the screen, except the folder-trust question, which
+is asked before that log exists.
+
+Commands: repo, start, prompt, step, allow, refuse, report, stop.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+MODEL = "mai-code-2-flash"
+STEP_SECONDS = 50
+_READ_ONLY = re.compile(
+    r"(rtk )?git (-C \S+ )?(--no-pager )?"
+    r"(status|diff|log|show|rev-parse|ls-files|worktree list|branch (--show-current|-a)$|remote -v$)( |$)"
+    r"|(rtk )?(cat|ls|head|tail|wc|grep|read) "
+    r"|(python3 |copilot-work-python )(\S*/)?"
+    r"(foreman_land\.py (checks|landing-route)|ci_status\.py"
+    r"|work_tracker\.py slug-check)( |$)"
+)
+
+
+def run(*cmd: str, cwd: Path | None = None) -> str:
+    """Run a command, returning stdout; a failure raises."""
+    return subprocess.run(
+        cmd, cwd=cwd, check=True, capture_output=True, text=True
+    ).stdout
+
+
+def is_read_only(command: str) -> bool:
+    """True when every part of a shell command is on the read-only list."""
+    if re.search(r"[`>]|\$\(|--output", command):
+        return False
+    parts = [part.strip() for part in re.split(r"&&|\|\||[;|&\n]", command)]
+    return all(_READ_ONLY.match(part) for part in parts if part) and any(parts)
+
+
+class Session:
+    """One run folder: its state file, pane and Copilot event log."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.state: dict[str, str] = json.loads((folder / "state.json").read_text())
+        self.log = (
+            Path.home() / ".copilot/session-state" / self.state["sid"] / "events.jsonl"
+        )
+
+    def keys(self, *keys: str) -> None:
+        run("herdr", "pane", "send-keys", self.state["pane"], *keys)
+
+    def type(self, text: str) -> None:
+        run("herdr", "pane", "send-text", self.state["pane"], text)
+        time.sleep(1)
+        self.keys("enter")
+
+    def events(self) -> list[tuple[str, dict[str, object]]]:
+        if not self.log.is_file():
+            return []
+        lines = self.log.read_text().split("\n")[:-1]  # a last line may be partial
+        return [(e["type"], e["data"]) for e in map(json.loads, lines)]
+
+    def pending(self) -> tuple[str, dict[str, object]] | None:
+        """The open permission request or question, if there is one."""
+        events = self.events()
+        closed = {d.get("requestId") for t, d in events if t == "permission.completed"}
+        finished = {
+            d["toolCallId"] for t, d in events if t == "tool.execution_complete"
+        }
+        for kind, data in events:
+            if kind == "permission.requested" and data["requestId"] not in closed:
+                return "permission", data
+            asked = kind == "tool.execution_start" and data["toolName"] == "ask_user"
+            if asked and data["toolCallId"] not in finished:
+                return "question", data
+        return None
+
+
+def cmd_repo(args: argparse.Namespace) -> None:
+    """Make a fake repo, its fake remote and a worktree with one staged change."""
+    folder = Path(tempfile.mkdtemp(prefix="verify-app-"))
+    main, work = folder / "main", folder / "work"
+    run("git", "init", "-q", "--bare", str(folder / "remote.git"))
+    run("git", "init", "-q", "-b", "main", str(main))
+    run("git", "config", "user.name", "tester", cwd=main)
+    run("git", "config", "user.email", "tester@example.invalid", cwd=main)
+    (main / "calc.py").write_text("def total(items):\n    return sum(items)\n")
+    if args.marker and args.marker_in == "committed":
+        (main / ".guard-rails.json").write_text(args.marker + "\n")
+    else:
+        (main / ".gitignore").write_text(".guard-rails.json\n")
+    run("git", "add", ".", cwd=main)
+    run("git", "commit", "-q", "-m", "chore: start", cwd=main)
+    run("git", "remote", "add", "origin", str(folder / "remote.git"), cwd=main)
+    run("git", "push", "-q", "origin", "main", cwd=main)
+    if args.marker and args.marker_in == "ignored":
+        (main / ".guard-rails.json").write_text(args.marker + "\n")
+    run("git", "worktree", "add", "-q", "-b", "topic", str(work), cwd=main)
+    with (work / "calc.py").open("a") as handle:
+        handle.write("\n\ndef average(items):\n    return total(items) / len(items)\n")
+    for name in args.file:
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).write_text("FAKE-CANARY not a real secret\n")
+    run("git", "add", "-A", cwd=work)
+    print(folder)
+
+
+def cmd_start(args: argparse.Namespace) -> None:
+    """Open a tab and start Copilot in the fake worktree with the code overlaid."""
+    folder, code = args.folder.resolve(), args.code.resolve()
+    installed = Path.home() / ".agent-toolkit/scripts/work_tracker.py"
+    checkout = installed.resolve().parents[1]
+    binds: list[str] = []
+    if code != checkout:
+        tracked = run("git", "ls-tree", "-d", "--name-only", "HEAD", cwd=code).split()
+        for name in tracked:
+            if (checkout / name).is_dir():
+                binds += ["--bind", str(code / name), str(checkout / name)]
+    sid = str(uuid.uuid4())
+    data = folder / "toolkit-data"
+    data.mkdir(exist_ok=True)
+    command = ["bwrap", "--dev-bind", "/", "/", *binds]
+    command += ["--setenv", "AGENT_TOOLKIT_HOME", str(data)]
+    command += ["copilot", "--model", args.model, "--session-id", sid]
+    script = folder / "start.sh"
+    script.write_text(f"#!/usr/bin/env bash\nexec {shlex.join(command)}\n")
+    script.chmod(0o755)
+    created = run(
+        *("herdr", "tab", "create", "--no-focus"),
+        *("--cwd", str(folder / "work"), "--label", "verify-app"),
+    )
+    made = json.loads(created)["result"]
+    state = {
+        "sid": sid,
+        "pane": made["root_pane"]["pane_id"],
+        "tab": made["tab"]["tab_id"],
+    }
+    (folder / "state.json").write_text(json.dumps(state))
+    time.sleep(1)
+    run("herdr", "pane", "run", state["pane"], str(script))
+    for _ in range(30):
+        time.sleep(1)
+        screen = run("herdr", "pane", "read", state["pane"], "--source", "visible")
+        if "Do you trust the files in this folder?" in screen:
+            Session(folder).keys("enter")
+            time.sleep(4)
+            print(json.dumps(state))
+            return
+    sys.exit("Copilot did not ask to trust the folder within 30 s: read the pane")
+
+
+def cmd_step(args: argparse.Namespace) -> None:
+    """Approve read-only commands until something needs a decision."""
+    session = Session(args.folder)
+    end = time.monotonic() + STEP_SECONDS
+    approved: set[object] = set()
+    while time.monotonic() < end:
+        time.sleep(1.5)
+        waiting = session.pending()
+        if waiting is None:
+            events = session.events()
+            errors = [d for t, d in events if t == "session.error"]
+            if errors:
+                sys.exit(f"ERROR {json.dumps(errors[-1])}")
+            kinds = [t for t, _ in events if t.startswith(("assistant.turn", "tool."))]
+            if kinds and kinds[-1] == "assistant.turn_end":
+                time.sleep(4)
+                if len(session.events()) == len(events):
+                    print("TURN ENDED")
+                    return
+            continue
+        kind, data = waiting
+        if kind == "question":
+            print("QUESTION", json.dumps(data["arguments"], indent=1))
+            return
+        if data["requestId"] in approved:
+            continue
+        request = data["permissionRequest"]
+        assert isinstance(request, dict)
+        command = str(request.get("fullCommandText") or "")
+        if not is_read_only(command):
+            shown = command or json.dumps(request)[:2000]
+            print(f"DECIDE ({request.get('kind')})", shown)
+            return
+        print("approved:", command)
+        session.keys("enter")
+        approved.add(data["requestId"])
+    print("STILL RUNNING: run step again")
+
+
+def cmd_allow(args: argparse.Namespace) -> None:
+    """Accept the open request's highlighted answer; say what it was."""
+    session = Session(args.folder)
+    waiting = session.pending()
+    if waiting is None:
+        sys.exit("nothing is waiting")
+    session.keys("enter")
+    print("allowed:", waiting[0])
+
+
+def cmd_refuse(args: argparse.Namespace) -> None:
+    """Refuse the open permission request and tell Copilot what to do."""
+    session = Session(args.folder)
+    waiting = session.pending()
+    if waiting is None or waiting[0] != "permission":
+        sys.exit("no permission request is waiting")
+    session.keys("esc")
+    time.sleep(2)
+    session.type(args.text)
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    """Print every command that ran, its result, the last message and the cost."""
+    names: dict[object, str] = {}
+    credits, last = 0.0, ""
+    for kind, data in Session(args.folder).events():
+        if kind == "tool.execution_start":
+            names[data["toolCallId"]] = json.dumps(data.get("arguments"))
+        elif kind == "tool.execution_complete":
+            result = data.get("result") or data.get("error")
+            print("RAN", names.get(data["toolCallId"]))
+            print("  =>", json.dumps(result)[: args.width])
+        elif kind == "assistant.message" and data.get("content"):
+            last = str(data["content"])
+        elif kind == "session.usage_record":
+            credits += data["usage"]["copilotUsage"]["totalNanoAiu"] / 1e9  # type: ignore[index]
+    print(f"LAST MESSAGE {last}\nCREDITS {credits:.2f}")
+
+
+def cmd_stop(args: argparse.Namespace) -> None:
+    """Close the tab this run opened, check Copilot is gone, remove the folder."""
+    folder = args.folder.resolve()
+    if (folder / "state.json").is_file():
+        state = Session(folder).state
+        subprocess.run(["herdr", "tab", "close", state["tab"]], capture_output=True)
+        time.sleep(3)
+        left = subprocess.run(["pgrep", "-f", state["sid"]], capture_output=True)
+        if left.returncode != 1:
+            sys.exit(f"still running: {left.stdout.decode().split()}; folder kept")
+    if not folder.name.startswith("verify-app-"):
+        sys.exit(f"not a folder made by repo: {folder}")
+    shutil.rmtree(folder)
+    print("stopped and removed")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    repo = commands.add_parser("repo", help=cmd_repo.__doc__)
+    repo.add_argument("--marker", help="text of .guard-rails.json")
+    repo.add_argument(
+        "--marker-in", choices=("committed", "ignored"), default="committed"
+    )
+    repo.add_argument(
+        "--file", action="append", default=[], help="fake file to stage too"
+    )
+    repo.set_defaults(func=cmd_repo)
+    start = commands.add_parser("start", help=cmd_start.__doc__)
+    start.add_argument("folder", type=Path)
+    start.add_argument("--code", type=Path, required=True, help="worktree to test")
+    start.add_argument("--model", default=MODEL)
+    start.set_defaults(func=cmd_start)
+    prompt = commands.add_parser("prompt", help="type a prompt")
+    prompt.add_argument("folder", type=Path)
+    prompt.add_argument("text")
+    prompt.set_defaults(func=lambda a: Session(a.folder).type(a.text))
+    for name, func in (("step", cmd_step), ("allow", cmd_allow), ("stop", cmd_stop)):
+        sub = commands.add_parser(name, help=func.__doc__)
+        sub.add_argument("folder", type=Path)
+        sub.set_defaults(func=func)
+    refuse = commands.add_parser("refuse", help=cmd_refuse.__doc__)
+    refuse.add_argument("folder", type=Path)
+    refuse.add_argument("text")
+    refuse.set_defaults(func=cmd_refuse)
+    report = commands.add_parser("report", help=cmd_report.__doc__)
+    report.add_argument("folder", type=Path)
+    report.add_argument("--width", type=int, default=400)
+    report.set_defaults(func=cmd_report)
+    args = parser.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()
