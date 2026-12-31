@@ -28,15 +28,17 @@ and a fingerprint of the budget and staged diff as JSON. A valid report exits
 0, including when its status is ``needs-justification`` or
 ``prohibited-test-files``. An invalid budget or snapshot, or a changed
 ``--expect-fingerprint``, exits 2.
-``landing-route`` prints the committed ``landing_route`` (``bundle``, ``separate``
-or ``pull-request``; ``separate`` when unset, malformed or unknown). ``land``
-refuses a ``pull-request`` repository before it merges anything.
+``landing-route`` prints the ``landing_route`` (``bundle``, ``separate`` or
+``pull-request``; ``separate`` when unset, malformed or unknown) the worktree
+declares, or the main checkout's when the worktree declares none, so an ignored
+or uncommitted marker there works. ``land`` refuses a ``pull-request``
+repository before it merges anything.
 Env vars: FOREMAN_LAND_CHECKING is set for each landing check, to its worktree;
 a check run inside one for the same worktree refuses.
 Files read: the backlog config, the coverage template, the digest, the item's
 foreman artifacts, the size budget, the worktree's ``.guard-rails.json`` for
-declared landing checks and landing route, and the worktree's index for staged
-checks.
+declared landing checks and landing route, the main checkout's for a landing
+route the worktree does not declare, and the worktree's index for staged checks.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
@@ -424,8 +426,21 @@ _LANDING_ROUTES = ("bundle", "separate", "pull-request")
 
 
 def _landing_route(worktree: Path) -> str:
-    """The repository's declared ``landing_route``, or ``separate``."""
+    """The declared ``landing_route``, or ``separate``.
+
+    A worktree that declares none uses the main checkout's marker, because git
+    never copies an ignored or uncommitted file into a new worktree.
+    """
     data, problem = cli_common.guard_marker_data(str(worktree))
+    if problem is None and (data is None or "landing_route" not in data):
+        records, list_problem = worktree_provenance._worktree_records(worktree)
+        if list_problem is not None or not records:
+            _fail(
+                f"cannot find the main checkout of {worktree}: "
+                f"{list_problem or 'git listed no worktrees'}",
+                LandState.WRONG_CHECKOUT,
+            )
+        data, problem = cli_common.guard_marker_data(str(records[0][0]))
     if problem is not None:
         print(
             f"landing_route: ignoring {cli_common.GUARD_MARKER} ({problem}); "
@@ -795,7 +810,7 @@ def land(
         )
     if _landing_route(route_root) == "pull-request":
         _fail(
-            f"{route_root} declares landing_route pull-request; land the item by "
+            f"the landing_route for {route_root} is pull-request; land the item by "
             "pushing the branch and opening a pull request, not by merging",
             LandState.PULL_REQUEST_ROUTE,
         )

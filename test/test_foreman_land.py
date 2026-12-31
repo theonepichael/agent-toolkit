@@ -3046,6 +3046,93 @@ def test_landing_route_command_reads_the_declared_route(
     assert ("landing_route" in captured.err) == warns
 
 
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+@pytest.mark.parametrize(
+    ("worktree_marker", "main_marker", "expected", "warns"),
+    [
+        (None, '{"landing_route": "bundle"}', "bundle", False),
+        ('{"frozen_files": []}', '{"landing_route": "bundle"}', "bundle", False),
+        (
+            '{"landing_route": "separate"}',
+            '{"landing_route": "bundle"}',
+            "separate",
+            False,
+        ),
+        ("{not json", '{"landing_route": "bundle"}', "separate", True),
+        (
+            '{"landing_route": "squash"}',
+            '{"landing_route": "bundle"}',
+            "separate",
+            True,
+        ),
+        (None, "{not json", "separate", True),
+        (None, '{"landing_route": "squash"}', "separate", True),
+    ],
+)
+def test_landing_route_falls_back_to_an_ignored_main_checkout_marker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    worktree_marker: str | None,
+    main_marker: str,
+    expected: str,
+    warns: bool,
+) -> None:
+    worktree = _route_worktree(tmp_path, worktree_marker)
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info" / "exclude").write_text(".guard-rails.json\n")
+    (repo / ".guard-rails.json").write_text(main_marker, encoding="utf-8")
+    _run_foreman_land(monkeypatch, "landing-route", "--worktree", str(worktree))
+    captured = capsys.readouterr()
+    assert captured.out.strip() == expected
+    assert ("landing_route" in captured.err) == warns
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+def test_landing_route_is_the_same_from_the_main_checkout_and_its_worktree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    worktree = _route_worktree(tmp_path, None)
+    repo = tmp_path / "repo"
+    (repo / ".guard-rails.json").write_text('{"landing_route": "bundle"}')
+    for checkout in (repo, worktree):
+        _run_foreman_land(monkeypatch, "landing-route", "--worktree", str(checkout))
+    assert capsys.readouterr().out.splitlines() == ["bundle", "bundle"]
+
+
+@pytest.mark.allow_real_subprocess  # git in a temp repo only
+def test_landing_route_refuses_when_the_main_checkout_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _route_worktree(tmp_path, None)
+    monkeypatch.setattr(
+        foreman_land.worktree_provenance,
+        "_worktree_records",
+        lambda _anchor: ([], "malformed git worktree list output"),
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        _run_foreman_land(monkeypatch, "landing-route", "--worktree", str(worktree))
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+
+
+@pytest.mark.allow_real_subprocess  # git and fake tools in temp repos only
+def test_land_refuses_a_pull_request_route_only_the_main_checkout_declares(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worktree = _route_worktree(tmp_path, None)
+    repo = tmp_path / "repo"
+    (repo / ".git" / "info" / "exclude").write_text(".guard-rails.json\n")
+    (repo / ".guard-rails.json").write_text('{"landing_route": "pull-request"}')
+    sha = _rev(worktree, "HEAD")
+    monkeypatch.setenv("FAKE_WT_LOG", str(tmp_path / "wt.log"))
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.PULL_REQUEST_ROUTE
+    assert _rev(repo, "main") != sha
+
+
 @pytest.mark.allow_real_subprocess  # git in a temp folder only
 def test_landing_route_command_resolves_subdir_and_refuses_bad_paths(
     tmp_path: Path,

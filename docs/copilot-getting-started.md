@@ -158,7 +158,7 @@ The pull request is merged. Update main, clean up, and close the backlog item.
 ```
 
 To be asked the right question every time, put this in `.guard-rails.json` at the
-root of your repository and commit it:
+root of your repository:
 
 ```json
 {"landing_route": "pull-request"}
@@ -166,6 +166,9 @@ root of your repository and commit it:
 
 Copilot then asks once, to push the branch and open the pull request. Use
 `"bundle"` instead to be asked once to merge, push and clean up.
+
+Commit the file to share the setting with your team. To keep it to yourself, leave
+it uncommitted or ignored in your main folder; it works there too.
 
 You can stop at any question by choosing **No**. Your own folder changes only
 when you approve the merge.
