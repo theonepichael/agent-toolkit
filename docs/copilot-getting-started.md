@@ -169,6 +169,7 @@ Copilot then asks once, to push the branch and open the pull request. Use
 
 Commit the file to share the setting with your team. To keep it to yourself, leave
 it uncommitted or ignored in your main folder; it works there too.
+[settings.md](settings.md) lists the other settings and when you would want them.
 
 You can stop at any question by choosing **No**. Your own folder changes only
 when you approve the merge.
