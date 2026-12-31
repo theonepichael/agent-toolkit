@@ -796,8 +796,8 @@ def _install_global_hook(repo: Path) -> None:
     # The global hook now runs a fail-closed slug-check, which reads the
     # backlog store under the (process-wide) sandbox HOME. Seed a well-formed
     # empty store so the branch-behaviour tests below -- whose subject is the
-    # branch guard, not the slug scan -- keep committing clean. A missing
-    # store would make slug-check refuse every "must succeed" commit.
+    # branch guard, not the slug scan -- keep committing clean whatever
+    # else that HOME holds.
     store_dir = agent_toolkit_paths.path_for("work-items")
     store_dir.mkdir(parents=True, exist_ok=True)
     (store_dir / "items.json").write_text(

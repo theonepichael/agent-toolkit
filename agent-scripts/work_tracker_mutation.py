@@ -3988,17 +3988,23 @@ def _load_universe(items_path: Path | None) -> list[dict[str, object]]:
     raises ``StoreLoadError`` on decode errors; either would let ``slug-check``
     pass clean over a broken store, so this boundary validates the parsed
     structure itself: schema_version 2, an ``items`` list, and a string
-    ``id`` on every entry. A well-formed empty store is legitimately clean;
-    anything else is an error, never an empty universe.
+    ``id`` on every entry. A well-formed empty store is legitimately clean, and
+    so is a missing one whose journal never named a backlog item: there was
+    never a slug to leak. Anything else is an error, never an empty universe.
     """
     target = items_path or work_tracker_storage.items_file()
-    if not target.exists():
+    try:
+        data = json.loads(target.read_text())
+    except FileNotFoundError as e:
+        history = work_tracker_storage.read_journal_entries(
+            journal_file=target.with_name("journal.jsonl")
+        )
+        if not any(h.get("kind") == "backlog" and h.get("slug") for h in history):
+            return []
         raise ValidationError(
             f"[slug-check] backlog store not found: {target}",
             state="store-unreadable",
-        )
-    try:
-        data = json.loads(target.read_text())
+        ) from e
     except (json.JSONDecodeError, UnicodeDecodeError, OSError) as e:
         raise ValidationError(
             f"[slug-check] backlog store unreadable at {target}: {e}",

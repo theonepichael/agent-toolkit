@@ -73,11 +73,8 @@ def _write_corrupt_store(home: Path) -> None:
 def _wire_repo(path: Path) -> None:
     """Init a feature-branch repo with one seed commit and the global hook.
 
-    The seed commit happens *before* the hook is installed: the hook is
-    fail-closed on a missing store, and the store is only written by each
-    test after this fixture returns, so seeding with the hook active would
-    make the seed commit refuse and leave the repo unborn (a detached-HEAD
-    checkout on an unborn HEAD then fails too).
+    The seed commit happens *before* the hook is installed, so a hook that
+    wrongly refuses fails its own test, never this fixture.
     """
     path.mkdir()
     _git(path, "init", "-q", "-b", "feature", ".")
@@ -145,11 +142,30 @@ def test_corrupt_store_fails_closed(repo: tuple[Path, Path]) -> None:
     assert "--no-verify" not in combined
 
 
-def test_missing_store_fails_closed(repo: tuple[Path, Path]) -> None:
-    path, _home = repo
-    # No store written at all: slug-check refuses (fail-closed), never clean.
+def test_lost_store_fails_closed(repo: tuple[Path, Path]) -> None:
+    path, home = repo
+    journal = _store_file(home).with_name("journal.jsonl")
+    journal.parent.mkdir(parents=True)
+    journal.write_text(
+        '{"kind": "backlog", "cmd": "add", "slug": "atk-lost"}\n'
+    )
     result = _commit(path, "f.txt", "clean content\n")
     assert result.returncode != 0
+    assert "backlog store not found" in result.stderr
+
+
+@pytest.mark.parametrize("pending_first", [False, True])
+def test_first_commit_before_any_backlog_item(
+    repo: tuple[Path, Path], pending_first: bool
+) -> None:
+    path, home = repo
+    if pending_first:
+        journal = _store_file(home).with_name("journal.jsonl")
+        journal.parent.mkdir(parents=True)
+        journal.write_text('{"kind": "pending", "cmd": "add", "slug": "a-reply"}\n')
+    assert not _store_file(home).exists()
+    result = _commit(path, "f.txt", "clean content\n")
+    assert result.returncode == 0, result.stderr
 
 
 def test_detached_head_slug_leak_refused(repo: tuple[Path, Path]) -> None:
@@ -214,9 +230,7 @@ def test_local_hook_also_refuses_slug_leak(
     _git(path, "config", "user.name", "t")
     _git(path, "config", "gc.auto", "0")
     _git(path, "config", "maintenance.auto", "false")
-    # Seed first, without the hook: the hook fails closed on a missing store,
-    # and the store is only written above, so seeding through the hook would
-    # needlessly couple the seed commit to slug-check.
+    # Seed first, without the hook, so seeding never depends on slug-check.
     (path / "seed.txt").write_text("seed\n")
     _git(path, "add", "seed.txt")
     seed = _git(path, "commit", "-q", "-m", "seed")

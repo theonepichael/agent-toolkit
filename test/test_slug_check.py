@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -456,9 +457,24 @@ class OverrideTestCase(SlugCheckFixture):
 
 @pytest.mark.allow_real_subprocess
 class StoreGuardTestCase(SlugCheckFixture):
-    def test_missing_items_store_is_error(self):
+    def test_lost_items_store_is_error(self):
+        self.items_file.with_name("journal.jsonl").write_text(
+            '{"kind": "backlog", "cmd": "add", "slug": "atk-lost"}\n'
+        )
         self.stage("f.md", "anything\n")
         code, _, err = self.slug_check()
+        self.assertEqual(code, 2)
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores file modes")
+    def test_store_in_a_locked_folder_is_error(self):
+        self.write_items("atk-hidden")
+        self.stage("f.md", "anything\n")
+        folder = self.items_file.parent
+        folder.chmod(0o000)
+        try:
+            code, _, _ = self.slug_check()
+        finally:
+            folder.chmod(0o700)
         self.assertEqual(code, 2)
 
     def test_malformed_store_missing_items_key_is_error(self):

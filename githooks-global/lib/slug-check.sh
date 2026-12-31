@@ -2,7 +2,7 @@
 # commit whose staged diff adds a line containing a backlog-store slug, by
 # shelling out to the same work_tracker.py slug-check gate the land skill runs
 # at its commit gate. Fails closed on any nonzero exit: exit 1 (un-overridden
-# findings) and exit 2 (store/git/parse error -- including a missing store)
+# findings) and exit 2 (store/git/parse error -- including a lost store)
 # both refuse the commit; only exit 0 (clean or fully overridden) lets it pass.
 # Genuine false positives use `slug-check --allow` (recorded per finding).
 
