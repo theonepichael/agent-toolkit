@@ -5081,6 +5081,50 @@ class NoEgressContainmentTests(unittest.TestCase):
             self.assertEqual(values[f"{view}/nested/frame.png"], "")
         self.assertEqual(real_contents, "CANARY_PNG=1\n")
 
+    @pytest.mark.allow_real_subprocess  # disposable user namespace, fake HOME only
+    @pytest.mark.regression("sandbox-hide-python-under-blanked-home", "AssertionError: 70 != 0 : sh: 20: /dev/shm/tmpplc4_0mq/python: not found\ncontainment preflight failed: read-only remount path=/dev/shm/tmpplc4_0mq/.so-workspace/reports/a.png")
+    def test_grounded_wrapper_starts_with_python_under_blanked_home(self) -> None:
+        if llm_backends.shutil.which("unshare") is None: self.skipTest("unshare is not installed")
+        probe = subprocess.run(["unshare", "-Urm", "--map-root-user", "true"], capture_output=True, text=True, timeout=10, check=False)
+        if probe.returncode: self.skipTest(f"user/mount namespaces unavailable: {probe.stderr.strip()}")
+        check = (
+            'for v in ws real; do '
+            '  if [ "$v" = ws ]; then d="$HOME/.so-workspace"; else d="$1"; fi; '
+            '  printf "%s %s %s\\n" "$v" "$(wc -c < "$d/reports/a.png")" "$(cat "$d/reports/a.txt")"; '
+            '  if (echo x > "$d/reports/a.png") 2>/dev/null; then exit 1; fi; '
+            'done'
+        )
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            home = Path(td)
+            target = self._target(home, ["reports/a.png"])
+            shim = home / "python"
+            shim.write_text(f'#!/bin/sh\nif [ -n "${{FAIL_BLANK:-}}" ]; then case "$2" in */blank) exit 1;; esac; fi\nexec "{sys.executable}" "$@"\n')
+            shim.chmod(0o755)
+            try:
+                ran = subprocess.run([str(shim), "-c", "pass"], check=False).returncode
+            except OSError:
+                ran = -1
+            if ran:
+                self.skipTest("fake home is not executable")
+            contain = {"expose": [], "shadow": {}}
+            with patch.object(llm_backends.cli_common, "run_git", return_value=self._git(target)), patch.dict(os.environ, {"HOME": str(home)}):
+                for fail in ("", "1"):
+                    with patch.dict(os.environ, {"FAIL_BLANK": fail}), patch.object(llm_backends.sys, "executable", str(shim)):
+                        cmd = llm_backends._wrap_in_containment(
+                            ["/bin/sh", "-c", check, "sh", str(target)],
+                            contain, mode="grounded", target_dir=target,
+                        )
+                        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                    if fail:
+                        self.assertEqual(result.returncode, 70, result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertIn("read-only remount path=", result.stderr)
+                        self.assertIn("/blank", result.stderr)
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), ["ws 0 PLAIN_OK", "real 0 PLAIN_OK"])
+                    self.assertEqual((target / "reports/a.png").read_text(), "CANARY_PNG=1\n")
+
 class AgyGroundedContainmentTests(_ContainmentStubbed):
     """Grounded agy narrows HOME exposure and reuses the target hide mechanism.
 

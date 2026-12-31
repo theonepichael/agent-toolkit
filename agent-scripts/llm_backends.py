@@ -1032,7 +1032,6 @@ mount_tmpfs() {
 hide_view_file() {
     if [ -e "$1/$2" ]; then
         mount --bind "$STAGE/blank" "$1/$2" || exit 70
-        remount_readonly "$1/$2" || exit 70
     fi
 }
 
@@ -1086,6 +1085,14 @@ if [ "${SB_PREFLIGHT:-0}" = 1 ]; then
         printf 'containment preflight failed: recursive read-only attribute left nested mount writable path=%s\n' "$STAGE/probe-expose" >&2
         exit 70
     fi
+fi
+
+# The blank file is made read-only before $HOME is blanked: a bind mount keeps
+# its source's flag, and remount_readonly needs $SB_PYTHON, which may be under $HOME.
+if [ -d "$STAGE/target" ] && { [ -n "${SB_TARGET_HIDE:-}" ] || [ -n "${SB_TARGET_HIDE_GLOBS:-}" ]; }; then
+    printf '' > "$STAGE/blank" || exit 70
+    bind_mount "$STAGE/blank" "$STAGE/blank"
+    remount_readonly "$STAGE/blank"
 fi
 
 mount_tmpfs "$H"
@@ -1183,7 +1190,6 @@ fi
 # repo-relative path, so no per-file list can exceed an argument-size limit.
 # This runs before /tmp is blanked because STAGE lives there.
 if [ -d "$STAGE/target" ] && { [ -n "${SB_TARGET_HIDE:-}" ] || [ -n "${SB_TARGET_HIDE_GLOBS:-}" ]; }; then
-    : > "$STAGE/blank"
     find "$STAGE/target" -type f -print > "$STAGE/hide-list"
     printf '%s\n' "${SB_TARGET_HIDE_GLOBS:-}" > "$STAGE/hide-globs"
     while IFS= read -r f; do
