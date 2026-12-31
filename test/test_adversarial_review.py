@@ -5852,7 +5852,7 @@ class DiffReviewTests(unittest.TestCase):
         # The shared bounded runner takes the directory as cwd (it renders the
         # -C itself), so the site routes through it rather than its own spawn.
         self.assertEqual(
-            calls[0],
+            calls[1],
             (
                 ["diff", "--cached", "--no-color", "--no-relative", "--", ":/",
                  adversarial_review.GENERATED_EXCLUDE],
@@ -5860,17 +5860,25 @@ class DiffReviewTests(unittest.TestCase):
             ),
         )
 
-    def _staged_repo(self, files: dict[str, bool]) -> Path:
+    def _staged_repo(
+        self,
+        files: dict[str, bool],
+        marker: str | None = None,
+        contents: dict[str, str] | None = None,
+    ) -> Path:
         """A real temp repo with ``files`` (path -> generated?) staged."""
         repo = Path(self.enterContext(tempfile.TemporaryDirectory()))
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
         marked = [path for path, generated in files.items() if generated]
-        lines = "".join(f"{path} linguist-generated\n" for path in marked)
-        (repo / ".gitattributes").write_text(lines)
+        if marked:
+            lines = "".join(f"{path} linguist-generated\n" for path in marked)
+            (repo / ".gitattributes").write_text(lines)
         for path in files:
             (repo / path).parent.mkdir(parents=True, exist_ok=True)
-            (repo / path).write_text("x\n")
+            (repo / path).write_text((contents or {}).get(path, "x\n"))
         subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+        if marker is not None:
+            (repo / ".guard-rails.json").write_text(marker)
         return repo
 
     @pytest.mark.regression(
@@ -5981,6 +5989,70 @@ class DiffReviewTests(unittest.TestCase):
         self.assertIn("#   docs/z\n", header)
         self.assertIn("a/gen/x", patch)
         self.assertNotIn("a/docs/z", patch)
+
+    @pytest.mark.allow_real_subprocess  # real git decides added, changed and deleted names
+    def test_read_staged_diff_hides_added_changed_deleted_no_egress(self) -> None:
+        repo = self._staged_repo(
+            {"private/gone.txt": False, "private/changed.txt": False, "src/y": False},
+            marker='{"no_egress": ["private/**"]}\n',
+            contents={"private/gone.txt": "GONE-CANARY\n", "private/changed.txt": "OLD\n"},
+        )
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "base"], check=True)
+        (repo / "private/changed.txt").write_text("NEW-CANARY\n")
+        (repo / "private/gone.txt").unlink()
+        (repo / "private/added.txt").write_text("ADDED-CANARY\n")
+        (repo / "src/y").write_text("PUBLIC-CANARY\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-A", "private", "src"], check=True)
+        text = adversarial_review.read_staged_diff(repo)
+        for canary in ("NEW-CANARY", "ADDED-CANARY", "GONE-CANARY"):
+            self.assertNotIn(canary, text)
+        for name in ("added", "changed", "gone"):
+            self.assertIn(f"#   private/{name}.txt\n", text)
+        self.assertIn("+PUBLIC-CANARY", text)
+
+    @pytest.mark.allow_real_subprocess  # real git supplies quoted names and applies literal pathspecs
+    def test_read_staged_diff_no_egress_subdir_and_literal_exclusion(self) -> None:
+        repo = self._staged_repo(
+            {"src/y": False, "src/skip": False, "gen/x": True, "private/caf\u00e9.txt": False, "private/a[1].txt": False, "private/a1.txt": False},
+            marker='{"no_egress": ["private/caf\u00e9.txt", "private/a[[]1].txt"]}\n',
+            contents={"private/caf\u00e9.txt": "ACCENT-CANARY\n", "private/a[1].txt": "BRACKET-CANARY\n", "private/a1.txt": "SIBLING-CANARY\n"},
+        )
+        sub = adversarial_review.read_staged_diff(repo / "src")
+        self.assertIn("diff --git a/src/y", sub)
+        self.assertNotIn("ACCENT-CANARY", sub)
+        self.assertIn("#   private/caf\u00e9.txt\n", sub)
+        subprocess.run(["git", "-C", str(repo), "config", "diff.relative", "true"], check=True)
+        text = adversarial_review.read_staged_diff(repo / "src", [":(top)src", ":(top)private", ":(top,exclude)src/skip"])
+        self.assertIn("diff --git a/src/y", text)
+        self.assertIn("+SIBLING-CANARY", text)
+        self.assertNotIn("a/src/skip", text)
+        self.assertNotIn("BRACKET-CANARY", text)
+        self.assertIn("#   private/a[1].txt\n", text.split("diff --git ", 1)[0])
+        gen = adversarial_review.read_staged_diff(repo, ["gen", "private/caf\u00e9.txt"])
+        self.assertIn("diff --git a/gen/x", gen)
+        self.assertNotIn("ACCENT-CANARY", gen)
+        self.assertIn("#   private/caf\u00e9.txt\n", gen)
+
+    @pytest.mark.allow_real_subprocess  # real git and on-disk guard marker files
+    def test_read_staged_diff_no_egress_refusals(self) -> None:
+        marker = '{"no_egress": ["private/**"]}\n'
+        cases = (({"src/y": False, "private/notes.txt": False}, ["private/notes.txt"]),
+                 ({"private/notes.txt": False}, None))
+        for files, args in cases:
+            repo = self._staged_repo(files, marker=marker)
+            with redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as cm:
+                adversarial_review.read_staged_diff(repo, args)
+            self.assertEqual((cm.exception.code, cm.exception.state), (1, adversarial_review.ReviewOutcome.EMPTY_DIFF))
+            self.assertIn("protected by no_egress", err.getvalue())
+        for bad in ('{"no_egress": "private/**"}', "{bad json", '{"bogus": []}'):
+            broken = self._staged_repo({"src/y": False}, marker=bad)
+            with redirect_stderr(io.StringIO()) as err3, self.assertRaises(SystemExit) as cm3:
+                adversarial_review.read_staged_diff(broken)
+            self.assertEqual(cm3.exception.state, adversarial_review.ReviewOutcome.CONFIG_ERROR)
+            self.assertIn("malformed", err3.getvalue())
+        text = adversarial_review.read_staged_diff(self._staged_repo({"src/y": False}, marker='{"frozen_files": ["x"]}\n'))
+        self.assertIn("diff --git a/src/y", text)
+        self.assertNotIn("not shown", text)
 
     def test_read_staged_diff_empty_is_an_error(self) -> None:
         with (
@@ -6109,7 +6181,7 @@ class DiffReviewTests(unittest.TestCase):
         ) as run:
             adversarial_review.read_staged_diff(Path("/r"), ["agent-scripts", ":!*.md"])
         self.assertEqual(
-            run.call_args_list[0].args[0],
+            run.call_args_list[1].args[0],
             ["diff", "--cached", "--no-color", "--no-relative", "--",
              "agent-scripts", ":!*.md", adversarial_review.GENERATED_EXCLUDE],
         )
@@ -6118,7 +6190,7 @@ class DiffReviewTests(unittest.TestCase):
     def test_cmd_review_diff_path_flag_reaches_git(self) -> None:
         parser = adversarial_review.build_parser()
         args = parser.parse_args(
-            ["review", "--diff", "--diff-path", "a", "--diff-path", ":!b", "--prompt-only"]
+            ["review", "--diff", "--diff-path", "a", "--diff-path", ":!b", "--dir", "/nonexistent", "--prompt-only"]
         )
         with (
             patch.object(
@@ -6128,7 +6200,7 @@ class DiffReviewTests(unittest.TestCase):
         ):
             adversarial_review.cmd_review(args)
         self.assertEqual(
-            run.call_args_list[0].args[0][-4:],
+            run.call_args_list[1].args[0][-4:],
             ["--", "a", ":!b", adversarial_review.GENERATED_EXCLUDE],
         )
 

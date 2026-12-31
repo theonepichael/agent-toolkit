@@ -156,7 +156,7 @@ adversarial_review.py — one-shot adversarial critique of a plan from a non-Cla
   - `_PANEL_SCRIPT = str(Path(__file__).resolve())`
 - Explicit exit codes: `1`, `2`
 - Failure states: `author-family`, `config-error`, `eligible-exhausted` (fallback), `empty-diff`, `excluded`, `git-failed`, `image-capability`, `interrupted`, `invalid-request`, `isolation`, `no-backend` (fallback), `no-sandbox` (fallback), `notes-missing`, `output-locked`, `panel-failed`, `panel-no-backend`, `payload-size`, `quarantined`, `quota-cooldown`, `round-cap`, `run-state`, `timeout`, `timeout-ceiling`, `tool-denied`, `unclassified`, `usage`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `llm_backends.py`, `migration_lock.py`, `rename_transition.py`, `worker_policy.py`
 - Exceptions:
   - `class ReviewError(Exception)` — Facade-level failure: configuration or request shape, not a backend.
   - `class NoBackendAvailableError(ReviewError)` — No reviewer of a non-author family is available.
