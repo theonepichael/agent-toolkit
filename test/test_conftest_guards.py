@@ -307,3 +307,42 @@ def test_codex_sandbox_honours_ambient_codex_home(
         assert (shadow / "auth.json").is_symlink()
         assert (shadow / "auth.json").resolve() == auth.resolve()
     assert (custom / "config.toml").read_text() == "# custom config\n"
+
+
+@pytest.mark.allow_real_subprocess  # pytest probe with disposable fake homes
+@pytest.mark.regression("sandbox-home-emptied-between-tests", "AssertionError: assert not True")
+def test_sandbox_home_emptied_between_tests(tmp_path: Path) -> None:
+    """Next test sees an empty sandbox; allow_production_paths HOME is spared."""
+    root = Path(__file__).resolve().parent.parent
+    fake_real = tmp_path / "real-home"
+    (fake_real / ".claude").mkdir(parents=True)
+    (tmp_path / "conftest.py").symlink_to(root / "conftest.py")
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(
+        "import os, pytest, test_bootstrap\n"
+        "HOME = test_bootstrap.REAL_HOME\n"
+        "@pytest.mark.allow_production_paths\n"
+        "def test_leave_file():\n"
+        "    (test_bootstrap._SANDBOX_HOME / 'leak.txt').write_text('leak')\n"
+        "    (test_bootstrap._SANDBOX_HOME / 'link').symlink_to(HOME / '.claude')\n"
+        "    assert os.environ['HOME'] == str(HOME); (HOME / '.claude' / 'survivor.txt').write_text('real')\n"
+        "def test_next_test():\n"
+        "    assert not (test_bootstrap._SANDBOX_HOME / 'leak.txt').exists()\n"
+        "    assert (HOME / '.claude' / 'survivor.txt').read_text() == 'real'\n"
+        "@pytest.mark.allow_production_paths\n"
+        "def test_direct_clear(monkeypatch, tmp_path):\n"
+        "    recorded = tmp_path / 'recorded'; (recorded / 'sub').mkdir(parents=True)\n"
+        "    (recorded / 'sub' / 'leak.txt').write_text('leak'); (recorded / 'link').symlink_to(HOME / '.claude')\n"
+        "    monkeypatch.setattr(test_bootstrap, '_SANDBOX_HOME', recorded)\n"
+        "    with test_bootstrap.guards(paths=True):\n"
+        "        test_bootstrap.clear_sandbox_home()\n"
+        "        try: (HOME / '.claude' / 'blocked.txt').write_text('x'); raise AssertionError('guard off')\n"
+        "        except RuntimeError: pass\n"
+        "    assert list(recorded.iterdir()) == [] and (HOME / '.claude' / 'survivor.txt').read_text() == 'real'\n"
+    )
+    env = dict(os.environ, HOME=str(fake_real))
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-n", "0", "-q", str(probe)],
+        cwd=tmp_path, env=env, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

@@ -595,6 +595,25 @@ def install_sandbox_home() -> Path:
     return sandbox
 
 
+def clear_sandbox_home() -> None:
+    """Empty only the sandbox directory recorded by :func:`install_sandbox_home`.
+
+    Never derives the target from ``HOME`` (restored to the real home under
+    ``allow_production_paths``). Symlinks are unlinked, never followed; the path
+    guard is suspended only for this deletion so a symlink pointing into a
+    guarded real-home subtree can be removed without touching its target.
+    """
+    sandbox = _SANDBOX_HOME
+    if sandbox is None or sandbox.is_symlink() or not sandbox.is_dir():
+        raise RuntimeError("sandbox HOME missing or replaced by a symlink")
+    with guards(paths=False):
+        for entry in os.scandir(sandbox):
+            if entry.is_dir(follow_symlinks=False):
+                shutil.rmtree(entry.path)
+            else:
+                os.unlink(entry.path)
+
+
 # qualname -> original callable, captured at this module's import (before
 # any patching). Frozen here so install_patches never wraps a wrapper.
 _ORIGINALS: dict[str, Callable[..., object]] = {

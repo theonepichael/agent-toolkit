@@ -77,7 +77,16 @@ def sandbox_codex_home(tmp_path: Path) -> Iterator[dict[str, str]]:
 
 
 @pytest.fixture(autouse=True)
-def guard_real_subprocess(request: pytest.FixtureRequest) -> None:
+def reset_sandbox_home() -> Iterator[None]:
+    """Empty the shared sandbox HOME after every test's other fixtures finish."""
+    yield
+    test_bootstrap.clear_sandbox_home()
+
+
+@pytest.fixture(autouse=True)
+def guard_real_subprocess(
+    request: pytest.FixtureRequest, reset_sandbox_home: None
+) -> None:
     allowed = request.node.get_closest_marker("allow_real_subprocess") is not None
     with test_bootstrap.guards(subprocess=not allowed):
         yield
@@ -101,7 +110,9 @@ def git_finds_no_repo(
 
 @pytest.fixture(autouse=True)
 def guard_production_paths(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest,
+    reset_sandbox_home: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     allowed = request.node.get_closest_marker("allow_production_paths") is not None
     if allowed:

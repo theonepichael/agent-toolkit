@@ -8,7 +8,7 @@ root's `AGENTS.md` and `STYLE.md`.
 The repo-root `conftest.py` applies to the whole suite, before any test
 runs. It:
 
-- redirects `HOME` to a throwaway directory,
+- redirects `HOME` to a throwaway directory and empties that sandbox home between tests, so files one test leaves never reach the next,
 - blocks every real `subprocess.Popen` (so `run`, `call` and
   `check_output` too),
 - blocks writes, deletes, renames and `mkdir` under the **real**
