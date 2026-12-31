@@ -84,7 +84,7 @@ description: "surfaces backlog and pending items as a dashboard. use when the us
 ---
 name: dashboard
 description: "surfaces backlog and pending items as a dashboard. use when the user says 'dashboard', 'what's pending', 'show backlog', 'where we at', 'what am i working on', 'open items', or any variant of checking current work status. Renamed from /status to avoid colliding with Claude Code's built-in /status. (session start is covered by a sessionStart hook — do not run this again unprompted.)"
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         # Copilot folds a tool call's output into one line (seen on 1.0.128), so
         # the reply has to carry the dashboard.
@@ -144,7 +144,7 @@ description: "prints a friendly prose recap of recent activity. use when the use
 ---
 name: recap
 description: "prints a friendly prose recap of recent activity. use when the user says 'recap', 'what did we do', 'catch me up', 'summary of recent work', or any variant of requesting a recap."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
     },
     "opencode": {
@@ -247,7 +247,7 @@ If this session was started with `--backlog-slug` (the batch-backlog-items
 ---
 name: grill-me
 description: Interview the user relentlessly about a plan or design until reaching shared understanding, resolving each branch of the decision tree. Use when user wants to stress-test a plan, get grilled on their design, or mentions "grill me".
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "DEFAULT_MODE_OPENING": """\
 If the user didn't name a specific topic (and isn't asking for verification or
@@ -655,7 +655,7 @@ def _frontmatter(harness: str, skill: str, description: str) -> str:
     if harness in ("claude", "opencode", "pi-prompt"):
         lines.append(f'argument-hint: "{_ARG_HINTS[skill]}"')
     if harness == "copilot":
-        lines.append("allowed-tools: shell")
+        lines.append("allowed-tools: shell(copilot-work-python:*)")
     lines.append("---")
     return "\n".join(lines)
 
@@ -854,7 +854,7 @@ an `out-of-scope add`), confirming or declining each in turn.""",
 ---
 name: backlog-item
 description: "Runs a work_tracker.py backlog item end-to-end: resolve, worktree, spec (escalating to grill-me only for a genuinely open design branch), adversarial-review critique, execution handoff, TDD implement, verify, commit/merge/push gates, review+approve. Use when the user says 'work on backlog item 4', 'pick up <slug>', 'let's do the next backlog item', or otherwise names a specific item to work end-to-end. Add --auto (optionally with a slug) for an unattended single-item or full-READY-batch run — commit and merge/push gates still stop live, per item."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "OPENING_PARAGRAPH": """\
 The target item is whatever slug or integer N the user named in their
@@ -2096,7 +2096,7 @@ Probe with headless runs: `claude -p '<a real trigger phrase>'` for model-invoke
 ---
 name: make-skill
 description: "Author or revise a Copilot CLI skill using a trigger/structure/steering/pruning rubric. Use when the user wants to create a new skill, improve or simplify an existing one, or complains a skill isn't triggering or isn't being followed."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "TRIGGER_SECTION": """\
 Copilot supports both model-decision activation (based on your prompt and
@@ -2504,7 +2504,7 @@ argument-hint: [task description]
 ---
 name: spec
 description: "Turn a vague coding task into a structured specification (objective, context, inputs, output format, constraints, evaluation criteria, edge cases, verification steps) before generation begins. Use when the user wants to formalize a task, write a spec, or invokes /spec."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "OPENING_LINE": (
             "If the user didn't name a specific task (and isn't asking to "
@@ -2788,7 +2788,7 @@ description: "Gather assigned work, chat signal, calendar events, pending replie
 ---
 name: standup
 description: "Gather assigned work, chat signal, calendar events, pending replies, git commits, and backlog activity into a daily standup draft, saved to a dated file. Use when the user says 'standup', 'prep for standup', or wants their daily status pulled together."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "FETCH_MECHANISM": """\
 ```
@@ -3068,7 +3068,7 @@ argument-hint: [plan or spec file path]
 ---
 name: to-tickets
 description: "Decompose a plan or spec into multiple linked work_tracker.py backlog items — vertical-slice/tracer-bullet tickets joined by blocked_by edges — after confirming the breakdown with the user. Use when the user wants a plan broken into tickets, wants a spec turned into backlog items, or invokes /to-tickets."
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
         "OPENING_LINE": (
             "If the user didn't name a specific plan or spec (and isn't "
@@ -3173,7 +3173,9 @@ _FOREMAN_DESCRIPTION = (
 )
 
 # Copilot checks every path a tool names and prompts for writes; this skill's
-# allowed-tools already grants the shell. copilot-foreman (copilot/aliases.zsh)
+# allowed-tools keeps broad `shell` (unlike other Copilot skills' narrow
+# launcher grant) so copilot-foreman suites, evidence commands and herdr calls
+# do not stall a run. copilot-foreman (copilot/aliases.zsh)
 # grants the roots a foreman touches and writes under the data dir, and sets
 # the marker this check reads. Claude Code's copy renders the token empty.
 _FOREMAN_COPILOT_SESSION_PREFLIGHT = """
@@ -3237,7 +3239,7 @@ description: "{_ANALYZE_SESSIONS_DESCRIPTION}"
 ---
 name: analyze-sessions
 description: "{_ANALYZE_SESSIONS_DESCRIPTION}"
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
     },
     "opencode": {
@@ -3298,7 +3300,7 @@ allowed-tools: [Read, "Bash(python3 {{{{TOOLKIT_SCRIPTS}}}}/guidance_audit.py:*)
 ---
 name: guidance-audit
 description: "{_GUIDANCE_AUDIT_DESCRIPTION}"
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---""",
     },
     "opencode": {

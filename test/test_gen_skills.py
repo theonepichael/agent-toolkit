@@ -30,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "agent-scripts"))
 import test_bootstrap  # noqa: E402
+import gen_adversarial_review as gso
 import gen_interfaces as gi
 import gen_skills as gs
 import gen_skills_params
@@ -1710,6 +1711,34 @@ class EndToEndTests(unittest.TestCase):
             if on_disk != text:
                 stale.append(relpath)
         self.assertEqual(stale, [], f"stale (run gen_skills.py): {stale}")
+
+    def test_copilot_skills_narrow_shell_except_foreman(self) -> None:
+        # Seven `assertIn("allowed-tools: shell", ...)` checks match the
+        # narrowed value as a substring, so assert the exact line instead.
+        rendered = gs.render_all(REPO_ROOT, SKILL_PARAMS)
+        rendered.update(gso.render_all(REPO_ROOT))
+        copilot = {
+            path: text
+            for path, text in rendered.items()
+            if path.startswith("copilot/skills/") and path.endswith("/SKILL.md")
+        }
+        foreman_path = gs.OUTPUT_PATHS[("foreman", "copilot")]
+        adversarial_path = next(
+            path for path in gso.HARNESS_TABLE if path.startswith("copilot/")
+        )
+        self.assertIn(foreman_path, copilot)
+        self.assertIn(adversarial_path, copilot)
+        narrow = "allowed-tools: shell(copilot-work-python:*)"
+        for path, text in sorted(copilot.items()):
+            frontmatter = text.split("---", 2)[1]
+            lines = [
+                line
+                for line in frontmatter.splitlines()
+                if line.startswith("allowed-tools:")
+            ]
+            self.assertEqual(len(lines), 1, path)
+            expected = "allowed-tools: shell" if path == foreman_path else narrow
+            self.assertEqual(lines[0], expected, path)
 
     @pytest.mark.regression(
         "skill-text-dollar-amount-replaced-by-argument",

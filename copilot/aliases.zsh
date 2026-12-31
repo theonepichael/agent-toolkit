@@ -4,16 +4,19 @@
 # The custom executable is allowlisted by bare command name; shell/agent-tools.zsh
 # adds ~/.agent-toolkit/scripts to PATH so plain `copilot` finds it too, and
 # `copilot-work` also prepends it defensively for shells that do not source
-# agent-tools.zsh. Direct python3 stays gated. Note two real limits:
+# agent-tools.zsh. Direct python3 stays gated by this alias's own --allow-tool
+# grants. Note two real limits:
 # (1) copilot-work-python refuses `work_tracker.py run`,
 # `work_tracker.py worktree`, `foreman_land.py land`,
 # `foreman_land.py mutants`, and `foreman_land.py checks` because they execute
 # caller-supplied commands or code or repository bootstrap scripts; run them
 # directly when needed;
 # (2) a user-typed `/<name>` Copilot skill declaring `allowed-tools: shell`
-# turned off shell prompts in the 2026-12-21 probe (while agent-invoked skills
-# with `allowedTools: ['shell']` still raised `permission.requested` in a
-# 2026-12-24 CLI 1.0.128 session; see copilot/CLAUDE_CODE_PARITY.md §1 and §8).
+# turned off shell prompts in the 2026-12-21 probe; the generated skills now
+# declare `allowed-tools: shell(copilot-work-python:*)` so they grant only the
+# launcher, while `foreman` keeps `allowed-tools: shell` for copilot-foreman
+# suites, evidence commands and herdr calls (see
+# copilot/CLAUDE_CODE_PARITY.md §1 and §8).
 # Git grants use the CLI's first-subcommand matching, e.g. shell(git log:*).
 # RTK: a wrapped `git push` was denied as `rtk` on 12-17, and the 12-18 probe
 # saw a bare `git log` with no permission event and `rtk git diff --stat HEAD`

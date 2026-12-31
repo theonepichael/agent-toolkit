@@ -736,7 +736,7 @@ gen_adversarial_review.py — regenerate the adversarial-review skill copies (on
   - `check_contract_shape(repo_root: Path, template_text: str) -> list[str]` — Return problems where a CONTRACT_TOKENS entry is missing from the template.
   - `check_row_comments(repo_root: Path) -> list[str]` — Return problems where a HARNESS_TABLE keyword argument has no comment on the line immediately above it.
   - `default_repo_root() -> Path` — Return the repo root inferred from this script's real location.
-- Tested by: `test/test_gen_adversarial_review.py`
+- Tested by: `test/test_gen_adversarial_review.py`, `test/test_gen_skills.py`
 
 ### `agent-scripts/gen_hooks.py`
 

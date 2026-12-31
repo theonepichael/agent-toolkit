@@ -30,7 +30,9 @@ slash invocation of skills now exists; the §3 invocation claim from the
 - **Skill frontmatter**: only `name` + `description` required, confirmed via
   agy's own `agy-customizations` skill docs. No `allowed-tools` equivalent
   observed — agy's skill files here carry no such field, unlike Claude
-  Code's granular list or Copilot's blanket `allowed-tools: shell`.
+  Code's granular list or Copilot's `allowed-tools` grant (narrow
+  `shell(copilot-work-python:*)` for every generated Copilot skill except
+  `foreman`, which keeps `shell`).
 - **Reference-material subdirectory**: agy's own docs specify `references/`
   (not `ref/`, which is this repo's `claude`/`copilot` convention) as the
   supported subdirectory for bulky per-skill documentation.

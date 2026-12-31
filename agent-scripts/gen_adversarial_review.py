@@ -433,7 +433,7 @@ adversarial_review.py check-notes <artifact>        # current, stale, unbound,
 ---
 name: adversarial-review
 description: Send a plan to a non-Claude model for adversarial critique, then iterate — revise, re-send, repeat — until the critique stops surfacing anything new or a round cap is hit. Use when the user wants a second opinion, an outside critique, or to stress-test a plan against a different model.
-allowed-tools: shell
+allowed-tools: shell(copilot-work-python:*)
 ---
 """,
         # copilot cannot shell to a sibling harness's CLI directly; the

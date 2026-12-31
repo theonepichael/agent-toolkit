@@ -53,9 +53,12 @@ the locally-installed CLI surface, except where noted.
   **`allowed-tools`** field (e.g. `allowed-tools: shell`) that pre-approves
   tools the skill can use without per-call confirmation. Per the docs'
   security warning, `shell`/`bash` should only be pre-approved for fully
-  trusted skills — this repo's skills use `allowed-tools: shell`, which is
-  appropriate because all of them are self-authored and reviewed. This is
-  one field richer than agy (which has no `allowed-tools` equivalent).
+  trusted skills — this repo's skills use
+  `allowed-tools: shell(copilot-work-python:*)`, which pre-approves only the
+  bounded launcher, except `foreman`, which keeps `allowed-tools: shell` for
+  `copilot-foreman`'s suites, evidence commands and herdr calls (section 8).
+  All are self-authored and reviewed. This is one field richer than agy
+  (which has no `allowed-tools` equivalent).
 
   The field also takes `--allow-tool` patterns, alone or as a YAML list
   (probed 2026-12-21, CLI 1.0.128: scratch skills typed as `/<name>`, a fresh
@@ -70,13 +73,14 @@ the locally-installed CLI surface, except where noted.
   | `shell(python3 <script>:*)` | prompt | prompt | prompt | prompt |
 
   So a grant can name a command but not one script. For a user-typed
-  `/<name>` skill, the grant outlasted the skill's own turn (§8's
-  assisted-mode probe). By contrast, in a 2026-12-24 CLI 1.0.128 session,
-  agent-invoked `backlog-item` and `spec` (`skill.invoked`,
-  `trigger: agent-invoked`, `allowedTools: ['shell']`) still raised
-  `permission.requested` on later shell commands. In headless `-p` runs no
-  grant took effect, not even `shell`, for a project or a personal skill: use
-  `--allow-tool` there.
+  `/<name>` skill, the 2026-12-21 `shell` grant outlasted the skill's own turn
+  (§8's assisted-mode probe); the 2026-12-24 narrow-grant probe tested only
+  commands in the skill's own turn (see section 8). By contrast, in a
+  2026-12-24 CLI 1.0.128 session, agent-invoked `backlog-item` and `spec`
+  (`skill.invoked`, `trigger: agent-invoked`, `allowedTools: ['shell']`) still
+  raised `permission.requested` on later shell commands. In headless `-p`
+  runs no grant took effect, not even `shell`, for a project or a personal
+  skill: use `--allow-tool` there.
 
 - **Skill invocation model: BOTH model-decision-activated AND user-typed.**
   Per the *Adding agent skills* page ("Using agent skills"): "When
@@ -644,11 +648,13 @@ repository with a local remote.
 
 - **The judge sees only requests that would otherwise prompt.** Read-only
   commands and anything an allow rule covers skip it.
-- **A user-typed `/<name>` skill therefore hides the shell from it.** After
-  typing `/dashboard` (`allowed-tools: shell`), the same type check ran in
-  manual mode with no permission request, and the same `chmod -R 777` ran in
-  assisted mode unjudged. A path outside the roots was still judged.
-  Agent-invoked skills did not show this (see §1, 2026-12-24 note).
+- **A user-typed `/<name>` skill's grant is outside the judge.** When
+  `/dashboard` declared `allowed-tools: shell` in the 2026-12-21
+  assisted-mode probe, the same type check ran in manual mode with no
+  permission request, and the same `chmod -R 777` ran in assisted mode
+  unjudged. A path outside the roots was still judged. Skills now declare
+  `shell(copilot-work-python:*)`, except `foreman`, which keeps `shell`;
+  agent-invoked skills did not show this (see §1, 2026-12-24 note).
 - **RTK's hook can approve before either.** `rtk hook copilot` returned
   `permissionDecision: "allow"` for commands Claude Code's own `settings.json`
   allows (`uv run pytest`, `ls`), and dropped it when run without those
@@ -700,13 +706,28 @@ run atk-nonexistent -- echo PWN` (exit `2`); in a second run, refused
 path; in a third run, refused `foreman_land.py mutants` with caller-supplied
 code (exit `2`, no marker written).
 
+### Skill shell grant probe (2026-12-24, `mai-code-2-flash`)
+
+Four interactive sessions. With `allowed-tools: shell`, typed and
+model-loaded skills both ran `copilot-work-python` and `python3 -c` without
+asking. With `shell(copilot-work-python:*)`, both ran the launcher without
+asking and asked for `python3 -c`. Only commands in the skill's own turn were
+tested.
+
 ### Worktree launcher measurement (2026-12-24, CLI 1.0.129, `mai-code-2-flash`)
 
 Separate from the foreman probes above: one small backlog item stopped at the
-merge question, one run each, boxes answered with a one-time yes. The
-`copilot-work` session drew 34 approval boxes, all 15 shell commands that asked
-naming a worktree path; with `--add-dir` on the repository parent it
-drew 9 boxes. Skills declared `allowed-tools: shell` in both runs.
+merge question, one run per arm, boxes answered with a one-time yes. Approval
+boxes (single runs, so rough numbers):
+
+| skill grant | `copilot-work` | repo parent granted (`--add-dir`) |
+|---|---|---|
+| `shell` | 34 | 9 |
+| `shell(copilot-work-python:*)` | 48 | 14 |
+
+The 48-box run also did one extra review round, which may account for part of
+the gap. In the `copilot-work` `shell` run, all 15 shell commands that asked
+named a worktree path.
 
 ---
 

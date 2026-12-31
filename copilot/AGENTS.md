@@ -21,10 +21,12 @@ workflow logic these skills wrap lives in `agent-scripts/`.
   for shells that do not source `agent-tools.zsh`. The launcher allows only
   the toolkit scripts used by Copilot skills and refuses `work_tracker.py run`,
   `work_tracker.py worktree`, `foreman_land.py land`,
-  `foreman_land.py mutants`, and `foreman_land.py checks`. Direct `python3`
-  stays prompt-gated until a user-typed `/<name>` skill declaring
-  `allowed-tools: shell` loads (in CLI 1.0.128 on 2026-12-24, agent-invoked
-  skills with `allowedTools: ['shell']` still raised `permission.requested`).
+  `foreman_land.py mutants`, and `foreman_land.py checks`. Generated skills
+  declare `allowed-tools: shell(copilot-work-python:*)`, so only the launcher
+  is pre-approved and direct `python3` stays prompt-gated; `foreman` keeps
+  `allowed-tools: shell` for copilot-foreman's suites, evidence commands and
+  herdr calls (in CLI 1.0.128 on 2026-12-24, agent-invoked skills with
+  `allowedTools: ['shell']` still raised `permission.requested`).
   RTK: a wrapped `git push` was denied as `rtk` on 12-17; on 12-18 a bare
   `git log` drew no permission event and an `rtk git diff` was denied as
   `rtk`, so command-keyed rules stay unreliable for commands reaching the check
