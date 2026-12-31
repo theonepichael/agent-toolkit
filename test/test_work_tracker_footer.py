@@ -67,6 +67,8 @@ class FooterCliTestCase(unittest.TestCase):
 
     def setUp(self) -> None:
         self.data_dir = agent_toolkit_paths.path_for("work-items")
+        # Every test shares one sandbox HOME, and other suites read this file.
+        self.addCleanup((self.data_dir / "_machine_id").unlink, True)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "items.json").write_text(
             json.dumps({"schema_version": 2, "items": []})
