@@ -21,8 +21,8 @@ the whole expression.
 
 It also carries one production-code rule: a git argv literal (a list or tuple
 whose first element is the string ``"git"``) in any shipped Python file
-(``agent-scripts/``, ``scripts/``, ``herdr_remote/``, ``install.py`` and
-``uninstall_*.py``) except ``cli_common.py``. ``cli_common.run_git`` is the
+(``agent-scripts/``, ``scripts/``, ``install.py`` and ``uninstall_*.py``)
+except ``cli_common.py``. ``cli_common.run_git`` is the
 shared bounded runner the migrated scripts call, so a *new* place that builds
 a ``git`` argv needs to be looked at: it is either a duplicate of the runner or
 a git call whose budget nothing enforces. Counting literals (rather than the
@@ -91,7 +91,6 @@ _SCAN_TARGETS = (
 _GIT_SCAN_TARGETS = (
     "agent-scripts/*.py",
     "scripts/*.py",
-    "herdr_remote/**/*.py",
     "install.py",
     "uninstall_*.py",
 )
@@ -619,7 +618,6 @@ _DEFINITION_GLOBS = (
     "*.py",
     "agent-scripts/*.py",
     "scripts/*.py",
-    "herdr_remote/**/*.py",
 )
 _DUP_MIN_BODY_NODES = 20
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
@@ -1268,8 +1266,6 @@ def test_planted_git_argv_outside_the_runner_is_reported(
     "rel",
     [
         "scripts/planted.py",
-        "herdr_remote/__main__.py",
-        "herdr_remote/deploy/planted.py",
         "install.py",
         "uninstall_planted.py",
     ],

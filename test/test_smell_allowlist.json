@@ -665,16 +665,6 @@
       "reason": "Wording contract: both phrasings state the empty-offer case of the digest rule (write no file when no offers, and write before the run ends) that guards against reading an always-written file; wording is the point."
     }
   ],
-  "test/test_herdr_remote_deploy.py": [
-    {
-      "fingerprint": "cat > ~/\\.config/herdr-bridge/config\\.toml <<EOF",
-      "reason": "README heredoc command line; the exact documented command is the subject."
-    },
-    {
-      "fingerprint": "systemctl --user restart herdr-remote-bridge.service",
-      "reason": "Command line in deploy.sh; the exact restart command is the subject."
-    }
-  ],
   "test/test_herdr_watch_answer.py": [
     {
       "fingerprint": "/backlog-item --auto atk-example --handoff",
@@ -1421,12 +1411,6 @@
     {
       "fingerprint": "git-call: git config --global \u2026 \u2026",
       "reason": "Argv for deps.run_command (install.run_command, injected), the installer's one external-command seam: it returns CommandResult (.ok/.stdout), and tests stub the installer's whole outside world by replacing it. Routing this restore of the user's global git config through cli_common.run_git would bypass that seam. The missing timeout is run_command's own."
-    }
-  ],
-  "herdr_remote/__main__.py": [
-    {
-      "fingerprint": "git-call: git -C \u2026 rev-parse --short HEAD",
-      "reason": "Best-effort version string for /api/health: already bounded (timeout=5) and degrades to \"unknown\" on any failure. The herdr_remote package does not import from agent-scripts/, and one diagnostic call does not justify that dependency."
     }
   ],
   "agent-scripts/analyze_sessions.py": [

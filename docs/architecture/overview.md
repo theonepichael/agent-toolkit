@@ -43,13 +43,13 @@ The repository is structured into distinct functional layers:
 ┌──────────────────────────────────▼─────────────────────────────────────┐
 │                         Core Backend Scripts                           │
 │  work_tracker.py │  grill.py  │  adversarial_review.py │  guidance_audit   │
-└───────┬──────────────────────────┬───────────────────────────┬─────────┘
-        │                          │                           │
-┌───────▼──────────┐      ┌────────▼─────────┐        ┌────────▼─────────┐
-│ State & Backlog  │      │ Git & Worktrees  │        │ Remote / Bridge  │
-│  backlog store   │      │  guard_rails.py  │        │   herdr_remote/  │
-│  grill data/logs │      │  githooks/       │        │   (Web PWA/SSE)  │
-└──────────────────┘      └──────────────────┘        └──────────────────┘
+└───────┬──────────────────────────┬─────────────────────────────────────┘
+        │                          │
+┌───────▼──────────┐      ┌────────▼─────────┐
+│ State & Backlog  │      │ Git & Worktrees  │
+│  backlog store   │      │  guard_rails.py  │
+│  grill data/logs │      │  githooks/       │
+└──────────────────┘      └──────────────────┘
 ```
 
 ### Directory Roles
@@ -58,7 +58,6 @@ The repository is structured into distinct functional layers:
 - **`claude/`**, **`copilot/`**, **`opencode/`**, **`agy/`**, **`pi/`**, **`codex/`**: Harness-specific configuration adapters, prompts, slash commands, and plugins mapped into user environments via [links.toml](../../links.toml).
 - **`pi/`**: TypeScript ecosystem for the Pi assistant, housing custom extensions (such as `question-tool.ts` and `permission-gate.ts`) with a dedicated Node test suite run through `node:test` + the `expect` package.
 - **`opencode/`**: Opencode's plugin/config port, with a separate npm toolchain and Node smoke suite that typechecks and loads each plugin factory against the exactly pinned `@opencode/plugin` v2 SDK (TUI plugins included).
-- **`herdr_remote/`**: Independent remote-control bridge daemon (`aiohttp`) and static PWA for monitoring and prompting headless agent sessions over Tailscale (see [herdr-remote.md](herdr-remote.md)).
 - **`githooks/`**: Repository pre-commit hooks preventing direct commits on `main`, enforcing seed SessionStart hook retention, and verifying documentation freshness.
 - **`test/`**: Pytest suite operating under a sandboxed `HOME` environment with mocked subprocess calls to verify installer, guards, and link invariants.
 
@@ -216,4 +215,3 @@ flowchart TD
 - [STYLE.md](../../STYLE.md): Engineering standards, type annotations, and CLI ergonomics.
 - [INTERFACES.md](../../INTERFACES.md): Complete interface inventory of all scripts and generators.
 - [progressive-disclosure-rubric.md](progressive-disclosure-rubric.md): Guidelines for structuring multi-tier repository guidance.
-- [herdr-remote.md](herdr-remote.md): Architecture documentation for the remote-control HTTP bridge and PWA.

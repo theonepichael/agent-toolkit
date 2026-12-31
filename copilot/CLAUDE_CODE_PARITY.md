@@ -353,7 +353,7 @@ decision for later, not implied by anything below.
 - **`--remote`** / **`--connect [<sessionId>]`** / **`/remote`**: "remote
   control of your session from GitHub web and mobile, **or directly with
   another CLI**" / "Connect directly to a remote session." This is the
-  closest native analog to what `herdr` + `herdr_remote/` give this repo
+  closest native analog to what `herdr` gives this repo
   for Copilot specifically (Pi has no equivalent, native or otherwise, so
   herdr can't be replaced wholesale on this basis alone).
 - `COPILOT_MULTIPLEXER` env var literally recognizes `"herdr"` as a named
