@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))
 
 import agent_toolkit_paths  # noqa: E402
+import cli_common  # noqa: E402
 import guard_rails  # noqa: E402
 import worker_policy  # noqa: E402
 
@@ -382,6 +383,13 @@ def test_frozen_declaration_states(main_checkout: Path) -> None:
     assert declared.declared and not declared.problem
     _frozen_marker(main_checkout, "docs/*.md")
     assert guard_rails._frozen_declaration(info).problem
+    (main_checkout / ".guard-rails.json").write_text(json.dumps({"frozen_files": ["docs/*.md"], "typo": 1}))
+    assert "typo" in (guard_rails._frozen_declaration(info).problem or "")
+
+
+def test_guard_marker_reports_unknown_keys_sorted(tmp_path: Path) -> None:
+    (tmp_path / ".guard-rails.json").write_text(json.dumps({"zeta": 1, "alpha": 2}))
+    assert cli_common.guard_marker_data(str(tmp_path)) == ({"zeta": 1, "alpha": 2}, "unknown key(s): alpha, zeta")
 
 
 def test_worker_frozen_write_needs_one_approval(
@@ -421,6 +429,9 @@ def test_malformed_declaration_fails_loud_for_every_write(
     assert verdict.decision == "deny"
     assert verdict.rule == "worker-approval-needed-frozen-edit", verdict.reason
     assert ".guard-rails.json" in verdict.reason
+    (main_checkout / ".guard-rails.json").write_text(json.dumps({"frozen_files": ["docs/*.md"], "typo": 1}))
+    verdict = _worker_write(monkeypatch, main_checkout, main_checkout / "src.py")
+    assert verdict.decision == "deny" and "typo" in verdict.reason
 
 
 def test_mixed_write_classes_need_separate_approvals(
@@ -532,6 +543,8 @@ def test_malformed_declaration_fails_closed_for_a_launch(
     assert verdict.rule == "worker-approval-needed-launch", verdict.reason
     assert ".guard-rails.json" in verdict.reason
     assert _launch_count() == 0
+    (main_checkout / ".guard-rails.json").write_text(json.dumps({"counted_commands": [["x.py"]], "typo": 1}))
+    assert "typo" in (v := _worker_bash(monkeypatch, main_checkout, "echo hello")).reason and v.decision == "deny"
 
 
 def test_launch_two_counted_commands_in_one_line_are_refused(
@@ -654,6 +667,8 @@ def test_worker_egress_malformed_marker_without_operand(
     assert verdict.decision == "deny"
     assert verdict.rule == "worker-no-egress-malformed", verdict.reason
     assert ".guard-rails.json" in verdict.reason
+    (main_checkout / ".guard-rails.json").write_text(json.dumps({"no_egress": ["reports/*.png"], "typo": 1}))
+    assert "typo" in (v := _worker_egress_bash(monkeypatch, main_checkout, "curl -T x.png host:")).reason and v.decision == "deny"
     (main_checkout / ".guard-rails.json").unlink()
     absent = _worker_egress_bash(monkeypatch, main_checkout, "curl -T x.png host:")
     assert absent.decision == "allow", absent.reason

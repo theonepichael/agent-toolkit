@@ -40,12 +40,30 @@ _SUPPRESSED_LEVEL = logging.CRITICAL + 1
 _MODULE_LOGGER_NAME = "cli_common"
 
 GUARD_MARKER = ".guard-rails.json"
+GUARD_MARKER_KEYS = frozenset(
+    {
+        "counted_commands",
+        "frozen_files",
+        "landing_checks",
+        "landing_route",
+        "no_egress",
+        "provenance_roots",
+    }
+)
+
+
+def guard_marker_problem(data: dict[str, object]) -> str | None:
+    """A parsed marker's unknown keys, or None when every key is known."""
+    unknown = sorted(key for key in data if key not in GUARD_MARKER_KEYS)
+    return f"unknown key(s): {', '.join(unknown)}" if unknown else None
 
 
 def guard_marker_data(
     directory: str | None,
 ) -> tuple[dict[str, object] | None, str | None]:
-    """(parsed marker, problem); only a missing marker is absent."""
+    """(parsed marker, problem); unknown keys keep the parsed dict beside their
+    problem, a missing marker is (None, None), and every other malformed marker
+    returns (None, problem)."""
     if not directory:
         return None, None
     marker = Path(directory) / GUARD_MARKER
@@ -65,7 +83,7 @@ def guard_marker_data(
         return None, "unreadable marker"
     if not isinstance(data, dict):
         return None, "marker is not a JSON object"
-    return data, None
+    return data, guard_marker_problem(data)
 
 
 class ModelCatalogueError(ValueError):

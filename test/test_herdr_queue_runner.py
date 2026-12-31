@@ -4654,8 +4654,8 @@ class FrozenGrantTests(unittest.TestCase):
         result = subprocess.run(["git", *args], cwd=self.worktree, capture_output=True, text=True, check=True)
         return result.stdout.strip()
 
-    def _commit_declaration(self, value: object) -> None:
-        (self.worktree / ".guard-rails.json").write_text(json.dumps({"frozen_files": value}), encoding="utf-8")
+    def _commit_declaration(self, value: object, extra: dict | None = None) -> None:
+        (self.worktree / ".guard-rails.json").write_text(json.dumps({"frozen_files": value, **(extra or {})}), encoding="utf-8")
         self._git("add", ".guard-rails.json")
         self._git("commit", "-q", "-m", "declare frozen")
 
@@ -4716,6 +4716,14 @@ class FrozenGrantTests(unittest.TestCase):
                 self.assertEqual((code, outcome["state"]), (3, "frozen-files"))
                 self.assertIn(".guard-rails.json", outcome["reason"])
                 self.assertFalse(self._approval_path().exists())
+
+    def test_an_unknown_key_in_the_committed_declaration_is_refused(self) -> None:
+        self._commit_declaration(["docs/*.md"], {"typo": 1})
+        self._stage_shell_edit("src/x.py")
+        code, outcome = self._grant(reviewed=True)
+        self.assertEqual((code, outcome["state"]), (3, "frozen-files"))
+        self.assertIn("typo", outcome["reason"])
+        self.assertFalse(self._approval_path().exists())
 
     def test_without_a_declaration_grant_is_unchanged(self) -> None:
         self._stage_shell_edit("docs/spec.md")

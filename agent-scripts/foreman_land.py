@@ -193,7 +193,7 @@ _ADVICE: dict[
     SizeState.INVALID_SIZE_BUDGET: "use the budget file and SHA-256 recorded by the foreman",
     SizeState.SIZE_SNAPSHOT_UNREADABLE: "check the worktree, pinned base and Git output before retrying",
     SizeState.SIZE_SNAPSHOT_CHANGED: "remeasure and review the new staged diff before requesting approval",
-    ChecksState.MALFORMED_DECLARATION: "fix landing_checks in the repository's .guard-rails.json, then rerun",
+    ChecksState.MALFORMED_DECLARATION: "fix the repository's .guard-rails.json declaration, then rerun",
     ChecksState.CHECK_FAILED: "fix the failing landing check shown above, then rerun",
     failure_contract.SharedState.USAGE: "run it with --help, correct the arguments, then rerun",
     failure_contract.SharedState.INTERRUPTED: "rerun unless it was deliberate",
@@ -425,13 +425,26 @@ _LANDING_ROUTE_DEFAULT = "separate"
 _LANDING_ROUTES = ("bundle", "separate", "pull-request")
 
 
+def _route_marker(directory: str) -> tuple[dict[str, object] | None, str | None]:
+    """Read a marker, warning about unknown keys and clearing that problem."""
+    data, problem = cli_common.guard_marker_data(directory)
+    if data is not None and problem is not None:
+        message = f"landing_route: {cli_common.GUARD_MARKER}: {problem}"
+        print(
+            failure_contract.redact_markers(message, "foreman_land"),
+            file=sys.stderr,
+        )
+        return data, None
+    return data, problem
+
+
 def _landing_route(worktree: Path) -> str:
     """The declared ``landing_route``, or ``separate``.
 
     A worktree that declares none uses the main checkout's marker, because git
     never copies an ignored or uncommitted file into a new worktree.
     """
-    data, problem = cli_common.guard_marker_data(str(worktree))
+    data, problem = _route_marker(str(worktree))
     if problem is None and (data is None or "landing_route" not in data):
         records, list_problem = worktree_provenance._worktree_records(worktree)
         if list_problem is not None or not records:
@@ -440,7 +453,8 @@ def _landing_route(worktree: Path) -> str:
                 f"{list_problem or 'git listed no worktrees'}",
                 LandState.WRONG_CHECKOUT,
             )
-        data, problem = cli_common.guard_marker_data(str(records[0][0]))
+        if data is None or Path(records[0][0]).resolve() != worktree.resolve():
+            data, problem = _route_marker(str(records[0][0]))
     if problem is not None:
         print(
             f"landing_route: ignoring {cli_common.GUARD_MARKER} ({problem}); "

@@ -10,6 +10,7 @@ def test_readme_harness_tiers_not_stale():
     assert "Codex CLI (OpenAI) — best-effort tier" not in readme
     assert "best-effort tier, like Copilot/AGY" not in readme
     assert "docs/architecture/overview.md" in readme
+    assert any("unknown key" in line and "refused" in line for line in readme.splitlines())
 
 
 def test_readme_explains_repo_dirs_are_shared_source():

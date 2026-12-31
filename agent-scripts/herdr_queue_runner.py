@@ -5847,6 +5847,9 @@ def _committed_frozen_declaration(slug: str, worktree: str) -> worker_policy.Glo
         return worker_policy.GlobList(True, problem="malformed .guard-rails.json")
     if not isinstance(data, dict):
         return worker_policy.GlobList(True, problem="marker is not a JSON object")
+    problem = cli_common.guard_marker_problem(data)
+    if problem:
+        return worker_policy.GlobList(True, problem=problem)
     return worker_policy.parse_frozen_files(data)
 
 

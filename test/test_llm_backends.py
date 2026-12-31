@@ -4981,11 +4981,11 @@ class OpencodeHideTargetNamespaceTests(unittest.TestCase):
 
 
 class NoEgressContainmentTests(unittest.TestCase):
-    def _target(self, root: Path, declaration: object) -> Path:
+    def _target(self, root: Path, declaration: object, extra: dict | None = None) -> Path:
         target = root / "repo"
         (target / "reports").mkdir(parents=True)
         (target / ".guard-rails.json").write_text(
-            json.dumps({"no_egress": declaration}), encoding="utf-8"
+            json.dumps({"no_egress": declaration, **(extra or {})}), encoding="utf-8"
         )
         (target / "reports/a.png").write_text("CANARY_PNG=1\n", encoding="utf-8")
         (target / "reports/a.txt").write_text("PLAIN_OK\n", encoding="utf-8")
@@ -5007,6 +5007,16 @@ class NoEgressContainmentTests(unittest.TestCase):
                 )
         self.assertIsInstance(reason, str)
         self.assertIn(".guard-rails.json", reason)
+
+    @pytest.mark.allow_real_subprocess
+    def test_unknown_key_refuses_preflight_naming_the_key(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as td:
+            target = self._target(Path(td), ["reports/*.png"], {"typo": 1})
+            with patch.object(
+                llm_backends.cli_common, "run_git", return_value=self._git(target)
+            ):
+                reason = llm_backends.containment_preflight("opencode", mode="grounded", target_dir=target)
+        self.assertIn("typo", str(reason))
 
     @pytest.mark.allow_real_subprocess  # disposable user namespace, no vendor binary
     def test_grounded_wrapper_blanks_a_nested_glob_in_a_subdirectory(self) -> None:

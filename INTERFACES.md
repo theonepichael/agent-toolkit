@@ -436,7 +436,8 @@ Shared CLI helpers used across agent-toolkit scripts.
   - `class ModelCatalogue` — A fail-loud model catalogue with optional per-model thinking levels.
   - `class Palette` — ANSI colorizer that no-ops when color isn't appropriate.
 - Public functions:
-  - `guard_marker_data(directory: str | None) -> tuple[dict[str, object] | None, str | None]` — (parsed marker, problem); only a missing marker is absent.
+  - `guard_marker_problem(data: dict[str, object]) -> str | None` — A parsed marker's unknown keys, or None when every key is known.
+  - `guard_marker_data(directory: str | None) -> tuple[dict[str, object] | None, str | None]` — (parsed marker, problem); unknown keys keep the parsed dict beside their problem, a missing marker is (None, None), and every other malformed marker returns (None, problem).
   - `parse_agy_model_catalogue(output: str) -> ModelCatalogue` — Parse agy's ``id<TAB>Display Name`` model listing.
   - `load_agy_model_catalogue(*, run_command: Callable[..., subprocess.CompletedProcess[str]] | None = None, timeout: int = 60) -> ModelCatalogue` — Read agy's model catalogue, raising instead of silently passing.
   - `load_pi_model_catalogue(*, home: Path | None = None, provider: str | None = None) -> ModelCatalogue` — Read pi's structured models-store.json for one or all providers.

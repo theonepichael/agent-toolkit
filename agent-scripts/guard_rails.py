@@ -937,7 +937,7 @@ def _egress_script_hit(script: list[str], cwd: str) -> worker_policy.Match | Non
 
 def _declared_provenance_roots(info: RepoInfo) -> list[str]:
     """Absolute realpaths of provenance roots declared in ``.guard-rails.json``.
-    A missing, symlinked, unreadable or malformed marker is dropped, as is a
+    A missing, symlinked, unreadable or unparseable marker is dropped, as is a
     root that is empty, absolute, the repo root or escapes via ``..``."""
     data, _problem = _guard_marker_data(info)
     if data is None:
