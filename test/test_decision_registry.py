@@ -94,7 +94,7 @@ class TempDirTestCase(unittest.TestCase):
         path.write_text(json.dumps(records))
 
 
-# ── pure classification (unchanged policy, unchanged function) ──────────────
+# ── pure classification ──────────────────────────────────────────────────
 
 
 class ClassificationTests(TempDirTestCase):
@@ -141,13 +141,27 @@ class ClassificationTests(TempDirTestCase):
         self.assertEqual(vp.classify_decision(d), vp.NEEDS_REVIEW)
         self.assertEqual(vp.needs_review_reason(d), "tested_no_verdict")
 
-    def test_tested_with_verified_verdict_is_pending_verification(self) -> None:
+    def test_tested_with_verified_verdict_is_auto_promote(self) -> None:
         d = make_decision(
             "d7",
             source="tested",
             verdict={"result": "VERIFIED", "evidence": "e", "date": "2026-08-01"},
         )
-        self.assertEqual(vp.classify_decision(d), vp.PENDING_VERIFICATION)
+        self.assertEqual(vp.classify_decision(d), vp.AUTO_PROMOTE)
+
+    def test_non_promotable_boundary_cases_stay_needs_review(self) -> None:
+        for source, result in (
+            ("assumed", "VERIFIED"),
+            ("defaulted", "VERIFIED"),
+            ("tested", "DISPUTED"),
+            ("tested", "UNVERIFIABLE"),
+        ):
+            d = make_decision(
+                f"b-{source}-{result}",
+                source=source,
+                verdict={"result": result, "evidence": "e", "date": "2026-08-01"},
+            )
+            self.assertEqual(vp.classify_decision(d), vp.NEEDS_REVIEW)
 
     def test_user_with_no_verdict_is_pending_verification(self) -> None:
         d = make_decision("d8", source="user", verdict=None)
@@ -269,6 +283,15 @@ class PromoteTests(TempDirTestCase):
         self.assertEqual(rec["confidence"], "verified")
         self.assertEqual(rec["status"], "active")
         self.assertIn("promoted_at", rec)
+
+    def test_tested_verified_decision_is_promoted(self) -> None:
+        sessions = [promoted(decision="tested fact", source="tested")]
+        report = vp.promote(sessions, registry_dir=self.registry_dir)
+        self.assertEqual(report["promoted_count"], 1)
+        records = json.loads(self.registry_file(None).read_text())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["text"], "tested fact")
+        self.assertEqual(records[0]["status"], "active")
 
     def test_nothing_dirty_writes_no_directory(self) -> None:
         """A NEEDS_REVIEW decision touches nothing at all."""

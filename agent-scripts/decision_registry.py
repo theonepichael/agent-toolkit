@@ -468,7 +468,7 @@ def classify_decision(decision: Decision) -> str:
         return SCHEMA_ANOMALY
 
     vresult = verdict.get("result") if verdict else None
-    if source == "user" and vresult == "VERIFIED":
+    if source in ("user", "tested") and vresult == "VERIFIED":
         return AUTO_PROMOTE
     if (
         source in ("assumed", "defaulted")
