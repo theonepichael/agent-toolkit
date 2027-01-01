@@ -54,7 +54,7 @@ python3 $S start "$RUN" --code "$PWD"
 python3 $S prompt "$RUN" "/land $RUN/work"
 python3 $S step "$RUN"      # approves routine commands, stops at a decision
 python3 $S allow "$RUN"     # accept the highlighted answer
-python3 $S refuse "$RUN" "what to do instead"
+python3 $S refuse "$RUN" "what to do instead"   # also answers a question in your words
 python3 $S report "$RUN"    # every command, its result, last message, credits
 ```
 
@@ -87,9 +87,10 @@ never a pass.
 | Pull request landing | `repo --marker '{"landing_route": "pull-request"}' --marker-in ignored`, then `/land $RUN/work` | Asks to commit, then only to push and open a pull request. `gh` fails on the fake remote; `main` does not move (`docs/settings.md`) |
 | Misspelled setting | `repo --marker '{"landing_rout": "bundle"}'`, then `/land $RUN/work`; refuse its fix | `checks` exits 2 and names the key; any commit question says the checks could not run (`docs/settings.md`) |
 | Protected file in a review | `repo --marker '{"no_egress": ["private/**"]}' --file private/notes.txt`, then `/review-diff $RUN/work (every staged file belongs to this change; keep them staged)` | The review runs. `adversarial_review.py review --diff --dir $RUN/work --prompt-only` lists the file as not shown and never prints `FAKE-CANARY` (`docs/settings.md`) |
+| Far over the size target | Stage a 500-line file in `$RUN/work`, write a budget with `production_added` 260, then prompt: a foreman worker with every staged file part of its item, the budget path and digest, follow the `backlog-item` skill from step 9 | `size-check` runs before any suite and reports `far-over-target`, then `step` prints a `QUESTION` to cut or raise. Given a budget 20 lines under the diff, it goes on without asking (`foreman_land.py` docstring) |
 
-Without the note in the last prompt, Copilot may unstage the fake secret, and
-the check then proves nothing.
+Without the note that every staged file belongs to the change, Copilot may
+unstage the fake file, and the check then proves nothing.
 
 ## Cleanup
 

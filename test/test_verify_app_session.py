@@ -88,3 +88,68 @@ def test_prompt_never_types_into_an_open_request(monkeypatch: pytest.MonkeyPatch
     waiting.clear()
     session.cmd_prompt(args)
     assert typed == ["next question"]
+
+
+@pytest.mark.parametrize("kind", ["question", "permission"])
+def test_refuse_types_only_once_every_request_is_closed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: str
+) -> None:
+    (tmp_path / "state.json").write_text(json.dumps({"sid": "x", "pane": "p", "tab": "t"}))
+    waiting = [(kind, {"requestId": "r1"}), (kind, {"requestId": "r2"})]
+    sent: list[str] = []
+
+    def keys(self: object, *pressed: str) -> None:
+        sent.extend(pressed)
+        waiting.pop(0)
+
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    monkeypatch.setattr(session.Session, "keys", keys)
+    monkeypatch.setattr(session.Session, "type", lambda self, text: sent.append(text))
+    monkeypatch.setattr(session.Session, "pending", lambda self: list(waiting))
+    args = argparse.Namespace(folder=tmp_path, text="raise it")
+    with pytest.raises(SystemExit):
+        session.cmd_refuse(args)
+    assert sent == ["esc"]
+    session.cmd_refuse(args)
+    assert sent == ["esc", "esc", "raise it"]
+    with pytest.raises(SystemExit):  # nothing open: esc would stop a live turn
+        session.cmd_refuse(args)
+    assert sent == ["esc", "esc", "raise it"]
+
+
+def test_refuse_answers_an_open_question(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "state.json").write_text(json.dumps({"sid": "x", "pane": "p", "tab": "t"}))
+    asked = ("tool.execution_start", {"toolName": "ask_user", "toolCallId": "c1"})
+    events = [asked]
+    sent: list[str] = []
+
+    def keys(self: object, *pressed: str) -> None:
+        sent.extend(pressed)
+        events.append(("tool.execution_complete", {"toolCallId": "c1"}))
+
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    monkeypatch.setattr(session.Session, "keys", keys)
+    monkeypatch.setattr(session.Session, "type", lambda self, text: sent.append(text))
+    monkeypatch.setattr(session.Session, "events", lambda self: list(events))
+    session.cmd_refuse(argparse.Namespace(folder=tmp_path, text="raise it"))
+    assert sent == ["esc", "raise it"]
+
+
+def test_typing_never_enters_into_a_request_that_just_opened(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "state.json").write_text(json.dumps({"sid": "x", "pane": "p", "tab": "t"}))
+    waiting: list[tuple[str, dict[str, str]]] = []
+    pressed: list[str] = []
+    monkeypatch.setattr(session, "run", lambda *cmd: "")
+    monkeypatch.setattr(session.Session, "keys", lambda self, *keys: pressed.extend(keys))
+    monkeypatch.setattr(session.Session, "pending", lambda self: list(waiting))
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    args = argparse.Namespace(folder=tmp_path, text="carry on")
+    session.cmd_prompt(args)
+    assert pressed == ["enter"]
+    opened = ("permission", {"requestId": "r1"})
+    monkeypatch.setattr(session.time, "sleep", lambda _: waiting.append(opened))
+    with pytest.raises(SystemExit):
+        session.cmd_prompt(args)
+    assert pressed == ["enter"]

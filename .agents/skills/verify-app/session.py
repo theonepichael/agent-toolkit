@@ -87,6 +87,8 @@ class Session:
     def type(self, text: str) -> None:
         run("herdr", "pane", "send-text", self.state["pane"], text)
         time.sleep(1)
+        if self.pending():  # enter would answer it
+            sys.exit("a request opened while typing; enter was not pressed")
         self.keys("enter")
 
     def events(self) -> list[tuple[str, dict[str, object]]]:
@@ -265,14 +267,13 @@ def cmd_allow(args: argparse.Namespace) -> None:
 
 
 def cmd_refuse(args: argparse.Namespace) -> None:
-    """Refuse the open permission request and tell Copilot what to do."""
+    """Close the open request or question and tell Copilot what to do instead."""
     session = Session(args.folder)
-    waiting = session.pending()
-    if not any(kind == "permission" for kind, _ in waiting):
-        sys.exit("no permission request is waiting")
+    if not session.pending():
+        sys.exit("nothing is waiting")
     session.keys("esc")
     time.sleep(2)
-    session.type(args.text)
+    cmd_prompt(args)
 
 
 def cmd_report(args: argparse.Namespace) -> None:
