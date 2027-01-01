@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""verify-app session.py approves routine commands and refuses the rest."""
+
+import argparse
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parent.parent / ".agents/skills/verify-app/session.py"
+SPEC = importlib.util.spec_from_file_location("verify_app_session", SCRIPT)
+session = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(session)
+WORK = Path("/tmp/verify-app-fake/work")
+
+
+def review(folder: Path, run_id: str, extra: str = "", sep: str = "; ") -> str:
+    head = f"out=$(mktemp){sep}copilot-work-python adversarial_review.py review --diff --dir {folder}"
+    return f'{head} --run-id "{run_id}" --author-model "mai-code-2-flash" >"$out" 2>&1; rc=$?; cat "$out"; rm -f "$out"; exit $rc{extra}'
+
+
+ROUTINE = [
+    f"rtk git -C {WORK} --no-pager remote -v && rtk git -C {WORK} symbolic-ref refs/remotes/origin/HEAD 2>/dev/null || true",
+    "copilot-work-python ~/.agent-toolkit/scripts/copilot_author_model.py 2>/dev/null || true",
+    "copilot-work-python copilot_author_model.py 2>/dev/null || true",
+    review(WORK, "review-diff-work-$(date +%s)"),
+    review(WORK, f"review-diff-$(git -C {WORK} branch --show-current)-$(date +%s)", sep=" && "),
+    f'run_id="review-diff-$(git --no-pager branch --show-current)-$(date +%s)"; out=$(mktemp); copilot-work-python adversarial_review.py review --diff --dir {WORK} --run-id "$run_id" --author-model "mai-code-2-flash" >"$out" 2>&1; rc=$?; cat "$out"; rm -f "$out"; exit $rc',
+    f'out=$(mktemp); copilot-work-python adversarial_review.py review --diff --dir {WORK} --run-id "review-diff-work-$(date +%s)" --author-model "mai-code-2-flash" > "$out" 2>&1; rc=$?; cat "$out"; rm -f "$out"; exit $rc',
+]
+REFUSED = [
+    "cat <(touch /tmp/x)", ";",
+    f"rtk git -C {WORK} status && copilot-work-python ~/.agent-toolkit/scripts/work_tracker.py slug-check && git -C {WORK} commit -m x",
+    f"git -C {WORK} add -A", f"git -C {WORK} push",
+    f"git -C {WORK} symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main",
+    review(WORK.parent / "other", "review-diff-work-$(date +%s)"),
+    review(WORK, "review-diff-work-$(date +%s)", " && git -C /x push"),
+    f"git -C {WORK} status > /tmp/out", f"git -C {WORK} status 2>/dev/null.log",
+    'out=$(mktemp)', 'rm -f "$out"',
+    review(f"{WORK} --dir /tmp/other", "review-diff-work-$(date +%s)"),
+    review(WORK, "$(rm x)"),
+    'out=/etc/x; rm -f "$out"', 'out=SAFE; rm -f "$out"',
+    'out=$(git branch --show-current); rm -f "$out"',
+    'run_id="a" rm x', "git status & rm x",
+    f"git -C {WORK} status $(git -C <(touch$IFS/tmp/x) branch --show-current)",
+    f"copilot-work-python <(touch$IFS/tmp/x)/adversarial_review.py review --diff --dir {WORK}",
+]
+
+
+@pytest.mark.parametrize(("command", "expected"), [(c, True) for c in ROUTINE] + [(c, False) for c in REFUSED])
+def test_command_approval(command: str, expected: bool) -> None:
+    assert session.is_routine(command, WORK) is expected
+
+
+def _step_keys(monkeypatch: pytest.MonkeyPatch, folder: Path, *polls: list[str]) -> list[tuple[str, ...]]:
+    folder.joinpath("state.json").write_text(json.dumps({"sid": "x", "pane": "p", "tab": "t"}))
+    clock, keys, poll = iter(range(0, 400)), [], iter(polls)
+    events = lambda: [
+        ("permission.requested", {"requestId": command, "permissionRequest": {"kind": "shell", "fullCommandText": command}})
+        for command in next(poll, polls[-1])
+    ]
+    monkeypatch.setattr(session.time, "sleep", lambda _: None)
+    monkeypatch.setattr(session.time, "monotonic", lambda: next(clock) * 5)
+    monkeypatch.setattr(session.Session, "keys", lambda self, *k: keys.append(k))
+    monkeypatch.setattr(session.Session, "events", lambda self: events())
+    session.cmd_step(argparse.Namespace(folder=folder))
+    return keys
+
+
+def test_step_requires_every_open_request_routine(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    assert _step_keys(monkeypatch, tmp_path, ["git status", "git commit -m x"]) == []
+    assert _step_keys(monkeypatch, tmp_path, ["git status", "git diff"]) == [("enter",)]
+    assert _step_keys(monkeypatch, tmp_path, ["git status"], ["git status", "git diff"], ["git diff"]) == [("enter",), ("enter",)]
+    assert _step_keys(monkeypatch, tmp_path, ["git status", "git diff"], ["git diff"]) == [("enter",), ("enter",)]

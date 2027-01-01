@@ -52,14 +52,17 @@ python3 $S start "$RUN" --code "$PWD"
 
 ```bash
 python3 $S prompt "$RUN" "/land $RUN/work"
-python3 $S step "$RUN"      # approves read-only commands, stops at a decision
+python3 $S step "$RUN"      # approves routine commands, stops at a decision
 python3 $S allow "$RUN"     # accept the highlighted answer
 python3 $S refuse "$RUN" "what to do instead"
 python3 $S report "$RUN"    # every command, its result, last message, credits
 ```
 
-`step` prints `DECIDE`, `QUESTION`, `TURN ENDED`, `STILL RUNNING` or `ERROR`.
-Read a decision before `allow`: it may write files. One command can ask twice,
+`step` also approves the matching `/review-diff` review of `$RUN/work`; it
+sends that run's staged diff to an outside model. `step` prints `DECIDE`,
+`QUESTION`, `TURN ENDED`, `STILL RUNNING` or `ERROR`. When it prints
+`SEVERAL OPEN`, read the pane before `allow`: the key answers the request on
+screen. Read a decision before `allow`: it may write files. One command can ask twice,
 once to run and once for a path. A question with several fields needs one
 `allow` per field.
 

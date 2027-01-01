@@ -29,11 +29,20 @@ MODEL = "mai-code-2-flash"
 STEP_SECONDS = 50
 _READ_ONLY = re.compile(
     r"(rtk )?git (-C \S+ )?(--no-pager )?"
-    r"(status|diff|log|show|rev-parse|ls-files|worktree list|branch (--show-current|-a)$|remote -v$)( |$)"
+    r"(status|diff|log|show|rev-parse|ls-files|worktree list|branch (--show-current|-a)$|remote -v$"
+    r"|symbolic-ref (--short )?refs/remotes/origin/HEAD$)( |$)"
+    r"|true$"
     r"|(rtk )?(cat|ls|head|tail|wc|grep|read) "
     r"|(python3 |copilot-work-python )(\S*/)?"
     r"(foreman_land\.py (checks|landing-route)|ci_status\.py"
-    r"|work_tracker\.py slug-check)( |$)"
+    r"|work_tracker\.py slug-check|copilot_author_model\.py)( |$)"
+)
+# What /review-diff wraps its review in; the review names the folder it sends.
+_WRAPPER = re.compile(
+    r'out=\$\(mktemp\)$|run_id="?[\w-]+"?$|rc=\$\?$|rm -f "\$out"$|exit "?\$rc"?$'
+)
+_SAFE = re.compile(
+    r"\$\((date \+%s|(rtk )?git (-C [\w./-]+ )?(--no-pager )?branch --show-current)\)"
 )
 
 
@@ -44,12 +53,22 @@ def run(*cmd: str, cwd: Path | None = None) -> str:
     ).stdout
 
 
-def is_read_only(command: str) -> bool:
-    """True when every part of a shell command is on the read-only list."""
-    if re.search(r"[`>]|\$\(|--output", command):
-        return False
-    parts = [part.strip() for part in re.split(r"&&|\|\||[;|&\n]", command)]
-    return all(_READ_ONLY.match(part) for part in parts if part) and any(parts)
+def is_routine(command: str, work: Path) -> bool:
+    """True when every part only reads, or reviews the fake worktree."""
+    review = re.compile(
+        r"copilot-work-python ([\w./~-]+/)?adversarial_review\.py review --diff --dir "
+        + re.escape(str(work))
+        + r'( --(run-id|author-model) ("[\w.$-]+"|[\w.-]+))*( > ?"\$out" 2>&1)?$'
+    )
+    command = re.sub(r" 2>/dev/null(?= |$)", "", _SAFE.sub("SAFE", command))
+    parts = [p.strip() for p in re.split(r"&&|\|\||[;|\n]|(?<!>)&", command)]
+    reviewed = any(review.match(p) for p in parts if p)
+    for part in (p for p in parts if p):
+        if review.match(part) or (reviewed and _WRAPPER.match(part)):
+            continue
+        if re.search(r"[`<>]|\$\(|--output", part) or not _READ_ONLY.match(part):
+            return False
+    return any(parts)
 
 
 class Session:
@@ -76,20 +95,21 @@ class Session:
         lines = self.log.read_text().split("\n")[:-1]  # a last line may be partial
         return [(e["type"], e["data"]) for e in map(json.loads, lines)]
 
-    def pending(self) -> tuple[str, dict[str, object]] | None:
-        """The open permission request or question, if there is one."""
+    def pending(self) -> list[tuple[str, dict[str, object]]]:
+        """Every open request. The screen shows one; the log does not say which."""
         events = self.events()
         closed = {d.get("requestId") for t, d in events if t == "permission.completed"}
         finished = {
             d["toolCallId"] for t, d in events if t == "tool.execution_complete"
         }
+        waiting: list[tuple[str, dict[str, object]]] = []
         for kind, data in events:
             if kind == "permission.requested" and data["requestId"] not in closed:
-                return "permission", data
+                waiting.append(("permission", data))
             asked = kind == "tool.execution_start" and data["toolName"] == "ask_user"
             if asked and data["toolCallId"] not in finished:
-                return "question", data
-        return None
+                waiting.append(("question", data))
+        return waiting
 
 
 def cmd_repo(args: argparse.Namespace) -> None:
@@ -165,15 +185,31 @@ def cmd_start(args: argparse.Namespace) -> None:
     sys.exit("Copilot did not ask to trust the folder within 30 s: read the pane")
 
 
+def command_of(data: dict[str, object]) -> str:
+    """The shell command a request would run; empty for anything else."""
+    request = data.get("permissionRequest")
+    if "requestId" in data:
+        assert isinstance(request, dict)
+    return (
+        str(request.get("fullCommandText") or "") if isinstance(request, dict) else ""
+    )
+
+
+def describe(data: dict[str, object]) -> str:
+    """A request's command, or its full details when it has none."""
+    shown = data.get("permissionRequest") or data.get("arguments")
+    return command_of(data) or json.dumps(shown, indent=1)[:2000]
+
+
 def cmd_step(args: argparse.Namespace) -> None:
-    """Approve read-only commands until something needs a decision."""
+    """Approve routine commands until something needs a decision."""
     session = Session(args.folder)
     end = time.monotonic() + STEP_SECONDS
-    approved: set[object] = set()
+    awaiting: set[str] = set()
     while time.monotonic() < end:
         time.sleep(1.5)
         waiting = session.pending()
-        if waiting is None:
+        if not waiting:
             events = session.events()
             errors = [d for t, d in events if t == "session.error"]
             if errors:
@@ -185,22 +221,21 @@ def cmd_step(args: argparse.Namespace) -> None:
                     print("TURN ENDED")
                     return
             continue
-        kind, data = waiting
-        if kind == "question":
-            print("QUESTION", json.dumps(data["arguments"], indent=1))
+        work = args.folder.resolve() / "work"
+        if not all(is_routine(command_of(data), work) for _, data in waiting):
+            for kind, data in waiting:
+                print("QUESTION" if kind == "question" else "DECIDE", describe(data))
+            if len(waiting) > 1:
+                print("SEVERAL OPEN: read the pane to see which one is on screen")
             return
-        if data["requestId"] in approved:
+        ids = {str(data["requestId"]) for _, data in waiting}
+        if awaiting and awaiting <= ids:
             continue
-        request = data["permissionRequest"]
-        assert isinstance(request, dict)
-        command = str(request.get("fullCommandText") or "")
-        if not is_read_only(command):
-            shown = command or json.dumps(request)[:2000]
-            print(f"DECIDE ({request.get('kind')})", shown)
-            return
-        print("approved:", command)
+        awaiting = ids
         session.keys("enter")
-        approved.add(data["requestId"])
+        print("approved one of:" if len(waiting) > 1 else "approved:")
+        for _, data in waiting:
+            print(" ", command_of(data))
     print("STILL RUNNING: run step again")
 
 
@@ -208,17 +243,24 @@ def cmd_allow(args: argparse.Namespace) -> None:
     """Accept the open request's highlighted answer; say what it was."""
     session = Session(args.folder)
     waiting = session.pending()
-    if waiting is None:
+    if not waiting:
         sys.exit("nothing is waiting")
     session.keys("enter")
-    print("allowed:", waiting[0])
+    for _ in range(10):
+        time.sleep(0.5)
+        still = session.pending()
+        for kind, data in waiting:
+            if (kind, data) not in still:
+                print("allowed:", describe(data))
+                return
+    print("nothing closed yet: a question may have more fields; read the pane")
 
 
 def cmd_refuse(args: argparse.Namespace) -> None:
     """Refuse the open permission request and tell Copilot what to do."""
     session = Session(args.folder)
     waiting = session.pending()
-    if waiting is None or waiting[0] != "permission":
+    if not any(kind == "permission" for kind, _ in waiting):
         sys.exit("no permission request is waiting")
     session.keys("esc")
     time.sleep(2)
