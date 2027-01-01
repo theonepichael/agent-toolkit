@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO_ROOT / "agent-scripts"))  # noqa: E402 — must foll
 import failure_contract  # noqa: E402
 import foreman_land  # noqa: E402
 import migration_lock  # noqa: E402
+import work_tracker_storage  # noqa: E402
 
 # The fake ``work_tracker.py`` reads a JSON control file named by
 # FAKE_WT_CONTROL and dispatches on the subcommand. ``run`` actually executes
@@ -381,6 +382,27 @@ def _toolkit_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setenv("AGENT_TOOLKIT_HOME", str(home))
     return config
+
+
+def _seed_items(*slugs: str) -> Path:
+    store = work_tracker_storage.data_dir()
+    (store / "items.json").write_text(json.dumps({"schema_version": 2, "items": [{"id": s} for s in slugs]}), encoding="utf-8")
+    directory = foreman_land.foreman_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _land_cleanup(tmp_path: Path, slug: str = "atk-x") -> None:
+    repo, _bare = _init_repo(tmp_path / ("repo" if slug == "atk-x" else "other"))
+    worktree, sha = _add_worktree(repo, slug)
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path, slug=slug, agent=slug))
+
+
+def _write(directory: Path, *names: str) -> list[Path]:
+    paths = [directory / name for name in names]
+    for path in paths:
+        path.write_text("{}", encoding="utf-8")
+    return paths
 
 
 @pytest.mark.allow_real_subprocess  # git against temp repos; fake tool executables
@@ -1759,6 +1781,74 @@ def test_no_artifacts_skips_cited_by(
     monkeypatch.setenv("FAKE_WT_LOG", str(log))
     foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
     assert "cited-by" not in log.read_text(encoding="utf-8").split()
+
+
+@pytest.mark.allow_real_subprocess
+def test_cleanup_removes_every_owned_file(tmp_path: Path) -> None:
+    """Guard: every <slug>-<purpose> file, folder and lock is removed."""
+    directory = _seed_items("atk-x")
+    files = _write(directory, "atk-x-launch.json", "atk-x-launch.err", "atk-x-digest.json", "atk-x.lock", "atk-x-hud-compare.sh")
+    folder = directory / "atk-x"
+    folder.mkdir()
+    _land_cleanup(tmp_path)
+    assert not any(path.exists() for path in files)
+    assert not folder.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_cleanup_keeps_longer_slug_files(tmp_path: Path) -> None:
+    """Guard: another item whose slug extends this one keeps its files."""
+    directory = _seed_items("atk-x", "atk-x-gen")
+    owned, other, other_digest = _write(directory, "atk-x-launch.json", "atk-x-gen-launch.json", "atk-x-gen-digest.json", "atk-x-gen.lock")[:3]
+    _land_cleanup(tmp_path)
+    assert not owned.exists()
+    assert other.exists() and other_digest.exists()
+    _land_cleanup(tmp_path, "atk-x-gen")
+    assert not other.exists() and not other_digest.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_cleanup_keeps_run_named_files(tmp_path: Path) -> None:
+    """Guard: run artifacts starting with the item's slug survive."""
+    directory = _seed_items("atk-x")
+    owned = _write(directory, "atk-x-launch.json")[0]
+    runs = _write(directory, "atk-x-2026-12-31-handoff.md", "atk-x-2026-12-31-watch-state.json",
+                  "atk-x-2026-12-31-watch-state.json.lock", "atk-x-2026-12-31-launch.err",
+                  "atk-x-nightly-authority.json", "atk-x-nightly-watch-state.json.lock", "atk-x-r1-parked.jsonl", "atk-x-r2-coordinator.json", "atk-x-handoff.md")
+    _land_cleanup(tmp_path)
+    assert not owned.exists() and all(path.exists() for path in runs)
+
+
+@pytest.mark.allow_real_subprocess
+def test_corrupt_item_store_deletes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    """Guard: an unreadable item list aborts cleanup but not landing."""
+    directory = _seed_items("atk-x")
+    owned, digest = _write(directory, "atk-x-launch.json", "atk-x-digest.json")
+    work_tracker_storage.items_file().write_text("{corrupt", encoding="utf-8")
+    log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(log))
+    _land_cleanup(tmp_path)
+    assert owned.exists() and digest.exists()
+    assert "cannot read item list" in capsys.readouterr().err
+    assert "cited-by" not in log.read_text(encoding="utf-8").split()
+
+
+@pytest.mark.allow_real_subprocess
+def test_cleanup_avoids_prefixed_dirs_and_symlinks(tmp_path: Path) -> None:
+    """Guard: only the exact <slug>/ directory is removed recursively."""
+    directory = _seed_items("atk-x")
+    owned = _write(directory, "atk-x-launch.json")[0]
+    (directory / "atk-x-cache").mkdir()
+    _write(directory / "atk-x-cache", "keep.txt")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _write(outside, "keep.txt")
+    (directory / "atk-x").symlink_to(outside, target_is_directory=True)
+    (directory / "atk-x-link").symlink_to(outside, target_is_directory=True)
+    _land_cleanup(tmp_path)
+    assert not owned.exists() and (directory / "atk-x-cache" / "keep.txt").exists()
+    assert (outside / "keep.txt").exists() and (directory / "atk-x").is_symlink()
+    assert not (directory / "atk-x-link").exists()
 
 
 @pytest.mark.allow_real_subprocess

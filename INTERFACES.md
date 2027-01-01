@@ -647,7 +647,7 @@ foreman_land.py — the foreman's landing, mutant and staged-size checks.
   - `_SCRIPTS_DIR = Path(__file__).resolve().parent`
 - Explicit exit codes: `1`, `2`
 - Failure states: `approve-failed`, `baseline-failed`, `branch-delete-failed`, `check-failed`, `close-failed`, `coverage-mismatch`, `evidence-failed`, `gate-pass-failed`, `interrupted`, `invalid-size-budget`, `item-unready`, `malformed-declaration`, `merge-failed`, `mutant-timeout`, `provenance-unverified`, `pull-request-route`, `push-failed`, `repo-not-allowed`, `report-unreadable`, `review-failed`, `run-not-recorded`, `run-outcome-unknown`, `run-refused`, `run-result-unreadable`, `runner-missing`, `size-snapshot-changed`, `size-snapshot-unreadable`, `snapshot-failed`, `unclassified`, `usage`, `verifier-token-invalid`, `worktree-dirty`, `worktree-remove-failed`, `wrong-checkout`
-- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `worktree_provenance.py`
+- Depends on: `agent_toolkit_paths.py`, `cli_common.py`, `failure_contract.py`, `guard_rails.py`, `migration_lock.py`, `work_tracker_impl.py`, `work_tracker_storage.py`, `worktree_provenance.py`
 - Public classes:
   - `class LandState(StrEnum)` — Failure states for ``land``'s step boundary.
   - `class MutantState(StrEnum)` — Failure states for ``mutants``'s script-level boundary.
@@ -2481,7 +2481,7 @@ Backlog persistence, lock coordination, and journal primitives.
   - `append_run_record(record: RunRecord, *, runs_file: Path | None = None, data_dir: Path | None = None) -> bool` — Append one run-evidence row to :func:`runs_file` (best-effort).
   - `load_recap_cache(path: Path | None = None) -> dict[str, object] | None` — Load ``recap-cache.json``, or ``None`` if missing/corrupt/malformed.
   - `save_recap_cache(backend: str, text: str, board_fingerprint: str, path: Path | None = None) -> None` — Atomically persist a recap result.
-- Tested by: `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`, `test/test_worker_policy.py`
+- Tested by: `test/test_foreman_land.py`, `test/test_guard_rails_claim.py`, `test/test_machine_id.py`, `test/test_migration_lock_adoption.py`, `test/test_path_for_per_use.py`, `test/test_work_tracker.py`, `test/test_work_tracker_acceptance.py`, `test/test_work_tracker_footer.py`, `test/test_work_tracker_footer_subprocess.py`, `test/test_work_tracker_mutation.py`, `test/test_work_tracker_read.py`, `test/test_work_tracker_storage.py`, `test/test_worker_policy.py`
 
 ### `agent-scripts/work_tracker_types.py`
 

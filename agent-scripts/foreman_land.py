@@ -37,10 +37,11 @@ repository before it merges anything. In a repository with no git remote,
 but no ``origin`` still fails at the push.
 Env vars: FOREMAN_LAND_CHECKING is set for each landing check, to its worktree;
 a check run inside one for the same worktree refuses.
-Files read: the backlog config, the coverage template, the digest, the item's
-foreman artifacts, the size budget, the worktree's ``.guard-rails.json`` for
-declared landing checks and landing route, the main checkout's for a landing
-route the worktree does not declare, and the worktree's index for staged checks.
+Files read: the backlog config and item stores, the coverage template, the
+digest, the item's foreman artifacts and folder listing, the size budget, the
+worktree's ``.guard-rails.json`` for declared landing checks and landing
+route, the main checkout's for a landing route the worktree does not declare,
+and the worktree's index for staged checks.
 Files written: the foreman artifacts are deleted on cleanup (after cited-by),
 and ``work_tracker.py run --result-file`` is handed a temp path. Staged mode
 writes a temporary index copy outside the repo; its tree and commit are
@@ -89,6 +90,7 @@ from work_tracker_impl import (
     load_backlog_config,
     named_repo_root_for_path,
 )
+from work_tracker_storage import StoreLoadError, load_all_items
 
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "writer"
@@ -668,30 +670,50 @@ def _run_work_tracker_step(
         )
 
 
+_RUN_MARKERS = ("-handoff.md", "-watch-state.json", "-parked.jsonl")
+_RUN_MARKERS += ("-coordinator.json", "-authority.json")
+
+
 def _foreman_files(slug: str) -> list[Path]:
+    """Return foreman artifacts owned by ``slug``; empty when items cannot be read."""
     directory = foreman_dir()
-    names = (
-        "acceptance.json",
-        "brief.md",
-        "size-budget.json",
-        "feedback-1.md",
-        "feedback-2.md",
-        "feedback-3.md",
-        "digest.json",
-        "coverage.json",
-    )
-    candidates = [directory / f"{slug}-{name}" for name in names]
-    if (directory / slug).is_dir():
-        candidates.append(directory / slug)
-    with_lock = [*candidates, *(Path(f"{p}.lock") for p in candidates)]
-    return [p for p in with_lock if p.exists()]
+    try:
+        if not directory.is_dir():
+            return []
+        entries = sorted(directory.iterdir(), key=lambda p: p.name)
+        items = load_all_items()
+    except (StoreLoadError, OSError, ValueError, KeyError, TypeError) as exc:
+        print(
+            f"[foreman_land] cannot read item list or folder: {exc}; deleted nothing",
+            file=sys.stderr,
+        )
+        return []
+    slugs = {i["id"] for i in items if isinstance(i.get("id"), str)}
+    pairs = [(p.name, p.name.removesuffix(".lock")) for p in entries]
+    runs = {s.removesuffix(m) for _, s in pairs for m in _RUN_MARKERS if s.endswith(m)}
+    markers = {n for n, s in pairs if any(s.endswith(m) for m in _RUN_MARKERS)}
+    owners = {o for o in slugs | runs if o.startswith(f"{slug}-")}
+    return [
+        p
+        for p in entries
+        if (p.name == slug and p.is_dir() and not p.is_symlink())
+        or (p.name == f"{slug}.lock" and not p.is_dir())
+        or (
+            p.name.startswith(f"{slug}-")
+            and p.name not in markers
+            and (p.is_file() or p.is_symlink())
+            and not any(
+                p.name.startswith(f"{o}-") or p.name == f"{o}.lock" for o in owners
+            )
+        )
+    ]
 
 
 def _delete_files_under_lock(files: list[Path]) -> None:
     """Delete ``files`` (foreman artifacts) inside the migration scope."""
     with migration_lock.shared("foreman-land"):
         for path in files:
-            if path.is_dir():
+            if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
             else:
                 path.unlink(missing_ok=True)

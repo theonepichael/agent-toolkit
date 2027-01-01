@@ -891,13 +891,12 @@ whose `landing_route` in `.guard-rails.json` is `pull-request` (the land skill
 pushes the branch and opens the pull request instead). For an item with independent_verifier, it checks the token file and gate-passes with the path `acceptance-set` printed (`{{TOOLKIT_DATA}}/backlog/verifier/<slug>.token` by default, never the token value),
 fast-forwards and pushes (a repository with no remote is merged only, noted as `push skipped`), then reviews and approves. Each step stops the
 command on failure with a footer naming the step reached and a safe next step;
-after a push it never tells you to undo the push. After approve the command cleans up: it deletes the item's own files under
-`{{TOOLKIT_DATA}}/foreman/` — its exact `<slug>-<purpose>` files and `<slug>/`
-subdirectory, `.lock` siblings and the digest included, matched by exact name,
-never a `<slug>-*` glob — only when `cited-by` exits 0 (on exit 1 it keeps and
-reports the cited candidates, on any other exit it deletes nothing), then
-removes the worktree and branch (never `-D`) and closes the worker's tab
-(never `--force`). Before removing the worktree it runs the provenance check:
+after a push it never tells you to undo the push. After approve the command cleans up: it deletes every `<slug>-<purpose>` file
+the item owns under `{{TOOLKIT_DATA}}/foreman/`, plus `<slug>/` and `<slug>.lock`, but only when `cited-by` exits 0 (on exit 1 it
+keeps and reports the cited candidates, on any other exit it deletes nothing). It keeps run-named files and the files of an item
+whose longer slug starts with this one, and deletes nothing when the item list cannot be read. It then removes the worktree and
+branch (never `-D`) and closes the worker's tab (never `--force`). When cleaning up by hand, never delete by a `<slug>-*` glob.
+Before removing the worktree it runs the provenance check:
 an ignored file under a `.guard-rails.json` provenance root must be
 byte-identical in the main checkout, so cited evidence is never deleted with
 the worktree. A run-named watch-state file and its `.lock` stay until every
