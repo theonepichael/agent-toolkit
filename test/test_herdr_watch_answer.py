@@ -7368,8 +7368,8 @@ class WatchAgyBackgroundTaskTests(unittest.TestCase):
         self.assertIn("atk-agy", out["refused"])
 
 
-class GateSubcommandTests(unittest.TestCase):
-    """`gate` reads a worker's open question and turn report from its record."""
+class WorkerRecordTestCase(unittest.TestCase):
+    """Fake pi and Copilot session records, and a run of one subcommand on them."""
 
     def setUp(self) -> None:
         self.dir = Path(tempfile.mkdtemp())
@@ -7383,12 +7383,12 @@ class GateSubcommandTests(unittest.TestCase):
         _write_session(path, *records)
         return path
 
-    def run_gate(self, fake: Callable) -> tuple[int, str, str]:
+    def run_command(self, fake: Callable, command: str, *extra: str) -> tuple[int, str, str]:
         with (
             mock.patch.object(herdr_queue_runner, "herdr", fake),
             mock.patch.dict(os.environ, {"HERDR_ENV": "1"}),
         ):
-            sys.argv = ["herdr_queue_runner.py", "gate", "atk-w1", "--expect-pane", "w:p1"]
+            sys.argv = ["herdr_queue_runner.py", command, "atk-w1", "--expect-pane", "w:p1", *extra]
             out, err = io.StringIO(), io.StringIO()
             try:
                 with redirect_stdout(out), redirect_stderr(err):
@@ -7407,6 +7407,13 @@ class GateSubcommandTests(unittest.TestCase):
         launch.parent.mkdir(parents=True, exist_ok=True)
         launch.write_text(json.dumps({"pane": "w:p1", "worker_harness": "copilot", "worker_session": session_id}) + "\n")
         return session_id
+
+
+class GateSubcommandTests(WorkerRecordTestCase):
+    """`gate` reads a worker's open question and turn report from its record."""
+
+    def run_gate(self, fake: Callable) -> tuple[int, str, str]:
+        return self.run_command(fake, "gate")
 
     def test_pi_open_question_prints_full_report_of_its_turn(self) -> None:
         session = self.session_file(
@@ -7536,6 +7543,188 @@ class GateSubcommandTests(unittest.TestCase):
         fake = HandoffSubcommandFakeHerdr(agent="copilot", session={"kind": "id", "value": copilot_id, "agent": "copilot"}, status="blocked")
         code, out, err = self.run_gate(fake)
         self.assertEqual((code, out, "next:" in err), (2, "", False))
+
+
+class ProgressSubcommandTests(WorkerRecordTestCase):
+    """`progress` shows what a worker is doing from its session record and git."""
+
+    def run_progress(self, fake: Callable, *extra: str) -> tuple[int, str, str]:
+        return self.run_command(fake, "progress", *extra)
+
+    @staticmethod
+    def call(call_id: str, name: str, **arguments: object) -> dict[str, object]:
+        return {"type": "toolCall", "id": call_id, "name": name, "arguments": arguments}
+
+    def test_pi_session_shows_model_spend_text_and_call_outcomes(self) -> None:
+        spent = {"model": "m-2", "usage": {"cost": {"total": 0.25}}}
+        session = self.session_file(
+            {"type": "a-record-type-added-later"},
+            _message("assistant", _text_block("checking"), self.call("c1", "bash", command="cd /w && ls\npwd"), timestamp=1000, **spent),
+            _message("toolResult", timestamp=2000, toolCallId="c1", isError=False),
+            _message("assistant", self.call("c2", "read", offset=5, path="/x"), timestamp=3000, **spent),
+            _message("toolResult", timestamp=4000, toolCallId="c2", isError=True),
+            _message("assistant", self.call("c3", "todo", items=[1]), timestamp=5000, **spent),
+        )
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session), status="working")
+        code, out, err = self.run_progress(fake)
+        calls = [
+            {"tool": "bash", "argument": "ls pwd", "outcome": "ok"},
+            {"tool": "read", "argument": "/x", "outcome": "error"},
+            {"tool": "todo", "argument": '{"items": [1]}', "outcome": "running"},
+        ]
+        expected = {
+            "agent": "atk-w1", "status": "working", "harness": "pi", "model": "m-2",
+            "last_activity": "1970-01-01T00:00:05+00:00",
+            "last_assistant_text": "checking", "tool_calls": calls,
+            "spend": {"unit": "USD", "amount": 0.75, "complete": True, "problems": []},
+            "worktree": None,
+        }
+        self.assertEqual((code, json.loads(out) if out else None), (0, expected), err)
+        code, out, err = self.run_progress(fake, "--last", "1")
+        self.assertEqual((code, json.loads(out)["tool_calls"]), (0, calls[-1:]), err)
+
+    def test_no_calls_is_an_empty_list_and_unpriced_spend_is_incomplete(self) -> None:
+        session = self.session_file(_message("assistant", _text_block("hi"), timestamp=1000, model="m"))
+        code, out, err = self.run_progress(HandoffSubcommandFakeHerdr(session=_pi_session(session)))
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual((payload["tool_calls"], payload["spend"]["complete"]), ([], False))
+        self.assertEqual(len(payload["spend"]["problems"]), 1)
+
+    def test_copilot_session_shows_credits_text_and_call_outcomes(self) -> None:
+        def event(second: int, kind: str, **data: object) -> dict[str, object]:
+            return {"type": kind, "timestamp": f"2026-01-01T00:00:0{second}.000Z", "data": data}
+
+        session_id = self.copilot(
+            event(1, "user.message", content="go"),
+            event(2, "assistant.message", content="checking", model="mai"),
+            event(3, "session.usage_record", usage={"aiCreditsStatus": "complete", "copilotUsage": {"totalNanoAiu": 2_000_000_000}}),
+            event(4, "tool.execution_start", toolCallId="t1", toolName="bash", arguments={"command": "git status"}),
+            event(5, "tool.execution_complete", toolCallId="t1", success=False),
+            event(6, "assistant.message", content=""),
+            event(7, "tool.execution_start", toolCallId="t2", toolName="apply_patch", arguments="a patch"),
+            event(8, "an.event_added_later"),
+        )
+        fake = HandoffSubcommandFakeHerdr(agent="copilot", session={"kind": "id", "value": session_id, "agent": "copilot"})
+        code, out, err = self.run_progress(fake)
+        self.assertEqual(code, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(
+            (payload["model"], payload["last_activity"], payload["last_assistant_text"]),
+            ("mai", "2026-01-01T00:00:07+00:00", "checking"),
+        )
+        self.assertEqual(payload["spend"], {"unit": "AIC", "amount": 2.0, "complete": True, "problems": []})
+        self.assertEqual(
+            [tuple(call.values()) for call in payload["tool_calls"]],
+            [("bash", "git status", "error"), ("apply_patch", "a patch", "running")],
+        )
+
+    def test_unrecognised_records_refuse_with_nothing_on_stdout(self) -> None:
+        good = _message("assistant", _text_block("x"), timestamp=1, model="m")
+        pi_cases = {
+            "no messages": [{"type": "session"}],
+            "no timestamp": [_message("assistant", _text_block("x"), model="m")],
+            "timestamp out of range": [_message("assistant", _text_block("x"), timestamp=10**30, model="m")],
+            "text is not text": [_message("assistant", _text_block(5), timestamp=1, model="m")],
+            "result without a call": [good, _message("toolResult", timestamp=2, toolCallId="c9", isError=False)],
+            "outcome is not a flag": [
+                _message("assistant", self.call("c1", "bash", command="ls"), timestamp=1, model="m"),
+                _message("toolResult", timestamp=2, toolCallId="c1", isError="no"),
+            ],
+        }
+        fakes = {}
+        for label, records in pi_cases.items():
+            path = self.dir / f"{label}.jsonl"
+            _write_session(path, *records)
+            fakes[label] = HandoffSubcommandFakeHerdr(session=_pi_session(path))
+        torn = self.dir / "torn.jsonl"
+        _write_session(torn, good)
+        torn.write_text(torn.read_text() + "{not json}\n")
+        fakes["bad line"] = HandoffSubcommandFakeHerdr(session=_pi_session(torn))
+        fakes["no file"] = HandoffSubcommandFakeHerdr(session=_pi_session(self.dir / "gone.jsonl"))
+        for label, fake in fakes.items():
+            with self.subTest(label):
+                code, out, _ = self.run_progress(fake)
+                self.assertEqual((code, out), (2, ""))
+        start = {"type": "user.message", "timestamp": "2026-01-01T00:00:01Z", "data": {}}
+        copilot_cases = {
+            "no messages": {"type": "session.start", "data": {}},
+            "renamed tool event": {"type": "tool.started", "timestamp": "2026-01-01T00:00:02Z", "data": {}},
+            "call without a name": {"type": "tool.execution_start", "timestamp": "2026-01-01T00:00:02Z", "data": {"toolCallId": "t", "arguments": {}}},
+            "call without an id": {"type": "tool.execution_start", "timestamp": "2026-01-01T00:00:02Z", "data": {"toolName": "bash", "arguments": {"command": "ls"}}},
+            "not an object": [],
+        }
+        for label, record in copilot_cases.items():
+            with self.subTest(f"copilot {label}"):
+                records = [record] if label == "no messages" else [start, record]
+                session_id = self.copilot(*records)
+                session = {"kind": "id", "value": session_id, "agent": "copilot"}
+                code, out, _ = self.run_progress(HandoffSubcommandFakeHerdr(agent="copilot", session=session))
+                self.assertEqual((code, out), (2, ""))
+
+    def test_default_output_is_capped_however_long_the_texts_are(self) -> None:
+        for filler in ("x", "\U0001f600", "\x01"):
+            with self.subTest(repr(filler)):
+                long = filler * 5000
+                session = self.session_file(
+                    *(
+                        _message("assistant", _text_block(long), self.call(f"c{i}", long, command=long), timestamp=i, model=long)
+                        for i in range(30)
+                    )
+                )
+                code, out, err = self.run_progress(HandoffSubcommandFakeHerdr(session=_pi_session(session)))
+                self.assertEqual((code, len(json.loads(out)["tool_calls"])), (0, 10), err)
+                self.assertLessEqual(len(out.encode()), 6000)
+                self.assertGreater(len(json.dumps(json.loads(out)["last_assistant_text"])), 780)
+
+    def test_wrong_pane_and_other_harnesses(self) -> None:
+        code, out, err = self.run_progress(HandoffSubcommandFakeHerdr(pane="w:other"))
+        self.assertEqual((code, json.loads(out)["state"]), (3, "wrong-worker"), err)
+        for harness in ("agy", "codex", None):
+            with self.subTest(harness):
+                code, out, err = self.run_progress(HandoffSubcommandFakeHerdr(agent=harness))
+                name = harness or "unknown"
+                self.assertEqual((code, out, name in err), (2, "", True))
+
+    def test_worktree_counts_come_from_git(self) -> None:
+        root, worktree = self.dir / "repo", self.dir / "repo-atk-item"
+        worktree.mkdir()
+        launch = herdr_queue_runner.launch_log_file()
+        launch.parent.mkdir(parents=True, exist_ok=True)
+        session = self.session_file(_message("user", _text_block("go"), timestamp=1))
+        fake = HandoffSubcommandFakeHerdr(session=_pi_session(session))
+        outputs = {"rev-parse": str(worktree) + "\n", "rev-list": "3\n", "diff": "10\t2\ta.py\n-\t-\tb.png\n1\t0\tc.py\n", "ls-files": "u1\0u 2\0"}
+        calls: list[tuple[list[str], dict[str, object]]] = []
+
+        def run_git(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            calls.append((args, kwargs))
+            failed = args[0] not in outputs
+            return subprocess.CompletedProcess(args, int(failed), outputs.get(args[0], ""), "")
+
+        def run(agent: str) -> tuple[int, str, str]:
+            launch.write_text(json.dumps({"pane": "w:p1", "agent": agent, "slug": "atk-item"}) + "\n")
+            with (
+                mock.patch.object(herdr_queue_runner, "resolve_backlog_item", return_value={"integration_branch": "rel"}),
+                mock.patch.object(herdr_queue_runner, "resolve_item_repos", return_value={root}),
+                mock.patch.object(herdr_queue_runner.worktree_provenance, "_merge_target", side_effect=lambda _path, branch: (f"refs/heads/{branch}", None)),
+                mock.patch.object(herdr_queue_runner.cli_common, "run_git", run_git),
+            ):
+                return self.run_progress(fake)
+
+        code, out, err = run("atk-w1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            json.loads(out)["worktree"],
+            {"path": str(worktree), "commits": 3, "added": 11, "removed": 2, "untracked": 2},
+        )
+        self.assertIn(["rev-list", "--count", "refs/heads/rel..HEAD"], [args for args, _ in calls])
+        for _, kwargs in calls:
+            self.assertEqual(kwargs, {"cwd": worktree, "env": {"GIT_OPTIONAL_LOCKS": "0"}})
+        code, out, err = run("another-agent")
+        self.assertEqual((code, json.loads(out)["worktree"]), (0, None), err)
+        del outputs["diff"]
+        code, out, _ = run("atk-w1")
+        self.assertEqual((code, out), (2, ""))
 
 
 class OutcomeStateTests(unittest.TestCase):

@@ -1369,6 +1369,10 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `gate <agent> --expect-pane <EXPECT_PANE>` — print a worker's open question, its options and the report before it from its session record
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker is parked in (required)
+  - `progress <agent> --expect-pane <EXPECT_PANE> [--last <LAST>]` — print a worker's live progress from its session record and worktree
+    - `agent` — the worker's herdr agent name
+    - `--expect-pane` — the pane this worker is parked in (required)
+    - `--last` — number of recent tool calls to show (default: 10)
   - `close <agent> --expect-pane <EXPECT_PANE> [--force]` — close a finished worker's tab (its item closed: done or obe; the agent idle or done)
     - `agent` — the worker's herdr agent name
     - `--expect-pane` — the pane this worker runs in (required)
@@ -1461,7 +1465,7 @@ Launch supported agents in herdr tabs to work backlog items; a worker launch pri
   - `confirm_agy_prompt_receipt(*, pane: str, tab: str, prompt: str, workspace: str, baseline: tuple[int, tuple[int, int] | None, int], timeout_s: float = PROMPT_RECEIPT_TIMEOUT_S, poll_interval_s: float = PROMPT_RECEIPT_POLL_INTERVAL_S, history_path: Path | None = None) -> None` — Wait for agy to record the prompt it was handed; never re-send it.
   - `build_run_status(run: str) -> dict[str, object]` — The run's live state as JSON, with each item's ``commit_approval``.
   - `build_parser() -> argparse.ArgumentParser` — Build the CLI parser; usage errors carry ``reason=usage`` via the contract parser class.
-- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_approve`, `cmd_handoff`, `cmd_gate`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
+- Subcommand handlers: `cmd_watch`, `cmd_answer`, `cmd_grant`, `cmd_approve`, `cmd_handoff`, `cmd_gate`, `cmd_progress`, `cmd_close`, `cmd_launch`, `cmd_probe`, `cmd_authority_grant`, `cmd_authority_check`, `cmd_authority_show`, `cmd_authority_revoke`, `cmd_next`, `cmd_park`, `cmd_unpark`, `cmd_run_status`, `cmd_run_add`, `cmd_run_remove`
 - Tested by: `test/test_copilot_author_model.py`, `test/test_foreman_authority.py`, `test/test_foreman_queue.py`, `test/test_foreman_watch_check.py`, `test/test_herdr_queue_runner.py`, `test/test_herdr_queue_runner_footer.py`, `test/test_herdr_watch_answer.py`, `test/test_migration_lock_adoption.py`, `test/test_work_tracker_mutation.py`, `test/test_worker_policy.py`, `test/test_worker_run_metrics.py`
 
 ### `agent-scripts/link_drift_check.py`

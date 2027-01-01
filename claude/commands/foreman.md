@@ -287,6 +287,11 @@ python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py watch <agent>... --strict
 `--run` or `--state <file>`. `--compact` drops per-agent session paths,
 prints each report on one line.
 
+To see what a pi or Copilot worker is doing between settles, run
+`python3 ~/.agent-toolkit/scripts/herdr_queue_runner.py progress <agent> --expect-pane <pane> [--last <n>]`
+instead of parsing its session log: it prints spend, recent tool calls and
+worktree changes as short JSON, and changes nothing.
+
 Always pass `--strict`: every `<agent>` just came from a `launch` you ran
 (or a prior watch's `--prefix` membership), so it must already be in
 herdr's listing — `--strict` fails fast with a clear error on the first

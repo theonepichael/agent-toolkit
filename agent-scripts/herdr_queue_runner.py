@@ -140,7 +140,9 @@ worker, then prompts with the operator's decision.
 ``answer``, ``handoff`` and ``gate`` print one JSON outcome whose ``state`` comes
 from ``OutcomeState`` (success included), and each handler's docstring lists
 its states and their next steps; the subcommand's ``--help`` renders that
-list.
+list. ``progress`` prints a worker's live state as JSON from its own pi or
+Copilot session record and its git worktree, read-only; other harnesses are
+refused.
 
 For a ``launch --slug`` with no ``--cwd``, a pi worker tab starts in the item's
 repository main checkout, resolved from the item's ``related_files`` the same
@@ -176,11 +178,12 @@ exits 2 before anything is created.
 Failure contract. A failure ends stderr with exactly one footer
 (``[herdr_queue_runner] next: …`` then ``[herdr_queue_runner] reason=<state>``)
 so the calling agent gets the recovery step. Answer commands print no footer:
-``answer``, ``handoff`` and ``gate`` (every exit) and a denied ``authority check`` (exit 1)
-are answers, not failures. Exit codes are unchanged: 0 success, 1 a refusal,
-2 usage, a ``watch``/``answer``/``handoff``/``gate`` refusal, or a ``launch`` config
-error, 3/4/5 ``answer``/``handoff``/``gate`` outcomes, 75 a migration-lock refusal,
-124 a ``watch`` timeout.
+``answer``, ``handoff``, ``gate`` and ``progress`` (every exit) and a denied
+``authority check`` (exit 1) are answers, not failures. Exit codes are unchanged:
+0 success, 1 a refusal, 2 usage, a ``watch``/``answer``/``handoff``/``gate``/
+``progress`` refusal, or a ``launch`` config error, 3/4/5 ``answer``/``handoff``/
+``gate`` outcomes (``progress`` uses 3 for ``wrong-worker``), 75 a
+migration-lock refusal, 124 a ``watch`` timeout.
 
 Usage:
     herdr_queue_runner.py launch --slug <slug> [--run <run>] [--model <model>]
@@ -207,6 +210,7 @@ Usage:
                              [--settle-s <n>] [--channel-timeout-s <n>]
     herdr_queue_runner.py handoff <agent> --expect-pane <pane>
     herdr_queue_runner.py gate <agent> --expect-pane <pane>
+    herdr_queue_runner.py progress <agent> --expect-pane <pane> [--last <n>]
     herdr_queue_runner.py probe --kind {pi,copilot,agy,codex} [--model <model>]
                             [--cwd <cwd>]
     herdr_queue_runner.py authority grant --run <run> --repo <path>
@@ -6082,7 +6086,14 @@ def _emit_handoff_line(line: str, source: str) -> None:
 
 def _locate_worker(
     agent: str, pane: str, for_gate: bool = False
-) -> tuple[str | None, Path | None, Path | None, Path | None]:
+) -> tuple[
+    str | None,
+    Path | None,
+    Path | None,
+    Path | None,
+    dict[str, str],
+    dict[str, object] | None,
+]:
     listing = herdr(build_agent_get_argv(agent))
     info = parse_agent_get(listing)
     if info is None:
@@ -6124,7 +6135,7 @@ def _locate_worker(
         else:
             session = worker_session_file(info, pane)
             events = _copilot_record_events_file(record)
-    return harness, session, events, agy_transcript
+    return harness, session, events, agy_transcript, info, record
 
 
 def _run_handoff(args: argparse.Namespace) -> None:
@@ -6132,7 +6143,7 @@ def _run_handoff(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
     agent = args.agent
     pane = args.expect_pane
-    _, session, events, agy_transcript = _locate_worker(agent, pane)
+    _, session, events, agy_transcript, _, _ = _locate_worker(agent, pane)
 
     if session is not None:
         line = _session_handoff_line(session)
@@ -6184,7 +6195,9 @@ def cmd_gate(args: argparse.Namespace) -> None:
 
 def _run_gate(args: argparse.Namespace) -> None:
     require_herdr_env(os.environ)
-    harness, session, events, _ = _locate_worker(args.agent, args.expect_pane, True)
+    harness, session, events, _, _, _ = _locate_worker(
+        args.agent, args.expect_pane, True
+    )
     if harness == "agy":
         _gate_outcome(OutcomeState.AGY_NO_PICKER, "use grant and herdr agent prompt")
     if harness in ("pi", None) and session is not None:
@@ -6212,6 +6225,203 @@ def _run_gate(args: argparse.Namespace) -> None:
         raise RefusedError(f"no readable {harness or 'worker'} session record")
     payload = {"state": OutcomeState.GATE_OPEN, "harness": harness}
     payload |= {"questions": questions, "report": report}
+    print(json.dumps(payload))
+
+
+def _shorten(value: str, budget: int) -> str:
+    """``value`` cut so its JSON form is at most ``budget`` bytes."""
+    if len(value) <= budget and len(json.dumps(value)) <= budget:
+        return value
+    value = value[:budget]
+    while (over := len(json.dumps(value + "…")) - budget) > 0:
+        value = value[: -(over // 12 + 1)]  # one character is at most 12 bytes
+    return value + "…"
+
+
+def _progress_call(name: str, args: object) -> dict[str, str]:
+    """One tool call as a short entry: its first text argument, still running."""
+    vals = args.values() if isinstance(args, dict) else [args]
+    text = next((v for v in vals if isinstance(v, str) and v.strip()), json.dumps(args))
+    text = re.sub(r"^cd \S+ && ", "", " ".join(text.split()))
+    return {
+        "tool": _shorten(name, 80),
+        "argument": _shorten(text, 160),
+        "outcome": "running",
+    }
+
+
+def _pi_progress(path: Path) -> dict[str, object]:
+    """Model, last activity, last text and tool calls from a pi session log."""
+    model = text = stamp = None
+    calls: dict[str, dict[str, str]] = {}
+    for body in _iter_session_messages(path, strict=True):
+        stamp = body["timestamp"]
+        if isinstance(stamp, bool):
+            raise TypeError("boolean timestamp")
+        if body["role"] == "toolResult":
+            if type(body["isError"]) is not bool:
+                raise TypeError("non-boolean isError")
+            outcome = {True: "error", False: "ok"}[body["isError"]]
+            calls[body["toolCallId"]]["outcome"] = outcome
+        elif body["role"] == "assistant":
+            model = body["model"]
+            for block in body["content"]:
+                if block["type"] == "toolCall":
+                    call = _progress_call(block["name"], block["arguments"])
+                    calls[block["id"]] = call
+                elif block["type"] == "text" and block["text"].strip():
+                    text = block["text"]
+    if stamp is None:
+        raise ValueError("no message records")
+    at = datetime.fromtimestamp(stamp / 1000, UTC)
+    return _progress_fields(model, at, text, calls)
+
+
+def _copilot_progress(path: Path) -> dict[str, object]:
+    """Model, last activity, last text and tool calls from a Copilot event log."""
+    model = text = at = None
+    calls: dict[str, dict[str, str]] = {}
+    with _open_copilot_events(path) as events:
+        for event in events:
+            record = event.record
+            if record is None:
+                raise ValueError(_COPILOT_EVENT_PROBLEM_MESSAGES[event.problem])
+            kind, data = record["type"], record.get("data") or {}
+            if kind in ("tool.execution_start", "tool.execution_complete"):
+                call_id = _copilot_tool_call_id(record, data)
+                if call_id is None:
+                    raise ValueError(f"{kind} has no toolCallId")
+            if kind == "user.message":
+                at = record["timestamp"]
+            elif kind == "assistant.message":
+                at, model = record["timestamp"], data.get("model") or model
+                text = data["content"].strip() or text
+            elif kind == "tool.execution_start":
+                at = record["timestamp"]
+                name = _copilot_event_field(record, data, "toolName")
+                args = _copilot_event_field(record, data, "arguments")
+                calls[call_id] = _progress_call(name, args)
+            elif kind == "tool.execution_complete":
+                at = record["timestamp"]
+                success = _copilot_event_field(record, data, "success")
+                outcome = {True: "ok", False: "error"}.get(success, "unknown")
+                calls[call_id]["outcome"] = outcome
+            elif kind.startswith("tool."):
+                raise ValueError(f"unknown tool event {kind!r}")
+    if at is None:
+        raise ValueError("no message records")
+    return _progress_fields(model, datetime.fromisoformat(at), text, calls)
+
+
+def _progress_fields(
+    model: str | None,
+    at: datetime,
+    text: str | None,
+    calls: dict[str, dict[str, str]],
+) -> dict[str, object]:
+    return {
+        "model": model and _shorten(model, 120),
+        "last_activity": at.astimezone(UTC).isoformat(timespec="seconds"),
+        "last_assistant_text": text and _shorten(text, 800),
+        "tool_calls": list(calls.values()),
+    }
+
+
+def _item_worktree(slug: str, roots: set[Path]) -> Path | None:
+    """The item's existing worktree path across ``roots``; else None."""
+    for root in sorted(roots):
+        candidate = root.parent / f"{root.name}-{slug}"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _progress_worktree(slug: str) -> dict[str, object] | None:
+    """Commits since the merge target and uncommitted counts; None without one."""
+    item = resolve_backlog_item(slug)
+    path = _item_worktree(slug, resolve_item_repos(item)) if item else None
+    if item is None or path is None:
+        return None
+
+    def git(*args: str) -> str:
+        proc = cli_common.run_git([*args], cwd=path, env={"GIT_OPTIONAL_LOCKS": "0"})
+        if proc is None or proc.returncode != 0:
+            raise RefusedError(f"git {args[0]} failed in {path}")
+        return proc.stdout
+
+    top = git("rev-parse", "--show-toplevel").strip()
+    if os.path.realpath(top) != os.path.realpath(path):
+        raise RefusedError(f"{path} is not a git repository root")
+    ref, why = worktree_provenance._merge_target(path, item.get("integration_branch"))
+    if ref is None:
+        raise RefusedError(f"cannot resolve the merge target for {slug!r}: {why}")
+    rows = [r.split("\t")[:2] for r in git("diff", "--numstat", "HEAD").splitlines()]
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    return {
+        "path": str(path),
+        "commits": int(git("rev-list", "--count", f"{ref}..HEAD")),
+        "added": sum(int(added) for added, _ in rows if added != "-"),
+        "removed": sum(int(removed) for _, removed in rows if removed != "-"),
+        "untracked": untracked.count("\0"),
+    }
+
+
+def cmd_progress(args: argparse.Namespace) -> None:
+    """Print what a pi or Copilot worker is doing, from its session record and git.
+
+    Read-only JSON: ``status``, ``harness``, ``model``, ``spend`` in the harness's
+    own unit, ``last_activity``, ``last_assistant_text``, recent ``tool_calls`` and
+    the item's ``worktree`` (null without one). Long texts are cut. Exit 0; 3
+    ``wrong-worker``; 2 for another harness, a record that cannot be read or is
+    unrecognised, or a git failure.
+    """
+    with _outcome_exits():
+        _run_progress(args)
+
+
+def _run_progress(args: argparse.Namespace) -> None:
+    require_herdr_env(os.environ)
+    harness, session, events, _, info, launch = _locate_worker(
+        args.agent, args.expect_pane, True
+    )
+    if harness not in ("pi", "copilot"):
+        raise RefusedError(f"progress: unsupported harness {harness or 'unknown'}")
+    path = session or events
+    if path is None:
+        raise RefusedError(f"no readable {harness} session record")
+    try:
+        fields = _pi_progress(path) if harness == "pi" else _copilot_progress(path)
+    except RefusedError:
+        raise
+    except (
+        AttributeError,
+        LookupError,
+        OSError,
+        OverflowError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise RefusedError(
+            f"unrecognised {harness} session record {path}: {exc!r}"
+        ) from exc
+    fields["tool_calls"] = fields["tool_calls"][-args.last :]
+    if harness == "pi":
+        cost = analyze_sessions.pi_session_cost(path)
+        unit, amount = "USD", cost.usd
+    else:
+        cost = copilot_session_aic(path.parent.name, allow_open_first_turn=True)
+        unit, amount = "AIC", cost.aic
+    problems = [_shorten(p, 140) for p in _truncate_problems(cost.problems[:5])]
+    slug = launch.get("slug") if launch and launch.get("agent") == args.agent else None
+    payload = {"agent": args.agent, "status": info["status"], "harness": harness}
+    payload |= fields
+    payload["spend"] = {
+        "unit": unit,
+        "amount": amount,
+        "complete": cost.complete,
+        "problems": problems,
+    }
+    payload["worktree"] = _progress_worktree(slug) if slug else None
     print(json.dumps(payload))
 
 
@@ -7750,21 +7960,19 @@ def build_run_status(run: str) -> dict[str, object]:
         ]
         worktree: str | None = None
         uncommitted: bool | None = None
-        for root in sorted(item_repos):
-            candidate = root.parent / f"{root.name}-{slug}"
-            if candidate.is_dir():
-                status = cli_common.run_git(
-                    ["status", "--porcelain", "--untracked-files=all"],
-                    cwd=candidate,
-                    env={"GIT_OPTIONAL_LOCKS": "0"},
+        candidate = _item_worktree(slug, item_repos)
+        if candidate is not None:
+            status = cli_common.run_git(
+                ["status", "--porcelain", "--untracked-files=all"],
+                cwd=candidate,
+                env={"GIT_OPTIONAL_LOCKS": "0"},
+            )
+            if status is None or status.returncode != 0:
+                raise RefusedError(
+                    f"cannot read worktree status for {slug!r}",
+                    state=QueueState.STORE_UNREADABLE,
                 )
-                if status is None or status.returncode != 0:
-                    raise RefusedError(
-                        f"cannot read worktree status for {slug!r}",
-                        state=QueueState.STORE_UNREADABLE,
-                    )
-                worktree, uncommitted = str(candidate), bool(status.stdout.strip())
-                break
+            worktree, uncommitted = str(candidate), bool(status.stdout.strip())
         live = agents.get(agent_name_for(slug))
         commit_approval: str | None = None
         if live is not None:
@@ -7974,7 +8182,7 @@ def _add_foreman_parsers(sub: argparse._SubParsersAction) -> None:
 
 
 def _add_worker_arguments(parser: argparse.ArgumentParser) -> None:
-    """The worker a grant, answer, approve or gate names."""
+    """The worker a grant, answer, approve, gate or progress names."""
     parser.add_argument("agent", help="the worker's herdr agent name")
     parser.add_argument(
         "--expect-pane", required=True, help="the pane this worker is parked in"
@@ -8302,6 +8510,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_worker_arguments(gate)
     gate.set_defaults(func=cmd_gate)
+
+    progress = sub.add_parser(
+        "progress",
+        description=inspect.cleandoc(cmd_progress.__doc__ or ""),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        help="print a worker's live progress from its session record and worktree",
+    )
+    _add_worker_arguments(progress)
+    progress.add_argument(
+        "--last",
+        type=_positive_int,
+        default=10,
+        help="number of recent tool calls to show",
+    )
+    progress.set_defaults(func=cmd_progress)
 
     close = sub.add_parser(
         "close",

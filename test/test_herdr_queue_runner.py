@@ -928,6 +928,7 @@ class SmokeTests(DelegateTests):
                 "grant",
                 "handoff",
                 "gate",
+                "progress",
                 "close",
                 "probe",
                 "authority",
