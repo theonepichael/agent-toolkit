@@ -32,7 +32,9 @@ and a fingerprint of the budget and staged diff as JSON. A valid report exits
 ``pull-request``; ``separate`` when unset, malformed or unknown) the worktree
 declares, or the main checkout's when the worktree declares none, so an ignored
 or uncommitted marker there works. ``land`` refuses a ``pull-request``
-repository before it merges anything.
+repository before it merges anything. In a repository with no git remote,
+``land`` skips the push, says so, and finishes the landing; one that has remotes
+but no ``origin`` still fails at the push.
 Env vars: FOREMAN_LAND_CHECKING is set for each landing check, to its worktree;
 a check run inside one for the same worktree refuses.
 Files read: the backlog config, the coverage template, the digest, the item's
@@ -828,6 +830,10 @@ def land(
             "pushing the branch and opening a pull request, not by merging",
             LandState.PULL_REQUEST_ROUTE,
         )
+    remotes = _git(["remote"], main)
+    if remotes is None or remotes.returncode != 0:
+        detail = "" if remotes is None else remotes.stderr.strip()
+        _fail(f"cannot list the remotes of {main}: {detail}", LandState.WRONG_CHECKOUT)
     full_sha = _full_sha(main, sha)
     _assert_reviewed(worktree_path, full_sha)
 
@@ -881,8 +887,13 @@ def land(
         "fast-forward merge failed; nothing was pushed",
     )
     _land_note(f"merged {full_sha[:7]}", quiet=quiet)
-    _git_ok(["push", "origin", target], main, LandState.PUSH_FAILED, "git push failed")
-    _land_note("pushed", quiet=quiet)
+    if remotes.stdout.strip():
+        _git_ok(
+            ["push", "origin", target], main, LandState.PUSH_FAILED, "git push failed"
+        )
+        _land_note("pushed", quiet=quiet)
+    else:
+        _land_note("push skipped (no remote)", quiet=quiet)
     _run_work_tracker_step(tools, ["review", slug], LandState.REVIEW_FAILED)
     _run_work_tracker_step(tools, ["approve", slug], LandState.APPROVE_FAILED)
     _land_note("approved", quiet=quiet)

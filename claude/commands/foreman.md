@@ -890,7 +890,7 @@ worktree's repository is listed in the backlog config's `land_allowed_repos`
 — no merge, push, cleanup or manual completion — and refuses a repository
 whose `landing_route` in `.guard-rails.json` is `pull-request` (the land skill
 pushes the branch and opens the pull request instead). For an item with independent_verifier, it checks the token file and gate-passes with the path `acceptance-set` printed (`~/.agent-toolkit/data/backlog/verifier/<slug>.token` by default, never the token value),
-fast-forwards and pushes, then reviews and approves. Each step stops the
+fast-forwards and pushes (a repository with no remote is merged only, noted as `push skipped`), then reviews and approves. Each step stops the
 command on failure with a footer naming the step reached and a safe next step;
 after a push it never tells you to undo the push. After approve the command cleans up: it deletes the item's own files under
 `~/.agent-toolkit/data/foreman/` — its exact `<slug>-<purpose>` files and `<slug>/`

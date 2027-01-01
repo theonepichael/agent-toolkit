@@ -547,14 +547,26 @@ def test_land_without_worktree_from_other_repo_names_searched_repo(
 
 
 @pytest.mark.allow_real_subprocess
+@pytest.mark.parametrize(
+    ("has_remote", "push_note"),
+    [(True, "pushed"), (False, "push skipped (no remote)")],
+)
 def test_land_step_records_and_quiet(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture,
+    has_remote: bool,
+    push_note: str,
 ) -> None:
     """Guard: a successful landing names each completed step on stderr in
     order, and --quiet suppresses the records after full completion."""
     repo, _bare = _init_repo(tmp_path / "repo")
+    quiet_repo, _quiet_bare = _init_repo(tmp_path / "quiet-repo")
+    if not has_remote:
+        for path in (repo, quiet_repo):
+            subprocess.run(
+                ["git", "-C", str(path), "remote", "remove", "origin"], check=True
+            )
     worktree, sha = _add_worktree(repo, "atk-x")
     # Pass a short sha so the marker must use the resolved commit, not the
     # caller's argument.
@@ -568,14 +580,13 @@ def test_land_step_records_and_quiet(
     assert records == [
         "gate-pass",
         f"merged {sha[:7]}",
-        "pushed",
+        push_note,
         "approved",
         "worktree removed",
         "tab closed",
     ]
     assert "[land]" not in captured.out
 
-    quiet_repo, _quiet_bare = _init_repo(tmp_path / "quiet-repo")
     quiet_worktree, quiet_sha = _add_worktree(quiet_repo, "atk-x")
     foreman_land.land(
         **_land_kwargs(quiet_repo, quiet_worktree, quiet_sha, tmp_path, quiet=True)
@@ -1470,6 +1481,73 @@ def test_push_failure_refused(tmp_path: Path) -> None:
     assert ctx.value.state == foreman_land.LandState.PUSH_FAILED
     assert _rev(repo, "main") == sha
     assert _rev(bare, "main") != sha
+
+
+@pytest.mark.allow_real_subprocess
+def test_no_remote_lands_without_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: a repository with no remote still merges, closes and cleans up.
+    Mutant (always push) stops at PUSH_FAILED after the merge."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
+    wt_log, herdr_log = tmp_path / "wt.log", tmp_path / "herdr.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(wt_log))
+    monkeypatch.setenv("FAKE_HERDR_LOG", str(herdr_log))
+    foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert _rev(repo, "main") == sha
+    assert wt_log.read_text().splitlines()[-2:] == ["review", "approve"]
+    assert not worktree.exists()
+    branches = subprocess.run(
+        ["git", "-C", str(repo), "branch", "--format=%(refname:short)"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert branches == ["main"]
+    assert len(herdr_log.read_text().splitlines()) == 1
+
+
+@pytest.mark.allow_real_subprocess
+def test_remote_not_named_origin_still_fails(tmp_path: Path) -> None:
+    """Guard: only a repository with no remote at all skips the push.
+    Mutant (skip when origin is missing) lands unpushed work silently."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    subprocess.run(
+        ["git", "-C", str(repo), "remote", "rename", "origin", "upstream"], check=True
+    )
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.PUSH_FAILED
+    assert worktree.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_unreadable_remotes_stop_before_merge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Guard: a failed `git remote` is never read as "no remote".
+    Mutant (ignore its exit status) merges and skips the push."""
+    repo, _bare = _init_repo(tmp_path / "repo")
+    worktree, sha = _add_worktree(repo, "atk-x")
+    before = _rev(repo, "main")
+    wt_log = tmp_path / "wt.log"
+    monkeypatch.setenv("FAKE_WT_LOG", str(wt_log))
+    real = foreman_land._git
+
+    def fake(argv: list[str], cwd: Path, **kw: object) -> object:
+        if list(argv) == ["remote"]:
+            return subprocess.CompletedProcess(argv, 128, "", "fatal: bad config")
+        return real(argv, cwd, **kw)
+
+    monkeypatch.setattr(foreman_land, "_git", fake)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.land(**_land_kwargs(repo, worktree, sha, tmp_path))
+    assert ctx.value.state == foreman_land.LandState.WRONG_CHECKOUT
+    assert _rev(repo, "main") == before
+    assert wt_log.read_text().splitlines() == ["show"]
 
 
 @pytest.mark.allow_real_subprocess
