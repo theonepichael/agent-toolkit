@@ -306,7 +306,8 @@ then the minimal implementation.
 
 ## 9. Verify
 Stage every intended deliverable, without staging unrelated worktree changes,
-then ensure the worktree matches the staged index before checking it. Run the
+then ensure the worktree matches the staged index before checking it. With a
+Foreman JSON budget, run the **Size target** check below first. Run the
 target repository's full suite and its own lint/type/format checks against
 that staged tree. Review `git status` and `git diff --cached --stat` afterward,
 opening a single file's staged diff only where you need to check it; if
@@ -328,12 +329,16 @@ app never runs (docs, tests), this step stays as written.
 
 **Size target.** For a Foreman brief with a JSON budget, run
 `python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest>`
-on the staged diff before requesting commit approval and again after review or
-`shunt-artifacts` changes the index. Use the digest Foreman provided, not a
+on the staged diff as soon as it is staged, before the suite, mutants or step 10,
+and again before requesting commit approval if the index has changed since. Use the digest Foreman provided, not a
 digest recomputed from a changed budget. The approval request always carries
 the size-check report (its status and staged fingerprint), whatever the status
 (including `within-target`). A failed or missing measurement or
 `prohibited-test-files` result stops the approval request. For
+`far-over-target`, stop and ask the foreman with your question tool (without
+one, print the question and end your turn): give the report and the largest parts that could go, and let the foreman choose between
+a cut and a higher limit. Make the cut, or take the new digest, then recheck;
+go on only once the status has changed, and ask again if it has not. For
 `needs-justification`, trim the diff and recheck, or include the report,
 its fingerprint, and the acceptance criterion or concrete failure addressed
 by each excess or unmeasured contribution. A new fingerprint needs fresh

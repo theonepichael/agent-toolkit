@@ -25,9 +25,10 @@ reports what survived; --quiet/-q, --verbose/-v.
 (repository-relative directories), and optional ``no_new_test_files`` (boolean).
 It reports staged additions since base, unmeasured binary paths, new test files,
 and a fingerprint of the budget and staged diff as JSON. A valid report exits
-0, including when its status is ``needs-justification`` or
-``prohibited-test-files``. An invalid budget or snapshot, or a changed
-``--expect-fingerprint``, exits 2.
+0, including when its status is ``needs-justification``, ``far-over-target``
+(production or test additions over their limit by more than half of it and by
+more than 20 lines) or ``prohibited-test-files``. An invalid budget or
+snapshot, or a changed ``--expect-fingerprint``, exits 2.
 ``landing-route`` prints the ``landing_route`` (``bundle``, ``separate`` or
 ``pull-request``; ``separate`` when unset, malformed or unknown) the worktree
 declares, or the main checkout's when the worktree declares none, so an ignored
@@ -1603,6 +1604,9 @@ def cmd_size_check(args: argparse.Namespace) -> None:
     status = "within-target"
     if any(excess.values()) or any(unmeasured.values()):
         status = "needs-justification"
+    # The line floor keeps a few lines over a tiny limit out of the far status.
+    if any(over > 20 and over * 2 > limits[key] for key, over in excess.items()):
+        status = "far-over-target"
     if prohibit and new_tests:
         status = "prohibited-test-files"
     print(

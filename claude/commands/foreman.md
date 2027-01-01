@@ -613,6 +613,22 @@ contract (its AGENTS.md / STYLE.md / acceptance criteria) and raw run outputs:
   under Copilot. Offer each instance of the second kind as its own backlog
   item whose summary starts `Copilot:`, using the proactive-capture line.
 
+### Early size question
+
+A worker whose size-check reports `far-over-target` asks before its suite and
+review, so it has no triage table yet and the commit-gate review does not
+apply. Read its staged diff and answer with one of:
+
+- **Cut** — name what to remove; put a long list in
+  `~/.agent-toolkit/data/foreman/<slug>-size-<n>.md` and point the answer at it.
+- **Raise the limit** — when every large part serves an acceptance criterion.
+  Get the operator's agreement (park in an unattended run), update the budget
+  file, save its new SHA-256 in the run's brief record and give it to the worker.
+
+Deliver it with step 5's `answer` or `herdr agent prompt` command only. Its rule
+to record a send-back first does not apply: the worker asked before handing
+anything over.
+
 ### Commit-gate review
 
 First review: `git diff --cached` in the worker's worktree, against the repo
@@ -625,10 +641,10 @@ a request with neither the table nor a stated reason that review did not run
 (`--reason report-rules`). For a JSON size budget, require the worker's
 size-check report. Rerun
 `python3 ~/.agent-toolkit/scripts/foreman_land.py size-check --worktree <worktree> --budget <file> --budget-sha256 <digest> --expect-fingerprint <fingerprint>`
-with the digest saved before launch and the reported staged fingerprint.
+with the latest digest you saved and the reported staged fingerprint.
 Send back a missing or malformed report, any failed remeasurement (including
-a budget digest mismatch or changed fingerprint), prohibited test files, or an
-overage without justification tied to that fingerprint. Approve a justified excess
+a budget digest mismatch or changed fingerprint), prohibited test files, a
+`far-over-target` status, or an overage without justification tied to that fingerprint. Approve a justified excess
 or unmeasured contribution only when the extra work serves a named acceptance
 criterion or a concrete failure in scope. Only the transport for approving
 it depends on the worker's harness. When commit authority is delegated

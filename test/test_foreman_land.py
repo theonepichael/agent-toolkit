@@ -271,7 +271,9 @@ def _commit_files(worktree: Path, files: dict[str, str]) -> None:
     )
 
 
-def _size_args(tmp_path: Path, worktree: Path, base: str) -> list[str]:
+def _size_args(
+    tmp_path: Path, worktree: Path, base: str, **overrides: int | bool
+) -> list[str]:
     budget = tmp_path / "budget.json"
     contents = json.dumps({
         "base": base,
@@ -279,6 +281,7 @@ def _size_args(tmp_path: Path, worktree: Path, base: str) -> list[str]:
         "test_added": 1,
         "test_roots": ["tests", "tests/nested"],
         "no_new_test_files": True,
+        **overrides,
     }).encode()
     budget.write_bytes(contents)
     return [
@@ -349,6 +352,47 @@ def test_size_check_counts_the_staged_change_from_the_budget_base(tmp_path: Path
     allowed = run()
     assert allowed.returncode == 0, allowed.stderr
     assert json.loads(allowed.stdout)["status"] == "needs-justification"
+
+
+@pytest.mark.parametrize(
+    ("production", "tests", "prohibit", "status"),
+    [
+        ((514, 260), (0, 200), False, "far-over-target"),
+        ((273, 260), (0, 200), False, "needs-justification"),
+        ((390, 260), (0, 200), False, "needs-justification"),
+        ((391, 260), (0, 200), False, "far-over-target"),
+        ((20, 0), (0, 200), False, "needs-justification"),
+        ((21, 0), (0, 200), False, "far-over-target"),
+        ((32, 12), (0, 200), False, "needs-justification"),
+        ((1, 260), (160, 70), False, "far-over-target"),
+        ((514, 260), (160, 70), True, "prohibited-test-files"),
+    ],
+)
+@pytest.mark.allow_real_subprocess  # Git runs only against temp repositories.
+def test_size_check_separates_a_large_overrun_from_a_small_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    production: tuple[int, int], tests: tuple[int, int], prohibit: bool, status: str,
+) -> None:
+    repo, _ = _init_repo(tmp_path / "repo")
+    files = {"big.py": production[0], "tests/test_big.py": tests[0]}
+    for name, count in files.items():
+        if count:
+            (repo / name).parent.mkdir(exist_ok=True)
+            (repo / name).write_text("x\n" * count, encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", name], check=True)
+    args = _size_args(
+        tmp_path, repo, _rev(repo, "HEAD"), production_added=production[1],
+        test_added=tests[1], no_new_test_files=prohibit,
+    )
+    monkeypatch.setattr(sys, "argv", ["foreman_land.py", *args])
+    capsys.readouterr()
+
+    foreman_land.main()
+
+    report = json.loads(capsys.readouterr().out)
+    assert report["status"] == status
+    assert report["production"]["added"] == production[0]
+    assert report["tests"]["added"] == tests[0]
 
 
 def test_size_check_refuses_malformed_git_output(
