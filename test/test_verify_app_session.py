@@ -73,3 +73,18 @@ def test_step_requires_every_open_request_routine(monkeypatch: pytest.MonkeyPatc
     assert _step_keys(monkeypatch, tmp_path, ["git status", "git diff"]) == [("enter",)]
     assert _step_keys(monkeypatch, tmp_path, ["git status"], ["git status", "git diff"], ["git diff"]) == [("enter",), ("enter",)]
     assert _step_keys(monkeypatch, tmp_path, ["git status", "git diff"], ["git diff"]) == [("enter",), ("enter",)]
+
+
+def test_prompt_never_types_into_an_open_request(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "state.json").write_text(json.dumps({"sid": "x", "pane": "p", "tab": "t"}))
+    typed: list[str] = []
+    waiting = [("permission", {"requestId": "r1"})]
+    monkeypatch.setattr(session.Session, "type", lambda self, text: typed.append(text))
+    monkeypatch.setattr(session.Session, "pending", lambda self: waiting)
+    args = argparse.Namespace(folder=tmp_path, text="next question")
+    with pytest.raises(SystemExit):
+        session.cmd_prompt(args)
+    assert typed == []
+    waiting.clear()
+    session.cmd_prompt(args)
+    assert typed == ["next question"]

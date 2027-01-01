@@ -185,6 +185,14 @@ def cmd_start(args: argparse.Namespace) -> None:
     sys.exit("Copilot did not ask to trust the folder within 30 s: read the pane")
 
 
+def cmd_prompt(args: argparse.Namespace) -> None:
+    """Type a prompt; refused while a request is open, as enter would answer it."""
+    session = Session(args.folder)
+    if session.pending():
+        sys.exit("a request is waiting: run step, then allow or refuse it first")
+    session.type(args.text)
+
+
 def command_of(data: dict[str, object]) -> str:
     """The shell command a request would run; empty for anything else."""
     request = data.get("permissionRequest")
@@ -318,10 +326,10 @@ def main() -> None:
     start.add_argument("--code", type=Path, required=True, help="worktree to test")
     start.add_argument("--model", default=MODEL)
     start.set_defaults(func=cmd_start)
-    prompt = commands.add_parser("prompt", help="type a prompt")
+    prompt = commands.add_parser("prompt", help=cmd_prompt.__doc__)
     prompt.add_argument("folder", type=Path)
     prompt.add_argument("text")
-    prompt.set_defaults(func=lambda a: Session(a.folder).type(a.text))
+    prompt.set_defaults(func=cmd_prompt)
     for name, func in (("step", cmd_step), ("allow", cmd_allow), ("stop", cmd_stop)):
         sub = commands.add_parser(name, help=func.__doc__)
         sub.add_argument("folder", type=Path)
