@@ -7,7 +7,7 @@ Usage:
         [--worktree <path>]
     foreman_land.py mutants --worktree <path> --tests <file> \
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
-        [--runner {pytest,bun}] [--staged]
+        [--runner {pytest,bun}] [--staged] [--serial]
     foreman_land.py mutants --worktree <path> --tests <file> --generate
     foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
     foreman_land.py checks --worktree <path>
@@ -16,7 +16,9 @@ Usage:
 Flags: --evidence and --tests/--mutant are repeatable; --worktree overrides
 the worktree path (still attributable to the slug) and makes land use that
 worktree's repository; --staged snapshots the staged index instead of refusing
-a dirty worktree (it still needs committer identity); --generate replaces
+a dirty worktree (it still needs committer identity); --serial runs pytest in
+one process (``-n 0``), in --tests order, so a failure that depends on test
+order is caught where parallel workers would split the tests; --generate replaces
 --mutant: it flips comparisons, and/or, True/False and 0/1 on the lines the
 staged diff adds to Python files, at most 20 mutants in 120 seconds, and only
 reports what survived; --quiet/-q, --verbose/-v.
@@ -76,6 +78,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import partial
 from itertools import zip_longest
 from pathlib import Path
 from typing import NoReturn
@@ -1007,11 +1010,21 @@ def _read_junit(junit: Path) -> ET.Element | None:
 
 
 def _run_pytest(
-    python: Path, copy: Path, tests: list[str], junit: Path, timeout: float
+    python: Path,
+    copy: Path,
+    tests: list[str],
+    junit: Path,
+    timeout: float,
+    *,
+    serial: bool = False,
 ) -> tuple[int, ET.Element | None]:
     try:
         proc = subprocess.run(
-            [str(python), "-m", "pytest", "-q", f"--junitxml={junit}", *tests],
+            [
+                *(str(python), "-m", "pytest", "-q", f"--junitxml={junit}"),
+                *(["-n", "0"] if serial else []),
+                *tests,
+            ],
             cwd=copy,
             capture_output=True,
             text=True,
@@ -1216,6 +1229,7 @@ def mutants(
     bun: Path | None = None,
     staged: bool = False,
     deadline: float | None = None,
+    serial: bool = False,
 ) -> list[tuple[str, bool, str]]:
     """Run a mutation check; returns [(file, caught, reason), ...].
 
@@ -1229,12 +1243,14 @@ def mutants(
     if not staged and not _worktree_clean(worktree_path):
         _fail("worktree is not clean", LandState.WORKTREE_DIRTY)
     runner = _select_runner(worktree_path, runner)
+    if serial and runner != "pytest":
+        _fail("--serial works only with pytest", failure_contract.SharedState.USAGE)
     if runner == "pytest":
         if python is None:
             python = worktree_path / ".venv" / "bin" / "python"
         if not python.exists():
             _fail(f"python {python} does not exist", MutantState.SNAPSHOT_FAILED)
-        run_tests = _run_pytest
+        run_tests = partial(_run_pytest, serial=True) if serial else _run_pytest
         executable = python
     else:
         bun_path = Path(bun) if bun is not None else None
@@ -1457,6 +1473,7 @@ def _report_generated(args: argparse.Namespace) -> None:
         runner=args.runner,
         staged=True,
         deadline=deadline,
+        serial=args.serial,
     )
     for change, (_file, caught, reason) in zip(changes, results, strict=False):
         if not caught:
@@ -1481,6 +1498,7 @@ def cmd_mutants(args: argparse.Namespace) -> None:
         mutants=triples,
         runner=getattr(args, "runner", None),
         staged=getattr(args, "staged", False),
+        serial=getattr(args, "serial", False),
     )
     caught_count = 0
     for file, caught, reason in results:
@@ -1685,6 +1703,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--staged",
         action="store_true",
         help="test the staged index instead of refusing a dirty worktree",
+    )
+    mutants_parser.add_argument(
+        "--serial",
+        action="store_true",
+        help="run pytest in one process, in --tests order (needs pytest-xdist)",
     )
     size_parser = subparsers.add_parser(
         "size-check",

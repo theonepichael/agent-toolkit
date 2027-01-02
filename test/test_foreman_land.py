@@ -718,6 +718,39 @@ def test_mutant_survives_all_passed(tmp_path: Path) -> None:
     assert results == [("mod.py", False, "all-passed")]
 
 
+@pytest.mark.allow_real_subprocess  # pytest runs only in a throwaway copy
+def test_mutants_serial_catches_an_order_dependent_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The leak shows only when test_z runs before test_a in the same process."""
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _commit_files(worktree, {
+        ".gitignore": ".venv\n",
+        "pytest.ini": "[pytest]\naddopts = -n 2 --dist loadfile\n",
+        "mod.py": "SEEN = []\n\n\ndef use():\n    SEEN.append(1)\n    SEEN.clear()\n",
+        "test_z.py": "import mod\n\n\ndef test_use():\n    mod.use()\n",
+        "test_a.py": "import mod\n\n\ndef test_clean():\n    assert mod.SEEN == []\n",
+    })
+    python = worktree / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
+    argv = [
+        "foreman_land.py", "mutants", "--worktree", str(worktree),
+        "--tests", "test_z.py", "--tests", "test_a.py",
+        "--mutant", "mod.py", "    SEEN.clear()\n", "",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as survived:
+        foreman_land.main()
+    assert survived.value.code == 1
+    assert capsys.readouterr().out == "not caught:all-passed: mod.py\n"
+
+    monkeypatch.setattr(sys, "argv", [*argv, "--serial"])
+    foreman_land.main()
+    assert capsys.readouterr().out == "caught: mod.py\n"
+
+
 @pytest.mark.allow_real_subprocess
 def test_mutant_missing_and_ambiguous_target(tmp_path: Path) -> None:
     _repo, worktree, sha = _mutants_repo(tmp_path)
@@ -2677,6 +2710,53 @@ def _fake_bun(base: Path, baseline: str, mutant: str | None = None) -> tuple[Pat
     )
     script.chmod(0o755)
     return script, log
+
+
+@pytest.mark.allow_real_subprocess  # pytest runs only in a throwaway copy
+def test_generated_mutants_run_serially_when_asked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _commit_files(worktree, {
+        ".gitignore": ".venv\n",
+        "pytest.ini": "[pytest]\naddopts = -n 2 --dist loadfile\n",
+        "test_z.py": "import mod\n\n\ndef test_use():\n    mod.use()\n",
+        "test_a.py": "import mod\n\n\ndef test_clean():\n    assert mod.SEEN == []\n",
+    })
+    (worktree / "mod.py").write_text(
+        "SEEN = []\n\n\ndef use():\n    SEEN.append(1)\n    if True:\n        SEEN.clear()\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "-C", str(worktree), "add", "mod.py"], check=True)
+    python = worktree / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
+    argv = [
+        "foreman_land.py", "mutants", "--worktree", str(worktree), "--generate",
+        "--tests", "test_z.py", "--tests", "test_a.py",
+    ]
+    reports = []
+    for extra in ([], ["--serial"]):
+        monkeypatch.setattr(sys, "argv", [*argv, *extra])
+        foreman_land.main()
+        reports.append(capsys.readouterr().out.splitlines())
+    missed = "not caught:all-passed: mod.py:6: True -> False"
+    assert missed in reports[0]
+    assert reports[1] == [
+        "not caught:all-passed: mod.py:5: 1 -> 0",
+        "generated: 2 run, 1 caught, 0 skipped",
+    ]
+
+
+@pytest.mark.allow_real_subprocess  # git only, against a temp repo
+def test_mutants_serial_refuses_bun(tmp_path: Path) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    with pytest.raises(failure_contract.FailureExit) as ctx:
+        foreman_land.mutants(
+            worktree=worktree, tests=["tests/a.test.ts"], mutants=[], runner="bun", serial=True
+        )
+    assert ctx.value.state == failure_contract.SharedState.USAGE
 
 
 @pytest.mark.allow_real_subprocess
