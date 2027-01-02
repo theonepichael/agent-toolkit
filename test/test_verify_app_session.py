@@ -4,6 +4,8 @@
 import argparse
 import importlib.util
 import json
+import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -153,3 +155,35 @@ def test_typing_never_enters_into_a_request_that_just_opened(
     with pytest.raises(SystemExit):
         session.cmd_prompt(args)
     assert pressed == ["enter"]
+
+
+def _bwrap_works() -> bool:
+    try:
+        return subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True).returncode == 0
+    except FileNotFoundError:
+        return False
+
+
+@pytest.mark.allow_real_subprocess  # bwrap runs touch on probe files only
+def test_the_session_can_write_only_its_own_folders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    if not _bwrap_works():
+        pytest.skip("bubblewrap cannot make a sandbox here")
+    folder = tmp_path / "run"
+    # Not in /tmp, which the sandbox replaces: a refused path must be visible.
+    with tempfile.TemporaryDirectory(dir="/var/tmp") as base:
+        home = Path(base)
+        private = [Path("/dev/shm") / home.name, Path("/tmp") / f"{home.name}-probe"]
+        for path in (folder, home / ".copilot/hooks", home / ".copilot/skills"):
+            path.mkdir(parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        allowed = [folder / "a", home / ".copilot/a"]
+        refused = [home / "a", home / ".copilot/hooks/a", home / ".copilot/skills/a"]
+        codes = [
+            subprocess.run([*session.sandbox(folder), "touch", str(path)], capture_output=True).returncode
+            for path in [*allowed, *refused, *private]
+        ]
+        reached = [p for p in [*allowed, *refused, *private] if p.exists()]
+        for path in private:
+            path.unlink(missing_ok=True)
+        assert codes == [0, 0, 1, 1, 1, 0, 0]
+        assert reached == allowed

@@ -3,10 +3,10 @@
 
 The installed commands, skills, hooks and docs are links into the main checkout.
 ``start`` lays the worktree's tracked folders over the main checkout inside a
-private mount namespace, so this session alone sees the unmerged code. Toolkit
-data goes to a throwaway folder. Decisions are read from Copilot's own
-``events.jsonl``, never from the screen, except the folder-trust question, which
-is asked before that log exists.
+private mount namespace, so this session alone sees the unmerged code. There it
+can write only to its run folder, a private /tmp and Copilot's own state.
+Decisions are read from Copilot's own ``events.jsonl``, never from the screen,
+except the folder-trust question, which is asked before that log exists.
 
 Commands: repo, start, prompt, step, allow, refuse, report, stop.
 """
@@ -114,6 +114,21 @@ class Session:
         return waiting
 
 
+def sandbox(folder: Path) -> list[str]:
+    """bwrap arguments: all read-only but the run folder and Copilot's own state."""
+    copilot, data = Path.home() / ".copilot", folder / "toolkit-data"
+    command = ["bwrap", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev"]
+    # A reviewer's own sandbox writes its id maps under /proc.
+    command += ["--bind", "/proc", "/proc", "--tmpfs", "/tmp"]
+    command += ["--tmpfs", "/dev/shm"]
+    command += ["--bind", str(folder), str(folder)]
+    command += ["--bind", str(copilot), str(copilot)]
+    for name in ("hooks", "skills"):
+        command += ["--ro-bind", str(copilot / name), str(copilot / name)]
+    command += ["--setenv", "AGENT_TOOLKIT_HOME", str(data)]
+    return [*command, "--setenv", "XDG_STATE_HOME", str(data / "state")]
+
+
 def cmd_repo(args: argparse.Namespace) -> None:
     """Make a fake repo, its fake remote and a worktree with one staged change."""
     folder = Path(tempfile.mkdtemp(prefix="verify-app-"))
@@ -153,12 +168,10 @@ def cmd_start(args: argparse.Namespace) -> None:
         tracked = run("git", "ls-tree", "-d", "--name-only", "HEAD", cwd=code).split()
         for name in tracked:
             if (checkout / name).is_dir():
-                binds += ["--bind", str(code / name), str(checkout / name)]
+                binds += ["--ro-bind", str(code / name), str(checkout / name)]
     sid = str(uuid.uuid4())
-    data = folder / "toolkit-data"
-    data.mkdir(exist_ok=True)
-    command = ["bwrap", "--dev-bind", "/", "/", *binds]
-    command += ["--setenv", "AGENT_TOOLKIT_HOME", str(data)]
+    (folder / "toolkit-data").mkdir(exist_ok=True)
+    command = [*sandbox(folder), *binds]
     command += ["copilot", "--model", args.model, "--session-id", sid]
     script = folder / "start.sh"
     script.write_text(f"#!/usr/bin/env bash\nexec {shlex.join(command)}\n")

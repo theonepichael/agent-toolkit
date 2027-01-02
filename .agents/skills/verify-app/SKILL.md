@@ -45,6 +45,11 @@ python3 $S start "$RUN" --code "$PWD"
   folder; `--file private/notes.txt` also stages a fake secret.
 - `start` opens a new tab and prints its ids when Copilot is ready. Only that
   session sees the unmerged code. Its toolkit data is in `$RUN/toolkit-data`.
+- The session can write only to `$RUN`, a `/tmp` of its own and `~/.copilot`
+  (not its hooks or skills). Every other file is read-only, so put test files
+  in `$RUN`. The network and herdr are not limited: still read each decision.
+  A reviewer that must write elsewhere, as pi does, fails there and
+  `/review-diff` moves on to another.
 - The model is `mai-code-2-flash`, the cheapest in Copilot's `/model` list on
   2026-12-31. Its discount ends 2027-05-17: compare prices again then.
 
