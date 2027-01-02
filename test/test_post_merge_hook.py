@@ -45,6 +45,7 @@ SEED_FILES = {
     "codex/skills/x/SKILL.md": "skill\n",
     "codex/skills/x/references/r.md": "reference\n",
     "codex/rules/agent-toolkit.rules": "rules\n",
+    "claude/CORE_INSTRUCTIONS.md": "core\n",
     "pi/skills/a.md": "a\n",
     "other.txt": "other\n",
 }
@@ -163,6 +164,7 @@ def test_merge_commit_and_subdirectory_still_trigger(fx: Fixture) -> None:
         ({"codex/skills/x/SKILL.md": "skill v2\n"}, True),
         ({"codex/skills/x/references/r.md": "reference v2\n"}, False),
         ({"codex/rules/agent-toolkit.rules": "rules v2\n"}, True),
+        ({"claude/CORE_INSTRUCTIONS.md": "core v2\n"}, True),
         ({"pi/skills/b.md": "b\n"}, True),
         ({"pi/skills/a.md": None}, True),
         ({"pi/skills/a.md": "a v2\n"}, False),
@@ -173,6 +175,7 @@ def test_merge_commit_and_subdirectory_still_trigger(fx: Fixture) -> None:
         "codex-skill-edit",
         "codex-reference-edit",
         "codex-rules-edit",
+        "instructions-edit",
         "pi-add",
         "pi-delete",
         "pi-edit",

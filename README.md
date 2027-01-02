@@ -111,8 +111,8 @@ An intentional SessionStart hook-group drop uses `SEED_HOOK_ALLOW_DROP=1` (`agen
 documents it), never `--no-verify`, which would disable every other check.
 
 It also ships `githooks/post-merge`. After a merge into `main` in the primary checkout that changes what the installer
-links or copies (`links.toml`, a Codex `SKILL.md`, the Codex rules file, or files added to or removed from a directory
-link), it prints a reminder to run `./install.sh --harness=all` (add `--profile=work` on a work machine). To have it
+links or copies (`links.toml`, a Codex `SKILL.md`, the Codex rules file, the shared instructions, or files added to or
+removed from a directory link), it prints a reminder to run `./install.sh --harness=all` (add `--profile=work` on a work machine). To have it
 run the installer itself instead, opt this clone in:
 
 ```bash

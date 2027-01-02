@@ -44,8 +44,9 @@ if [ -z "$git_dir" ] || [ "$git_dir" != "$common_dir" ]; then
 fi
 [ "$(git symbolic-ref --short -q HEAD)" = "main" ] || exit 0
 
-# Files whose content the installer links or copies one by one.
-CHANGED_PATHS=(links.toml ':(glob)codex/skills/*/SKILL.md' codex/rules/agent-toolkit.rules)
+# Files whose content the installer links or copies one by one. The shared
+# instructions are copied only where a personal overlay is composed into them.
+CHANGED_PATHS=(links.toml ':(glob)codex/skills/*/SKILL.md' codex/rules/agent-toolkit.rules claude/CORE_INSTRUCTIONS.md)
 # The src of every `dir = true` row in links.toml: adding or removing a file
 # under one changes the set of links. test_post_merge_hook.py fails when a
 # dir row is missing here.
