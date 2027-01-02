@@ -7,7 +7,7 @@ Usage:
         [--worktree <path>]
     foreman_land.py mutants --worktree <path> --tests <file> \
         [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...] \
-        [--runner {pytest,bun}] [--staged] [--serial]
+        [--runner {pytest,bun,command}] [--build <cmd>] [--test-cmd <cmd>] [--staged] [--serial]
     foreman_land.py mutants --worktree <path> --tests <file> --generate
     foreman_land.py size-check --worktree <path> --budget <file> --budget-sha256 <digest> [--expect-fingerprint <digest>]
     foreman_land.py checks --worktree <path>
@@ -18,7 +18,7 @@ the worktree path (still attributable to the slug) and makes land use that
 worktree's repository; --staged snapshots the staged index instead of refusing
 a dirty worktree (it still needs committer identity); --serial runs pytest in
 one process (``-n 0``), in --tests order, so a failure that depends on test
-order is caught where parallel workers would split the tests; --generate replaces
+order is caught where parallel workers would split the tests; --runner command runs --build (optional) then --test-cmd (required, nonblank) with bash -c in the copy, deciding by exit status (build-error/test-error; see --help); --generate replaces
 --mutant: it flips comparisons, and/or, True/False and 0/1 on the lines the
 staged diff adds to Python files, at most 20 mutants in 120 seconds, and only
 reports what survived; --quiet/-q, --verbose/-v.
@@ -1077,6 +1077,60 @@ def _select_runner(worktree: Path, runner: str | None) -> str:
     return "bun" if bun_lock and not has_pytest_venv else "pytest"
 
 
+def _validate_command_flags(
+    runner: str | None,
+    build: str | None,
+    test_cmd: str | None,
+    *,
+    refuse: bool = False,
+) -> None:
+    usage = failure_contract.SharedState.USAGE
+    if runner not in (None, "pytest", "bun", "command"):
+        _fail("unknown test runner", usage)
+    if (build is not None or test_cmd is not None) and runner != "command":
+        _fail("--build/--test-cmd require --runner command", usage)
+    if runner == "command" and (refuse or not (test_cmd and test_cmd.strip())):
+        _fail("invalid flags for --runner command", usage)
+
+
+def _command_trial(
+    copy: Path, out: Path, build: str | None, test_cmd: str, timeout: float
+) -> str:
+    deadline = time.monotonic() + timeout
+    out.mkdir()
+    for command, final in ((build, False), (test_cmd, True)):
+        if command is None:
+            continue
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return "timed-out"
+        proc = subprocess.Popen(
+            ["bash", "-c", command],
+            cwd=copy,
+            env={**os.environ, "OUT": str(out)},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        try:
+            code = proc.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+        if code is None:
+            return "timed-out"
+        if final:
+            if code == 0:
+                return "all-passed"
+            return "test-error" if code in (126, 127) else "caught"
+        if code != 0:
+            return "build-error"
+
+
 def _snapshot_oid(proc: subprocess.CompletedProcess[str] | None, what: str) -> str:
     if proc is None or proc.returncode != 0:
         detail = "" if proc is None else (proc.stderr.strip() or proc.stdout.strip())
@@ -1230,6 +1284,8 @@ def mutants(
     staged: bool = False,
     deadline: float | None = None,
     serial: bool = False,
+    build: str | None = None,
+    test_cmd: str | None = None,
 ) -> list[tuple[str, bool, str]]:
     """Run a mutation check; returns [(file, caught, reason), ...].
 
@@ -1242,6 +1298,7 @@ def mutants(
     worktree_path = worktree.resolve()
     if not staged and not _worktree_clean(worktree_path):
         _fail("worktree is not clean", LandState.WORKTREE_DIRTY)
+    _validate_command_flags(runner, build, test_cmd)
     runner = _select_runner(worktree_path, runner)
     if serial and runner != "pytest":
         _fail("--serial works only with pytest", failure_contract.SharedState.USAGE)
@@ -1252,7 +1309,7 @@ def mutants(
             _fail(f"python {python} does not exist", MutantState.SNAPSHOT_FAILED)
         run_tests = partial(_run_pytest, serial=True) if serial else _run_pytest
         executable = python
-    else:
+    elif runner == "bun":
         bun_path = Path(bun) if bun is not None else None
         if bun_path is None:
             found = shutil.which("bun")
@@ -1347,7 +1404,19 @@ def mutants(
         baseline_left = time_left()
         if baseline_left <= 0:
             return []
-        code, root = run_tests(executable, copy, tests, baseline_xml, baseline_left)
+        if runner == "command":
+            short = deadline is not None and baseline_left < _MUTANT_TIMEOUT
+            baseline = _command_trial(
+                copy, tmp / "baseline", build, test_cmd or "", baseline_left
+            )
+            if baseline == "timed-out" and short:
+                return []
+            if baseline != "all-passed":
+                _fail("baseline did not pass cleanly", MutantState.BASELINE_FAILED)
+            code = 0
+            root = ET.fromstring("<testsuite><testcase/></testsuite>")
+        else:
+            code, root = run_tests(executable, copy, tests, baseline_xml, baseline_left)
         if code == -1 and deadline is not None and baseline_left < _MUTANT_TIMEOUT:
             return []
         counts = _junit_counts(root)
@@ -1383,6 +1452,18 @@ def mutants(
             trial_left = time_left()
             if trial_left <= 0:
                 break
+            if runner == "command":
+                reason = _command_trial(
+                    copy, tmp / f"mutant-{index}", build, test_cmd or "", trial_left
+                )
+                if reason == "timed-out":
+                    if deadline is not None and trial_left < _MUTANT_TIMEOUT:
+                        break
+                    reset_copy()
+                    _fail("a mutant run timed out", MutantState.MUTANT_TIMEOUT)
+                results.append((file, reason == "caught", reason))
+                reset_copy()
+                continue
             code, root = run_tests(executable, copy, tests, junit, trial_left)
             if code == -1:
                 if deadline is not None and trial_left < _MUTANT_TIMEOUT:
@@ -1486,7 +1567,13 @@ def _report_generated(args: argparse.Namespace) -> None:
 
 
 def cmd_mutants(args: argparse.Namespace) -> None:
-    if getattr(args, "generate", False):
+    generate = getattr(args, "generate", False)
+    build = getattr(args, "build", None)
+    test_cmd = getattr(args, "test_cmd", None)
+    runner = getattr(args, "runner", None)
+    serial = getattr(args, "serial", False)
+    _validate_command_flags(runner, build, test_cmd, refuse=generate or serial)
+    if generate:
         _report_generated(args)
         return
     triples: list[tuple[str, str, str]] = [
@@ -1496,9 +1583,11 @@ def cmd_mutants(args: argparse.Namespace) -> None:
         worktree=Path(args.worktree),
         tests=list(args.tests or []),
         mutants=triples,
-        runner=getattr(args, "runner", None),
+        runner=runner,
         staged=getattr(args, "staged", False),
-        serial=getattr(args, "serial", False),
+        serial=serial,
+        build=build,
+        test_cmd=test_cmd,
     )
     caught_count = 0
     for file, caught, reason in results:
@@ -1694,11 +1783,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mutants_parser.add_argument(
         "--runner",
-        choices=("pytest", "bun"),
+        choices=("pytest", "bun", "command"),
         default=None,
-        metavar="{pytest,bun}",
+        metavar="{pytest,bun,command}",
         help="test runner (default: bun lockfile present and no .venv/bin/python, else pytest)",
     )
+    mutants_parser.add_argument("--build", metavar="<cmd>", help="build ($OUT fresh)")
+    mutants_parser.add_argument("--test-cmd", metavar="<cmd>", help="test with $OUT")
     mutants_parser.add_argument(
         "--staged",
         action="store_true",

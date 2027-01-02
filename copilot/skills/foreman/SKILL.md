@@ -881,7 +881,7 @@ missing file errors, and a check that passes, or fails for an unrelated
 reason, sends it back. Run the mutant check with the command:
 `python3 ~/.agent-toolkit/scripts/foreman_land.py mutants --worktree <worktree>
 --tests <file> [--tests <file> ...] --mutant <file> <old> <new> [--mutant ...]
-[--runner pytest|bun]` — it applies each mutant to a throwaway copy and exits
+[--runner pytest|bun|command] [--build <cmd>] [--test-cmd <cmd>]` (command runs --build then --test-cmd with a fresh $OUT dir) — it applies each mutant to a throwaway copy and exits
 non-zero if any mutant is not caught. It defaults to bun when the repository
 has a bun lockfile and no `.venv/bin/python`, else pytest; pass `--runner` to
 override. Run

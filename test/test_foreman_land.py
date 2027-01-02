@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -716,6 +717,103 @@ def test_mutant_survives_all_passed(tmp_path: Path) -> None:
         python=Path(sys.executable),
     )
     assert results == [("mod.py", False, "all-passed")]
+
+
+def _command_repo(base: Path) -> Path:
+    repo, _bare = _init_repo(base / "repo")
+    worktree, _sha = _add_worktree(repo, "atk-x")
+    _commit_files(worktree, {"value.txt": "1\n", "other.txt": "keep\n"})
+    return worktree
+
+
+def _run_command(worktree: Path, mutants: list[tuple[str, str, str]], **overrides: object) -> list[tuple[str, bool, str]]:
+    base: dict[str, object] = {"worktree": worktree, "tests": ["value.txt"], "runner": "command",
+        "build": 'cat value.txt > "$OUT/result"', "test_cmd": 'test "$(cat "$OUT/result")" = 1'}
+    base.update(overrides)
+    return foreman_land.mutants(**base, mutants=mutants)
+
+
+@pytest.mark.allow_real_subprocess
+def test_command_runner_classifications(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wt = _command_repo(tmp_path)
+    caught = [("value.txt", "1", "2")]
+    assert _run_command(wt, caught) == [("value.txt", True, "caught")]
+    assert _run_command(wt, [("other.txt", "keep", "changed")]) == [("other.txt", False, "all-passed")]
+    assert _run_command(wt, caught, build=None, test_cmd="grep -qx 1 value.txt || exit 1") == [("value.txt", True, "caught")]
+    assert _run_command(wt, caught, build=None, test_cmd='if grep -qx 2 value.txt; then kill -ABRT $$; fi') == [("value.txt", True, "caught")]
+    for cmd in ('if grep -qx 2 value.txt; then ./value.txt; fi', 'if grep -qx 2 value.txt; then no-such-command; fi'):
+        assert _run_command(wt, caught, build=None, test_cmd=cmd) == [("value.txt", False, "test-error")]
+    marker = tmp_path / "mutant-ran"
+    monkeypatch.setenv("MARKER", str(marker))
+    for build, test_cmd in (
+        ('grep -qx 2 value.txt && touch "$MARKER"; exit 1', "true"),
+        ('grep -qx 2 value.txt && touch "$MARKER"; cat value.txt > "$OUT/result"', "exit 1"),
+    ):
+        with pytest.raises(failure_contract.FailureExit) as ctx:
+            _run_command(wt, caught, build=build, test_cmd=test_cmd)
+        assert ctx.value.state == foreman_land.MutantState.BASELINE_FAILED and not marker.exists()
+
+
+@pytest.mark.allow_real_subprocess
+def test_command_runner_fresh_out_and_build_error_after_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    logs = tmp_path / "logs"
+    monkeypatch.setenv("LOGS", str(logs))
+    build = 'test -z "$(ls -A "$OUT")" || exit 9; echo "B$OUT" >> "$LOGS"; if grep -qx fail value.txt; then exit 1; fi; cat value.txt > "$OUT/result"'
+    test_cmd = 'echo "T$OUT" >> "$LOGS"; test "$(cat "$OUT/result")" = 1'
+    results = _run_command(_command_repo(tmp_path), [("value.txt", "1", "2"), ("other.txt", "keep", "changed"), ("value.txt", "1", "fail")], build=build, test_cmd=test_cmd)
+    assert results == [("value.txt", True, "caught"), ("other.txt", False, "all-passed"), ("value.txt", False, "build-error")]
+    entries = logs.read_text().splitlines()
+    builds = [line[1:] for line in entries if line.startswith("B")]
+    assert len(builds) == 4 and len(set(builds)) == 4 and [line[1:] for line in entries if line.startswith("T")] == builds[:3]
+
+
+@pytest.mark.allow_real_subprocess
+def test_command_runner_timeout_kills_child_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    monkeypatch.setenv("FIFO", str(fifo))
+    monkeypatch.setenv("BUILDPID", str(tmp_path / "build.pid"))
+    monkeypatch.setenv("TESTPID", str(tmp_path / "test.pid"))
+    monkeypatch.setattr(foreman_land, "_MUTANT_TIMEOUT", 1.0)
+    seen: list[int] = []
+    real = os.killpg
+    monkeypatch.setattr(foreman_land.os, "killpg", lambda p, s: (seen.append(p), real(p, s)))
+    build = 'if grep -qx 2 value.txt; then echo $$ > "$BUILDPID"; cat "$FIFO" & fi; cat value.txt > "$OUT/result"'
+    test_cmd = 'if grep -qx 2 value.txt; then echo $$ > "$TESTPID"; cat "$FIFO" & cat "$FIFO"; fi'
+    try:
+        with pytest.raises(failure_contract.FailureExit) as ctx:
+            _run_command(_command_repo(tmp_path), [("value.txt", "1", "2")], build=build, test_cmd=test_cmd)
+        assert ctx.value.state == foreman_land.MutantState.MUTANT_TIMEOUT
+        assert seen[-2:] == [int(Path(os.environ[name]).read_text().strip()) for name in ("BUILDPID", "TESTPID")]
+    finally:
+        for path in (Path(os.environ["BUILDPID"]), Path(os.environ["TESTPID"])):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                real(int(path.read_text().strip()), 9)
+
+
+@pytest.mark.allow_real_subprocess
+def test_command_runner_cli_flag_mixes_and_valid_invocation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _repo, worktree, _sha = _mutants_repo(tmp_path)
+    _commit_files(worktree, {"value.txt": "1\n"})
+    (worktree / "dirty.txt").write_text("x\n")
+    base = ["foreman_land.py", "mutants", "--worktree", str(worktree), "--tests", "value.txt"]
+    for extra in (["--build", "true"], ["--test-cmd", "true"], ["--runner", "command"], ["--runner", "command", "--test-cmd", "  "], ["--runner", "command", "--test-cmd", "true", "--serial"], ["--runner", "command", "--test-cmd", "true", "--generate"]):
+        argv = [*base, *extra] if "--generate" in extra else [*base, *extra, "--mutant", "value.txt", "1", "2"]
+        monkeypatch.setattr(sys, "argv", argv)
+        with pytest.raises(SystemExit) as exc:
+            foreman_land.main()
+        assert exc.value.code == 2
+        lines = capsys.readouterr().err.splitlines()
+        footer = [line for line in lines if line.startswith(("[foreman_land] next:", "[foreman_land] reason="))]
+        assert len(footer) == 2 and lines[-2:] == footer and lines[-1] == "[foreman_land] reason=usage"
+    monkeypatch.setattr(sys, "argv", [*base, "--staged", "--runner", "command", "--build", 'cp value.txt "$OUT/v"', "--test-cmd", 'test "$(cat "$OUT/v")" = 1', "--mutant", "value.txt", "1", "2"])
+    foreman_land.main()
+    assert capsys.readouterr().out == "caught: value.txt\n"
+    monkeypatch.setattr(sys, "argv", [*base, "--staged", "--runner", "command", "--build", 'test "$(cat value.txt)" = 1', "--test-cmd", "true", "--mutant", "value.txt", "1", "2"])
+    with pytest.raises(SystemExit) as bad:
+        foreman_land.main()
+    captured = capsys.readouterr()
+    assert bad.value.code == 1 and captured.out == "not caught:build-error: value.txt\n" and captured.err == ""
 
 
 @pytest.mark.allow_real_subprocess  # pytest runs only in a throwaway copy
