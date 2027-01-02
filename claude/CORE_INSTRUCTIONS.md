@@ -370,27 +370,10 @@ descriptions — those fields describe the work, they don't hold it.
 
 #### Reading an item before starting work
 
-`start` prints only a one-line summary by default (the compact confirmation, or
-the same one-line summaries in the dashboard with `--full`). It does NOT surface
-the item's actionable detail — `context`, `next_steps`, and `related_files` are
-what you actually pick the work up from. So before beginning work on an item the user
-names ("work on 4", "let's pick up the truncation item", etc.), run `show` on it
-first and read the full record:
-
-```bash
-python3 ~/.agent-toolkit/scripts/work_tracker.py show <slug|N>
-```
-
-Then, with that context in hand, actually act on it — e.g. open the listed
-`related_files`, re-read the cited code, and ground the next step in the stored
-`next_steps`. Do not start writing or editing a task item from the dashboard's
-one-line summary alone. The `start` call can happen in the same batch as the
-`show`, or immediately after — the point is to have the full record loaded
-before any work begins, not merely to have marked it in-progress.
-
-If `show` returns no `context`/`next_steps`/`related_files` (empty fields), say
-so and ask the user to fill them in before proceeding — don't fabricate a plan
-from the summary title.
+Before working on an item the user names, run `work_tracker.py show <slug|N>`
+and work from its `context`, `next_steps` and `related_files`; `start` prints
+only a one-line summary. If those fields are empty, say so and ask the user to
+fill them in — don't fabricate a plan from the summary title.
 
 When writing to stored fields (`summary`, `context`, `next_steps`, `related_files[].note`)
 and prose cross-references, use slugs for any item references — never raw hex IDs.
