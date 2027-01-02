@@ -73,13 +73,40 @@ def test_prefers_python3_over_python313_when_no_python314(tmp_path: Path) -> Non
     assert result.stdout.strip() == "CHOSEN python3"
 
 
-def test_falls_back_to_python312_when_python3_is_too_old(tmp_path: Path) -> None:
-    bin_dir = _fake_bin(tmp_path, {"python3": (3, 10), "python3.12": (3, 12)})
+def test_accepts_a_python3_at_the_312_floor(tmp_path: Path) -> None:
+    bin_dir = _fake_bin(tmp_path, {"python3": (3, 12), "python3.13": (3, 13)})
 
     result = _run(bin_dir)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "CHOSEN python3.12"
+    assert result.stdout.strip() == "CHOSEN python3"
+
+
+# The hooks and skills run bare python3, so a newer interpreter elsewhere on
+# PATH is not enough: install.sh must refuse rather than install guard rails
+# that crash at import and fail open.
+@pytest.mark.regression(
+    "install-accepts-old-bare-python3",
+    "AssertionError: assert 0 == 1",
+)
+def test_refuses_a_too_old_python3_even_when_python312_exists(tmp_path: Path) -> None:
+    bin_dir = _fake_bin(tmp_path, {"python3": (3, 10), "python3.12": (3, 12)})
+
+    result = _run(bin_dir)
+
+    assert result.returncode == 1
+    assert "CHOSEN" not in result.stdout
+    assert "bare python3" in result.stderr
+
+
+def test_refuses_when_python3_is_missing_even_with_python314(tmp_path: Path) -> None:
+    bin_dir = _fake_bin(tmp_path, {"python3.14": (3, 14)})
+
+    result = _run(bin_dir)
+
+    assert result.returncode == 1
+    assert "CHOSEN" not in result.stdout
+    assert "bare python3" in result.stderr
 
 
 def test_refuses_when_nothing_is_312_or_newer(tmp_path: Path) -> None:
@@ -89,4 +116,4 @@ def test_refuses_when_nothing_is_312_or_newer(tmp_path: Path) -> None:
 
     assert result.returncode == 1
     assert "CHOSEN" not in result.stdout
-    assert "no Python 3.12+ found" in result.stderr
+    assert "bare python3" in result.stderr

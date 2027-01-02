@@ -42,6 +42,17 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+# Hooks run bare `python3`; below 3.12 this module would crash on its first
+# annotation. Say why instead, so the session sees why tools are blocked. Keep the
+# lines above parseable by old interpreters (test_python_floor_guards).
+if sys.version_info < (3, 12):  # noqa: UP036 -- the point is catching an older bare python3
+    print(
+        f"agent-toolkit: python3 on PATH is {sys.version_info[0]}.{sys.version_info[1]},"
+        " needs 3.12+; the guard rails are blocking tool calls until it is fixed"
+        " (e.g. uv python install 3.14 --default), then restart the session."
+    )
+    sys.exit(0)
+
 # What this module does with toolkit data (checked by scripts/check_toolkit_paths.py).
 TOOLKIT_DATA = "none"
 
