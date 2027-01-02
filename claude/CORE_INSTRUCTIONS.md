@@ -460,6 +460,9 @@ used for backlog capture.
   into the main branch. Avoid repo-wide operations (a full reformat, a
   rename-everywhere refactor) that could conflict with whatever else is
   active in the repo.
+- Before offering to commit staged code, scripts or skill text, run the
+  `review-diff` skill and show its report with the offer, or say it did not run
+  and why. Plain doc edits are exempt.
 - Committing itself always needs its own explicit confirmation — never
   commit, in any repo or worktree, without asking first and getting a yes,
   no exceptions for being mid-pipeline or in auto-mode. An operator's explicit foreman
